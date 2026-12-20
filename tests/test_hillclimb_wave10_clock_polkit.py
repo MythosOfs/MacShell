@@ -74,11 +74,26 @@ class RingLoopSandboxTest(unittest.TestCase):
                 loop_pid = int((d / "loop").read_text())
                 sibling = int((d / "sibling").read_text())
                 self.assertEqual(os.getpgid(loop_pid), parent.pid, "the loop must share the stand-in's process group")
-                time.sleep(0.4)                      # inside a play, or between plays for the instant player
+
+                def player_pids():
+                    try:
+                        return [int(x) for x in (d / "players").read_text().split()]
+                    except (OSError, ValueError):
+                        return []
+
+                if "exec sleep" in player:
+                    self.assertTrue(wait_until(lambda: bool(player_pids()) and alive(player_pids()[0]), 2),
+                                    "player did not start")
+                else:
+                    self.assertTrue(wait_until(lambda: bool(player_pids()) and not any(alive(x) for x in player_pids()), 2),
+                                    "instant player did not finish")
                 os.kill(loop_pid, signal.SIGTERM)    # QProcess::terminate
                 loop_gone = wait_until(lambda: not alive(loop_pid), 3)
-                time.sleep(0.3)
-                players = [int(x) for x in (d / "players").read_text().split()]
+                if loop == OLD_RING:
+                    wait_until(lambda: not alive(sibling) and parent.poll() is not None, 2)
+                else:
+                    wait_until(lambda: not any(alive(x) for x in player_pids()), 2)
+                players = player_pids()
                 return {
                     "loop_gone": loop_gone,
                     "sibling": alive(sibling),
@@ -201,7 +216,7 @@ Scope {{
     FileView {{ id: fv; path: "{out}"; printErrors: false; atomicWrites: true
         onSaveFailed: e => console.log("SAVE_FAILED", e) }}
     Timer {{ interval: 200; running: true; onTriggered: {{ for (var i = 0; i < 200; i++) fv.setText(JSON.stringify({{ n: i, pad: "x".repeat(20000) }}) + "\\n"); }} }}
-    Timer {{ interval: 1500; running: true; onTriggered: Qt.quit() }}
+    Timer {{ interval: 500; running: true; onTriggered: Qt.quit() }}
 }}
 """, encoding="utf-8")
             env = {k: v for k, v in os.environ.items() if k not in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE")}
@@ -250,7 +265,7 @@ Window {{
     {component}
     Item {{ anchors.fill: parent
         {use} }}
-    Timer {{ interval: 1000; repeat: true; running: true
+    Timer {{ interval: 250; repeat: true; running: true
         onTriggered: {{ h.step++; if (h.step <= 3) h.frac = 1 - h.step / 300;
             else {{ console.log("RESULT " + JSON.stringify({{ paints: h.paints, last: h.last, frac: h.frac }})); Qt.quit(); }} }} }}
 }}
@@ -262,7 +277,7 @@ Window {{
             m = re.search(r"RESULT (\{.*\})", r.stdout + r.stderr)
             self.assertTrue(m, (r.stdout + r.stderr)[-2000:])
             res = json.loads(m.group(1))
-            # first paints + one per new value (3); the old 1000 ms tween painted 189 times here
+            # first paints + one per new value (3); the old 1000 ms tween painted a frame per vsync here
             self.assertLessEqual(res["paints"], 6, res)
             self.assertGreaterEqual(res["paints"], 2, res)
             self.assertAlmostEqual(res["last"], res["frac"], places=6, msg="the ring shows remaining/total of this second")

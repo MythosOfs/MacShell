@@ -50,6 +50,91 @@ const refSrc = fns(shared) + `
         function score(x, y) { return overlapArea(x, y) * 1000 + (x - px) * (x - px) + (y - py) * (y - py); }
         var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
         if (overlapArea(bx, by) > 0 || bx !== px || by !== py) {
+            var xs = [], ys = [], oxs = [], oys = [];
+            for (var gx = x0; gx <= x1 && xs.length < 100000; gx += 24) xs.push(gx);
+            for (var gy = y0; gy <= y1 && ys.length < 100000; gy += 24) ys.push(gy);
+            for (var bi = 0; bi < bl.length; bi++) {
+                var bxv = [], byv = [], br = bl[bi];
+                for (var xi = 0; xi < xs.length; xi++) bxv.push(Math.min(xs[xi] + w, br.x + br.width) - Math.max(xs[xi], br.x));
+                for (var yi = 0; yi < ys.length; yi++) byv.push(Math.min(ys[yi] + h, br.y + br.height) - Math.max(ys[yi], br.y));
+                oxs.push(bxv); oys.push(byv);
+            }
+            for (var xi = 0; xi < xs.length; xi++) {
+                for (var yi = 0; yi < ys.length; yi++) {
+                    var a = 0;
+                    for (var bi = 0; bi < bl.length; bi++) {
+                        var ox = oxs[bi][xi], oy = oys[bi][yi];
+                        if (ox > 0 && oy > 0) a += ox * oy;
+                    }
+                    var x = xs[xi], y = ys[yi];
+                    var sc = a * 1000 + (x - px) * (x - px) + (y - py) * (y - py);
+                    if (sc < best) { best = sc; bx = x; by = y; }
+                }
+            }
+        }
+        return { x: bx, y: by, score: best };
+    }
+    function referenceBlocked(screenName, screenW, screenH) {
+        var cells = gridCells(screenW, screenH), wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
+        var blocked = [];
+        for (var j = 0; j < cells.length; j++) blocked.push(!isCellFree(cells[j], wr, dr, {}));
+        return { cells: cells, blocked: blocked };
+    }
+    function computeLayout(screenName, screenW, screenH) {
+        var g = referenceBlocked(screenName, screenW, screenH), cells = g.cells, occupied = g.blocked.slice(), result = ({});
+        var legacyAllowed = Quickshell.screens.length > 0 && screenName === Quickshell.screens[0].name;
+        for (var i = 0; i < items.length; i++) {
+            var name = items[i].name, wanted = places[positionKey(screenName, name)];
+            if (!wanted && legacyAllowed) wanted = places[name];
+            var best = null, bestJ = -1, bestDistance = Infinity;
+            for (var j = 0; j < cells.length; j++) {
+                if (occupied[j]) continue;
+                var c = cells[j];
+                if (!wanted) { best = c; bestJ = j; break; }
+                var wantedX = Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x);
+                var dx = c.x - wantedX, dy = c.y - Number(wanted.y), dist = dx * dx + dy * dy;
+                if (dist < bestDistance) { bestDistance = dist; best = c; bestJ = j; if (dist === 0) break; }
+            }
+            result[name] = best;
+            if (bestJ >= 0) occupied[bestJ] = true;
+        }
+        return result;
+    }
+    function nearestFreePlace(name, screenName, x, y, screenW, screenH, layout) {
+        var g = referenceBlocked(screenName, screenW, screenH), cells = g.cells, occupied = g.blocked.slice();
+        var taken = ({});
+        for (var key in layout) {
+            var p = layout[key];
+            if (key !== name && p) taken[p.x + "," + p.y] = true;
+        }
+        for (var i = 0; i < cells.length; i++)
+            if (taken[cells[i].x + "," + cells[i].y]) occupied[i] = true;
+        var best = null, bestDistance = Infinity;
+        for (var i = 0; i < cells.length; i++) {
+            if (occupied[i]) continue;
+            var c = cells[i];
+            var dx = c.x - x, dy = c.y - y, dist = dx * dx + dy * dy;
+            if (dist < bestDistance) { bestDistance = dist; best = c; }
+        }
+        return best;
+    }`;
+
+const benchRefSrc = fns(shared) + `
+    function placeNear(w, h, px, py, screenName, screenW, screenH) {
+        var bl = blockers(screenName, screenW, screenH);
+        var x0 = 8, x1 = Math.max(8, screenW - w - 8), y0 = barBottom() + 8, y1 = Math.max(y0, screenH - 8 - h);
+        function overlapArea(x, y) {
+            var a = 0;
+            for (var i = 0; i < bl.length; i++) {
+                var ox = Math.min(x + w, bl[i].x + bl[i].width) - Math.max(x, bl[i].x);
+                var oy = Math.min(y + h, bl[i].y + bl[i].height) - Math.max(y, bl[i].y);
+                if (ox > 0 && oy > 0) a += ox * oy;
+            }
+            return a;
+        }
+        function score(x, y) { return overlapArea(x, y) * 1000 + (x - px) * (x - px) + (y - py) * (y - py); }
+        var bx = Math.max(x0, Math.min(x1, px)), by = Math.max(y0, Math.min(y1, py)), best = score(bx, by);
+        if (overlapArea(bx, by) > 0 || bx !== px || by !== py) {
             for (var x = x0; x <= x1; x += 24)
                 for (var y = y0; y <= y1; y += 24) {
                     var sc = score(x, y);
@@ -99,7 +184,9 @@ let seed = 0x546;
 const rnd = () => ((seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296);
 const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 const pick = (xs) => xs[ri(0, xs.length - 1)];
+const refScript = new vm.Script(refSrc), newScript = new vm.Script(newSrc);
 const ctxOf = (src, env) => { const c = vm.createContext({ Math, Number, String, Infinity, DesktopWidgets, ...env, gridMemo: {} }); vm.runInContext(src, c); return c; };
+const mkCtx = (script) => { const c = vm.createContext({ Math, Number, String, Infinity, DesktopWidgets, gridMemo: {} }); script.runInContext(c); return c; };
 
 // odd saved positions the old scan handled in its own way: garbage, infinities, overflow, fractions, exact ties
 const oddX = ["abc", Infinity, -Infinity, 1e200, -1e200, 0.5, -0.25, NaN, undefined, "12.75"];
@@ -135,9 +222,12 @@ const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
 const samePlace = (a, b) => Object.is(a.x, b.x) && Object.is(a.y, b.y) && Object.is(a.score, b.score);
 const screens = [["DP-1", 2560, 1440], ["DP-1", 1920, 1080], ["HDMI-A-1", 1920, 1080], ["HDMI-A-1", 1706.6666666666667, 960.5], ["DP-1", 1366.4, 768], ["DP-1", 300, 200], ["DP-1", 90, 60]];
 let layouts = 0, drags = 0, menus = 0;
+const refCtx = mkCtx(refScript), neuCtx = mkCtx(newScript);
 for (let s = 0; s < 40; s++) {
     const env = scenario(s < 3);
-    const ref = ctxOf(refSrc, env), neu = ctxOf(newSrc, env);
+    Object.assign(refCtx, env, { gridMemo: {} });
+    Object.assign(neuCtx, env, { gridMemo: {} });
+    const ref = refCtx, neu = neuCtx;
     for (const [name, w, h] of screens) {
         const a = ref.computeLayout(name, w, h), b = neu.computeLayout(name, w, h);
         assert.ok(same(a, b), `layout differs (scenario ${s}, ${name} ${w}x${h})`);
@@ -179,7 +269,7 @@ const benchEnv = (() => {
     for (const it of env.items) env.places[`DP-1::${it.name}`] = { x: ri(0, 2500), y: ri(0, 1400) };   // every icon placed
     return env;
 })();
-const benchRef = ctxOf(refSrc, benchEnv), benchNew = ctxOf(newSrc, benchEnv);
+const benchRef = ctxOf(benchRefSrc, benchEnv), benchNew = ctxOf(newSrc, benchEnv);
 assert.ok(same(benchRef.computeLayout("DP-1", 2560, 1440), benchNew.computeLayout("DP-1", 2560, 1440)));
 const layoutRef = bench(() => benchRef.computeLayout("DP-1", 2560, 1440), 1, 5), layoutNew = bench(() => benchNew.computeLayout("DP-1", 2560, 1440), 50, 5);
 const clicks = Array.from({ length: 16 }, () => [ri(0, 2560), ri(0, 1440)]);

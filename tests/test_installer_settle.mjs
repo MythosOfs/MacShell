@@ -25,17 +25,38 @@ for (const fn of ["stopShell", "restartShell"]) {
     assert.match(body, /shellSettle \+ .*qs kill/, `${fn} must wait for the files to settle before qs kill`);
 }
 
-// still running after `ms`? (true = it waits)
-function waits(dir, ms) {
+// Does the command enter its wait loop? (true = it waits instead of exiting right away)
+function waits(dir, timeout = 1000) {
     return new Promise(resolve => {
-        const p = spawn("sh", ["-c", settleCmd(dir) + "exit 0"], { stdio: "ignore" });
-        const t = setTimeout(() => { p.kill("SIGKILL"); resolve(true); }, ms);
-        p.on("exit", () => { clearTimeout(t); resolve(false); });
+        let done = false, sawWait = false;
+        const p = spawn("sh", ["-c", settleCmd(dir) + "exit 0"], { stdio: "ignore", detached: true });
+        const childPids = () => {
+            try { return readFileSync(`/proc/${p.pid}/task/${p.pid}/children`, "utf8").trim().split(/\s+/).filter(Boolean); }
+            catch { return []; }
+        };
+        const isSleep = (pid) => {
+            try { return readFileSync(`/proc/${pid}/cmdline`, "utf8").split("\0")[0].endsWith("sleep"); }
+            catch { return false; }
+        };
+        const killGroup = () => { try { process.kill(-p.pid, "SIGKILL"); } catch {} };
+        const finish = (val) => {
+            if (done) return;
+            done = true;
+            clearTimeout(timer);
+            clearInterval(poll);
+            resolve(val);
+        };
+        const poll = setInterval(() => {
+            if (done) return;
+            if (childPids().some(isSleep)) { sawWait = true; killGroup(); }
+        }, 1);
+        const timer = setTimeout(() => { killGroup(); finish(false); }, timeout);
+        p.on("exit", () => finish(sawWait));
     });
 }
 
 const fresh = mkdtempSync(join(tmpdir(), "settle-"));
 writeFileSync(join(fresh, "shell.qml"), "x");   // what install.sh's final touch does
-assert.equal(await waits(fresh, 2000), true, "a just-changed config must hold the kill back");
-assert.equal(await waits(join(fresh, "missing"), 2000), false, "no config folder must not block the kill");
+assert.equal(await waits(fresh), true, "a just-changed config must hold the kill back");
+assert.equal(await waits(join(fresh, "missing")), false, "no config folder must not block the kill");
 console.log("ok - installer settle");

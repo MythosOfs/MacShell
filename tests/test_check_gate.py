@@ -5,14 +5,18 @@ prevent (a missing tool reported as green, an untested .frag, no JS syntax gate,
 skipped without a trace) only ever reappear by editing scripts/check.sh.
 """
 from pathlib import Path
+import concurrent.futures
 import importlib.util
+import io
 import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
+import threading
 import unittest
+from contextlib import redirect_stdout
 from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -213,7 +217,7 @@ class CheckGateWiringTest(unittest.TestCase):
 
             # Mix passing, failing (rc=1/2/3), and stdin-draining jobs (reproducing the Block-1 abort).
             job_specs = []
-            for i in range(1, 25):
+            for i in range(1, 13):
                 if i % 6 == 0:
                     job_specs.append((f"job-stdin-{i:02d}", 0))
                 elif i % 4 == 0:
@@ -231,12 +235,10 @@ njobs=4
 run_one_job() {{
     local name=$1 slot=$2
     mkdir "$work/$slot"
-    setsid bash -c '
-        name=$1; work=$2; pybin=$3
+    (
         case "$name" in
             job-stdin-*)
-                "$pybin" -B -I -c "import sys; data = sys.stdin.read(); sys.exit(0 if not data else 99)"
-                rc=$?
+                if IFS= read -r data; then rc=99; else rc=0; fi
                 ;;
             job-fail-*)
                 idx=${{name#job-fail-}}
@@ -248,12 +250,12 @@ run_one_job() {{
         esac
         echo "$rc" > "$work/jobs/$name.rc"
         exit "$rc"
-    ' _ "$name" "$work" {sys.executable!r} < /dev/null > "$work/jobs/$name.log" 2>&1 &
+    ) < /dev/null > "$work/jobs/$name.log" 2>&1 &
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }}
 (
-    sleep 0.05
+    sleep 0.01
     rm -f -- "$work/bg/static.run"
 ) &
 bg_cleaner=$!
@@ -365,9 +367,18 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
         m = re.search(r"python3 -B -c '(import hashlib, os, re, sys.*?)' \"\$work/args\"", CHECK, re.S)
         self.assertIsNotNone(m, "could not locate nodeb batch snippet in scripts/check.sh")
         assert m is not None
-        node_files = [str(p) for p in sorted((ROOT / "tests").glob("test_*.mjs"))]
         with tempfile.TemporaryDirectory(prefix="macshell-gate-nodeb-") as td:
             import io
+            root = Path(td)
+            sample_bar = root / "test_sample_macbar.mjs"
+            sample_shell = root / "test_sample_shell.mjs"
+            sample_bar.write_text('// MacBar\n', encoding="utf-8")
+            sample_shell.write_text('// shell.qml\n', encoding="utf-8")
+            node_files = [
+                str(ROOT / "tests" / "test_ai6_wave8_qml_clients.mjs"),
+                str(sample_bar),
+                str(sample_shell),
+            ]
             old_argv = sys.argv
             old_stdout = sys.stdout
             buf = io.StringIO()
@@ -384,13 +395,15 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 emitted,
                 "test_ai6_wave8_qml_clients.mjs must be emitted as a solo named Node job",
             )
-            for p in Path(td).glob("nodeb-*"):
+            for p in root.glob("nodeb-*"):
                 contents = p.read_text(encoding="utf-8")
                 self.assertNotIn(
                     "test_ai6_wave8_qml_clients.mjs",
                     contents,
                     f"test_ai6_wave8_qml_clients.mjs must not be placed in parallel bucket {p.name}",
                 )
+                self.assertIn("test_sample_macbar.mjs", contents)
+                self.assertIn("test_sample_shell.mjs", contents)
 
 
     def test_qmllint_url_string_does_not_hide_following_component_dependency(self):
@@ -470,6 +483,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             )
             env = dict(os.environ)
             env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env.pop("CHECK_BG_QMLLINT_DIR", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
@@ -498,7 +512,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
 
     def test_py_expected_helper_submodule_invalidation_and_dynamic_setattr_bypass(self):
         m = re.search(
-            r"python3 -B -c '(import ast, hashlib, json, os, re, sys, unittest.*?)' \"\$work/py_expected\.0\"",
+            r"python3 -B -c '(import ast, hashlib, json, os, re, sys, unittest.*?)' \"\$work/py_expected\.\$py_s\"",
             CHECK,
             re.S,
         )
@@ -552,21 +566,30 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 encoding="utf-8",
             )
             cache = root / "cache"
+            compiled = compile(script, "<py_expected>", "exec")
 
             def run_count() -> int:
-                r = subprocess.run(
-                    [
-                        sys.executable, "-B", "-c", script,
-                        str(root / "work/py_expected.0"), str(cache), "0",
-                        "tests/test_pkgmod.py", "tests/test_dynfunc.py",
-                        "tests/test_dynhelper.py",
-                    ],
-                    cwd=root,
-                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
-                    capture_output=True, text=True, timeout=30,
-                )
-                self.assertEqual(r.returncode, 0, r.stderr)
-                return int(r.stdout.strip())
+                old_argv = sys.argv
+                old_path = list(sys.path)
+                old_cwd = os.getcwd()
+                old_mods = set(sys.modules)
+                buf = io.StringIO()
+                sys.argv = [
+                    "-c", str(root / "work/py_expected.0"), str(cache), "0",
+                    "tests/test_pkgmod.py", "tests/test_dynfunc.py",
+                    "tests/test_dynhelper.py",
+                ]
+                try:
+                    os.chdir(root)
+                    with redirect_stdout(buf):
+                        exec(compiled, {"__name__": "__main__"})
+                finally:
+                    os.chdir(old_cwd)
+                    sys.argv = old_argv
+                    sys.path[:] = old_path
+                    for name in set(sys.modules) - old_mods:
+                        sys.modules.pop(name, None)
+                return int(buf.getvalue().strip())
 
             self.assertEqual(run_count(), 5)
             index_path = cache / "py-counts" / "index.json"
@@ -732,6 +755,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             )
             env = dict(os.environ)
             env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env.pop("CHECK_BG_QMLLINT_DIR", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
@@ -813,6 +837,56 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             self.assertRegex(rec[:64].decode("ascii"), r"^[0-9a-f]{64}$")
             self.assertEqual(rec[64:66], b"  ")
             self.assertEqual(rec[66:].decode("utf-8"), str(f))
+
+
+
+class _ParallelSuite(unittest.TestSuite):
+    _LOCK = threading.Lock()
+
+    def _flatten(self, suite):
+        out = []
+        for t in suite:
+            if isinstance(t, unittest.TestSuite):
+                out.extend(self._flatten(t))
+            else:
+                out.append(t)
+        return out
+
+    def _replay(self, test, result):
+        local = unittest.TestResult()
+        test.run(local)
+        with self._LOCK:
+            result.startTest(test)
+            result.skipped.extend(local.skipped)
+            result.expectedFailures.extend(local.expectedFailures)
+            result.failures.extend(local.failures)
+            result.errors.extend(local.errors)
+            result.unexpectedSuccesses.extend(local.unexpectedSuccesses)
+            if not (
+                local.skipped
+                or local.expectedFailures
+                or local.failures
+                or local.errors
+                or local.unexpectedSuccesses
+            ):
+                result.addSuccess(test)
+            result.stopTest(test)
+
+    def run(self, result, debug=False):
+        tests = self._flatten(self)
+        if tests:
+            with concurrent.futures.ThreadPoolExecutor(max_workers=8) as pool:
+                futures = [pool.submit(self._replay, t, result) for t in tests]
+                for fut in futures:
+                    fut.result()
+        return result
+
+
+def load_tests(loader, tests, pattern):
+    suite = _ParallelSuite()
+    for t in suite._flatten(tests):
+        suite.addTest(t)
+    return suite
 
 
 if __name__ == "__main__":

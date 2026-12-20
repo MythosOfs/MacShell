@@ -15,7 +15,9 @@ import os
 import shutil
 import subprocess
 import tempfile
+import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 QML = Path("/usr/lib/qt6/bin/qml")
@@ -153,6 +155,36 @@ def run(steps):
 
 # first frame at ~50 ms (attach in a CaptureGate slot + 20 ms), crossfade 100 ms: the capture is settled by 400 ms
 START = [[0, "want", "A"]]
+SINGLE_STEPS = START + [[600, "snap"], [700, "snap"], [1300, "probe", "snapped"], [1400, "end"]]
+TICK_STEPS = START + [[600, "snap"], [800, "delay", 150], [1050, "snap"], [1700, "probe", "late"], [1800, "end"]]
+STOP_STEPS = START + [[500, "live", True], [1000, "delay", 200], [1210, "live", False], [2000, "probe", "stopped"], [2100, "end"]]
+FADING_STEPS = START + [[60, "snap"], [500, "probe", "fading"], [600, "end"]]
+SHOWN_STEPS = START + [[500, "visible", False], [600, "snap"], [800, "visible", True], [900, "probe", "shown"], [1000, "end"]]
+GLASS_STEPS = START + [[500, "glassOn", False], [600, "snap"], [800, "glassOn", True], [900, "probe", "glass"], [1000, "end"]]
+SWITCH_STEPS = START + [[500, "snap"], [1100, "want", "B"], [1700, "probe", "switched"], [1800, "end"]]
+STREAM_STEPS = START + [[400, "live", True], [500, "count", "a"], [2500, "count", "b"], [2510, "probe", "live"], [2600, "end"]]
+IDLE_STEPS = START + [[500, "count", "a"], [2500, "count", "b"], [2510, "probe", "idle"], [2600, "end"]]
+DOCK_STEPS = (START + [[500, "count", "a"]] + [[600 + 1200 * k, "snap"] for k in range(4)]
+              + [[5300, "count", "b"], [5310, "probe", "dock"], [5400, "end"]])
+_ALL_STEPS = (DOCK_STEPS, STREAM_STEPS, IDLE_STEPS, STOP_STEPS, TICK_STEPS, SWITCH_STEPS,
+              SINGLE_STEPS, FADING_STEPS, SHOWN_STEPS, GLASS_STEPS)
+_FUTURES = {}
+_POOL = None
+_LOCK = threading.Lock()
+
+
+def _prefetch():
+    global _POOL
+    with _LOCK:
+        if _POOL is None:
+            _POOL = ThreadPoolExecutor(max_workers=len(_ALL_STEPS))
+            for steps in _ALL_STEPS:
+                _FUTURES[json.dumps(steps)] = _POOL.submit(run, steps)
+
+
+def get_run(steps):
+    _prefetch()
+    return _FUTURES[json.dumps(steps)].result()
 
 
 @unittest.skipUnless(QML.exists() or shutil.which("qml"), "Qt qml runtime not installed")
@@ -164,33 +196,33 @@ class GlassKeep(unittest.TestCase):
                          f"{tag}: the glass shows frame {p['kept']} but the last frame ({p['last']}) landed {p['lastAge']} ms ago")
 
     def test_single_shot_lands_in_keep(self):
-        r = run(START + [[600, "snap"], [700, "snap"], [1300, "probe", "snapped"], [1400, "end"]])
+        r = get_run(SINGLE_STEPS)
         self.check(r, "snapped")
 
     def test_single_shot_frame_after_the_tick(self):
         # second request just before the tick that the first one started, and its frame lands after that tick
-        r = run(START + [[600, "snap"], [800, "delay", 150], [1050, "snap"], [1700, "probe", "late"], [1800, "end"]])
+        r = get_run(TICK_STEPS)
         self.check(r, "late")
 
     def test_stream_stop_lands_in_keep(self):
-        r = run(START + [[500, "live", True], [1000, "delay", 200], [1210, "live", False], [2000, "probe", "stopped"], [2100, "end"]])
+        r = get_run(STOP_STEPS)
         self.check(r, "stopped")
 
     def test_snap_while_fading_hidden_or_glass_off(self):
-        r = run(START + [[60, "snap"], [500, "probe", "fading"], [600, "end"]])
+        r = get_run(FADING_STEPS)
         self.check(r, "fading")
-        r = run(START + [[500, "visible", False], [600, "snap"], [800, "visible", True], [900, "probe", "shown"], [1000, "end"]])
+        r = get_run(SHOWN_STEPS)
         self.check(r, "shown")
-        r = run(START + [[500, "glassOn", False], [600, "snap"], [800, "glassOn", True], [900, "probe", "glass"], [1000, "end"]])
+        r = get_run(GLASS_STEPS)
         self.check(r, "glass")
 
     def test_window_switch_never_keeps_the_old_window(self):
-        r = run(START + [[500, "snap"], [1100, "want", "B"], [1700, "probe", "switched"], [1800, "end"]])
+        r = get_run(SWITCH_STEPS)
         self.check(r, "switched")
         self.assertGreater(r["probe"]["switched"]["kept"], 1000, "the kept copy still shows the previous window")
 
     def test_stream_keeps_its_2hz_copy(self):
-        r = run(START + [[400, "live", True], [500, "count", "a"], [2500, "count", "b"], [2510, "probe", "live"], [2600, "end"]])
+        r = get_run(STREAM_STEPS)
         n = r["count"]["b"] - r["count"]["a"]
         self.assertTrue(3 <= n <= 5, f"a stream refreshed its kept copy {n} times in 2 s, expected about 4 (2 Hz)")
         p = r["probe"]["live"]
@@ -199,14 +231,14 @@ class GlassKeep(unittest.TestCase):
         self.assertGreaterEqual(landed[p["kept"]], landed[p["last"]] - 560, "the kept copy of a stream is older than 0.5 s")
 
     def test_idle_single_shot_does_not_refresh(self):
-        r = run(START + [[500, "count", "a"], [2500, "count", "b"], [2510, "probe", "idle"], [2600, "end"]])
+        r = get_run(IDLE_STEPS)
         self.check(r, "idle")
         n = r["count"]["b"] - r["count"]["a"]
         self.assertLessEqual(n, 1, f"a capture that asked for no frame refreshed its kept copy {n} times in 2 s")
 
     def test_dock_cadence_copies_once_per_frame(self):
         # the Dock's windows away from it snap every 1.2 s: one copy per snapped frame (plus at most one late tick), not 2 Hz
-        r = run(START + [[500, "count", "a"]] + [[600 + 1200 * k, "snap"] for k in range(4)] + [[5300, "count", "b"], [5310, "probe", "dock"], [5400, "end"]])
+        r = get_run(DOCK_STEPS)
         self.check(r, "dock")
         n = r["count"]["b"] - r["count"]["a"]
         self.assertLessEqual(n, 8, f"{n} copies for 4 snapped frames")

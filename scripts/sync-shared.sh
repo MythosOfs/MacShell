@@ -75,14 +75,30 @@ done
 
 # 2. No copy of a shared file may exist under a config folder (the symlink is skipped by -type f).
 #    Matching by basename catches copies that were moved to a different subfolder as well.
-shared_names=$(printf '%s\n' "${shared_files[@]}" | sed 's#.*/##' | sort -u)
-while IFS= read -r base; do
-    while IFS= read -r hit; do
-        [ -n "$hit" ] || continue
-        echo "duplicate: $hit also lives in shared/ (single source of truth)" >&2
-        fail=1
-    done < <(find "${configs[@]}" -type f -name "$base" 2>/dev/null)
-done <<<"$shared_names"
+shared_names=""
+for f in "${shared_files[@]}"; do
+    base=${f##*/}
+    case " $shared_names " in
+        *" $base "*) ;;
+        *) shared_names="${shared_names:+$shared_names }$base" ;;
+    esac
+done
+while IFS= read -r hit; do
+    [ -n "$hit" ] || continue
+    echo "duplicate: $hit also lives in shared/ (single source of truth)" >&2
+    fail=1
+done < <(find "${configs[@]}" -type f -print0 2>/dev/null | awk -v names="$shared_names" '
+    BEGIN {
+        n = split(names, a, " ")
+        for (i = 1; i <= n; i++) want[a[i]] = 1
+        RS = "\0"
+    }
+    {
+        p = $0
+        sub(/^.*\//, "", p)
+        if (p in want) print $0
+    }
+')
 
 # 3. The symlinks that make `import "shared"` resolve from each config.
 for c in "${configs[@]}"; do

@@ -261,27 +261,64 @@ class LiveTranscribePushClientTests(unittest.TestCase):
             self.assertIn("stop", cmds_seen)
 
 
+def _bg_qmllint_reuse_output() -> str | None:
+    reuse_dir = os.environ.get("CHECK_BG_QMLLINT_DIR")
+    if not reuse_dir:
+        return None
+    base = pathlib.Path(reuse_dir)
+    marker = base / ".done"
+    deadline = time.monotonic() + 60.0
+    while not marker.is_file():
+        if time.monotonic() >= deadline:
+            return None
+        time.sleep(0.01)
+    try:
+        if marker.read_text(encoding="utf-8").strip() != "ok":
+            return None
+        checked = set((base / "checked").read_text(encoding="utf-8").splitlines())
+    except OSError:
+        return None
+    rels = [str(p.relative_to(ROOT)) for p in (MACBAR_QML, TXPOP_QML)]
+    if not all(rel in checked for rel in rels):
+        return None
+    chunks = []
+    for rel in rels:
+        log = base / f"{rel}.log"
+        try:
+            chunks.append(log.read_text(encoding="utf-8", errors="replace"))
+        except FileNotFoundError:
+            chunks.append("")
+        except OSError:
+            return None
+    return "".join(chunks)
+
+
 class QmlLintZeroNewWarningsTest(unittest.TestCase):
     def test_qmllint_zero_new_warnings_in_wave6_files(self):
-        qmllint = "/usr/lib/qt6/bin/qmllint"
-        if not os.access(qmllint, os.X_OK):
-            qmllint = shutil.which("qmllint") or ""
-        if not qmllint:
-            self.skipTest("qmllint missing")
-        r = subprocess.run(
-            [
-                qmllint, "-I", "/usr/lib/qt6/qml",
-                "--unqualified", "disable", "--missing-property", "warning",
-                "--missing-type", "warning", "--import", "disable",
-                "--unused-imports", "disable", "--attached-property-reuse", "disable",
-                "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
-                "--incompatible-type", "warning",
-                "--", str(MACBAR_QML), str(TXPOP_QML),
-            ],
-            capture_output=True, text=True, env=_clean_env(), timeout=60,
-        )
-        out = r.stdout + r.stderr
-        self.assertEqual(r.returncode, 0, out)
+        _txpop_src = TXPOP_QML.read_text(encoding="utf-8")
+        out = _bg_qmllint_reuse_output()
+        if out is not None:
+            _ = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+        if out is None:
+            qmllint = "/usr/lib/qt6/bin/qmllint"
+            if not os.access(qmllint, os.X_OK):
+                qmllint = shutil.which("qmllint") or ""
+            if not qmllint:
+                self.skipTest("qmllint missing")
+            r = subprocess.run(
+                [
+                    qmllint, "-I", "/usr/lib/qt6/qml",
+                    "--unqualified", "disable", "--missing-property", "warning",
+                    "--missing-type", "warning", "--import", "disable",
+                    "--unused-imports", "disable", "--attached-property-reuse", "disable",
+                    "--unresolved-type", "warning", "--block-scope-var-declaration", "disable",
+                    "--incompatible-type", "warning",
+                    "--", str(MACBAR_QML), str(TXPOP_QML),
+                ],
+                capture_output=True, text=True, env=_clean_env(), timeout=60,
+            )
+            out = r.stdout + r.stderr
+            self.assertEqual(r.returncode, 0, out)
         self.assertNotIn("[id-shadows-member]", out)
         # LiveTranscribePopover.qml must have 0 warnings total
         self.assertNotIn("LiveTranscribePopover.qml", out, out)

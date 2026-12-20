@@ -53,7 +53,7 @@ class SysmonPersistentTests(unittest.TestCase):
 
     def test_stream_reuses_one_process_and_stops_cleanly(self):
         with tempfile.TemporaryDirectory() as d:
-            proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", "0.2"],
+            proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", "0.1"],
                                     env=self._env(d), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             try:
                 samples = []
@@ -72,11 +72,12 @@ class SysmonPersistentTests(unittest.TestCase):
                                           capture_output=True, text=True).stdout.split()
                 self.assertEqual(children, [], "stream spawned helper processes")
                 print(f"\nsysmon stream: 5 samples from pid {proc.pid}; "
-                      f"{60 / 0.2:.0f} spawns/min before -> 1 on open, 0 while open", file=sys.stderr)
+                      f"{60 / 0.1:.0f} spawns/min before -> 1 on open, 0 while open", file=sys.stderr)
             finally:
                 proc.send_signal(signal.SIGTERM)
             rc = proc.wait(timeout=10)
             proc.stdout.close()
+            proc.stderr.close()
             self.assertIsNotNone(rc)
             with self.assertRaises(ProcessLookupError):
                 os.kill(proc.pid, 0)
@@ -120,18 +121,35 @@ class SysmonPersistentTests(unittest.TestCase):
             self.assertEqual(val, want, f"{rel}: --stream {raw}")
             # 2000/3000 would mean milliseconds; the reader reads seconds
             self.assertLess(val, 60, f"{rel}: --stream {raw} looks like milliseconds, not seconds")
+            code = (
+                "import contextlib, io, json, runpy, sys, time\n"
+                "path, raw = sys.argv[1], sys.argv[2]\n"
+                "class StopStream(BaseException): pass\n"
+                "sleeps = []\n"
+                "def fake_sleep(v):\n"
+                "    sleeps.append(v)\n"
+                "    if v >= 1 and sleeps.count(v) >= 2: raise StopStream()\n"
+                "time.sleep = fake_sleep\n"
+                "sys.argv = ['sysmon_reader.py', '--stream', raw]\n"
+                "out = io.StringIO()\n"
+                "try:\n"
+                "    with contextlib.redirect_stdout(out):\n"
+                "        runpy.run_path(path, run_name='__main__')\n"
+                "except StopStream:\n"
+                "    pass\n"
+                "lines = [json.loads(x) for x in out.getvalue().splitlines()]\n"
+                "print(json.dumps({'sleeps': sleeps, 'lines': lines}))\n"
+            )
             with tempfile.TemporaryDirectory() as d:
-                proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", raw],
-                                        env=self._env(d), stdout=subprocess.PIPE, text=True)
-                try:
-                    first = json.loads(read_line(proc, timeout=val + 8).strip())
-                    second = json.loads(read_line(proc, timeout=val + 8).strip())
-                finally:
-                    proc.send_signal(signal.SIGTERM)
-                    proc.wait(timeout=10)
-                    proc.stdout.close()
-                self.assertEqual(set(first), set(second))
-                self.assertIn("cpu", second)
+                r = subprocess.run(["python3", "-I", "-B", "-c", code, str(SCRIPT), raw],
+                                   env=self._env(d), capture_output=True, text=True, timeout=10)
+                self.assertEqual(r.returncode, 0, r.stderr)
+                res = json.loads(r.stdout)
+                samples = res["lines"]
+                self.assertEqual(len(samples), 2, res)
+                self.assertEqual([x for x in res["sleeps"] if x >= 1], [val, val], res)
+                self.assertEqual(set(samples[0]), set(samples[1]))
+                self.assertIn("cpu", samples[1])
 
     def test_stream_interval_is_honoured(self):
         with tempfile.TemporaryDirectory() as d:

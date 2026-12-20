@@ -97,7 +97,7 @@ function transformPanels(src) {
     return out.join("\n");
 }
 
-function runHeadlessShell(dirTag, copyFile, harness) {
+function runHeadlessShell(dirTag, copyFiles, harness) {
     assert.ok(HAS_QS, "qs (Quickshell) not installed");
     const td = mkdtempSync(join(tmpdir(), `r4w7-${dirTag}-`));
     try {
@@ -109,7 +109,8 @@ function runHeadlessShell(dirTag, copyFile, harness) {
             mkdirSync(d, { recursive: true });
         mkdirSync(run, { recursive: true, mode: 0o700 });
         cpSync(join(ROOT, "MacShell"), proj, { recursive: true, dereference: true });
-        writeFileSync(join(proj, copyFile), transformPanels(read(`MacShell/${copyFile}`)));
+        for (const copyFile of copyFiles)
+            writeFileSync(join(proj, copyFile), transformPanels(read(`MacShell/${copyFile}`)));
         writeFileSync(join(proj, "shell.qml"), harness);
         const env = { ...process.env };
         for (const k of ["WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK"]) delete env[k];
@@ -137,6 +138,7 @@ function runHeadlessShell(dirTag, copyFile, harness) {
 }
 
 // ── 3. R4-BUG-040/041: CaptureSuite hover reset on dismiss + Esc cancels countdown ──
+// ── 4. QuickLook 100x open/close with previewData without text -> 0 undefined->bool warnings ──
 {
     if (HAS_QS) {
         const harness = `import QtQuick
@@ -145,14 +147,20 @@ import QtTest
 ShellRoot {
     id: shell
     CaptureSuite { id: cs }
+    QuickLook { id: ql }
     TestEvent { id: keySender }
-    property int phase: 0
-    function finish() {
-        console.log("CS_DONE " + JSON.stringify({ hover: cs.thumbHovered, countdown: cs.countdown }));
-        Qt.quit();
+    property int steps: 0
+    property bool csKeyed: false
+    property bool qlDone: false
+    function maybeFinish() {
+        if (!csKeyed || !qlDone) return;
+        Qt.callLater(function() {
+            console.log("CS_DONE " + JSON.stringify({ hover: cs.thumbHovered, countdown: cs.countdown }));
+            Qt.quit();
+        });
     }
     Timer {
-        interval: 120; running: true; repeat: false
+        interval: 5; running: true; repeat: false
         onTriggered: {
             cs.showThumbnail("/tmp/r4w7-thumb.png");
             cs.thumbHovered = true;
@@ -163,41 +171,20 @@ ShellRoot {
             console.log("CS_COUNTDOWN_START " + cs.countdown);
             cs.toolbarScreen = null;
             keyClickTimer.restart();
+            qlTimer.restart();
         }
     }
     Timer {
-        id: keyClickTimer; interval: 120; repeat: false
+        id: keyClickTimer; interval: 5; repeat: false
         onTriggered: {
             var ok = keySender.keyClick(Qt.Key_Escape, Qt.NoModifier, 10);
             console.log("CS_KEY " + ok + " " + cs.countdown);
-            Qt.callLater(shell.finish);
+            shell.csKeyed = true;
+            shell.maybeFinish();
         }
     }
-    Timer { interval: 12000; running: true; onTriggered: { console.log("CS_TIMEOUT"); Qt.quit(); } }
-}
-`;
-        const r = runHeadlessShell("capture", "CaptureSuite.qml", harness);
-        assert.equal(r.status, 0, `headless CaptureSuite qs -p failed (rc=${r.status}, sig=${r.signal}):\n${r.out}`);
-        assert.match(r.out, /CS_HOVER false/, `dismissThumbnail must reset thumbHovered:\n${r.out}`);
-        assert.match(r.out, /CS_COUNTDOWN_START 5/, `countdown must start:\n${r.out}`);
-        assert.match(r.out, /CS_KEY true 0/, `Esc must cancel countdown to 0:\n${r.out}`);
-        assert.match(r.out, /CS_DONE \{"hover":false,"countdown":0\}/, `unexpected final state:\n${r.out}`);
-    } else {
-        console.log("test_r4_wave7_qml_core: qs missing, skipping capture/quicklook headless tests");
-    }
-}
-
-// ── 4. R4-BUG-042: QuickLook 100x open/close with previewData without text -> 0 undefined->bool warnings ──
-{
-    if (HAS_QS) {
-        const harness = `import QtQuick
-import Quickshell
-ShellRoot {
-    id: shell
-    QuickLook { id: ql }
-    property int steps: 0
     Timer {
-        interval: 5; running: true; repeat: true
+        id: qlTimer; interval: 1; repeat: true
         onTriggered: {
             if (shell.steps === 0) {
                 ql.filePath = "/tmp/r4w7-quicklook.txt";
@@ -205,28 +192,43 @@ ShellRoot {
                 ql.previewData = { ok: true, kind: "text" };
                 ql.open = true;
                 shell.steps = 1;
+                qlTimer.interval = 5;
                 return;
+            }
+            if (shell.steps === 1) {
+                shell.steps = 2;
+                qlTimer.interval = 1;
+                return;
+            }
+            for (var i = 0; i < 20 && shell.steps <= 200; i++) {
+                ql.previewData = { ok: true, kind: "text" };
+                ql.open = !ql.open;
+                shell.steps++;
             }
             if (shell.steps > 200) {
+                qlTimer.stop();
                 console.log("QL_DONE 100");
-                Qt.quit();
-                return;
+                shell.qlDone = true;
+                shell.maybeFinish();
             }
-            ql.previewData = { ok: true, kind: "text" };
-            ql.open = !ql.open;
-            shell.steps++;
         }
     }
-    Timer { interval: 12000; running: true; onTriggered: { console.log("QL_TIMEOUT"); Qt.quit(); } }
+    Timer { interval: 12000; running: true; onTriggered: { console.log("TIMEOUT"); Qt.quit(); } }
 }
 `;
-        const r = runHeadlessShell("quicklook", "QuickLook.qml", harness);
-        assert.equal(r.status, 0, `headless QuickLook qs -p failed (rc=${r.status}, sig=${r.signal}):\n${r.out}`);
+        const r = runHeadlessShell("capture-ql", ["CaptureSuite.qml", "QuickLook.qml"], harness);
+        assert.equal(r.status, 0, `headless CaptureSuite/QuickLook qs -p failed (rc=${r.status}, sig=${r.signal}):\n${r.out}`);
+        assert.match(r.out, /CS_HOVER false/, `dismissThumbnail must reset thumbHovered:\n${r.out}`);
+        assert.match(r.out, /CS_COUNTDOWN_START 5/, `countdown must start:\n${r.out}`);
+        assert.match(r.out, /CS_KEY true 0/, `Esc must cancel countdown to 0:\n${r.out}`);
+        assert.match(r.out, /CS_DONE \{"hover":false,"countdown":0\}/, `unexpected final state:\n${r.out}`);
         assert.match(r.out, /QL_DONE 100/, `missing completion marker:\n${r.out}`);
         const warnings = (r.out.match(/Unable to assign/g) || []).length;
         const stderrWarnings = (r.stderr.match(/Unable to assign/g) || []).length;
         assert.equal(warnings, 0, `QuickLook emitted ${warnings} "Unable to assign" warning(s):\n${r.out.slice(-4000)}`);
         assert.equal(stderrWarnings, 0, `QuickLook emitted ${stderrWarnings} "Unable to assign" warning(s) on stderr`);
+    } else {
+        console.log("test_r4_wave7_qml_core: qs missing, skipping capture/quicklook headless tests");
     }
 }
 

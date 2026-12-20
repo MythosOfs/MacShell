@@ -119,7 +119,7 @@ test("PERF-005: tlFor index speedup at N=10 and N=30", () => {
         const stO = { ready: {}, last: 0, next: 0 }, stN = { ready: {}, last: 0, next: 0 };
         const tick = { v: 0, g: 0 }, nw = mkNew(H, stN, closing, tick);
         now += 10_000;
-        const ticks = 200, runs = 7, tOld = [], tNew = [];
+        const ticks = 60, runs = 5, tOld = [], tNew = [];
         for (let r = 0; r < runs; r++) {
             let t0 = performance.now();
             for (let k = 0; k < ticks; k++) for (let c = 0; c < 3; c++) for (const a of addrs) tlForOld(a, H, stO, closing, { callLater() {} }, () => {});

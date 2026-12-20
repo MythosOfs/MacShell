@@ -29,17 +29,6 @@ function extract(src, name) {
 const shared = ["positionKey", "rectanglesOverlap", "widgetRects", "dockRect"];
 const newSrc = [...shared, "gridCells", "isCellFree", "layoutGrid", "nearestFreeCell", "computeLayout", "nearestFreePlace"].map((n) => extract(qml, n)).join("\n");
 const refSrc = shared.map((n) => extract(qml, n)).join("\n") + `
-    function collidesWithWidget(x, y, screenName) {
-        var rects = widgetRects(screenName);
-        for (var i = 0; i < rects.length; i++)
-            if (rectanglesOverlap(x, y, cellW, cellH, rects[i], 8)) return true;
-        return false;
-    }
-    function collidesWithDock(x, y, screenName, screenW, screenH) {
-        var r = dockRect(screenName, screenW, screenH);
-        if (!r) return false;
-        return rectanglesOverlap(x, y, cellW, cellH, r, 4);
-    }
     function gridCells(screenW, screenH) {
         var cols = Math.max(0, Math.floor((screenW - 2 * gridSide) / cellW));
         var rows = Math.max(0, Math.floor((screenH - gridTop - gridBottom) / cellH));
@@ -49,41 +38,55 @@ const refSrc = shared.map((n) => extract(qml, n)).join("\n") + `
                 cells.push({ x: left + col * cellW, y: gridTop + row * cellH });
         return cells;
     }
-    function isCellFree(cell, screenName, screenW, screenH, occupied) {
-        if (collidesWithWidget(cell.x, cell.y, screenName) || collidesWithDock(cell.x, cell.y, screenName, screenW, screenH)) return false;
-        for (var i = 0; i < occupied.length; i++)
-            if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, occupied[i], 0)) return false;
-        return true;
+    function referenceGrid(screenName, screenW, screenH) {
+        var cells = gridCells(screenW, screenH), wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
+        var blocked = [];
+        for (var j = 0; j < cells.length; j++) {
+            var c = cells[j], hit = false;
+            for (var i = 0; i < wr.length; i++)
+                if (rectanglesOverlap(c.x, c.y, cellW, cellH, wr[i], 8)) { hit = true; break; }
+            if (!hit && dr && rectanglesOverlap(c.x, c.y, cellW, cellH, dr, 4)) hit = true;
+            blocked.push(hit);
+        }
+        return { cells: cells, blocked: blocked };
     }
     function computeLayout(screenName, screenW, screenH) {
-        var cells = gridCells(screenW, screenH), result = ({}), occupied = [];
+        var g = referenceGrid(screenName, screenW, screenH), cells = g.cells, occupied = g.blocked.slice(), result = ({});
         var legacyAllowed = Quickshell.screens.length > 0 && screenName === Quickshell.screens[0].name;
         for (var i = 0; i < items.length; i++) {
             var name = items[i].name, wanted = places[positionKey(screenName, name)];
             if (!wanted && legacyAllowed) wanted = places[name];
-            var best = null, bestDistance = Infinity;
+            var best = null, bestJ = -1, bestDistance = Infinity;
             for (var j = 0; j < cells.length; j++) {
+                if (occupied[j]) continue;
                 var c = cells[j];
-                if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
-                if (!wanted) { best = c; break; }
+                if (!wanted) { best = c; bestJ = j; break; }
                 var wantedX = Number(wanted.x) < 0 ? screenW + Number(wanted.x) : Number(wanted.x);
                 var dx = c.x - wantedX, dy = c.y - Number(wanted.y), dist = dx * dx + dy * dy;
-                if (dist < bestDistance) { bestDistance = dist; best = c; }
+                if (dist < bestDistance) { bestDistance = dist; best = c; bestJ = j; if (dist === 0) break; }
             }
             result[name] = best;
-            if (best) occupied.push({ x: best.x, y: best.y, width: cellW, height: cellH });
+            if (bestJ >= 0) occupied[bestJ] = true;
         }
         return result;
     }
     function nearestFreePlace(name, screenName, x, y, screenW, screenH, layout) {
-        var cells = gridCells(screenW, screenH), occupied = [], best = null, bestDistance = Infinity;
+        var g = referenceGrid(screenName, screenW, screenH), cells = g.cells, occupied = g.blocked.slice();
+        var index = ({});
+        for (var j = 0; j < cells.length; j++) index[cells[j].x + "," + cells[j].y] = j;
         for (var key in layout) {
             var p = layout[key];
-            if (key !== name && p) occupied.push({ x: p.x, y: p.y, width: cellW, height: cellH });
+            if (key === name || !p) continue;
+            var j = index[p.x + "," + p.y];
+            if (j === undefined) {
+                for (var i = 0; i < cells.length; i++)
+                    if (rectanglesOverlap(cells[i].x, cells[i].y, cellW, cellH, { x: p.x, y: p.y, width: cellW, height: cellH }, 0)) occupied[i] = true;
+            } else occupied[j] = true;
         }
+        var best = null, bestDistance = Infinity;
         for (var i = 0; i < cells.length; i++) {
+            if (occupied[i]) continue;
             var c = cells[i];
-            if (!isCellFree(c, screenName, screenW, screenH, occupied)) continue;
             var dx = c.x - x, dy = c.y - y, dist = dx * dx + dy * dy;
             if (dist < bestDistance) { bestDistance = dist; best = c; }
         }
@@ -97,9 +100,10 @@ const lcg = (init) => { let seed = init; return () => ((seed = (seed * 110351524
 let rnd = lcg(0x5eed);
 const ri = (a, b) => a + Math.floor(rnd() * (b - a + 1));
 
-function makeCtx(src, env) {
-    const ctx = vm.createContext({ Math, Number, String, Infinity, DesktopWidgets, ...env, gridMemo: {} });
-    vm.runInContext(src, ctx);
+const refScript = new vm.Script(refSrc), newScript = new vm.Script(newSrc);
+function makeCtx(script) {
+    const ctx = vm.createContext({ Math, Number, String, Infinity, DesktopWidgets, gridMemo: {} });
+    script.runInContext(ctx);
     return ctx;
 }
 
@@ -132,10 +136,12 @@ const screens = [["DP-1", 2560, 1440], ["DP-1", 1920, 1080], ["HDMI-A-1", 1920, 
 function checkScenarios(ids) {
     let compared = 0, tRef = 0, tNew = 0;
     rnd = lcg(0x5eed);
+    const ref = makeCtx(refScript), neu = makeCtx(newScript);
     for (let s = 0; s < 20; s++) {
         const env = scenario(s < 2);   // the first two: full desktop (200 items, 4 widgets)
         if (!ids.includes(s)) continue;
-        const ref = makeCtx(refSrc, env), neu = makeCtx(newSrc, env);
+        Object.assign(ref, env, { gridMemo: {} });
+        Object.assign(neu, env, { gridMemo: {} });
         const drag = lcg(0xd1a9 + s);
         const rd = (a, b) => a + Math.floor(drag() * (b - a + 1));
         for (const [name, w, h] of screens) {
@@ -162,7 +168,7 @@ function checkScenarios(ids) {
 if (!isMainThread) {
     parentPort.postMessage(checkScenarios(workerData.ids));
 } else {
-    const nWorkers = Math.max(1, Math.min(20, os.availableParallelism()));
+    const nWorkers = Math.max(1, Math.min(4, os.availableParallelism()));
     const slices = Array.from({ length: nWorkers }, () => []);
     for (let s = 0; s < 20; s++) slices[s % nWorkers].push(s);   // heaviest (full) scenarios are 0 and 1: separate workers
     const results = await Promise.all(slices.filter((ids) => ids.length).map((ids) => new Promise((resolve, reject) => {

@@ -155,13 +155,27 @@ class Launcher:
         body = re.search(r"<<'START'\n(.*?)\nSTART\n", text, re.S).group(1)
         self.uptime = d / "uptime"
         if self.virtual_clock:
-            self.uptime.write_text("1000.08 0.00\n")
+            self.uptime.write_text("1000.70 0.00\n" if ipc == "down" else "1000.08 0.00\n")
             assert "< /proc/uptime" in body, "macshell-start missing '< /proc/uptime' read"
             body = body.replace("< /proc/uptime", f'< "{self.uptime}"', 1)
+            poll_old = 'grep -qx ipc "$seen" || echo ipc >> "$seen"\n        fi\n        sleep 1\n      done ) &'
+            poll_new = 'grep -qx ipc "$seen" || echo ipc >> "$seen"\n        fi\n        sleep 0.02\n      done ) &'
+            assert poll_old in body
+            body = body.replace(poll_old, poll_new, 1)
+            retry_old = "        exit 1\n    fi\n    sleep 1\ndone"
+            retry_new = "        exit 1\n    fi\n    sleep 0.02\ndone"
+            assert retry_old in body
+            body = body.replace(retry_old, retry_new, 1)
         self.launcher = d / "macshell-start"
         self.launcher.write_text(body + "\n")
         local_bin = self.home / ".local/bin"  # the launcher puts this first in PATH
         local_bin.mkdir(parents=True)
+        self.bump_tool = local_bin / "uptime-bump"
+        if self.virtual_clock:
+            stub(local_bin, "uptime-bump",
+                 'p=$1; ticks=$2; read -r _u _ < "$p" || exit 1\n'
+                 '_t=$(( ${_u%.*} * 100 + 1${_u#*.} - 100 + ticks ))\n'
+                 'printf "%d.%02d 0.00\\n" $((_t / 100)) $((_t % 100)) > "$p.tmp.$$" && mv "$p.tmp.$$" "$p"')
         self.calls = d / "calls"
         # packaged qs: SIM_STOCK=old was built for another Qt and does not start
         stub(local_bin, "qs", f'[ "$1" = --private-check-compat ] && {{ [ "${{SIM_STOCK:-}}" = old ] && exit 1; exit 0; }}\n'
@@ -200,37 +214,41 @@ class Launcher:
             f'while ! grep -q "^up " "{seen}"; do sleep .01; done; '
 
         if self.virtual_clock and self.ipc != "subtick":
-            # Virtualize /proc/uptime for e/l/h and layer-delay ticks so multi-attempt readiness rows do not burn
-            # 40 s of wall-clock sleeps while still exercising every watcher poll, ipc/up state and 501-tick check.
-            bump = lambda ticks: (
-                f'read -r _u _ < "{self.uptime}"; '
-                f'_t=$(( ${{_u%.*}} * 100 + 1${{_u#*.}} - 100 + {ticks} )); '
-                f'printf "%d.%02d 0.00\\n" $((_t / 100)) $((_t % 100)) > "{self.uptime}.tmp" && '
-                f'mv "{self.uptime}.tmp" "{self.uptime}"'
-            )
+            # Virtualize /proc/uptime for e/l/h/b/a and layer-delay ticks so multi-attempt readiness rows do not burn
+            # seconds of wall-clock sleeps while still exercising every watcher poll, ipc/up state and 501-tick check.
+            bump = lambda ticks: f'"{self.bump_tool}" "{self.uptime}" {ticks}'
             wait_ipc = f'while ! grep -qx ipc "{seen}"; do sleep .01; done'
+            layer_line = f'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"'
+            sync = self.dir / "layer-sync"
+            if self.ipc.startswith("slow"):
+                delta = int(round((float(self.ipc[4:]) - layer) * 100))
+                stub(self.home / ".local/bin", "hyprctl",
+                     f'if [ -e "{sync}" ]; then rm -f "{sync}"; '
+                     f'"{self.bump_tool}" "{self.uptime}" {delta}; fi; '
+                     f'cat "{self.layers}" 2>/dev/null; exit 0')
             if layer is None:
                 if self.ipc in ("ok", "flaky", "foreign"):
                     pre_layer = f"sleep .05; {wait_ipc}\n"
                 elif self.ipc == "once":
-                    pre_layer = f"sleep .05; {wait_ipc}; sleep 1.1\n"
+                    pre_layer = f"sleep .05; {wait_ipc}; sleep .2\n"
                 else:
                     pre_layer = "sleep .15\n"
             elif layer == 0:
                 pre_layer = (
-                    f'sleep .05; echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n'
+                    f'sleep .05; {layer_line}\n'
                     f'while ! grep -q "^up " "{seen}"; do sleep .01; done\n'
                 )
             else:
+                sync_part = f': > "{sync}"\n' if self.ipc.startswith("slow") else ""
                 pre_layer = (
                     f'sleep .05; {wait_ipc}; {bump(int(round(layer * 100)))}\n'
-                    f'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: $$" >> "{self.layers}"\n'
+                    f'{layer_line}\n{sync_part}'
                     f'while ! grep -q "^up " "{seen}"; do sleep .01; done\n'
                 )
             stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
                  f': > "{self.fail_next}"; echo cand >> "{self.calls}"\n'
                  + pre_layer
-                 + f'case "$(printf %s "{seq}" | cut -c$n)" in e) {bump(200)};; l) {bump(900)};; h) {bump(1200)};; *) exit 0;; esac; exit 1')
+                 + f'case "$(printf %s "{seq}" | cut -c$n)" in e) {bump(200)};; l) {bump(900)};; h) {bump(1200)};; b) {bump(455)};; a) {bump(545)};; *) exit 0;; esac; exit 1')
             return self.bin / "qs-cand"
 
         stub(self.bin, "qs-cand", f'n=$(($(cat "{count}" 2>/dev/null || echo 0) + 1)); echo $n > "{count}"\n'
@@ -304,7 +322,7 @@ class LauncherTest(unittest.TestCase):
         return Launcher(Path(tmp.name), ipc, virtual_clock=virtual_clock)
 
     def test_falls_back_to_packaged_qs(self):
-        fx = self.fixture()
+        fx = self.fixture(virtual_clock=True)
         rc, err, calls = fx.launch(f"MACSHELL_QS={fx.bin}/qs-broken\n")
         self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S]), err)
         log = (fx.home / ".local/state/macshell/CapFixTest.log").read_text()
@@ -313,10 +331,9 @@ class LauncherTest(unittest.TestCase):
     def test_readiness_matrix(self):
         def run(row):
             ipc, layer, seq, _exp = row
-            # Keep wall-clock alignment (late, down+b/a), late-reply race (slow*) and subtick on their exact clocks;
-            # virtualize /proc/uptime for the remaining multi-second e/l/h rows.
-            use_vclock = ipc not in ("late", "subtick") and not ipc.startswith("slow") and not any(ch in seq for ch in "ab")
-            fx = self.fixture(ipc, virtual_clock=use_vclock)
+            # Uptime is virtualized for every row (bumps use the real 501-tick rule; late replies still align
+            # to the wall-clock second, subtick still advances by exact centiseconds).
+            fx = self.fixture(ipc, virtual_clock=True)
             return fx.launch(f"MACSHELL_QS={fx.candidate(layer, seq)}\n")
         with ThreadPoolExecutor(len(MATRIX)) as pool:  # the rows mostly sleep
             results = list(pool.map(run, MATRIX))
@@ -325,7 +342,7 @@ class LauncherTest(unittest.TestCase):
                 self.assertEqual((rc, calls), (0, row[3]), err)
 
     def test_rebuilds_when_packaged_qs_is_for_other_qt(self):
-        fx = self.fixture()
+        fx = self.fixture(virtual_clock=True)
         stub(fx.bin, "qs-good", f'echo "good $*" >> "{fx.calls}"; exit 0')
         stub(fx.bin, "manage", f'echo "manage $*" >> "{fx.calls}"; [ "$1" = recover ] && echo "{fx.bin}/qs-good"')
         rc, err, calls = fx.launch(f"MACSHELL_QS_MANAGE={fx.bin}/manage\nMACSHELL_QS={fx.bin}/qs-broken\n", SIM_STOCK="old")

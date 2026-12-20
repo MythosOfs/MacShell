@@ -129,26 +129,17 @@ if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "plan-splits"
         _opts["--planner-src"], _mods,
     ))
 
-import argparse
 import errno
-import fnmatch
-import functools
 import hashlib
 import json
 import os
 import re
-import runpy
 import shutil
 import stat as stat_mod
-import struct
 import subprocess
 import sys
-import tempfile
-import threading
 import time
 from pathlib import Path
-
-sys.dont_write_bytecode = True
 
 CACHE_VERSION = 2
 SELF_PATH = Path(__file__).resolve()
@@ -817,7 +808,28 @@ class _PersistentSha256Cache:
 _ACTIVE_STAT_CACHE: _PersistentSha256Cache | None = None
 
 
-def sha256_file(path: str | Path, memo: dict[str, str | None] | None = None) -> str | None:
+def _fast_realpath(path: str, memo: dict[str, str] | None) -> str:
+    if memo is None:
+        return os.path.realpath(path)
+    cached = memo.get(path)
+    if cached is not None:
+        return cached
+    if not os.path.isabs(path):
+        return os.path.realpath(path)
+    parent, base = os.path.split(path)
+    if not base or not parent or parent == path:
+        return os.path.realpath(path)
+    joined = os.path.join(_fast_realpath(parent, memo), base)
+    real = os.path.realpath(joined) if os.path.islink(joined) else joined
+    memo[path] = real
+    return real
+
+
+def sha256_file(
+    path: str | Path,
+    memo: dict[str, str | None] | None = None,
+    real_memo: dict[str, str] | None = None,
+) -> str | None:
     key = str(path)
     if memo is not None and key in memo:
         return memo[key]
@@ -827,7 +839,10 @@ def sha256_file(path: str | Path, memo: dict[str, str | None] | None = None) -> 
         sc = _ACTIVE_STAT_CACHE
         real_key = ""
         if sc is not None and sc.enabled:
-            real_key = os.path.realpath(key)
+            if os.path.isabs(key) and os.path.normpath(key) == key:
+                real_key = key
+            else:
+                real_key = _fast_realpath(key, real_memo)
             cached = sc.get(real_key, st)
             if cached is not None:
                 if memo is not None:
@@ -1089,6 +1104,8 @@ def _is_static_elf(exe_path: str, memo: dict[tuple, bool] | None = None) -> bool
     mkey = (real_exe, st.st_mtime_ns, st.st_size, st.st_ino)
     if memo is not None and mkey in memo:
         return memo[mkey]
+    import struct
+
     is_static = False
     try:
         with open(real_exe, "rb") as fh:
@@ -1323,6 +1340,39 @@ def env_fingerprint(
     return fp
 
 
+def _cached_node_version(node_bin: str, node_real: str, sig: object) -> str:
+    cache_path = None
+    raw = ""
+    if not nocache_enabled():
+        cache_path = cache_base_dir() / "node-version-v1.txt"
+        try:
+            raw = cache_path.read_text(encoding="utf-8")
+        except OSError:
+            raw = ""
+    key = f"{node_real}\0{sig}"
+    if raw:
+        stored_key, _, stored_ver = raw.partition("\n")
+        if stored_key == key:
+            return stored_ver
+    try:
+        ver = subprocess.run([node_bin, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
+    except OSError:
+        ver = ""
+    if cache_path is not None:
+        try:
+            cache_path.parent.mkdir(parents=True, exist_ok=True)
+            tmp = f"{cache_path}.tmp.{os.getpid()}"
+            with open(tmp, "w", encoding="utf-8") as fh:
+                fh.write(f"{key}\n{ver}")
+            os.replace(tmp, cache_path)
+        except OSError:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+    return ver
+
+
 def tool_fingerprint(
     kind: str,
     repo_root: Path,
@@ -1344,10 +1394,7 @@ def tool_fingerprint(
         node_bin = shutil.which("node") or "node"
         node_real = os.path.realpath(node_bin) if os.path.exists(node_bin) else node_bin
         sig = stat_sig(node_real, stat_memo)
-        try:
-            ver = subprocess.run([node_bin, "--version"], capture_output=True, text=True, timeout=10).stdout.strip()
-        except OSError:
-            ver = ""
+        ver = _cached_node_version(node_bin, node_real, sig)
         runner_hash = sha256_file(repo_root / "tests" / "run-all.mjs", file_memo) or "missing"
         h.update(f"node={ver}\0exe={node_real}\0sig={sig}\0runner={runner_hash}\0".encode("utf-8"))
     digest = h.hexdigest()
@@ -1470,6 +1517,7 @@ def compute_tree_digest(
     tree_roots: list[str],
     file_memo: dict[str, str | None] | None = None,
     tree_memo: dict[tuple[str, ...], str] | None = None,
+    real_memo: dict[str, str] | None = None,
 ) -> str:
     roots = normalize_tree_roots(tree_roots)
     if not roots:
@@ -1501,6 +1549,8 @@ def compute_tree_digest(
             use_git = False
 
     if not use_git:
+        import fnmatch
+
         seen_set: set[str] = set()
 
         def walk_entries(start: str):
@@ -1534,7 +1584,7 @@ def compute_tree_digest(
     h.update(f"roots={roots}\0".encode("utf-8"))
     for rel in rel_files:
         full = os.path.join(repo_real, rel)
-        digest = sha256_file(full, file_memo) or "MISSING"
+        digest = sha256_file(full, file_memo, real_memo) or "MISSING"
         if os.path.islink(full):
             try:
                 digest = f"SYMLINK:{os.readlink(full)}\0{digest}"
@@ -2374,6 +2424,7 @@ def validate_entry(
     stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
     git_head_memo: dict[str, dict | None] | None = None,
     env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] | None = None,
+    validated_memo: dict[str, dict] | None = None,
 ) -> bool:
     if cache_policy == "never" or nocache_enabled():
         return False
@@ -2388,75 +2439,167 @@ def validate_entry(
     if entry.get("env_fingerprint") != env_fingerprint(kind, env_override, env_memo):
         return False
 
-    repo_real = os.path.realpath(repo_root)
+    vm = validated_memo if validated_memo is not None else {}
+    repo_real = vm.get("__repo_real__")
+    if not isinstance(repo_real, str):
+        repo_real = os.path.realpath(repo_root)
+        vm["__repo_real__"] = repo_real
+    real_memo = vm.setdefault("__realpath__", {})
 
     if entry.get("tree_hashed"):
         roots = entry.get("tree_roots") or []
         if not roots:
             return False
-        if compute_tree_digest(repo_root, roots, file_memo, tree_memo) != entry.get("tree_digest"):
-            return False
+        tree_seen = vm.setdefault("tree", {})
+        tree_key = tuple(roots)
+        tree_digest = entry.get("tree_digest")
+        if tree_seen.get(tree_key) != tree_digest:
+            if compute_tree_digest(repo_root, roots, file_memo, tree_memo, real_memo) != tree_digest:
+                return False
+            tree_seen[tree_key] = tree_digest
 
     repo_files = entry.get("repo_files") or {}
+    rf_seen = vm.setdefault("repo_files", {})
     for rel, expected in repo_files.items():
-        full = os.path.join(repo_real, rel)
+        if rel in rf_seen and rf_seen[rel] == expected:
+            continue
+        full = repo_real + "/" + rel
         if expected is None:
             if os.path.lexists(full):
                 return False
         else:
-            if sha256_file(full, file_memo) != expected:
+            if sha256_file(full, file_memo, real_memo) != expected:
                 return False
+        rf_seen[rel] = expected
 
     repo_dirs = entry.get("repo_dirs") or {}
+    rd_seen = vm.setdefault("repo_dirs", {})
     for rel, expected in repo_dirs.items():
-        full = repo_real if rel == "." else os.path.join(repo_real, rel)
+        if rel in rd_seen and rd_seen[rel] == expected:
+            continue
+        full = repo_real if rel == "." else repo_real + "/" + rel
         if expected is None:
             if os.path.isdir(full):
                 return False
         else:
             if listdir_sorted(full, dir_memo) != expected:
                 return False
+        rd_seen[rel] = expected
 
     external_files = entry.get("external_files") or {}
+    ef_seen = vm.setdefault("external_files", {})
     for ext_path, expected in external_files.items():
+        if ext_path in ef_seen and ef_seen[ext_path] == expected:
+            continue
         if expected is None:
             if os.path.lexists(ext_path):
                 return False
         else:
             if stat_sig(ext_path, stat_memo) != expected:
                 return False
+        ef_seen[ext_path] = expected
 
     external_dirs = entry.get("external_dirs") or {}
+    ed_seen = vm.setdefault("external_dirs", {})
     for ext_dir, expected in external_dirs.items():
+        if ext_dir in ed_seen and ed_seen[ext_dir] == expected:
+            continue
         if expected is None:
             if os.path.isdir(ext_dir):
                 return False
         else:
             if listdir_sorted(ext_dir, dir_memo) != expected:
                 return False
+        ed_seen[ext_dir] = expected
 
     sdep_memo = stat_dep_memo if stat_dep_memo is not None else {}
+    missing_parents = vm.setdefault("__missing_parents__", {})
     repo_stat_deps = entry.get("repo_stat_deps") or {}
+    rs_seen = vm.setdefault("repo_stat_deps", {})
     for rel, expected in repo_stat_deps.items():
-        full = repo_real if rel == "." else os.path.join(repo_real, rel)
+        if rel in rs_seen and rs_seen[rel] == expected:
+            continue
+        if isinstance(expected, dict) and expected.get("exists") is False and expected.get("kind") == "missing":
+            if rel == ".":
+                full = repo_real
+            else:
+                slash = rel.rfind("/")
+                if slash < 0:
+                    parent_full = repo_real
+                elif slash == 0:
+                    parent_full = repo_real + "/"
+                else:
+                    parent_full = repo_real + "/" + rel[:slash]
+                pstate = missing_parents.get(parent_full)
+                if pstate is None:
+                    try:
+                        os.lstat(parent_full)
+                        pstate = "present"
+                    except OSError as exc:
+                        pstate = "missing" if exc.errno in (errno.ENOENT, errno.ENOTDIR) else "unknown"
+                    missing_parents[parent_full] = pstate
+                if pstate == "missing":
+                    rs_seen[rel] = expected
+                    continue
+                full = repo_real + "/" + rel
+            try:
+                os.lstat(full)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                    rs_seen[rel] = expected
+                    continue
+            return False
+        full = repo_real if rel == "." else repo_real + "/" + rel
         check_exec = bool(isinstance(expected, dict) and "exec" in expected)
         if stat_dep_sig(full, check_exec=check_exec, memo=sdep_memo) != expected:
             return False
+        rs_seen[rel] = expected
 
     external_stat_deps = entry.get("external_stat_deps") or {}
+    es_seen = vm.setdefault("external_stat_deps", {})
     for abs_path, expected in external_stat_deps.items():
+        if abs_path in es_seen and es_seen[abs_path] == expected:
+            continue
+        if isinstance(expected, dict) and expected.get("exists") is False and expected.get("kind") == "missing":
+            slash = abs_path.rfind("/")
+            parent = abs_path[:slash] if slash > 0 else "/"
+            pstate = missing_parents.get(parent)
+            if pstate is None:
+                try:
+                    os.lstat(parent)
+                    pstate = "present"
+                except OSError as exc:
+                    pstate = "missing" if exc.errno in (errno.ENOENT, errno.ENOTDIR) else "unknown"
+                missing_parents[parent] = pstate
+            if pstate == "missing":
+                es_seen[abs_path] = expected
+                continue
+            try:
+                os.lstat(abs_path)
+            except OSError as exc:
+                if exc.errno in (errno.ENOENT, errno.ENOTDIR):
+                    es_seen[abs_path] = expected
+                    continue
+            return False
         check_exec = bool(isinstance(expected, dict) and "exec" in expected)
         if stat_dep_sig(abs_path, check_exec=check_exec, memo=sdep_memo) != expected:
             return False
+        es_seen[abs_path] = expected
 
     if "git_head" in entry:
-        if git_head_state(repo_real, git_head_memo) != entry.get("git_head"):
-            return False
+        gh_seen = vm.setdefault("git_head", {})
+        want_gh = entry.get("git_head")
+        if gh_seen.get("") != want_gh:
+            if git_head_state(repo_real, git_head_memo) != want_gh:
+                return False
+            gh_seen[""] = want_gh
 
     return True
 
 
 def write_cache_entry(cache_path: Path, entry: dict) -> None:
+    import tempfile
+
     cache_path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp_name = tempfile.mkstemp(prefix=f".{cache_path.name}.", suffix=".tmp", dir=cache_path.parent)
     try:
@@ -2513,6 +2656,8 @@ def _log_blob_path(cache_path: Path, ref: object) -> Path | None:
 
 
 def _write_log_blob(cache_path: Path, key: str, text: str) -> str:
+    import tempfile
+
     logs_dir = cache_path.parent / "logs"
     logs_dir.mkdir(parents=True, exist_ok=True)
     name = f"{cache_path.stem}.{key}.log"
@@ -2574,6 +2719,109 @@ def _prune_log_blobs(cache_path: Path, payload: dict) -> None:
                 blob.unlink()
         except OSError:
             pass
+
+
+def _meta_sidecar_path(cache_path: Path) -> Path:
+    return cache_path.parent / "meta-v1" / f"{cache_path.stem}.bin"
+
+
+def _write_meta_sidecar(cache_path: Path, payload: dict) -> None:
+    import marshal
+    import tempfile
+
+    try:
+        st = os.stat(cache_path)
+        sig = (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+        top = {k: v for k, v in payload.items() if k not in ("history", "entries")}
+        blob = b"M2" + marshal.dumps((sig, top), 4)
+        dst = _meta_sidecar_path(cache_path)
+        dst.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = tempfile.mkstemp(prefix=f".{dst.name}.", suffix=".tmp", dir=dst.parent)
+        try:
+            with os.fdopen(fd, "wb") as fh:
+                fh.write(blob)
+            os.replace(tmp, dst)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+    except OSError:
+        pass
+
+
+def _scan_log_names(logs_dir: str) -> set[str]:
+    names: set[str] = set()
+    try:
+        with os.scandir(logs_dir) as it:
+            for de in it:
+                if de.is_file():
+                    names.add(de.name)
+    except OSError:
+        pass
+    return names
+
+
+def _load_cache_meta_entries(
+    cache_path: Path, log_names: set[str] | None = None, use_sidecar: bool = True
+) -> list[dict]:
+    data = None
+    sidecar_only = False
+    cache_str = str(cache_path)
+    parent = os.path.dirname(cache_str)
+    stem = os.path.basename(cache_str)
+    if stem.endswith(".json"):
+        stem = stem[:-5]
+    if use_sidecar:
+        try:
+            st = os.stat(cache_str)
+            sidecar = os.path.join(parent, "meta-v1", f"{stem}.bin")
+            with open(sidecar, "rb") as fh:
+                raw = fh.read()
+            if raw[:2] == b"M2":
+                import marshal
+                loaded = marshal.loads(raw[2:])
+            else:
+                import pickle
+                loaded = pickle.loads(raw)
+            if (
+                isinstance(loaded, tuple)
+                and len(loaded) == 2
+                and loaded[0] == (st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns)
+                and isinstance(loaded[1], dict)
+            ):
+                data = loaded[1]
+                sidecar_only = True
+        except Exception:
+            data = None
+    if data is None:
+        try:
+            with open(cache_str, "r", encoding="utf-8") as fh:
+                data = json.load(fh)
+        except (OSError, ValueError):
+            return []
+    if not isinstance(data, dict):
+        return []
+    history = data.get("history")
+    if isinstance(history, list) and not sidecar_only:
+        raw = [data] + [e for e in history if isinstance(e, dict)]
+    else:
+        raw_entries = data.get("entries")
+        if isinstance(raw_entries, list) and not sidecar_only:
+            raw = [e for e in raw_entries if isinstance(e, dict)]
+        else:
+            raw = [data]
+    if log_names is None:
+        log_names = _scan_log_names(os.path.join(parent, "logs"))
+    entries: list[dict] = []
+    for e in raw:
+        if "log_file" in e:
+            ref = e.get("log_file")
+            if not isinstance(ref, str) or not ref or os.path.basename(ref) != ref or ref not in log_names:
+                continue
+        entries.append(e)
+    return entries
 
 
 def load_cache_entries(cache_path: Path, *, load_logs: bool = True) -> list[dict]:
@@ -2666,6 +2914,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
             break
     payload = {**clean, "history": kept[:max_slots - 1]}
     write_cache_entry(cache_path, payload)
+    _write_meta_sidecar(cache_path, payload)
     _prune_log_blobs(cache_path, payload)
 
 
@@ -2685,6 +2934,7 @@ def find_valid_entry(
     stat_dep_memo: dict[tuple[str, bool], dict] | None = None,
     git_head_memo: dict[str, dict | None] | None = None,
     env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] | None = None,
+    validated_memo: dict[str, dict] | None = None,
 ) -> dict | None:
     for entry in entries:
         if validate_entry(
@@ -2694,6 +2944,7 @@ def find_valid_entry(
             stat_dep_memo=stat_dep_memo,
             git_head_memo=git_head_memo,
             env_memo=env_memo,
+            validated_memo=validated_memo,
         ):
             return entry
     return None
@@ -2733,6 +2984,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
         return 0
 
     rdir = results_cache_dir()
+    rdir_str = str(rdir)
+    jobs_dir_str = str(jobs_dir)
+    log_real_dir = ""
     file_memo: dict[str, str | None] = {}
     stat_memo: dict[str, dict | None] = {}
     dir_memo: dict[str, list[str] | None] = {}
@@ -2741,6 +2995,9 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     stat_dep_memo: dict[tuple[str, bool], dict] = {}
     git_head_memo: dict[str, dict | None] = {}
     env_memo: dict[tuple[str, tuple[tuple[str, str], ...]], dict[str, str]] = {}
+    validated_memo: dict[str, dict] = {}
+    logs_dir = rdir / "logs"
+    log_names = _scan_log_names(str(logs_dir))
 
     sc = _PersistentSha256Cache(enabled=True)
     prev_sc = _ACTIVE_STAT_CACHE
@@ -2754,8 +3011,8 @@ def cmd_preflight(args: argparse.Namespace) -> int:
             if policy == "never":
                 misses.append(job_id)
                 continue
-            cpath = rdir / f"{job_cache_key(job_id, kind, cmd)}.json"
-            entries = load_cache_entries(cpath, load_logs=False)
+            cpath = os.path.join(rdir_str, f"{job_cache_key(job_id, kind, cmd)}.json")
+            entries = _load_cache_meta_entries(cpath, log_names)
             entry = find_valid_entry(
                 entries, repo_root, job_id, kind, cmd, policy,
                 file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
@@ -2763,29 +3020,44 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 stat_dep_memo=stat_dep_memo,
                 git_head_memo=git_head_memo,
                 env_memo=env_memo,
+                validated_memo=validated_memo,
             )
+            if entry is None and entries:
+                entries = _load_cache_meta_entries(cpath, log_names, use_sidecar=False)
+                entry = find_valid_entry(
+                    entries, repo_root, job_id, kind, cmd, policy,
+                    file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
+                    env_override=spec.get("env"),
+                    stat_dep_memo=stat_dep_memo,
+                    git_head_memo=git_head_memo,
+                    env_memo=env_memo,
+                    validated_memo=validated_memo,
+                )
             src_log = None
             if entry is not None:
                 ref = entry.get("log_file")
                 if ref is not None:
-                    src_log = _log_blob_path(cpath, ref)
-                    if src_log is None:
+                    if not isinstance(ref, str) or not ref or os.path.basename(ref) != ref:
                         entry = None
+                    else:
+                        src_log = os.path.join(str(logs_dir), ref)
             if entry is not None:
-                dst_log = jobs_dir / f"{job_id}.log"
+                dst_log = os.path.join(jobs_dir_str, f"{job_id}.log")
                 linked = False
                 if src_log is not None:
+                    if not log_real_dir:
+                        log_real_dir = os.path.realpath(str(logs_dir))
                     try:
-                        if dst_log.exists() or dst_log.is_symlink():
-                            dst_log.unlink()
-                        os.symlink(str(src_log.resolve()), dst_log)
+                        if os.path.lexists(dst_log):
+                            os.unlink(dst_log)
+                        os.symlink(os.path.join(log_real_dir, os.path.basename(src_log)), dst_log)
                         linked = True
                     except OSError:
                         linked = False
                     if not linked:
                         try:
-                            if dst_log.exists() or dst_log.is_symlink():
-                                dst_log.unlink()
+                            if os.path.lexists(dst_log):
+                                os.unlink(dst_log)
                             shutil.copyfile(src_log, dst_log)
                             linked = True
                         except OSError:
@@ -2794,9 +3066,10 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                         misses.append(job_id)
                         continue
                 if not linked:
-                    dst_log.write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
-                (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
-                (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
+                    with open(dst_log, "w", encoding="utf-8") as fh:
+                        fh.write(entry.get("stdout_stderr", ""))
+                with open(os.path.join(jobs_dir_str, f"{job_id}.rc"), "w", encoding="utf-8") as fh:
+                    fh.write("0\n")
                 hits.append(job_id)
                 if getattr(args, "explain_dot_roots", False) and (entry.get("tree_roots") or []) == ["."]:
                     reasons = list(entry.get("dot_root_reasons") or [])
@@ -2822,7 +3095,210 @@ def cmd_plan_splits(args: argparse.Namespace) -> int:
     )
 
 
+def cmd_prepare(args: argparse.Namespace) -> int:
+    import contextlib
+    import io
+    args_dir = args.args_dir
+    os.makedirs(args_dir, exist_ok=True)
+    job_lines: list[str] = []
+    node_tests = sorted(args.node_tests or [])
+    force_solo = {
+        "test_hillclimb_wave5_desktop.mjs",
+        "test_desktop_layout_equiv.mjs",
+        "test_hillclimb_wave16_eco_writing.mjs",
+        "test_ai6_wave8_qml_clients.mjs",
+        "test_delusional_shared_sync.mjs",
+        "test_perf_budgets_465.mjs",
+        "test_macos_parity.mjs",
+        "test_capture_safety.mjs",
+    }
+    solo_re = re.compile(r"\b(?:process\.exit|globalThis\b|worker_threads)\b|[\"']node:test[\"']")
+    classify_cache = None
+    classify_path = ""
+    classify_entries: dict = {}
+    if args.cache_dir and args.nocache != "1":
+        classify_path = os.path.join(args.cache_dir, "node-classify-v1.json")
+        try:
+            with open(classify_path, encoding="utf-8") as fh:
+                cached_cls = json.load(fh)
+            if isinstance(cached_cls, dict) and cached_cls.get("re") == solo_re.pattern and isinstance(cached_cls.get("files"), dict):
+                classify_entries = cached_cls["files"]
+                classify_cache = cached_cls
+        except (OSError, ValueError):
+            classify_entries = {}
+    now_ns = time.time_ns()
+    racy_ns = STAT_CACHE_RACY_WINDOW_NS
+    solo: list[str] = []
+    small: list[tuple[str, bool, bool, bool]] = []
+    dirty_cls = False
+    for f in node_tests:
+        bn = os.path.basename(f)
+        if bn in force_solo:
+            solo.append(f)
+            continue
+        try:
+            st = os.stat(f)
+        except OSError:
+            solo.append(f)
+            continue
+        sig = [st.st_mtime_ns, st.st_size, st.st_ino, st.st_ctime_ns]
+        rec = classify_entries.get(f)
+        flags = None
+        if isinstance(rec, list) and len(rec) == 5 and rec[:4] == sig:
+            if now_ns - st.st_mtime_ns >= racy_ns:
+                flags = rec[4]
+        if not isinstance(flags, list) or len(flags) != 4 or not all(isinstance(x, bool) for x in flags):
+            try:
+                with open(f, encoding="utf-8", errors="replace") as fh:
+                    src = fh.read()
+            except OSError:
+                solo.append(f)
+                continue
+            try:
+                st_after = os.stat(f)
+            except OSError:
+                solo.append(f)
+                continue
+            if (st_after.st_mtime_ns, st_after.st_size, st_after.st_ino, st_after.st_ctime_ns) != tuple(sig):
+                solo.append(f)
+                continue
+            flags = [bool(solo_re.search(src)), "MacBar" in src, "shell.qml" in src, "brightness.sh" in src]
+            if now_ns - st.st_mtime_ns >= racy_ns:
+                classify_entries[f] = [*sig, flags]
+                dirty_cls = True
+        if flags[0]:
+            solo.append(f)
+        else:
+            small.append((f, flags[1], flags[2], flags[3]))
+    if classify_path and dirty_cls:
+        try:
+            if classify_cache is None:
+                classify_cache = {"re": solo_re.pattern, "files": classify_entries}
+            else:
+                classify_cache["files"] = classify_entries
+            classify_cache["re"] = solo_re.pattern
+            write_cache_entry(Path(classify_path), classify_cache)
+        except OSError:
+            pass
+    for f in solo:
+        job_lines.append("node-" + os.path.basename(f))
+    if small:
+        nb = 8 if len(small) >= 12 else 1
+        buckets: list[list[str]] = [[] for _ in range(nb)]
+        for f, has_bar, has_shell, has_brightness in small:
+            bn = os.path.basename(f)
+            h = int.from_bytes(hashlib.sha256(bn.encode("utf-8")).digest()[:4], "big")
+            if nb == 8:
+                if has_bar:
+                    bidx = h % 4
+                elif has_shell or has_brightness:
+                    bidx = 4
+                else:
+                    bidx = 5 + (h % 3)
+            else:
+                bidx = h % nb
+            buckets[bidx].append(f)
+        for idx, chunk in enumerate(buckets, 1):
+            if not chunk:
+                continue
+            chunk.sort()
+            name = f"nodeb-{idx}"
+            with open(os.path.join(args_dir, name), "w", encoding="utf-8") as fh:
+                fh.write("\n".join(chunk) + "\n")
+            job_lines.append(name)
+    split_mods = (args.split_mods or "").split()
+    split_set = set(split_mods)
+    for m in args.py_mods or []:
+        base = os.path.basename(m)
+        mod = base[:-3] if base.endswith(".py") else base
+        if mod in split_set:
+            continue
+        job_lines.append("py-" + base)
+    buf = io.StringIO()
+    with contextlib.redirect_stdout(buf):
+        rc = _plan_splits_run(
+            args_dir, args.cache_dir, args.nocache == "1", args.planner_src, split_mods,
+        )
+    if rc != 0:
+        return rc
+    job_lines.extend(line.strip() for line in buf.getvalue().splitlines() if line.strip())
+    job_lines.sort()
+    Path(args.joblist_out).write_text(
+        "\n".join(job_lines) + ("\n" if job_lines else ""), encoding="utf-8"
+    )
+
+    never = {x.strip() for x in (args.never or "").splitlines() if x.strip()}
+    tree = {x.strip() for x in (args.tree or "").splitlines() if x.strip()}
+    scoped = [x.strip() for x in (args.scoped_tree or "").splitlines() if x.strip()]
+    for item in scoped:
+        if "=" in item:
+            tree.add(item.split("=", 1)[0])
+    tree_prefixes = tuple(x.strip() for x in (args.tree_prefixes or "").splitlines() if x.strip())
+    cur_pyp = os.environ.get("PYTHONPATH", "")
+    tests_pyp = f"tests:{cur_pyp}" if cur_pyp else "tests"
+    specs: list[dict] = []
+    for name in job_lines:
+        if name in never:
+            policy = "never"
+        elif name in tree or name.startswith(tree_prefixes):
+            policy = "tree"
+        else:
+            policy = "auto"
+        env = None
+        if name.startswith("node-"):
+            kind = "node"
+            cmd = ["node", "--", f"tests/{name[5:]}"]
+        elif name.startswith("nodeb-"):
+            kind = "node-batch"
+            with open(os.path.join(args_dir, name), encoding="utf-8") as fh:
+                files = [x.strip() for x in fh if x.strip()]
+            cmd = ["node", "tests/run-all.mjs", "--", *files]
+        elif name.startswith("py-"):
+            kind = "python"
+            cmd = ["unittest", "discover", "-s", "tests", "-p", name[3:], "-v"]
+        elif name.startswith("pym-"):
+            kind = "python"
+            cmd = ["unittest", "-v", name[4:]]
+            env = {"PYTHONPATH": tests_pyp}
+        elif name.startswith("pyb-"):
+            kind = "python"
+            with open(os.path.join(args_dir, name), encoding="utf-8") as fh:
+                ids = [x.strip() for x in fh if x.strip()]
+            cmd = ["unittest", "-v", *ids]
+            env = {"PYTHONPATH": tests_pyp}
+        else:
+            continue
+        spec: dict = {"job_id": name, "kind": kind, "cmd": cmd, "cache_policy": policy}
+        if env is not None:
+            spec["env"] = env
+        specs.append(spec)
+    Path(args.specs_out).write_text(json.dumps(specs), encoding="utf-8")
+    if args.nocache == "1":
+        misses = [s["job_id"] for s in specs]
+        Path(args.hits_out).write_text("", encoding="utf-8")
+        Path(args.misses_out).write_text(
+            "\n".join(misses) + ("\n" if misses else ""), encoding="utf-8"
+        )
+        return 0
+    class _PreArgs:
+        pass
+
+    pre = _PreArgs()
+    pre.repo = args.repo
+    pre.specs = args.specs_out
+    pre.jobs_dir = args.jobs_dir
+    pre.hits_out = args.hits_out
+    pre.misses_out = args.misses_out
+    pre.explain_dot_roots = False
+    return cmd_preflight(pre)
+
+
 def cmd_run_py(args: argparse.Namespace) -> int:
+    import functools
+    import runpy
+    import tempfile
+    import threading
+
     global _ACTIVE_STAT_CACHE
     repo_root = Path(args.repo).resolve()
     unittest_args = list(args.cmd)
@@ -2872,6 +3348,7 @@ def cmd_run_py(args: argparse.Namespace) -> int:
     raw_files: set[str] = set()
     raw_dirs: set[str] = set()
     raw_stat_deps: dict[str, dict] = {}
+    deferred_stat: dict[str, bool] = {}
     raw_subprocesses: list[dict] = []
     recording = True
     _tl = threading.local()
@@ -2909,6 +3386,13 @@ def cmd_run_py(args: argparse.Namespace) -> int:
         _tl.busy = True
         try:
             abs_p = os.path.abspath(p)
+            if not abs_p.startswith(("/tmp/", "/var/tmp/", "/dev/shm/")):
+                prev = raw_stat_deps.get(abs_p)
+                deferred_stat[abs_p] = bool(
+                    check_exec or deferred_stat.get(abs_p, False)
+                    or (isinstance(prev, dict) and "exec" in prev)
+                )
+                return
             sig = stat_dep_sig(
                 abs_p, check_exec=check_exec, orig_lstat=orig_lstat, orig_stat=orig_stat,
             )
@@ -3308,6 +3792,10 @@ def cmd_run_py(args: argparse.Namespace) -> int:
                     deptrace_trace["force_dot"] = True
                     if "nested-deptrace" not in deptrace_trace["errors"]:
                         deptrace_trace["errors"].append("nested-deptrace")
+            for stat_p, want_exec in deferred_stat.items():
+                raw_stat_deps[stat_p] = stat_dep_sig(
+                    stat_p, check_exec=want_exec, orig_lstat=orig_lstat, orig_stat=orig_stat,
+                )
             sc = _PersistentSha256Cache(enabled=True)
             prev_sc = _ACTIVE_STAT_CACHE
             _ACTIVE_STAT_CACHE = sc
@@ -3343,6 +3831,8 @@ def cmd_run_py(args: argparse.Namespace) -> int:
 
 
 def cmd_run_node(args: argparse.Namespace) -> int:
+    import tempfile
+
     global _ACTIVE_STAT_CACHE
     repo_root = Path(args.repo).resolve()
     node_args = list(args.cmd)
@@ -3476,7 +3966,121 @@ def cmd_run_node(args: argparse.Namespace) -> int:
             shutil.rmtree(deptrace_dir, ignore_errors=True)
 
 
+class _SimpleArgs:
+    pass
+
+
+def _parse_fast_cli(argv: list[str]):
+    if not argv or argv[0] not in ("prepare", "preflight"):
+        return None
+    sub = argv[0]
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        return None
+    if sub == "prepare":
+        vals = {
+            "--repo": ".",
+            "--args-dir": "",
+            "--cache-dir": "",
+            "--nocache": "0",
+            "--planner-src": "",
+            "--joblist-out": "",
+            "--specs-out": "",
+            "--jobs-dir": "",
+            "--hits-out": "",
+            "--misses-out": "",
+            "--split-mods": "",
+            "--never": "",
+            "--tree": "",
+            "--scoped-tree": "",
+            "--tree-prefixes": "",
+        }
+        multis = {"--node-tests": [], "--py-mods": []}
+        required = (
+            "--args-dir", "--planner-src", "--joblist-out", "--specs-out",
+            "--jobs-dir", "--hits-out", "--misses-out",
+        )
+        i = 1
+        while i < len(argv):
+            a = argv[i]
+            if a in multis:
+                items = []
+                i += 1
+                while i < len(argv) and not argv[i].startswith("--"):
+                    items.append(argv[i])
+                    i += 1
+                multis[a] = items
+                continue
+            if a in vals:
+                if i + 1 >= len(argv):
+                    return None
+                vals[a] = argv[i + 1]
+                i += 2
+                continue
+            return None
+        if any(not vals[k] for k in required):
+            return None
+        args = _SimpleArgs()
+        args.repo = vals["--repo"]
+        args.args_dir = vals["--args-dir"]
+        args.cache_dir = vals["--cache-dir"]
+        args.nocache = vals["--nocache"]
+        args.planner_src = vals["--planner-src"]
+        args.joblist_out = vals["--joblist-out"]
+        args.specs_out = vals["--specs-out"]
+        args.jobs_dir = vals["--jobs-dir"]
+        args.hits_out = vals["--hits-out"]
+        args.misses_out = vals["--misses-out"]
+        args.node_tests = multis["--node-tests"]
+        args.py_mods = multis["--py-mods"]
+        args.split_mods = vals["--split-mods"]
+        args.never = vals["--never"]
+        args.tree = vals["--tree"]
+        args.scoped_tree = vals["--scoped-tree"]
+        args.tree_prefixes = vals["--tree-prefixes"]
+        return args
+    vals = {
+        "--repo": ".",
+        "--specs": "",
+        "--jobs-dir": "",
+        "--hits-out": "",
+        "--misses-out": "",
+    }
+    explain = False
+    i = 1
+    while i < len(argv):
+        a = argv[i]
+        if a == "--explain-dot-roots":
+            explain = True
+            i += 1
+            continue
+        if a in vals:
+            if i + 1 >= len(argv):
+                return None
+            vals[a] = argv[i + 1]
+            i += 2
+            continue
+        return None
+    if not (vals["--specs"] and vals["--jobs-dir"] and vals["--hits-out"] and vals["--misses-out"]):
+        return None
+    args = _SimpleArgs()
+    args.repo = vals["--repo"]
+    args.specs = vals["--specs"]
+    args.jobs_dir = vals["--jobs-dir"]
+    args.hits_out = vals["--hits-out"]
+    args.misses_out = vals["--misses-out"]
+    args.explain_dot_roots = explain
+    return args
+
+
 def main(argv: list[str] | None = None) -> int:
+    raw_argv = sys.argv[1:] if argv is None else list(argv)
+    fast = _parse_fast_cli(raw_argv)
+    if fast is not None:
+        if raw_argv[0] == "prepare":
+            return cmd_prepare(fast)
+        return cmd_preflight(fast)
+    import argparse
+
     parser = argparse.ArgumentParser(description="MacShell check.sh input-hash result cache")
     sub = parser.add_subparsers(dest="subcmd", required=True)
 
@@ -3494,6 +4098,25 @@ def main(argv: list[str] | None = None) -> int:
     p_pre.add_argument("--hits-out", required=True)
     p_pre.add_argument("--misses-out", required=True)
     p_pre.add_argument("--explain-dot-roots", action="store_true")
+
+    p_prepare = sub.add_parser("prepare")
+    p_prepare.add_argument("--repo", default=".")
+    p_prepare.add_argument("--args-dir", required=True)
+    p_prepare.add_argument("--cache-dir", default="")
+    p_prepare.add_argument("--nocache", default="0")
+    p_prepare.add_argument("--planner-src", required=True)
+    p_prepare.add_argument("--joblist-out", required=True)
+    p_prepare.add_argument("--specs-out", required=True)
+    p_prepare.add_argument("--jobs-dir", required=True)
+    p_prepare.add_argument("--hits-out", required=True)
+    p_prepare.add_argument("--misses-out", required=True)
+    p_prepare.add_argument("--node-tests", nargs="+", default=[])
+    p_prepare.add_argument("--py-mods", nargs="+", default=[])
+    p_prepare.add_argument("--split-mods", default="")
+    p_prepare.add_argument("--never", default="")
+    p_prepare.add_argument("--tree", default="")
+    p_prepare.add_argument("--scoped-tree", default="")
+    p_prepare.add_argument("--tree-prefixes", default="")
 
     p_py = sub.add_parser("run-py")
     p_py.add_argument("--repo", default=".")
@@ -3520,6 +4143,8 @@ def main(argv: list[str] | None = None) -> int:
         return cmd_plan_splits(args)
     if args.subcmd == "preflight":
         return cmd_preflight(args)
+    if args.subcmd == "prepare":
+        return cmd_prepare(args)
     if args.subcmd == "run-py":
         return cmd_run_py(args)
     if args.subcmd == "run-node":

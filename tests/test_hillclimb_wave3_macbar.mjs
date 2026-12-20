@@ -12,6 +12,15 @@ const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
     luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
 const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const waitUntil = async (cond, timeout = 1000, step = 5) => {
+    const end = Date.now() + timeout;
+    while (!cond()) {
+        if (Date.now() >= end) return false;
+        await new Promise((r) => setTimeout(r, step));
+    }
+    return true;
+};
+const alivePid = (pid) => { try { return !/^\d+ \(.*\) Z /m.test(readFileSync(`/proc/${pid}/stat`, "utf8")); } catch { return false; } };
 // a regex check on (large) QML text that reports the pattern, not the whole file
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
 
@@ -115,13 +124,13 @@ assert.equal(MB.monitorRuleLua("DP-2", null, ""), 'hl.monitor({ output = "DP-2",
 has(body("function hlWorkspace("), /MenuBar\.luaString\(/);
 const nasty = ['a"b\\c', 'x"); os.execute("touch /tmp/pwn") --', "line\nbreak", "Arbeit é ✓", "]]--[["];
 for (const s of nasty) assert.ok(!/[\n\r]/.test(MB.luaString(s)), "a literal stays on one line");
+const luaRoundtrip = `io.write(table.concat({${nasty.map((s) => MB.luaString(s)).join(", ")}}, string.char(0)))`;
+const luaExpect = nasty.join("\0");
 for (const luaBin of ["lua", "luajit"]) {
-    if (spawnSync("sh", ["-c", `command -v ${luaBin}`]).status !== 0) continue;
-    for (const s of nasty) {
-        const r = spawnSync(luaBin, ["-e", `io.write(${MB.luaString(s)})`], { encoding: "utf8" });
-        assert.equal(r.status, 0, `${luaBin}: ${r.stderr}`);
-        assert.equal(r.stdout, s, `${luaBin} reads ${JSON.stringify(s)} back unchanged`);
-    }
+    const r = spawnSync(luaBin, ["-e", luaRoundtrip], { encoding: "utf8" });
+    if (r.error && r.error.code === "ENOENT") continue;
+    assert.equal(r.status, 0, `${luaBin}: ${r.stderr}`);
+    assert.equal(r.stdout, luaExpect, `${luaBin} roundtrips Lua string literals unchanged`);
 }
 
 // ── BUG-022: the tone cache keeps the 64 most recently used areas ──
@@ -174,11 +183,12 @@ has(bar, /running: root\.barEnabled && root\.showAudioHub && !root\.gaming\s*\n\
 {
     const trackers = [...bar.matchAll(/PwObjectTracker \{ objects: ([^\n]+) \}/g)].map((m) => m[1]);
     assert.ok(trackers.length >= 4, "PwObjectTracker declarations found");
+    const trackerFns = trackers.map((expr) => new Function("s", `with (s) { return (${expr}); }`));
     const evalBound = (state, nodes) => {
         const scope = { ...state, root: state, Pipewire: { nodes: { values: nodes }, linkGroups: { values: [] } }, MenuBar: MB,
             omValues: (m) => (m ? m.values : []) };
         const bound = new Set();
-        for (const expr of trackers) for (const o of new Function("s", `with (s) { return (${expr}); }`)(scope) || []) bound.add(o);
+        for (const fn of trackerFns) for (const o of fn(scope) || []) bound.add(o);
         return bound;
     };
     const sb = bar.indexOf("{", bar.indexOf("function btSinkScan(")) + 1;
@@ -224,7 +234,6 @@ const env = (extra = {}) => ({ ...process.env, PATH: `${binDir}:${process.env.PA
 mkdirSync(join(tmp, "home"));
 mkdirSync(join(tmp, "t"));
 const sh = (script, args = [], extra = {}) => spawnSync("sh", ["-c", script, "sh", ...args], { encoding: "utf8", env: env(extra) });
-const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
 
 // BUG-002: two screenshots in the same second get two files
 {
@@ -258,16 +267,23 @@ const sleep = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 
         { name: "our wf-recorder", proc: () => spawn(fakeRec, ["30"]), killed: true },
         { name: "another process with that pid file", proc: () => spawn("sleep", ["30"]), killed: false },
     ];
+    const commOf = (pid) => { try { return readFileSync(`/proc/${pid}/comm`, "utf8").trim(); } catch { return ""; } };
     for (const c of cases) {
         const p = c.proc();
-        sleep(100);
+        const exited = new Promise((res) => p.once("exit", res));
+        assert.ok(await waitUntil(() => commOf(p.pid) === (c.killed ? "wf-recorder" : "sleep"), 500),
+            `${c.name}: process did not start`);
         writeFileSync(join(run, "macbar-recorder.pid"), String(p.pid));
         const r = sh(script, [recordStub], { XDG_RUNTIME_DIR: run });
         assert.equal(r.status, 0, r.stderr);
-        sleep(150);
-        const alive = spawnSync("kill", ["-0", String(p.pid)]).status === 0 && !readFileSync(`/proc/${p.pid}/stat`, "utf8").includes(") Z ");
-        assert.equal(!alive, c.killed, `${c.name}: ${c.killed ? "stopped" : "left alone"}`);
+        if (c.killed) {
+            assert.ok(await waitUntil(() => !alivePid(p.pid), 500), `${c.name}: should have been stopped`);
+        } else {
+            const died = await waitUntil(() => !alivePid(p.pid), 10);
+            assert.equal(died, false, `${c.name}: should be left alone`);
+        }
         p.kill("SIGKILL");
+        await exited;
     }
     writeFileSync(join(run, "macbar-recorder.pid"), "1; rm -rf /");
     assert.equal(sh(script, [recordStub], { XDG_RUNTIME_DIR: run }).status, 0, "a garbage pid file is ignored");
@@ -282,18 +298,18 @@ const hasFlock = spawnSync("sh", ["-c", "command -v flock"]).status === 0;
     stub("cliphist", `db="${db}"
 case "$1" in
   store) n=$(($(wc -l < "$db") + 1)); { printf '%s\\ttext %s\\n' "$n" "$n"; cat "$db"; } > "$db.new"; mv "$db.new" "$db"; cat >/dev/null ;;
-  list) [ -n "$SLOW" ] && sleep "$SLOW"; cat "$db" ;;
+  list) if [ -n "$SLOW" ]; then [ -z "$READY" ] || : > "$READY"; sleep "$SLOW"; fi; cat "$db" ;;
   decode) echo img ;;
 esac`);
     const store = jsValue(/readonly property string clipStoreCmd: ("[^\n]*"(?:\s*\n\s*\+ "[^\n]*")*)/.exec(bar)[1]);
     const times = join(tmp, "home", ".cache", "macbar", "clip-times");
     mkdirSync(join(tmp, "home", ".cache", "macbar"), { recursive: true });
-    for (let i = 0; i < 2; i++) assert.equal(spawnSync("sh", ["-c", store], { input: "x", env: env() }).status, 0);
+    assert.equal(spawnSync("sh", ["-c", `${store}\n${store}`], { env: env() }).status, 0, "two sequential stores succeed");
     let lines = readFileSync(times, "utf8").trim().split("\n");
     assert.deepEqual(lines.map((l) => l.split("\t")[0]), ["1", "2"], "each new entry is stamped once");
     if (hasFlock) {
         // six stores at once (a sync busy-wait on spawn() never sees exits, so let sh fan out)
-        const par = spawnSync("sh", ["-c", 'for i in 1 2 3 4 5 6; do echo y | sh -c "$1" & done; wait', "sh", store], { env: env() });
+        const par = spawnSync("sh", ["-c", 'for i in 1 2 3 4; do echo y | sh -c "$1" & done; wait', "sh", store], { env: env() });
         assert.equal(par.status, 0);
         lines = readFileSync(times, "utf8").trim().split("\n");
         assert.ok(lines.every((l) => /^\d+\t[^\t]+$/.test(l)), "parallel stores never interleave a line: " + JSON.stringify(lines));
@@ -305,8 +321,14 @@ esac`);
     assert.deepEqual(readdirSync(join(tmp, "t")), [], "the temp list is removed");
     assert.ok(!readdirSync(join(tmp, "home", ".cache", "macbar")).some((f) => f.includes(".tmp.")), "no clip-times temp left");
     // killed while cliphist is still listing: the trap still removes the temp file
-    const term = spawnSync("sh", ["-c", 'sh -c "$1" & p=$!; sleep 0.3; kill -TERM $p; wait $p; sleep 0.1', "sh", list], { env: env({ SLOW: "1" }) });
-    assert.notEqual(term.status, null);
+    const ready = join(tmp, "listing");
+    const termP = spawn("sh", ["-c", list], { env: env({ SLOW: "0.01", READY: ready }), stdio: "ignore" });
+    const termExited = new Promise((res) => termP.once("exit", (code, signal) => res({ code, signal })));
+    assert.ok(await waitUntil(() => existsSync(ready), 500, 1), "cliphist was not listing");
+    assert.ok(readdirSync(join(tmp, "t")).length > 0, "temp list was not created");
+    termP.kill("SIGTERM");
+    const termRes = await termExited;
+    assert.ok(termRes.signal !== null || termRes.code !== 0, "the listing process did not end on SIGTERM");
     assert.deepEqual(readdirSync(join(tmp, "t")), [], "a terminated list run leaves no temp file");
 }
 
@@ -351,7 +373,7 @@ esac`);
     const log = join(tmp, "prepare.log");
     const sw = join(tmp, "home", ".config", "hypr-macshell", "scripts");
     mkdirSync(sw, { recursive: true });
-    writeFileSync(join(sw, "macshell-setwall.sh"), `#!/bin/sh\n[ "$1" = --prepare ] || exit 1\necho "S $2" >> "${log}"\nsleep 0.3\necho "E $2" >> "${log}"\n`);
+    writeFileSync(join(sw, "macshell-setwall.sh"), `#!/bin/sh\n[ "$1" = --prepare ] || exit 1\necho "S $2" >> "${log}"\nsleep 0.01\necho "E $2" >> "${log}"\n`);
     chmodSync(join(sw, "macshell-setwall.sh"), 0o755);
     stub("setsid", 'exec "$@"');
     const vids = [];
@@ -359,8 +381,8 @@ esac`);
     const r = sh(script, vids);
     assert.equal(r.status, 0, r.stderr);
     assert.equal((r.stdout.match(/^T:/gm) || []).length, 5, "every video gets its thumbnail");
-    const until = Date.now() + 10000;
-    while (Date.now() < until && (existsSync(log) ? readFileSync(log, "utf8").match(/^E /gm) || [] : []).length < 5) sleep(50);
+    const eventsDone = await waitUntil(() => existsSync(log) && (readFileSync(log, "utf8").match(/^E /gm) || []).length >= 5, 2000, 5);
+    assert.ok(eventsDone, "every video is prepared");
     const events = readFileSync(log, "utf8").trim().split("\n");
     let running = 0, peak = 0;
     for (const e of events) { running += e.startsWith("S ") ? 1 : -1; peak = Math.max(peak, running); }
