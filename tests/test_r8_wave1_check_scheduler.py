@@ -321,7 +321,10 @@ class SplitPlanCacheSoundnessTests(unittest.TestCase):
     def _planfn(self) -> str:
         return _slice("# Plan same-module splits", "python_syntax_check() {")
 
-    def _plan(self, fn: str, args: Path, cache: Path, mod: str, nocache: bool = False) -> subprocess.CompletedProcess[str]:
+    def _plan(
+        self, fn: str, args: Path, cache: Path, mod: str,
+        nocache: bool = False, cwd: Path = ROOT,
+    ) -> subprocess.CompletedProcess[str]:
         env = _clean_env()
         if nocache:
             env["MACSHELL_CHECK_NOCACHE"] = "1"
@@ -331,7 +334,7 @@ class SplitPlanCacheSoundnessTests(unittest.TestCase):
             f"plan_split {str(args)!r} {mod}\n"
         )
         return subprocess.run(
-            ["bash", "-c", harness], cwd=str(ROOT), env=env,
+            ["bash", "-c", harness], cwd=str(cwd), env=env,
             capture_output=True, text=True, timeout=60,
         )
 
@@ -363,12 +366,10 @@ class SplitPlanCacheSoundnessTests(unittest.TestCase):
             args = root / "args"
             args.mkdir()
             mod = f"test_r8_fallback_probe_{os.getpid()}"
-            probe = ROOT / "tests" / f"{mod}.py"
+            (root / "tests").mkdir()
+            probe = root / "tests" / f"{mod}.py"
             probe.write_text('raise ImportError("transient probe failure")\n', encoding="utf-8")
-            try:
-                r = self._plan(self._planfn(), args, cache, mod)
-            finally:
-                probe.unlink(missing_ok=True)
+            r = self._plan(self._planfn(), args, cache, mod, cwd=root)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stdout.strip(), f"py-{mod}.py")
             self.assertEqual(list((cache / "split-plan").glob("*.plan")), [], "fallback must never be cached")

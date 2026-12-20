@@ -910,17 +910,11 @@ lpt_order_jobs() {
             d["py-test_r2_wave10_allowlist_mutations.py"] = 11.0
             d["pym-test_screenshot_search.ShotFinishScriptTest"] = 7.5
             d["pyb-test_screenshot_search-s2"] = 6.7
-            d["pyb-test_r3_wave1_wall_gaming-s1"] = 3.0
-            d["pyb-test_r3_wave1_wall_gaming-s2"] = 3.0
-            d["pyb-test_r3_wave1_wall_gaming-s3"] = 3.0
-            d["pyb-test_r3_wave1_wall_gaming-s4"] = 3.0
-            d["pyb-test_r3_wave1_wall_gaming-s5"] = 3.0
             d["pym-test_hillclimb_wave19_glass_shaders.GlassRenderTests"] = 8.5
             d["pyb-test_screenshot_search-s1"] = 5.5
             d["node-test_hillclimb_wave5_desktop.mjs"] = 10.5
             d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cpp_damage_pixel_identity_and_regex_cache"] = 5.6
             d["py-test_r2_wave6_termglass.py"] = 5.2
-            d["pyb-test_screenshot_search-s1"] = 5.5
             d["node-test_desktop_layout_equiv.mjs"] = 5.0
             d["py-test_ai8_wave4_screenshot_sqlite_push.py"] = 11.9
             d["py-test_ai7_wave2_screenshot_push.py"] = 10.6
