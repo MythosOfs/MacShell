@@ -245,7 +245,8 @@ class EarbudsSocketHygieneTests(unittest.TestCase):
 
     def test_locks_no_follow_dynamic_select_and_cleanup_markers(self):
         src = EARBUDS.read_text(encoding="utf-8")
-        self.assertGreaterEqual(src.count("os.O_NOFOLLOW"), 2, "both lock files must use O_NOFOLLOW")
+        self.assertIn("os.O_NOFOLLOW", src, "lock/pid helper must use O_NOFOLLOW")
+        self.assertGreaterEqual(src.count("open_lock_fd("), 2, "both lock files must use canonical open_lock_fd")
         self.assertNotIn("select.select(read_socks, [], [], 2.5)", src,
                          "connected wait must be derived from next_bt_check, not fixed 2.5 s")
         self.assertIn("cleanup_rfcomm()", src.split("finally:", 1)[-1], "finally must clean up RFCOMM")
