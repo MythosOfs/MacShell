@@ -93,7 +93,10 @@ def save(stack):
 
 @contextmanager
 def state_lock():
-    with STATE.with_suffix(".lock").open("a") as lock:
+    lock_path = STATE.with_suffix(".lock")
+    os.makedirs(lock_path.parent, mode=0o700, exist_ok=True)
+    fd = os.open(lock_path, os.O_NOFOLLOW | os.O_CREAT | os.O_CLOEXEC | os.O_RDWR, 0o600)
+    with os.fdopen(fd, "a") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         yield
 

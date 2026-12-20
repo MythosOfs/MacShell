@@ -14,6 +14,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import time
@@ -740,6 +741,12 @@ def run_watch() -> int:
         on_stdin,
     )
 
+    def on_sigterm() -> bool:
+        loop.quit()
+        return False
+
+    sigterm_id = GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_sigterm)
+
     own_id = Gio.bus_own_name_on_connection(
         bus,
         REGISTRAR_NAME,
@@ -753,6 +760,11 @@ def run_watch() -> int:
     except KeyboardInterrupt:
         pass
     finally:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        try:
+            GLib.source_remove(sigterm_id)
+        except Exception:
+            pass
         for key in list(menu_subs.keys()):
             unsubscribe_menu(key[0], key[1])
         for key in list(pending_refresh.keys()):

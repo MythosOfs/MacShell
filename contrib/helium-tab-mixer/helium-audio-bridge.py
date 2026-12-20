@@ -178,6 +178,8 @@ class Bridge:
         if st is not None:
             if not stat.S_ISSOCK(st.st_mode):
                 raise SystemExit("refusing to replace non-socket %s" % self.path)
+            if st.st_uid != os.getuid():
+                raise SystemExit("refusing to replace socket owned by another user: %s" % self.path)
             # stale (crashed bridge) or live (another browser profile): either way the newest browser takes over
             os.unlink(self.path)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -189,7 +191,7 @@ class Bridge:
         srv.listen(8)
         srv.setblocking(False)
         self.server = srv
-        self.ino = os.stat(self.path).st_ino
+        self.ino = os.lstat(self.path).st_ino
         self.sel.register(srv, selectors.EVENT_READ, "accept")
 
     def cleanup(self):

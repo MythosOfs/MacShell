@@ -29,6 +29,10 @@ case "$mode" in
 esac
 
 mkdir -p "$state"
+if [[ -L "$state/build.lock" ]]; then
+    echo "quickshell-capture-fix: refusing to use a symlinked build lock: $state/build.lock" >&2
+    exit 1
+fi
 exec 9>"$state/build.lock"
 flock 9
 if [[ "$mode" == refresh && -x "$target" ]] || [[ "$mode" == recover && -x "$target" && -e "$state/$key/unpatched" ]]; then
@@ -76,7 +80,7 @@ publish() { # publish patched|plain: make that binary the build for the installe
     mkdir -p "$job/out/bin"
     install -s -m 755 "$job/$1/build/src/quickshell" "$job/out/bin/qs"
     [[ "$1" == patched ]] || touch "$job/out/unpatched"
-    if [[ -d "$state/$key" ]]; then rm -r -- "$state/$key"; fi
+    if [[ -d "$state/$key" ]]; then rm -r -- "${state:?}/${key:?}"; fi
     mv -T "$job/out" "$state/$key"
     # Older builds go; a running shell keeps its binary open, so this is safe.
     find "$state" -mindepth 1 -maxdepth 1 -type d -regextype posix-extended -regex '.*/[0-9a-f]{64}' ! -name "$key" \

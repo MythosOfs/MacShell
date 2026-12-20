@@ -347,6 +347,27 @@ def is_spatial_running():
     return spatial_pid() is not None
 
 
+_detached_procs = []
+
+
+def _reap_detached():
+    _detached_procs[:] = [proc for proc in _detached_procs if proc.poll() is None]
+
+
+def _spawn_detached(args):
+    _reap_detached()
+    try:
+        proc = subprocess.Popen(
+            args,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            start_new_session=True,
+        )
+    except OSError:
+        return
+    _detached_procs.append(proc)
+
+
 def set_spatial_360(enable):
     currently_on = is_spatial_running()
     if enable and not currently_on:
@@ -381,15 +402,12 @@ def set_spatial_360(enable):
             )
             write_pid_atomic(SPATIAL_PID_FILE, proc.pid)
             if command_exists("wpctl"):
-                subprocess.Popen(
+                _spawn_detached(
                     [
                         "sh",
                         "-c",
                         'sleep 0.35; id=$(wpctl status | awk \'/macshell_spatial_360/ {gsub(/[^0-9]/,"",$1); print $1; exit}\'); [ -n "$id" ] && wpctl set-default "$id"',
-                    ],
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    start_new_session=True,
+                    ]
                 )
     elif not enable and currently_on:
         try:
@@ -399,19 +417,22 @@ def set_spatial_360(enable):
         except Exception:
             pass
         try:
-            os.remove(SPATIAL_PID_FILE)
-        except Exception:
-            pass
+            st_pid = os.lstat(SPATIAL_PID_FILE)
+        except OSError:
+            st_pid = None
+        # A symlink (or foreign-owned file) at the PID path must never be unlinked on someone else's behalf.
+        if st_pid is not None and stat.S_ISREG(st_pid.st_mode) and st_pid.st_uid == os.getuid():
+            try:
+                os.remove(SPATIAL_PID_FILE)
+            except OSError:
+                pass
         if command_exists("wpctl"):
-            subprocess.Popen(
+            _spawn_detached(
                 [
                     "sh",
                     "-c",
                     'sleep 0.2; id=$(wpctl status | awk \'/bluez_output|bluez_sink/ {gsub(/[^0-9]/,"",$1); print $1; exit}\'); [ -n "$id" ] && wpctl set-default "$id"',
-                ],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-                start_new_session=True,
+                ]
             )
 
 
@@ -529,11 +550,7 @@ def dispatch_hardware_cmd(st: dict, kind: str, val):
         mode_map = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
         send_samsung_spp_async(mac, 0x78, bytes([mode_map.get(val, 0x01)]), pref_ch)
         if command_exists("GalaxyBudsClient"):
-            subprocess.Popen(
-                ["GalaxyBudsClient", "--set-noise-control", str(val)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            _spawn_detached(["GalaxyBudsClient", "--set-noise-control", str(val)])
     elif kind == "eq":
         eq_map = {
             "Normal": 0x00,
@@ -545,11 +562,7 @@ def dispatch_hardware_cmd(st: dict, kind: str, val):
         }
         send_samsung_spp_async(mac, 0x86, bytes([eq_map.get(val, 0x03)]), pref_ch)
         if command_exists("GalaxyBudsClient"):
-            subprocess.Popen(
-                ["GalaxyBudsClient", "--set-equalizer", str(val)],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
+            _spawn_detached(["GalaxyBudsClient", "--set-equalizer", str(val)])
     elif kind == "touch":
         # 0x00 = All touch gestures disabled (Locked); 0x01 = All touch gestures enabled (Unlocked)
         touch_byte = 0x00 if val else 0x01
@@ -673,7 +686,7 @@ def run_daemon():
             finally:
                 os.umask(old_umask)
             try:
-                bound_inode = os.stat(UNIX_SOCK_PATH).st_ino
+                bound_inode = os.lstat(UNIX_SOCK_PATH).st_ino
             except OSError:
                 bound_inode = None
             unix_server.listen(5)

@@ -417,7 +417,7 @@ install_glass_plugin() { # install_glass_plugin <source root>
     local src="$1/contrib/hypr-terminal-glass" tool="$BIN_DIR/macshell-glass-plugin"
     if [ ! -f "$src/CMakeLists.txt" ]; then warn "no contrib/hypr-terminal-glass in the source: glass plugin skipped (blur-free terminal glass stays)"; return 0; fi
     mkdir -p "$GLASS_PLUGIN_HOME/src" "$BIN_DIR" "$LINK_DIR"
-    cp -rf "$src/CMakeLists.txt" "$src/src" "$GLASS_PLUGIN_HOME/src/"
+    cp -Rf "$src/CMakeLists.txt" "$src/src" "$GLASS_PLUGIN_HOME/src/"
     cp -f "$src/macshell-glass-plugin" "$tool.new" && chmod +x "$tool.new" && mv -f "$tool.new" "$tool" && ln -sf "$tool" "$LINK_DIR/macshell-glass-plugin"
     ok "glass plugin tool -> $LINK_DIR/macshell-glass-plugin"
     if MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$tool" check >/dev/null 2>&1; then
@@ -755,13 +755,13 @@ install_extra_sources() {
                 MANUAL_LIST+=("${missing[@]}")
             fi ;;
         dnf)
-            if [ "$CAN_INSTALL" = 1 ] && printf '%s\n' "${missing[@]}" | grep -qx quickshell; then
+            if [ "$CAN_INSTALL" = 1 ] && grep -qx quickshell <<< "$(printf '%s\n' "${missing[@]}")"; then
                 say "  quickshell: enabling the errornospam/quickshell COPR"
                 $SUDO dnf copr enable -y errornospam/quickshell && $SUDO dnf install -y quickshell || { warn "could not install quickshell"; MANUAL_LIST+=(quickshell); }
                 missing=("${missing[@]/quickshell}")
             fi
             for p in "${missing[@]}"; do [ -n "$p" ] && MANUAL_LIST+=("$p"); done
-            printf '%s\n' "${missing[@]}" | grep -qx hyprland && warn "hyprland is not in your repositories: see https://wiki.hyprland.org"
+            grep -qx hyprland <<< "$(printf '%s\n' "${missing[@]}")" && warn "hyprland is not in your repositories: see https://wiki.hyprland.org"
             ;;
         apt)
             warn "not in the enabled Debian/Ubuntu repositories: ${missing[*]}"
@@ -1234,7 +1234,7 @@ verify_log_mark() {
 
 start_and_verify() {
     have qs || return 1
-    local log before=0 i up=0 gone=0 t="" bad=0 size=0
+    local log before=0 _ up=0 gone=0 t="" bad=0 size=0
     log=$(start_log); mkdir -p "$(dirname "$log")" 2>/dev/null || true
     if [ -n "$VERIFY_LOG_BASE" ]; then before="$VERIFY_LOG_BASE"; else before=$(log_bytes "$log"); fi
     VERIFY_LOG_BASE=""
@@ -1247,7 +1247,7 @@ start_and_verify() {
     fi
     if [ "$NO_VERIFY" = 1 ]; then ok "started"; return 0; fi
     say "  starting MacShell (waiting a few seconds to see that it stays up) ..."
-    for i in $(seq 1 50); do
+    for _ in $(seq 1 50); do
         sleep 0.5
         size=$(log_bytes "$log")
         [ "$size" -ge "$before" ] || before=0
@@ -2146,7 +2146,7 @@ apply_compat() { # apply_compat <source-root> <installed dirs...>
         ok "Qt ${qv:-unknown} < 6.9: installed the RectangularShadow compatibility shim"
     fi
     # MacShell asks for the "Inter Variable" font; many distros only ship static "Inter" (or none) -> alias it
-    if has_inter_font && ! fc-list -f '%{family}\n' : family 2>/dev/null | grep -qiw 'Inter Variable'; then
+    if has_inter_font && ! grep -qiw 'Inter Variable' <<< "$(fc-list -f '%{family}\n' : family 2>/dev/null)"; then
         d="${XDG_CONFIG_HOME:-$HOME/.config}/fontconfig/conf.d"
         mkdir -p "$d"
         [ -e "$d/60-macshell-inter.conf" ] && return 0
@@ -2726,7 +2726,7 @@ login_setup() {
     # the login screen = your MacLock (the same LockScreen.qml, shaders, fonts) + the greeter's own files
     cp -a "$LOCK_DEST"/. "$stage/sys/"
     local f
-    for f in shell.qml lock-via-ipc.sh enable-sleep-lock.sh build-shaders.sh hyprland.lua README.md spotify-canvas.py genius-lyrics.py .gitkeep; do rm -rf "$stage/sys/$f"; done
+    for f in shell.qml lock-via-ipc.sh enable-sleep-lock.sh build-shaders.sh hyprland.lua README.md spotify-canvas.py genius-lyrics.py .gitkeep; do rm -rf "${stage:?}/sys/$f"; done
     cp -a "$src"/. "$stage/sys/"
     mv "$stage/sys/macshell-greeter" "$stage/macshell-greeter"
     mv "$stage/sys/macshell-greeter-apply" "$stage/apply.sh"

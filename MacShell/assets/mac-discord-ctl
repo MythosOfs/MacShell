@@ -126,7 +126,7 @@ def save_state(st):
     tmp = None
     try:
         d = os.path.dirname(STATE_FILE)
-        os.makedirs(d, exist_ok=True)
+        os.makedirs(d, mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=d, delete=False, encoding="utf-8") as f:
             tmp = f.name
             json.dump(st, f)
@@ -142,8 +142,9 @@ def save_state(st):
 @contextlib.contextmanager
 def _state_lock():
     lock_path = STATE_FILE + ".lock"
-    os.makedirs(os.path.dirname(lock_path) or ".", exist_ok=True)
-    fd = os.open(lock_path, os.O_CREAT | os.O_RDWR, 0o600)
+    d = os.path.dirname(lock_path) or "."
+    os.makedirs(d, mode=0o700, exist_ok=True)
+    fd = os.open(lock_path, os.O_NOFOLLOW | os.O_CLOEXEC | os.O_CREAT | os.O_RDWR, 0o600)
     try:
         fcntl.flock(fd, fcntl.LOCK_EX)
         try:
@@ -345,11 +346,32 @@ def discord_address():
 
 
 def send_discord_shortcut(key):
+    if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_]+", key):
+        return False
     addr = discord_address()
-    if addr:
-        run_cmd(["hyprctl", "dispatch",
-                 f'hl.dsp.send_shortcut({{ mods = "CTRL SHIFT", key = "{key}", window = "address:{addr}" }})'],
-                timeout=0.8)
+    if not addr:
+        return False
+    run_cmd(["hyprctl", "dispatch",
+             f'hl.dsp.send_shortcut({{ mods = "CTRL SHIFT", key = "{key}", window = "address:{addr}" }})'],
+            timeout=0.8)
+    return True
+
+
+_detached_procs = []
+
+
+def _reap_detached():
+    _detached_procs[:] = [proc for proc in _detached_procs if proc.poll() is None]
+
+
+def _spawn_detached(args):
+    _reap_detached()
+    try:
+        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
+    except OSError as exc:
+        return exc
+    _detached_procs.append(proc)
+    return None
 
 
 def focus_or_launch():
@@ -357,12 +379,9 @@ def focus_or_launch():
     if addr:
         run_cmd(["hyprctl", "dispatch", f'hl.dsp.focus({{ window = "address:{addr}" }})'], timeout=0.8)
     else:
-        cmd = resolve_launch_cmd()
-        program = cmd.split()
-        try:
-            subprocess.Popen(program, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-        except OSError as exc:
-            return {"error": str(exc)}
+        error = _spawn_detached(resolve_launch_cmd().split())
+        if error is not None:
+            return {"error": str(error)}
     return {"ok": True}
 
 
