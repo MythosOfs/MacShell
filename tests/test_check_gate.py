@@ -278,6 +278,63 @@ wait "$bg_cleaner" || true
                 self.assertEqual(got_rc, expected_rc, f"{name}: expected rc={expected_rc}, got {got_rc}")
             self.assertEqual(missing, [], f"scheduler left jobs unlaunched (exit missing): {missing}")
 
+    def test_early_never_cache_jobs_are_reaped_before_quiet_tail_and_results(self):
+        # Gate-self jobs start before the scheduler, so their pids must be tracked and reaped explicitly; without
+        # the reap a fast warm run reads `.rc` files of still-running jobs and reports "exit missing".
+        m_start = re.search(r"^never_started=\(\)\n.*?^done\n", CHECK, re.M | re.S)
+        self.assertIsNotNone(m_start, "could not locate the early CACHE_NEVER_JOBS start block in scripts/check.sh")
+        assert m_start is not None
+        start_block = m_start.group(0)
+        self.assertIn('never_pids+=("$last_job_pid")', start_block, "early never-cache jobs must record their pid")
+        self.assertIn('py-*) [ -f "tests/${name#py-}" ] || continue ;;', start_block)
+        self.assertIn("*) continue ;;", start_block, "only per-module jobs may start before $work/args exists")
+
+        sched_at = CHECK.index('wait "$sched" || true')
+        tail_at = CHECK.index("( run_quiet_tail )")
+        self.assertLess(sched_at, tail_at)
+        self.assertIn('for pid in "${never_pids[@]}"; do', CHECK[sched_at:tail_at], "reap must follow the pool wait")
+        self.assertLess(
+            CHECK.index('for pid in "${never_pids[@]}"; do'),
+            CHECK.index('step "node tests"'),
+            "reaping must happen before job `.rc` files are read back",
+        )
+        self.assertIn('"${never_pids[@]}"', _extract_bash_function(CHECK, "cleanup"), "cleanup must stop them too")
+
+        m_wait = re.search(
+            r'^for pid in "\$\{never_pids\[@\]}"; do\n    wait "\$pid" 2>/dev/null \|\| true\ndone\n',
+            CHECK,
+            re.M,
+        )
+        self.assertIsNotNone(m_wait, "could not locate the never_pids reap loop in scripts/check.sh")
+        assert m_wait is not None
+
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-never-") as td:
+            work = Path(td) / "work"
+            (work / "jobs").mkdir(parents=True)
+            (Path(td) / "tests").mkdir()
+            for mod in ("check_gate.py", "check_isolation.py"):
+                (Path(td) / "tests" / mod).write_text("", encoding="utf-8")
+            harness = f"""
+cd {td!r}
+work={str(work)!r}
+CACHE_NEVER_JOBS=(py-check_gate.py py-check_isolation.py nodeb-1 pyb-shard-rest)
+run_one_job() {{
+    ( echo 0 > "$work/jobs/$1.rc" ) &
+    last_job_pid=$!
+}}
+{start_block}
+{m_wait.group(0)}for pid in "${{never_pids[@]}}"; do
+    kill -0 "$pid" 2>/dev/null && echo "unreaped $pid"
+done
+echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
+"""
+            r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("started=2 pids=2", r.stdout, "only py-* never jobs may start early")
+            self.assertNotIn("unreaped", r.stdout, "the reap must collect every early job's pid")
+            for name in ("py-check_gate.py", "py-check_isolation.py"):
+                self.assertTrue((work / "jobs" / f"{name}.rc").is_file(), f"{name} never ran")
+
     def test_quiet_tail_includes_load_sensitive_ai6_timing_jobs_and_solo_node_job(self):
         quiet_fn = _extract_bash_function(CHECK, "is_quiet_job")
         required_quiet = (

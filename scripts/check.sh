@@ -58,6 +58,7 @@ list_file=$work/list
 smoke_dir=$work/smoke
 mkdir "$smoke_dir"
 job_pids=()
+never_pids=()
 low_pids=()
 bg_pids=()
 cleaned=0
@@ -72,7 +73,7 @@ cleanup() {
         kill -TERM -- "$sched" 2>/dev/null || true
         wait "$sched" 2>/dev/null || true
     fi
-    for pid in "${job_pids[@]}" "${low_pids[@]}"; do
+    for pid in "${job_pids[@]}" "${never_pids[@]}" "${low_pids[@]}"; do
         [ -n "$pid" ] && [ "$pid" != "${sched:-}" ] || continue
         kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "$pid" 2>/dev/null || true
     done
@@ -1570,15 +1571,20 @@ fi
 # Shell scripts, split by shebang.
 sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/build-deptrace.sh scripts/check.sh scripts/sync-shared.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
 
-# Gate-self tests never use the result cache, so they start at t=0 instead of waiting for the preflight below.
+# Gate-self tests never use the result cache, so the per-module (py-*) ones start at t=0 instead of after the
+# preflight below; batched entries need a "$work/args" line that the planner writes later and fall through to the
+# normal pool instead. These jobs run outside the scheduler, so their pids are tracked for an explicit reap.
 never_started=()
+never_pids=()
 never_i=0
 for name in "${CACHE_NEVER_JOBS[@]}"; do
     case "$name" in
         py-*) [ -f "tests/${name#py-}" ] || continue ;;
+        *) continue ;;
     esac
     never_i=$((never_i + 1))
     run_one_job "$name" "n$never_i"
+    never_pids+=("$last_job_pid")
     never_started+=("$name")
 done
 mkdir -- "$work/bg"
@@ -2074,6 +2080,11 @@ for ((py_s = 0; py_s < py_count_k; py_s++)); do
     py_expected=$((py_expected + $(cat "$work/py_expected.$py_s")))
 done
 wait "$sched" || true
+# Reap the early gate-self jobs before the quiet tail competes for CPU and before any `.rc`/`.time` file is read
+# back, so a fast warm run can never report a still-running job as "exit missing" or truncate its log.
+for pid in "${never_pids[@]}"; do
+    wait "$pid" 2>/dev/null || true
+done
 # Quiet tail: all static checks (qmllint, shellcheck, smoke, js, qsb) and the heavy parallel pool have finished;
 # single-thread latency jobs run with a bounded cap, then multi-thread STT jobs strictly one at a time.
 lpt_order_jobs "$times_file" "$work/quiet_order" "$work/quiet_lpt"
