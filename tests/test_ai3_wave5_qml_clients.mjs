@@ -268,13 +268,19 @@ function arrowHandler(src, id, handlerName) {
 
     handleLine(JSON.stringify({ type: "delta", id: 7, delta: "GPU " }));
     handleLine(JSON.stringify({ type: "delta", id: 7, delta: "partial" }));
-    assert.equal(st.streamText, "GPU ");
+    assert.equal(st.streamText, "GPU ", "the first delta is shown at once");
+    assert.deepEqual(st.streamChunks, ["partial"], "later deltas collect until the flush timer fires");
     assert.equal(st.timerRunning, true);
+
+    flushStream();
+    assert.equal(st.streamText, "GPU partial", "flushStream appends the collected deltas");
+    assert.deepEqual(st.streamChunks, [], "flushStream must empty the preview buffer");
+    assert.equal(st.streamDirty, false, "flushStream must clear streamDirty");
 
     // Stale reset from another request id must be ignored
     handleLine(JSON.stringify({ type: "reset", id: 6 }));
-    assert.equal(st.streamText, "GPU ", "stale reset id must not clear active stream");
-    assert.equal(st.streamChunks.length, 2);
+    assert.equal(st.streamText, "GPU partial", "stale reset id must not clear active stream");
+    assert.deepEqual(st.streamChunks, [], "a stale reset must not refill the preview buffer");
 
     // Active reset clears preview buffer and disarms timer before CPU fallback streams
     handleLine(JSON.stringify({ type: "reset", id: 7 }));
