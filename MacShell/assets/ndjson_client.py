@@ -220,6 +220,7 @@ class NdjsonClient:
                 self._broken = True
                 _mute_stdout()
                 return 0
+        import math
         import select
         import time
         idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
@@ -231,6 +232,13 @@ class NdjsonClient:
             now = time.monotonic()
             for sock in [s for s, st in self._streams.items() if now >= st[5]]:
                 self._finish(sock, None)
+            for sock in list(self._streams):
+                try:
+                    fileno = sock.fileno()
+                except (OSError, ValueError, AttributeError):
+                    fileno = -1
+                if fileno < 0:
+                    self._finish(sock, None)
             if self._streams:
                 quiet_since = now                   # an open answer is not quiet, however long it takes
                 wake = min(st[5] for st in self._streams.values())
@@ -244,17 +252,23 @@ class NdjsonClient:
                 poller = select.poll()
                 src_by_fd = {0: 0}
                 poller.register(0, select.POLLIN)
-                for sock in self._streams:
+                for sock in list(self._streams):
+                    if sock not in self._streams:
+                        continue
                     try:
                         fileno = sock.fileno()
                     except (OSError, ValueError, AttributeError):
+                        fileno = -1
+                    if fileno < 0:
+                        self._finish(sock, None)
                         continue
-                    if fileno < 0 or fileno in src_by_fd:
+                    if fileno in src_by_fd:
                         continue
                     src_by_fd[fileno] = sock
                     poller.register(fileno, select.POLLIN)
                 mask = select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL
-                ready = [src_by_fd[fd] for fd, ev in poller.poll(int(timeout * 1000))
+                poll_ms = 0 if timeout <= 0 else max(1, math.ceil(timeout * 1000))
+                ready = [src_by_fd[fd] for fd, ev in poller.poll(poll_ms)
                          if ev & mask and fd in src_by_fd]
             if ready is None:
                 ready, _, _ = select.select([0, *self._streams], [], [], timeout)

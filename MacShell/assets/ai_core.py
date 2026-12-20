@@ -124,47 +124,67 @@ def request_read_deadline(default: float = 5.0) -> float:
     return default
 
 
+_BIND_SEQ = 0
+
+
 def _bind_lock():
     threading = lazy("threading")
     return _MODS.setdefault("__bind_lock", threading.Lock())
 
 
+def _bind_tmp_path(path: str, seq: int) -> str:
+    rand = os.urandom(3).hex()
+    tmp = f"{path}.{os.getpid()}.{seq}.{rand}.tmp"
+    if len(tmp.encode("utf-8")) <= 107:
+        return tmp
+    token = f"{os.getpid() & 0xFFFF:x}{seq:x}{rand}"
+    tmp = f"{path}.{token}.tmp"
+    if len(tmp.encode("utf-8")) <= 107:
+        return tmp
+    tmp = f"{path}.{token}"
+    if len(tmp.encode("utf-8")) <= 107:
+        return tmp
+    parent = os.path.dirname(path) or "."
+    tmp = os.path.join(parent, f".ms{token}.tmp")
+    if len(tmp.encode("utf-8")) <= 107:
+        return tmp
+    raise OSError("unix socket path too long")
+
+
 def bind_unix_listener(sock_path, backlog: int = 64, mode: int = 0o600, nonblocking: bool = False):
     """Atomic bind: bind(tmp) -> chmod(0600) -> listen(64) -> replace(sock), returning (srv, bound_inode)."""
+    global _BIND_SEQ
     socket = lazy("socket")
     path = os.fspath(sock_path)
-    tmp = f"{path}.{os.getpid()}.tmp"
-    if len(tmp.encode("utf-8")) > 100:
-        tmp = f"{path}.t{os.getpid() & 0xFFFF:x}"
-    if len(tmp.encode("utf-8")) > 107:
-        raise OSError("unix socket path too long")
     with _bind_lock():
+        _BIND_SEQ += 1
+        tmp = _bind_tmp_path(path, _BIND_SEQ)
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        bound = False
         try:
             old = os.umask(0o177)
             try:
                 srv.bind(tmp)
+                bound = True
             finally:
                 os.umask(old)
             os.chmod(tmp, mode)
             srv.listen(backlog)
             if nonblocking:
                 srv.setblocking(False)
+            bound_inode = os.lstat(tmp).st_ino
             os.replace(tmp, path)
         except BaseException:
             try:
                 srv.close()
             except OSError:
                 pass
-            try:
-                os.unlink(tmp)
-            except OSError:
-                pass
+            if bound:
+                try:
+                    os.unlink(tmp)
+                except OSError:
+                    pass
             raise
-        try:
-            bound_inode = os.stat(path).st_ino
-        except OSError:
-            bound_inode = None
     return srv, bound_inode
 
 
@@ -1073,10 +1093,11 @@ def safe_req_id(val):
 class _GuardDone:
     """Done handle: set() wakes the deadline watcher and unregisters any cancel watcher."""
 
-    def __init__(self, cancel, remover) -> None:
+    def __init__(self, cancel, remover, entry=None) -> None:
         self._ev = lazy("threading").Event()
         self._cancel = cancel
         self._remover = remover
+        self._entry = entry
 
     def is_set(self) -> bool:
         return self._ev.is_set()
@@ -1087,16 +1108,22 @@ class _GuardDone:
     def set(self) -> None:
         self._ev.set()
         remover, self._remover = self._remover, None
+        self._cancel = None
         if remover is not None:
             try:
                 remover()
             except Exception:
                 pass
+        entry, self._entry = self._entry, None
+        if entry is not None:
+            _guard_cancel_entry(entry)
 
 
 _GUARD_HEAP: list = []
 _GUARD_SEQ = 0
+_GUARD_DEAD = 0
 _GUARD_THREAD_STARTED = False
+_GUARD_THREAD_PID = os.getpid()
 
 
 def _guard_cond():
@@ -1104,37 +1131,85 @@ def _guard_cond():
     return _MODS.setdefault("__guard_cond", threading.Condition())
 
 
+def _guard_compact() -> None:
+    global _GUARD_DEAD
+    if _GUARD_DEAD < 64 or _GUARD_DEAD * 2 < len(_GUARD_HEAP):
+        return
+    heapq = lazy("heapq")
+    active = [entry for entry in _GUARD_HEAP if not entry[4]]
+    _GUARD_HEAP[:] = active
+    heapq.heapify(_GUARD_HEAP)
+    _GUARD_DEAD = 0
+
+
+def _guard_cancel_entry(entry) -> None:
+    global _GUARD_DEAD
+    cond = _guard_cond()
+    with cond:
+        if entry[4]:
+            return
+        entry[4] = True
+        entry[2] = None
+        entry[3] = None
+        _GUARD_DEAD += 1
+        before = len(_GUARD_HEAP)
+        _guard_compact()
+        if len(_GUARD_HEAP) != before:
+            cond.notify()
+
+
 def _guard_loop(cond) -> None:
-    heap = _GUARD_HEAP
+    global _GUARD_DEAD
+    heapq = lazy("heapq")
     while True:
         with cond:
-            while not heap:
+            while not _GUARD_HEAP:
                 cond.wait()
             now = time.monotonic()
-            top = heap[0]
-            if top[2].is_set():
-                lazy("heapq").heappop(heap)
+            top = _GUARD_HEAP[0]
+            if top[4]:
+                heapq.heappop(_GUARD_HEAP)
+                if _GUARD_DEAD > 0:
+                    _GUARD_DEAD -= 1
                 continue
             if top[0] > now:
                 cond.wait(top[0] - now)
                 continue
-            lazy("heapq").heappop(heap)
-            done, shutdown = top[2], top[3]
-        if not done.is_set():
-            shutdown()
+            entry = heapq.heappop(_GUARD_HEAP)
+            done, shutdown = entry[2], entry[3]
+            entry[4] = True
+            entry[2] = None
+            entry[3] = None
+            if done is not None and done._entry is entry:
+                done._entry = None
+        if done is not None and not done.is_set():
+            try:
+                shutdown()
+            except Exception:
+                pass
 
 
 def _guard_schedule(deadline: float, done, shutdown) -> None:
-    global _GUARD_SEQ, _GUARD_THREAD_STARTED
+    global _GUARD_SEQ, _GUARD_DEAD, _GUARD_HEAP, _GUARD_THREAD_STARTED, _GUARD_THREAD_PID
     threading = lazy("threading")
     heapq = lazy("heapq")
     cond = _guard_cond()
     with cond:
+        pid = os.getpid()
+        if _GUARD_THREAD_PID != pid:
+            _GUARD_HEAP = []
+            _GUARD_SEQ = 0
+            _GUARD_DEAD = 0
+            _GUARD_THREAD_STARTED = False
+            _GUARD_THREAD_PID = pid
         if not _GUARD_THREAD_STARTED:
             _GUARD_THREAD_STARTED = True
+            _GUARD_THREAD_PID = pid
             threading.Thread(target=_guard_loop, args=(cond,), daemon=True).start()
         _GUARD_SEQ += 1
-        heapq.heappush(_GUARD_HEAP, [deadline, _GUARD_SEQ, done, shutdown])
+        entry = [deadline, _GUARD_SEQ, done, shutdown, False]
+        done._entry = entry
+        heapq.heappush(_GUARD_HEAP, entry)
         cond.notify()
 
 

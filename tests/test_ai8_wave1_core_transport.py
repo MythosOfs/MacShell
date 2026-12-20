@@ -14,6 +14,7 @@ import threading
 import time
 import unittest
 import unittest.mock
+import warnings
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -125,6 +126,87 @@ class StreamGuardSharedTimerTests(unittest.TestCase):
             a.close()
             b.close()
 
+    def test_5000_finished_guards_behind_long_guard_heap_bounded(self):
+        class _Sock:
+            def shutdown(self, *_a):
+                pass
+
+        gate = ai_core.CancelGate()
+        long_done = ai_core.stream_guard(_Sock(), gate.event, time.monotonic() + 3600.0)
+        try:
+            for _ in range(5000):
+                done = ai_core.stream_guard(_Sock(), gate.event, time.monotonic() + 3600.0)
+                done.set()
+            self.assertLessEqual(len(ai_core._GUARD_HEAP), 65)
+            self.assertLess(ai_core._GUARD_DEAD, 64)
+            cancelled = [entry for entry in ai_core._GUARD_HEAP if entry[4]]
+            self.assertTrue(all(entry[2] is None and entry[3] is None for entry in cancelled))
+        finally:
+            long_done.set()
+
+    def test_fork_resets_guard_timer_pid_and_heap(self):
+        if not hasattr(os, "fork"):
+            self.skipTest("os.fork unavailable")
+
+        class _Sock:
+            def shutdown(self, *_a):
+                pass
+
+        gate = ai_core.CancelGate()
+        prime = ai_core.stream_guard(_Sock(), gate.event, time.monotonic() + 3600.0)
+        prime.set()
+        r, w = os.pipe()
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            pid = os.fork()
+        if pid == 0:
+            os.close(r)
+            ok = b"0"
+            try:
+                a, b = socket.socketpair()
+                done = ai_core.stream_guard(a, None, time.monotonic() + 0.05)
+                a.settimeout(1.0)
+                data = a.recv(16)
+                ok = b"1" if data == b"" and ai_core._GUARD_THREAD_PID == os.getpid() else b"2"
+                done.set()
+                a.close()
+                b.close()
+            except BaseException as exc:
+                ok = b"E" + repr(exc).encode()[:60]
+            try:
+                os.write(w, ok)
+            finally:
+                os._exit(0)
+        os.close(w)
+        data = b""
+        while True:
+            chunk = os.read(r, 64)
+            if not chunk:
+                break
+            data += chunk
+        os.close(r)
+        _, status = os.waitpid(pid, 0)
+        self.assertTrue(os.WIFEXITED(status), status)
+        self.assertEqual(data, b"1")
+
+    def test_shutdown_exception_does_not_kill_shared_timer(self):
+        class _BadSock:
+            def shutdown(self, *_a):
+                raise RuntimeError("boom")
+
+        done = ai_core.stream_guard(_BadSock(), None, time.monotonic() + 0.01)
+        time.sleep(0.03)
+        done.set()
+        a, b = socket.socketpair()
+        try:
+            done2 = ai_core.stream_guard(a, None, time.monotonic() + 0.02)
+            a.settimeout(1.0)
+            self.assertEqual(a.recv(16), b"")
+            done2.set()
+        finally:
+            a.close()
+            b.close()
+
 
 class NdjsonTransportTests(unittest.TestCase):
     def test_pump_1000_line_256k_burst_flushes_once_linear(self):
@@ -159,6 +241,49 @@ class NdjsonTransportTests(unittest.TestCase):
                 self.assertIn(sock, client._streams)
                 self.assertFalse(sock.closed)
                 self.assertEqual(out.getvalue(), "")
+
+    def test_sub_millisecond_poll_timeout_rounds_up_to_one_ms(self):
+        calls = []
+
+        class _FakePoller:
+            def register(self, *_a):
+                pass
+
+            def poll(self, timeout):
+                calls.append(timeout)
+                return []
+
+        client = ndjson_client.NdjsonClient()
+        out = _CountingOut()
+        with unittest.mock.patch.object(ndjson_client.sys, "stdout", out), \
+             unittest.mock.patch.object(select, "poll", return_value=_FakePoller()), \
+             unittest.mock.patch.dict(os.environ, {"MACSHELL_CLIENT_IDLE": ""}), \
+             unittest.mock.patch.object(time, "monotonic", side_effect=[100.0, 100.0, 101.0]):
+            self.assertEqual(client.run(lambda req, c: None, idle=0.0004, announce=False), 0)
+        self.assertEqual(calls, [1])
+
+    def test_closed_fileno_stream_is_finished_immediately(self):
+        class _ClosedSock:
+            def __init__(self):
+                self.closed = False
+
+            def fileno(self):
+                return -1
+
+            def close(self):
+                self.closed = True
+
+        sock = _ClosedSock()
+        client = ndjson_client.NdjsonClient()
+        client.open(lambda: sock, 5, "done", {"ok": False, "error": "closed"}, 180.0)
+        out = _CountingOut()
+        with unittest.mock.patch.object(ndjson_client.sys, "stdout", out), \
+             unittest.mock.patch.object(time, "monotonic", side_effect=[100.0, 100.001, 101.0]):
+            self.assertEqual(client.run(lambda req, c: None, idle=0.0, announce=False), 0)
+        self.assertTrue(sock.closed)
+        self.assertNotIn(sock, client._streams)
+        lines = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertEqual(lines, [{"ok": False, "error": "closed", "type": "done", "id": 5}])
 
     def test_poll_path_handles_ready_stream_without_select_fallback(self):
         a, b = socket.socketpair()
@@ -237,6 +362,57 @@ class BindListenerRaceTests(unittest.TestCase):
                     srv.close()
                 try:
                     os.unlink(path)
+                except OSError:
+                    pass
+
+    def test_lstat_before_replace_returns_bound_inode(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "daemon.sock")
+            events = []
+            orig_lstat = os.lstat
+            orig_replace = os.replace
+
+            def lstat(p, *args, **kwargs):
+                st = orig_lstat(p, *args, **kwargs)
+                events.append(("lstat", os.fspath(p), st.st_ino))
+                return st
+
+            def replace(src, dst):
+                events.append(("replace", os.fspath(src), os.fspath(dst)))
+                return orig_replace(src, dst)
+
+            with unittest.mock.patch.object(ai_core.os, "lstat", side_effect=lstat), \
+                 unittest.mock.patch.object(ai_core.os, "replace", side_effect=replace):
+                srv, inode = ai_core.bind_unix_listener(path)
+            try:
+                kinds = [e[0] for e in events]
+                self.assertEqual(kinds[:2], ["lstat", "replace"])
+                tmp, tmp_ino = events[0][1], events[0][2]
+                self.assertEqual(events[1][1], tmp)
+                self.assertEqual(events[1][2], path)
+                self.assertEqual(inode, tmp_ino)
+            finally:
+                srv.close()
+                os.unlink(path)
+
+    def test_eaddrinuse_does_not_unlink_live_tmp_socket(self):
+        with tempfile.TemporaryDirectory() as td:
+            path = os.path.join(td, "daemon.sock")
+            live_tmp = os.path.join(td, "live.tmp")
+            other = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            other.bind(live_tmp)
+            try:
+                live_ino = os.lstat(live_tmp).st_ino
+                with unittest.mock.patch.object(ai_core, "_bind_tmp_path", return_value=live_tmp):
+                    with self.assertRaises(OSError):
+                        ai_core.bind_unix_listener(path)
+                self.assertTrue(os.path.exists(live_tmp))
+                self.assertEqual(os.lstat(live_tmp).st_ino, live_ino)
+                self.assertFalse(os.path.exists(path))
+            finally:
+                other.close()
+                try:
+                    os.unlink(live_tmp)
                 except OSError:
                     pass
 
