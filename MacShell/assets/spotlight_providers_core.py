@@ -54,24 +54,27 @@ _AI_CORE = None
 def _ai_core():
     global _AI_CORE
     if _AI_CORE is None:
-        import importlib.util
-        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_core.py")
-        existing = sys.modules.get("macshell_ai_core")
-        if existing is not None and getattr(existing, "__file__", None) == path:
-            _AI_CORE = existing
-        else:
-            spec = importlib.util.spec_from_file_location("macshell_ai_core", path)
-            if spec is None or spec.loader is None:
-                raise RuntimeError("ai_core.py not found next to spotlight_providers_core.py")
-            mod = importlib.util.module_from_spec(spec)
-            old = sys.dont_write_bytecode
-            sys.dont_write_bytecode = True
-            try:
-                spec.loader.exec_module(mod)
-            finally:
-                sys.dont_write_bytecode = old
-            sys.modules["macshell_ai_core"] = mod
-            _AI_CORE = mod
+        try:
+            import importlib.util
+            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_core.py")
+            existing = sys.modules.get("macshell_ai_core")
+            if existing is not None and getattr(existing, "__file__", None) == path:
+                _AI_CORE = existing
+            else:
+                spec = importlib.util.spec_from_file_location("macshell_ai_core", path)
+                if spec is None or spec.loader is None:
+                    raise RuntimeError("ai_core.py not found next to spotlight_providers_core.py")
+                mod = importlib.util.module_from_spec(spec)
+                old = sys.dont_write_bytecode
+                sys.dont_write_bytecode = True
+                try:
+                    spec.loader.exec_module(mod)
+                finally:
+                    sys.dont_write_bytecode = old
+                sys.modules["macshell_ai_core"] = mod
+                _AI_CORE = mod
+        except (OSError, ImportError, RuntimeError):
+            return None
     return _AI_CORE
 
 
@@ -81,12 +84,12 @@ def _vec_accel_reset() -> None:
 
 
 def _vec_accel():
-    ai = _ai_core()
-    override = ai.vec_accel_env()
     cache = _VEC_ACCEL
-    if cache["loaded"] and cache["key"] == override:
-        return cache["functions"]
     with _VEC_ACCEL_LOCK:
+        ai = _ai_core()
+        if ai is None:
+            return None
+        override = ai.vec_accel_env()
         if cache["loaded"] and cache["key"] == override:
             return cache["functions"]
         functions = None
