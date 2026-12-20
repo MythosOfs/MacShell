@@ -2213,26 +2213,17 @@ def worker_serve(
             except ValueError:
                 pass
 
-    signalled = [False]
     sig_mod = _signal()
-    is_main = _threading().current_thread() is _threading().main_thread()
-    old_wfd = -1
-    wakeup_set = False
+    sig_guard = None
     atexit = _lazy("atexit")
     try:
-        if is_main:
-            def _on_signal(_signum: int, _frame: Any) -> None:
-                signalled[0] = True
-            old_wfd = sig_mod.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-            wakeup_set = True
-            sig_mod.signal(sig_mod.SIGTERM, _on_signal)
-            sig_mod.signal(sig_mod.SIGINT, _on_signal)
+        sig_guard = ac.install_wakeup_signals(wake_w, sig_mod=sig_mod)
         server, bound_inode = _bind_daemon_socket(sock_path)
         atexit.register(cleanup)
         server.setblocking(False)
         ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
         ino_ref[0] = int(ino_fd)
-        while not stop_event.is_set() and not signalled[0]:
+        while not stop_event.is_set() and not sig_guard.signalled:
             if _socket_inode(sock_path) != bound_inode:
                 stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
                 break
@@ -2252,7 +2243,7 @@ def worker_serve(
                 continue
             except (OSError, ValueError):
                 break
-            if signalled[0]:
+            if sig_guard.signalled:
                 stop_event.set()
                 break
             if wake_r in ready:
@@ -2301,17 +2292,8 @@ def worker_serve(
                 except ValueError:
                     pass
     finally:
-        if is_main:
-            try:
-                sig_mod.signal(sig_mod.SIGTERM, sig_mod.SIG_IGN)
-                sig_mod.signal(sig_mod.SIGINT, sig_mod.SIG_IGN)
-            except (OSError, ValueError):
-                pass
-            if wakeup_set:
-                try:
-                    sig_mod.set_wakeup_fd(old_wfd)
-                except (OSError, ValueError):
-                    pass
+        if sig_guard is not None:
+            sig_guard.teardown()
         stop_event.set()
         try:
             w.cleanup()
@@ -3989,26 +3971,17 @@ def serve() -> int:
 
     last_activity = [time.monotonic()]
     last_state = ["idle"]
-    signalled = [False]
     sig_mod = _signal()
-    is_main = _threading().current_thread() is _threading().main_thread()
-    old_wfd = -1
-    wakeup_set = False
+    sig_guard = None
     atexit = _lazy("atexit")
     try:
-        if is_main:
-            def _on_signal(_signum: int, _frame: Any) -> None:
-                signalled[0] = True
-            old_wfd = sig_mod.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-            wakeup_set = True
-            sig_mod.signal(sig_mod.SIGTERM, _on_signal)
-            sig_mod.signal(sig_mod.SIGINT, _on_signal)
+        sig_guard = ac.install_wakeup_signals(wake_w, sig_mod=sig_mod)
         server, bound_inode = _bind_daemon_socket(sock_path)
         atexit.register(cleanup)
         server.setblocking(False)
         ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
         ino_ref[0] = int(ino_fd)
-        while not stop_event.is_set() and not signalled[0]:
+        while not stop_event.is_set() and not sig_guard.signalled:
             if _socket_inode(sock_path) != bound_inode:
                 stop_event.set()  # socket was unlinked/replaced externally: exit cleanly
                 break
@@ -4035,7 +4008,7 @@ def serve() -> int:
                 continue
             except (OSError, ValueError):
                 break
-            if signalled[0]:
+            if sig_guard.signalled:
                 stop_event.set()
                 break
             if wake_r in ready:
@@ -4080,17 +4053,8 @@ def serve() -> int:
             if stop_event.is_set():
                 break
     finally:
-        if is_main:
-            try:
-                sig_mod.signal(sig_mod.SIGTERM, sig_mod.SIG_IGN)
-                sig_mod.signal(sig_mod.SIGINT, sig_mod.SIG_IGN)
-            except (OSError, ValueError):
-                pass
-            if wakeup_set:
-                try:
-                    sig_mod.set_wakeup_fd(old_wfd)
-                except (OSError, ValueError):
-                    pass
+        if sig_guard is not None:
+            sig_guard.teardown()
         stop_event.set()
         if idle_shutdown[0]:
             announce_idle_shutdown()

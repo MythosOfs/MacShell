@@ -190,3 +190,92 @@ def read_events(fd: int) -> list[tuple[int, int, bytes]] | None:
             off += name_len
             events.append((wd, mask, name))
     return events
+
+
+def ignore_termination_signals(signals=("SIGTERM", "SIGINT"), *, sig_mod=None) -> None:
+    """Switch termination signals to SIG_IGN so a second SIGTERM cannot abort daemon cleanup.
+
+    Uses getattr guards for SIG_IGN and signal constants and ignores OSError/ValueError
+    (e.g. when called from a non-main thread).
+    """
+    if sig_mod is None:
+        import signal as sig_mod
+    sig_ign = getattr(sig_mod, "SIG_IGN", None)
+    if sig_ign is None:
+        return
+    for name in signals:
+        signum = getattr(sig_mod, name, None) if isinstance(name, str) else name
+        if signum is None:
+            continue
+        try:
+            sig_mod.signal(signum, sig_ign)
+        except (OSError, ValueError):
+            pass
+
+
+class WakeupSignalGuard:
+    """Lock-free SIGTERM/SIGINT handler backed by signal.set_wakeup_fd.
+
+    Only installs handlers on the main thread (no-op off the main thread). Registers
+    `set_wakeup_fd` BEFORE `signal.signal` so no signal can arrive without writing a wake
+    byte to `wake_w`. Calling `teardown()` sets SIG_IGN and restores the prior wakeup fd
+    BEFORE the caller closes the wake pipe.
+    """
+
+    def __init__(self, wake_w: int, *, sig_mod=None) -> None:
+        self._signalled = [False]
+        self._sig_mod = sig_mod
+        self._is_main = threading.current_thread() is threading.main_thread()
+        self._old_wfd: int | None = None
+        self._wakeup_set = False
+        if not self._is_main:
+            return
+        if self._sig_mod is None:
+            import signal as _signal_mod
+            self._sig_mod = _signal_mod
+        sig_mod_ref = self._sig_mod
+        signalled = self._signalled
+
+        def _on_signal(_signum, _frame) -> None:
+            signalled[0] = True
+
+        try:
+            self._old_wfd = sig_mod_ref.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+            self._wakeup_set = True
+        except (OSError, ValueError, AttributeError):
+            self._old_wfd = None
+            self._wakeup_set = False
+        for name in ("SIGTERM", "SIGINT"):
+            signum = getattr(sig_mod_ref, name, None)
+            if signum is None:
+                continue
+            try:
+                sig_mod_ref.signal(signum, _on_signal)
+            except (OSError, ValueError):
+                pass
+
+    @property
+    def signalled(self) -> bool:
+        return self._signalled[0]
+
+    def teardown(self) -> None:
+        """Ignore SIGTERM/SIGINT and restore the previous wakeup fd before closing wake_w."""
+        if not self._is_main:
+            return
+        sig_mod_ref = self._sig_mod
+        if sig_mod_ref is None:
+            return
+        ignore_termination_signals(sig_mod=sig_mod_ref)
+        if self._wakeup_set and self._old_wfd is not None:
+            old_wfd = self._old_wfd
+            self._wakeup_set = False
+            self._old_wfd = None
+            try:
+                sig_mod_ref.set_wakeup_fd(old_wfd)
+            except (OSError, ValueError, AttributeError):
+                pass
+
+
+def install_wakeup_signals(wake_w: int, *, sig_mod=None) -> WakeupSignalGuard:
+    """Install a lock-free WakeupSignalGuard for `wake_w`."""
+    return WakeupSignalGuard(wake_w, sig_mod=sig_mod)

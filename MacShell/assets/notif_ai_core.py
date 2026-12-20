@@ -1057,12 +1057,7 @@ class NotifDaemon:
                     except OSError:
                         pass
         finally:
-            for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
-                if signum is not None:
-                    try:
-                        _sig.signal(signum, _sig.SIG_IGN)     # a second SIGTERM must not cut the cleanup short
-                    except (OSError, ValueError):
-                        pass
+            _core.ignore_termination_signals(sig_mod=_sig)     # a second SIGTERM must not cut the cleanup short
             if stale_fd >= 0:
                 try:
                     os.close(stale_fd)

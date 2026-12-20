@@ -243,6 +243,16 @@ def drain_nonblocking(fd: int) -> None:
     _inotify_core().drain_nonblocking(fd)
 
 
+def ignore_termination_signals(signals=("SIGTERM", "SIGINT"), *, sig_mod=None) -> None:
+    """Switch termination signals to SIG_IGN so cleanup is not aborted by a second signal."""
+    _inotify_core().ignore_termination_signals(signals, sig_mod=sig_mod)
+
+
+def install_wakeup_signals(wake_w: int, *, sig_mod=None):
+    """Install a lock-free WakeupSignalGuard for `wake_w` (canonical helper in inotify_core.py)."""
+    return _inotify_core().install_wakeup_signals(wake_w, sig_mod=sig_mod)
+
+
 def unlink_if_same_inode(path, bound_inode) -> None:
     """Unlink only our own socket: a replacement daemon's socket must survive a late cleanup."""
     try:

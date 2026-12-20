@@ -3345,20 +3345,7 @@ def serve() -> int:
     last = [time.monotonic()]
     client_sem = threading.BoundedSemaphore(32)
 
-    signalled = [False]
-    signal_main = threading.current_thread() is threading.main_thread()
-    old_wfd = None
-
-    def on_signal(_sig, _frame):
-        signalled[0] = True
-
-    if signal_main:
-        try:
-            old_wfd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-            signal.signal(signal.SIGTERM, on_signal)
-            signal.signal(signal.SIGINT, on_signal)
-        except (OSError, ValueError):
-            pass
+    sig_guard = _inotify_core().WakeupSignalGuard(wake_w, sig_mod=signal)
 
     def socket_identity_ok() -> bool:
         if bound_inode is None:
@@ -3488,7 +3475,7 @@ def serve() -> int:
 
     try:
         while not stop.is_set():
-            if signalled[0]:
+            if sig_guard.signalled:
                 stop.set()
                 break
             if not socket_identity_ok():
@@ -3512,7 +3499,7 @@ def serve() -> int:
                 ready, _, _ = select.select(watch_fds, [], [], sel_timeout)
             except (OSError, ValueError):
                 break
-            if signalled[0]:
+            if sig_guard.signalled:
                 stop.set()
                 break
             if wake_r in ready:
@@ -3566,17 +3553,7 @@ def serve() -> int:
                 except OSError:
                     pass
     finally:
-        if signal_main:
-            try:
-                signal.signal(signal.SIGTERM, signal.SIG_IGN)
-                signal.signal(signal.SIGINT, signal.SIG_IGN)
-            except (OSError, ValueError):
-                pass
-            if old_wfd is not None:
-                try:
-                    signal.set_wakeup_fd(old_wfd)
-                except (OSError, ValueError):
-                    pass
+        sig_guard.teardown()
         stop.set()
         try:
             srv.close()

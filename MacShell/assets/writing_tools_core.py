@@ -1016,12 +1016,7 @@ class Daemon:
                     except OSError:
                         pass
         finally:
-            for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
-                if signum is not None:
-                    try:
-                        _sig.signal(signum, _sig.SIG_IGN)
-                    except (OSError, ValueError):
-                        pass
+            _core.ignore_termination_signals(sig_mod=_sig)
             if stale_fd >= 0:
                 try:
                     os.close(stale_fd)

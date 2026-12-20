@@ -677,21 +677,12 @@ class SpotlightClientAndDaemonTests(unittest.TestCase):
 
     def test_lock_free_signal_pattern_and_finally_order(self):
         src = PROVIDERS_CORE.read_text(encoding="utf-8")
-        idx = src.index("    def on_signal(_sig, _frame):")
-        end = src.index("\n\n", idx)
-        handler = src[idx:end]
-        self.assertIn("signalled[0] = True", handler)
-        for forbidden in ("stop.set", "wake(", "wake_lock", "os.write"):
-            self.assertNotIn(forbidden, handler)
-        self.assertIn("signalled = [False]", src)
-        self.assertIn("signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)", src)
-        finally_idx = src.rindex("    finally:\n        if signal_main:")
-        final_block = src[finally_idx:src.index("stop.set()", finally_idx)]
-        self.assertIn("signal.SIG_IGN", final_block)
-        self.assertIn("signal.set_wakeup_fd(old_wfd)", final_block)
+        self.assertIn("_inotify_core().WakeupSignalGuard(wake_w, sig_mod=signal)", src)
+        self.assertIn("sig_guard.signalled", src)
+        finally_idx = src.rindex("    finally:\n        sig_guard.teardown()")
         raw = src[finally_idx:]
-        self.assertLess(raw.index("signal.SIG_IGN"), raw.index("signal.set_wakeup_fd(old_wfd)"))
-        self.assertLess(raw.index("signal.set_wakeup_fd(old_wfd)"), raw.index("for fd in (wake_r, wake_w)"))
+        self.assertLess(raw.index("sig_guard.teardown()"), raw.index("stop.set()"))
+        self.assertLess(raw.index("sig_guard.teardown()"), raw.index("for fd in (wake_r, wake_w)"))
 
     def test_coalescing_search_client_supersedes_buffered_search(self):
         env = self._daemon_env(HOME=str(self.base / "home"), XDG_CACHE_HOME=str(self.base / "cache"),

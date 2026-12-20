@@ -5740,6 +5740,198 @@ class RepoInvariantsTest(unittest.TestCase):
                 os.close(r_fd)
                 os.close(w_fd)
 
+    def test_single_canonical_wakeup_signal_guard(self):
+        """Lock-free signal/wakeup-fd setup and SIG_IGN teardown must live in inotify_core.py (re-exported by ai_core.py).
+
+        Previously 5 daemon loops copied set_wakeup_fd + signalled=[False] + SIG_IGN teardown with drift
+        (missing is_main guard, missing OSError/ValueError handling, or signal.signal registered before
+        set_wakeup_fd leaving a wake-byte race window), and 3 LLM daemons duplicated SIG_IGN teardown loops.
+        """
+        canonical_rel = "MacShell/assets/inotify_core.py"
+        reexport_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        reexport_path = ROOT / reexport_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+        self.assertTrue(reexport_path.is_file(), f"re-export module {reexport_rel} must exist")
+
+        ai_core_daemons = frozenset({
+            "MacShell/assets/live_transcribe_core.py",
+            "MacShell/assets/notif_ai_core.py",
+            "MacShell/assets/screenshot_search_core.py",
+            "MacShell/assets/semantic_search_core.py",
+            "MacShell/assets/shell_ai_core.py",
+            "MacShell/assets/spotlight_providers_core.py",
+            "MacShell/assets/writing_tools_core.py",
+        })
+
+        offenders: list[str] = []
+        canonical_guard_nodes: list[ast.ClassDef] = []
+        canonical_ign_nodes: list[ast.FunctionDef] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and node.name == "WakeupSignalGuard":
+                    if rel == canonical_rel:
+                        canonical_guard_nodes.append(node)
+                    else:
+                        offenders.append(f"{rel}:{node.lineno}: duplicate `class WakeupSignalGuard` (use {canonical_rel})")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "ignore_termination_signals":
+                    if rel == canonical_rel:
+                        canonical_ign_nodes.append(node)
+                    elif rel != reexport_rel:
+                        offenders.append(f"{rel}:{node.lineno}: duplicate `def ignore_termination_signals` (use {canonical_rel})")
+                elif rel != canonical_rel and isinstance(node, ast.Call):
+                    if isinstance(node.func, ast.Attribute) and node.func.attr == "set_wakeup_fd":
+                        offenders.append(
+                            f"{rel}:{node.lineno}: raw `set_wakeup_fd()` call (use {canonical_rel}:WakeupSignalGuard)"
+                        )
+                elif rel in ai_core_daemons:
+                    if isinstance(node, ast.Attribute) and node.attr == "SIG_IGN":
+                        offenders.append(
+                            f"{rel}:{node.lineno}: inline `SIG_IGN` teardown (use WakeupSignalGuard or ignore_termination_signals)"
+                        )
+                    elif isinstance(node, ast.Constant) and node.value == "SIG_IGN":
+                        offenders.append(
+                            f"{rel}:{node.lineno}: inline `'SIG_IGN'` teardown (use WakeupSignalGuard or ignore_termination_signals)"
+                        )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate signal/wakeup-fd or inline SIG_IGN teardown outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(len(canonical_guard_nodes), 1, f"expected 1 WakeupSignalGuard in {canonical_rel}")
+        self.assertEqual(len(canonical_ign_nodes), 1, f"expected 1 ignore_termination_signals in {canonical_rel}")
+
+        # Ordering check inside WakeupSignalGuard: set_wakeup_fd before signal(), SIG_IGN before restore.
+        methods = {
+            m.name: m for m in canonical_guard_nodes[0].body
+            if isinstance(m, ast.FunctionDef)
+        }
+        self.assertIn("__init__", methods)
+        self.assertIn("teardown", methods)
+        init_wakeup_lines = [
+            n.lineno for n in ast.walk(methods["__init__"])
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "set_wakeup_fd"
+        ]
+        init_sig_lines = [
+            n.lineno for n in ast.walk(methods["__init__"])
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "signal"
+        ]
+        self.assertTrue(init_wakeup_lines and init_sig_lines)
+        self.assertLess(
+            min(init_wakeup_lines),
+            min(init_sig_lines),
+            "WakeupSignalGuard.__init__ must call set_wakeup_fd BEFORE signal.signal (race window)",
+        )
+        td_ign_lines = [
+            n.lineno for n in ast.walk(methods["teardown"])
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Name) and n.func.id == "ignore_termination_signals"
+        ]
+        td_wakeup_lines = [
+            n.lineno for n in ast.walk(methods["teardown"])
+            if isinstance(n, ast.Call) and isinstance(n.func, ast.Attribute) and n.func.attr == "set_wakeup_fd"
+        ]
+        self.assertTrue(td_ign_lines and td_wakeup_lines)
+        self.assertLess(
+            min(td_ign_lines),
+            min(td_wakeup_lines),
+            "WakeupSignalGuard.teardown must ignore signals BEFORE restoring old wakeup fd",
+        )
+
+        # Behavioral checks on canonical inotify_core & ai_core re-exports
+        import importlib.util
+        import types
+
+        def load_mod(mod_name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(mod_name, path)
+            self.assertIsNotNone(spec)
+            self.assertIsNotNone(spec.loader)
+            mod = importlib.util.module_from_spec(spec)
+            old_dbc = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old_dbc
+            return mod
+
+        ino = load_mod("test_canonical_ino_sig", canonical_path)
+        ai_core = load_mod("test_canonical_ai_sig", reexport_path)
+        self.assertTrue(callable(ai_core.install_wakeup_signals))
+        self.assertTrue(callable(ai_core.ignore_termination_signals))
+
+        events: list[tuple] = []
+        handlers: dict[int, object] = {}
+
+        def fake_set_wakeup_fd(fd, **kw):
+            events.append(("wakeup", fd, kw))
+            return 99
+
+        def fake_signal(sig, fn):
+            events.append(("signal", sig, fn))
+            handlers[sig] = fn
+
+        fake_sig = types.SimpleNamespace(
+            SIGTERM=15, SIGINT=2, SIG_IGN=1,
+            set_wakeup_fd=fake_set_wakeup_fd, signal=fake_signal,
+        )
+        guard = ino.WakeupSignalGuard(7, sig_mod=fake_sig)
+        self.assertEqual(events[0], ("wakeup", 7, {"warn_on_full_buffer": False}))
+        self.assertEqual([e[:2] for e in events[1:3]], [("signal", 15), ("signal", 2)])
+        self.assertFalse(guard.signalled)
+        handlers[15](15, None)
+        self.assertTrue(guard.signalled)
+        events.clear()
+        guard.teardown()
+        self.assertEqual(events, [("signal", 15, 1), ("signal", 2, 1), ("wakeup", 99, {})])
+        # Second teardown is idempotent for set_wakeup_fd restore
+        events.clear()
+        guard.teardown()
+        self.assertEqual(events, [("signal", 15, 1), ("signal", 2, 1)])
+
+        # Off main thread: WakeupSignalGuard must never touch signal module
+        bg_events: list[tuple] = []
+        bg_sig = types.SimpleNamespace(
+            SIGTERM=15, SIGINT=2, SIG_IGN=1,
+            set_wakeup_fd=lambda *a, **kw: bg_events.append(("wakeup", a)),
+            signal=lambda *a, **kw: bg_events.append(("signal", a)),
+        )
+        bg_err: list[BaseException] = []
+
+        def run_bg():
+            try:
+                g = ino.WakeupSignalGuard(7, sig_mod=bg_sig)
+                self.assertFalse(g.signalled)
+                g.teardown()
+            except BaseException as exc:
+                bg_err.append(exc)
+
+        th = threading.Thread(target=run_bg, daemon=True)
+        th.start()
+        th.join(timeout=2.0)
+        self.assertEqual(bg_err, [])
+        self.assertEqual(bg_events, [])
+
+        # ignore_termination_signals handles missing SIG_IGN / OSError / ValueError cleanly
+        ino.ignore_termination_signals(sig_mod=types.SimpleNamespace(SIGTERM=15))
+
+        def raising_signal(_s, _h):
+            raise ValueError("not main thread")
+
+        ino.ignore_termination_signals(
+            sig_mod=types.SimpleNamespace(SIGTERM=15, SIGINT=2, SIG_IGN=1, signal=raising_signal)
+        )
+
     def test_single_canonical_vec_accel_candidates(self):
         """libvec_accel.so path discovery (MACSHELL_VEC_ACCEL_LIB + candidate list) must live in ai_core.py.
 

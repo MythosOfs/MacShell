@@ -503,18 +503,15 @@ class SignalAndIdleSafetyTests(unittest.TestCase):
         return worker, daemon
 
     def test_lock_free_signals_sig_ign_and_atexit_order(self):
-        self.assertEqual(CORE_SRC.count("set_wakeup_fd(wake_w, warn_on_full_buffer=False)"), 2)
-        self.assertEqual(CORE_SRC.count("signalled = [False]"), 2)
+        self.assertEqual(CORE_SRC.count("ac.install_wakeup_signals(wake_w, sig_mod=sig_mod)"), 2)
         self.assertNotIn("def on_signal", CORE_SRC)
         for src in self._sections():
-            self.assertIn("signalled[0]", src)
-            self.assertIn("SIG_IGN", src)
-            self.assertIn("set_wakeup_fd(old_wfd)", src)
+            self.assertIn("sig_guard.signalled", src)
+            self.assertIn("sig_guard.teardown()", src)
             self.assertIn("if server is not None:", src)
             self.assertLess(src.index("_bind_daemon_socket(sock_path)"), src.index("atexit.register(cleanup)"))
             finally_pos = src.rindex("finally:")
-            self.assertLess(src.index("SIG_IGN", finally_pos), src.index("close_wake()", finally_pos))
-            self.assertLess(src.index("set_wakeup_fd(old_wfd)", finally_pos), src.index("close_wake()", finally_pos))
+            self.assertLess(src.index("sig_guard.teardown()", finally_pos), src.index("close_wake()", finally_pos))
 
     def test_idle_status_is_lightweight_and_full_status_events_present(self):
         with mock.patch.object(lt, "availability", return_value={"available": False}), \

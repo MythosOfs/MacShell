@@ -348,14 +348,10 @@ class EmbedSearchSteadyState(unittest.TestCase):
 class DaemonSignalAndLockHygiene(unittest.TestCase):
     def test_signal_handler_is_lock_free_and_teardown_ignores_signals(self):
         src = inspect.getsource(_load_sem("ai9w2_src")._get_core()._serve_bound)
-        self.assertIn("signalled = [False]", src)
-        self.assertIn("set_wakeup_fd", src)
-        self.assertIn("signalled[0]", src)
-        self.assertIn("SIG_IGN", src)
-        handler = src.split("def on_signal", 1)[1].split("signal.signal(", 1)[0]
-        self.assertNotIn("stop.set()", handler, "the signal handler must not touch the Event")
-        self.assertNotIn("wake()", handler, "the signal handler must not take the wake lock")
-        self.assertNotIn("lock.acquire", handler)
+        self.assertIn("_inotify_core().WakeupSignalGuard(wake_w, sig_mod=signal)", src)
+        self.assertIn("sig_guard.signalled", src)
+        self.assertIn("sig_guard.teardown()", src)
+        self.assertNotIn("def on_signal", src)
 
     def test_sigterm_shuts_a_live_daemon_down_without_deadlock(self):
         with tempfile.TemporaryDirectory(prefix="ai9w2-daemon-") as td:

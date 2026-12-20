@@ -892,8 +892,11 @@ class Bridge:
             self.loop.run()
         finally:
             # A second SIGTERM (service restart, logout) must not interrupt the BlueZ/D-Bus cleanup below.
-            signal.signal(signal.SIGTERM, signal.SIG_IGN)
-            signal.signal(signal.SIGINT, signal.SIG_IGN)
+            try:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
             self.capture.give_back(now=True)
             self.stopping = True
             for call in (lambda: self.end_pairing(),

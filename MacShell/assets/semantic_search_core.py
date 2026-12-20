@@ -4240,7 +4240,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         os.set_blocking(wake_w, False)
 
     sock_ino_fd = -1
-    old_wakeup_fd = -1                     # bound before the try: an early failure must not leak the wake pipe
+    sig_guard = None                       # bound before the try: an early failure must not leak the wake pipe
     wake_lock = _lazy("threading").Lock()
     wake_closed = [False]
     stop = _lazy("threading").Event()
@@ -4283,20 +4283,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         read_timeout = _partial_line_timeout()  # deadline for ONE incomplete line, never extended by trickling bytes
         conn_idle = None                        # between requests a client may hold the connection open indefinitely
 
-        # A signal handler must never take a lock: the main loop can hold wake_lock when the signal arrives, and the
-        # old stop.set()+wake() pair deadlocked there. The handler only flips a flag, set_wakeup_fd writes the wake
-        # byte from the C handler, and the main loop checks signalled[0] right after select().
-        signalled = [False]
-
-        def on_signal(_sig, _frame):
-            signalled[0] = True
-
-        signal.signal(signal.SIGTERM, on_signal)
-        signal.signal(signal.SIGINT, on_signal)
-        try:
-            old_wakeup_fd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
-        except (ValueError, OSError, AttributeError):
-            old_wakeup_fd = -1
+        sig_guard = _inotify_core().WakeupSignalGuard(wake_w, sig_mod=signal)
 
         max_buffer = 4 * 1024 * 1024            # bounded daemon NDJSON buffer
 
@@ -4312,7 +4299,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                 buf = bytearray()
                 start = 0
                 req_deadline = 0.0
-                while not stop.is_set() and not signalled[0]:
+                while not stop.is_set() and not sig_guard.signalled:
                     if req_deadline:
                         remain = req_deadline - time.monotonic()
                         if remain <= 0:
@@ -4398,7 +4385,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     pass
                 wake()
 
-        while not stop.is_set() and not signalled[0]:
+        while not stop.is_set() and not sig_guard.signalled:
             warmup = _background_warmup_active()
             with active_lock:
                 busy = active[0] > 0
@@ -4424,7 +4411,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             if wake_r in ready:
                 _inotify_core().drain_nonblocking(wake_r)
                 workers[:] = [w for w in workers if w.is_alive()]   # prune finished workers
-            if stop.is_set() or signalled[0]:
+            if stop.is_set() or sig_guard.signalled:
                 break
             if not ready:
                 if not socket_still_ours():
@@ -4477,17 +4464,9 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         bg_stop = _STATE.get("bg_stop")
         if bg_stop is not None:
             bg_stop.set()
-        # Ignore further signals and restore the previous wakeup fd BEFORE the wake pipe is closed: a SIGTERM landing
-        # on a half-closed pipe would raise OSError inside the interpreter's C-level signal forwarding.
-        for _sig in (signal.SIGTERM, signal.SIGINT):
-            try:
-                signal.signal(_sig, getattr(signal, "SIG_IGN", 1))
-            except (ValueError, OSError):
-                pass
-        try:
-            signal.set_wakeup_fd(old_wakeup_fd)
-        except (ValueError, OSError, AttributeError):
-            pass
+        # Ignore further signals and restore the previous wakeup fd BEFORE the wake pipe is closed.
+        if sig_guard is not None:
+            sig_guard.teardown()
         try:
             srv.close()
         except (OSError, ValueError):
