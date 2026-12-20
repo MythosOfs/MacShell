@@ -2500,8 +2500,16 @@ def _strip_cache_history(entry: dict) -> dict:
     return {k: v for k, v in entry.items() if k not in ("entries", "history")}
 
 
-def _log_blob_path(cache_path: Path, ref: str) -> Path:
-    return cache_path.parent / "logs" / ref
+def _log_blob_path(cache_path: Path, ref: object) -> Path | None:
+    if not isinstance(ref, str) or not ref or os.path.basename(ref) != ref:
+        return None
+    path = cache_path.parent / "logs" / ref
+    try:
+        if not path.is_file():
+            return None
+    except OSError:
+        return None
+    return path
 
 
 def _write_log_blob(cache_path: Path, key: str, text: str) -> str:
@@ -2531,19 +2539,49 @@ def _write_log_blob(cache_path: Path, key: str, text: str) -> str:
 
 def _externalize_log(cache_path: Path, entry: dict) -> dict:
     clean = dict(_strip_cache_history(entry))
-    clean.pop("log_file", None)
     text = clean.pop("stdout_stderr", None)
     if text is not None:
+        clean.pop("log_file", None)
         key = _entry_snapshot_key(clean)
         clean["log_file"] = _write_log_blob(cache_path, key, text)
+    elif "log_file" in clean and _log_blob_path(cache_path, clean.get("log_file")) is None:
+        clean.pop("log_file", None)
     return clean
+
+
+def _prune_log_blobs(cache_path: Path, payload: dict) -> None:
+    logs_dir = cache_path.parent / "logs"
+    if not logs_dir.is_dir():
+        return
+    refs: set[str] = set()
+    for entry in [payload] + [e for e in (payload.get("history") or []) if isinstance(e, dict)]:
+        ref = entry.get("log_file")
+        if isinstance(ref, str):
+            refs.add(ref)
+    prefix = f"{cache_path.stem}."
+    try:
+        blobs = list(logs_dir.iterdir())
+    except OSError:
+        return
+    for blob in blobs:
+        name = blob.name
+        if not (name.startswith(prefix) and name.endswith(".log")):
+            continue
+        if name in refs:
+            continue
+        try:
+            if not blob.is_dir():
+                blob.unlink()
+        except OSError:
+            pass
 
 
 def load_cache_entries(cache_path: Path, *, load_logs: bool = True) -> list[dict]:
     """Load up to MAX_RESULT_SLOTS snapshots from a results-v1 cache file.
 
     Backwards-compatible with legacy `entries` lists, inline `stdout_stderr`
-    blobs and single-slot JSON files.
+    blobs and single-slot JSON files. Entries whose referenced log blob is
+    missing are dropped so they can never be accepted as cache hits.
     """
     try:
         with open(cache_path, "r", encoding="utf-8") as fh:
@@ -2563,18 +2601,24 @@ def load_cache_entries(cache_path: Path, *, load_logs: bool = True) -> list[dict
             raw = [_strip_cache_history(e) for e in raw_entries if isinstance(e, dict)]
         else:
             raw = [_strip_cache_history(data)]
-    if not load_logs:
-        return raw
     entries: list[dict] = []
     for entry in raw:
         e = dict(entry)
-        ref = e.pop("log_file", None)
-        if ref is not None:
+        if "log_file" in e:
+            blob = _log_blob_path(cache_path, e.get("log_file"))
+            if blob is None:
+                continue
+            if not load_logs:
+                entries.append(e)
+                continue
             try:
-                e["stdout_stderr"] = _log_blob_path(cache_path, ref).read_text(encoding="utf-8")
+                e["stdout_stderr"] = blob.read_text(encoding="utf-8")
             except OSError:
-                e["stdout_stderr"] = ""
-        entries.append(e)
+                continue
+            e.pop("log_file", None)
+            entries.append(e)
+        else:
+            entries.append(e)
     return entries
 
 
@@ -2597,7 +2641,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
     cmd = clean.get("cmd")
     kept: list[dict] = []
     seen_keys: set[str] = {new_key}
-    for old in load_cache_entries(cache_path):
+    for old in load_cache_entries(cache_path, load_logs=False):
         old_clean = _strip_cache_history(old)
         if (
             old_clean.get("version") != ver
@@ -2606,7 +2650,13 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
             or old_clean.get("cmd") != cmd
         ):
             continue
-        old_clean = _externalize_log(cache_path, old_clean)
+        if "log_file" in old_clean:
+            if _log_blob_path(cache_path, old_clean.get("log_file")) is None:
+                continue
+        elif "stdout_stderr" in old_clean:
+            old_clean = _externalize_log(cache_path, old_clean)
+        else:
+            continue
         ok = _entry_snapshot_key(old_clean)
         if ok in seen_keys:
             continue
@@ -2616,6 +2666,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
             break
     payload = {**clean, "history": kept[:max_slots - 1]}
     write_cache_entry(cache_path, payload)
+    _prune_log_blobs(cache_path, payload)
 
 
 def find_valid_entry(
@@ -2713,12 +2764,17 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 git_head_memo=git_head_memo,
                 env_memo=env_memo,
             )
+            src_log = None
+            if entry is not None:
+                ref = entry.get("log_file")
+                if ref is not None:
+                    src_log = _log_blob_path(cpath, ref)
+                    if src_log is None:
+                        entry = None
             if entry is not None:
                 dst_log = jobs_dir / f"{job_id}.log"
-                ref = entry.get("log_file")
                 linked = False
-                if ref:
-                    src_log = rdir / "logs" / ref
+                if src_log is not None:
                     try:
                         if dst_log.exists() or dst_log.is_symlink():
                             dst_log.unlink()
@@ -2726,6 +2782,17 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                         linked = True
                     except OSError:
                         linked = False
+                    if not linked:
+                        try:
+                            if dst_log.exists() or dst_log.is_symlink():
+                                dst_log.unlink()
+                            shutil.copyfile(src_log, dst_log)
+                            linked = True
+                        except OSError:
+                            linked = False
+                    if not linked:
+                        misses.append(job_id)
+                        continue
                 if not linked:
                     dst_log.write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
                 (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")

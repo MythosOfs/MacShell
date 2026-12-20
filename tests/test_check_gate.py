@@ -5,15 +5,29 @@ prevent (a missing tool reported as green, an untested .frag, no JS syntax gate,
 skipped without a trace) only ever reappear by editing scripts/check.sh.
 """
 from pathlib import Path
+import importlib.util
+import json
 import os
 import re
 import subprocess
 import sys
 import tempfile
 import unittest
+from types import SimpleNamespace
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
+
+
+def _load_check_cache():
+    sys.dont_write_bytecode = True
+    spec = importlib.util.spec_from_file_location(
+        "macshell_gate_check_cache", ROOT / "scripts" / "check-cache.py"
+    )
+    assert spec is not None and spec.loader is not None
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
 
 
 def _extract_bash_function(src: str, name: str) -> str:
@@ -199,7 +213,7 @@ class CheckGateWiringTest(unittest.TestCase):
 
             # Mix passing, failing (rc=1/2/3), and stdin-draining jobs (reproducing the Block-1 abort).
             job_specs = []
-            for i in range(1, 9):
+            for i in range(1, 25):
                 if i % 6 == 0:
                     job_specs.append((f"job-stdin-{i:02d}", 0))
                 elif i % 4 == 0:
@@ -217,10 +231,12 @@ njobs=4
 run_one_job() {{
     local name=$1 slot=$2
     mkdir "$work/$slot"
-    (
+    setsid bash -c '
+        name=$1; work=$2; pybin=$3
         case "$name" in
             job-stdin-*)
-                if IFS= read -r _; then rc=99; else rc=0; fi
+                "$pybin" -B -I -c "import sys; data = sys.stdin.read(); sys.exit(0 if not data else 99)"
+                rc=$?
                 ;;
             job-fail-*)
                 idx=${{name#job-fail-}}
@@ -232,12 +248,12 @@ run_one_job() {{
         esac
         echo "$rc" > "$work/jobs/$name.rc"
         exit "$rc"
-    ) < /dev/null > "$work/jobs/$name.log" 2>&1 &
+    ' _ "$name" "$work" {sys.executable!r} < /dev/null > "$work/jobs/$name.log" 2>&1 &
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }}
 (
-    sleep 0.01
+    sleep 0.05
     rm -f -- "$work/bg/static.run"
 ) &
 bg_cleaner=$!
@@ -318,6 +334,305 @@ wait "$bg_cleaner" || true
                     contents,
                     f"test_ai6_wave8_qml_clients.mjs must not be placed in parallel bucket {p.name}",
                 )
+
+
+    def test_qmllint_url_string_does_not_hide_following_component_dependency(self):
+        fn = _extract_bash_function(CHECK, "bg_qmllint")
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-qmllint-url-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            (repo / "MacShell").mkdir(parents=True)
+            (repo / "MacShell" / "CompA.qml").write_text(
+                "import QtQuick\n"
+                "Item {\n"
+                '    property string endpoint: "https://example.com/a"\n'
+                "    CompB { }\n"
+                '    property string label: "x"\n'
+                "}\n",
+                encoding="utf-8",
+            )
+            (repo / "MacShell" / "CompB.qml").write_text(
+                "import QtQuick\nItem {}\n", encoding="utf-8"
+            )
+            (repo / "MacShell" / "qmldir").write_text(
+                "module MacShell\nCompA 1.0 CompA.qml\nCompB 1.0 CompB.qml\n",
+                encoding="utf-8",
+            )
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_git = fake_bin / "git"
+            fake_git.write_text(
+                "#!/bin/sh\n"
+                "dep=0\n"
+                "for a in \"$@\"; do\n"
+                "    if [ \"$a\" = \"qmldir\" ]; then dep=1; fi\n"
+                "done\n"
+                "printf 'MacShell/CompA.qml\\0MacShell/CompB.qml\\0'\n"
+                "if [ \"$dep\" = 1 ]; then printf 'MacShell/qmldir\\0'; fi\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_git.chmod(0o755)
+            lint_log = root / "lint.log"
+            fake_qmllint = root / "fake-qmllint"
+            fake_qmllint.write_text(
+                "#!/bin/sh\n"
+                "if [ \"$1\" = \"--version\" ]; then echo \"qmllint 9.9\"; exit 0; fi\n"
+                "seen=0\n"
+                "for a in \"$@\"; do\n"
+                "    if [ \"$a\" = \"--\" ]; then seen=1; continue; fi\n"
+                f"    if [ \"$seen\" = 1 ]; then printf '%s\\n' \"$a\" >> {str(lint_log)!r}; fi\n"
+                "done\n"
+                "exit 0\n",
+                encoding="utf-8",
+            )
+            fake_qmllint.chmod(0o755)
+            fn = fn.replace(
+                "qmllint=/usr/lib/qt6/bin/qmllint", f"qmllint={str(fake_qmllint)!r}", 1
+            )
+            work = root / "work"
+            (work / "bg").mkdir(parents=True)
+            cache_dir = root / "cache"
+            cache_dir.mkdir()
+            list_file = root / "list"
+            harness = (
+                f"work={str(work)!r}\n"
+                f"cache_base={str(cache_dir)!r}\n"
+                f"list_file={str(list_file)!r}\n"
+                "njobs=1\n"
+                "fail=0\n"
+                f"{fn}\n"
+                "bg_qmllint\n"
+                f"printf '===RUN1===\\n' >> {str(lint_log)!r}\n"
+                "bg_qmllint\n"
+                f"printf '===RUN2===\\n' >> {str(lint_log)!r}\n"
+                "printf '%s\\n' 'import QtQuick' 'Item { property int changed: 1 }' > MacShell/CompB.qml\n"
+                "bg_qmllint\n"
+                f"printf '===RUN3===\\n' >> {str(lint_log)!r}\n"
+                "exit \"$fail\"\n"
+            )
+            env = dict(os.environ)
+            env.pop("MACSHELL_CHECK_NOCACHE", None)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
+            r = subprocess.run(
+                ["bash", "-c", harness], cwd=repo, env=env,
+                capture_output=True, text=True, timeout=60,
+            )
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            segments: dict[str, list[str]] = {"first": []}
+            cur = "first"
+            for line in lint_log.read_text(encoding="utf-8").splitlines():
+                if line.startswith("===RUN"):
+                    cur = line
+                    segments[cur] = []
+                else:
+                    segments[cur].append(line)
+            self.assertIn("MacShell/CompA.qml", segments["first"], "cold run must lint CompA")
+            self.assertIn("MacShell/CompB.qml", segments["first"], "cold run must lint CompB")
+            self.assertEqual(
+                segments["===RUN1==="], [], "warm run must hit both per-file cache entries"
+            )
+            self.assertIn(
+                "MacShell/CompA.qml", segments["===RUN2==="],
+                "CompB edit must invalidate CompA referenced after a URL string",
+            )
+            self.assertIn("MacShell/CompB.qml", segments["===RUN2==="])
+
+    def test_py_expected_helper_submodule_invalidation_and_dynamic_setattr_bypass(self):
+        m = re.search(
+            r"python3 -B -c '(import ast, hashlib, json, os, re, sys, unittest.*?)' \"\$work/py_expected\.0\"",
+            CHECK,
+            re.S,
+        )
+        self.assertIsNotNone(m, "could not locate py_expected snippet in scripts/check.sh")
+        assert m is not None
+        script = m.group(1)
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-pyexp-") as td:
+            root = Path(td)
+            tests = root / "tests"
+            pkg = tests / "helperpkg"
+            pkg.mkdir(parents=True)
+            (pkg / "__init__.py").write_text(
+                "from .impl import make_count_tests\n", encoding="utf-8"
+            )
+            impl = pkg / "impl.py"
+            impl_template = (
+                "import unittest\n"
+                "COUNT = {count}\n"
+                "def make_count_tests():\n"
+                "    attrs = {{\"test_0\": lambda self: None}}\n"
+                "    if COUNT == 2:\n"
+                "        attrs[\"test_1\"] = lambda self: None\n"
+                "    return type(\"Generated\", (unittest.TestCase,), attrs)\n"
+            )
+            impl.write_text(impl_template.format(count=1), encoding="utf-8")
+            (tests / "test_pkgmod.py").write_text(
+                "from helperpkg import make_count_tests\nGenerated = make_count_tests()\n",
+                encoding="utf-8",
+            )
+            (tests / "test_dynfunc.py").write_text(
+                "import unittest\n"
+                "def _gen():\n"
+                "    class Dynamic(unittest.TestCase):\n"
+                "        def test_a(self): pass\n"
+                "    setattr(Dynamic, \"test_b\", lambda self: None)\n"
+                "    return Dynamic\n"
+                "Generated = _gen()\n",
+                encoding="utf-8",
+            )
+            (tests / "dynhelper.py").write_text(
+                "import unittest\n"
+                "def make_dynamic():\n"
+                "    attrs = {\"test_a\": lambda self: None}\n"
+                "    cls = type(\"Dynamic\", (unittest.TestCase,), attrs)\n"
+                "    setattr(cls, \"test_b\", lambda self: None)\n"
+                "    return cls\n",
+                encoding="utf-8",
+            )
+            (tests / "test_dynhelper.py").write_text(
+                "from dynhelper import make_dynamic\nGenerated = make_dynamic()\n",
+                encoding="utf-8",
+            )
+            cache = root / "cache"
+
+            def run_count() -> int:
+                r = subprocess.run(
+                    [
+                        sys.executable, "-B", "-c", script,
+                        str(root / "work/py_expected.0"), str(cache), "0",
+                        "tests/test_pkgmod.py", "tests/test_dynfunc.py",
+                        "tests/test_dynhelper.py",
+                    ],
+                    cwd=root,
+                    env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"},
+                    capture_output=True, text=True, timeout=30,
+                )
+                self.assertEqual(r.returncode, 0, r.stderr)
+                return int(r.stdout.strip())
+
+            self.assertEqual(run_count(), 5)
+            index_path = cache / "py-counts" / "index.json"
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+            self.assertEqual(index["test_pkgmod"]["count"], 1)
+            self.assertTrue(
+                any(Path(p).name == "impl.py" for p in index["test_pkgmod"]["helpers"]),
+                "relative helper submodule must be recorded in helpers",
+            )
+            self.assertNotIn(
+                "test_dynfunc", index,
+                "setattr inside a main-module function must bypass py_expected caching",
+            )
+            self.assertNotIn(
+                "test_dynhelper", index,
+                "setattr inside an imported helper function must bypass py_expected caching",
+            )
+            impl.write_text(impl_template.format(count=2), encoding="utf-8")
+            self.assertEqual(run_count(), 6, "helper submodule edit must invalidate cached count")
+            index = json.loads(index_path.read_text(encoding="utf-8"))
+            self.assertEqual(index["test_pkgmod"]["count"], 2)
+            self.assertNotIn("test_dynfunc", index)
+            self.assertNotIn("test_dynhelper", index)
+
+    def test_cache_missing_and_evicted_log_blobs_are_misses_without_orphans(self):
+        cc = _load_check_cache()
+        with tempfile.TemporaryDirectory(prefix="macshell-gate-logs-") as td:
+            root = Path(td)
+            repo = root / "repo"
+            repo.mkdir()
+            cache_root = root / "cache"
+            old_cache_env = os.environ.get("MACSHELL_CACHE_DIR")
+            old_nocache = os.environ.pop("MACSHELL_CHECK_NOCACHE", None)
+            os.environ["MACSHELL_CACHE_DIR"] = str(cache_root)
+            try:
+                job_id = "py-dummy-missing-log"
+                cmd = ["unittest", "discover", "-s", "tests", "-p", "test_x.py", "-v"]
+                entry = {
+                    "version": cc.CACHE_VERSION,
+                    "job_id": job_id,
+                    "kind": "python",
+                    "cmd": cmd,
+                    "tool_fingerprint": cc.tool_fingerprint("python", repo),
+                    "env_fingerprint": cc.env_fingerprint("python"),
+                    "stdout_stderr": "Ran 1 test in 0.0s\nOK\n",
+                    "ran_count": 1,
+                    "exit_code": 0,
+                    "repo_files": {},
+                }
+                cpath = cc.results_cache_dir() / f"{cc.job_cache_key(job_id, 'python', cmd)}.json"
+                cc.write_result_entry(cpath, entry)
+                data = json.loads(cpath.read_text(encoding="utf-8"))
+                blob = cpath.parent / "logs" / data["log_file"]
+                self.assertTrue(blob.is_file())
+
+                specs = root / "specs.json"
+                specs.write_text(json.dumps([{
+                    "job_id": job_id, "kind": "python", "cmd": cmd, "cache_policy": "auto"
+                }]), encoding="utf-8")
+                jobs = root / "jobs"
+                hits = root / "hits"
+                misses = root / "misses"
+                args = SimpleNamespace(
+                    repo=str(repo), specs=str(specs), jobs_dir=str(jobs),
+                    hits_out=str(hits), misses_out=str(misses), explain_dot_roots=False,
+                )
+                self.assertEqual(cc.cmd_preflight(args), 0)
+                self.assertEqual(hits.read_text(encoding="utf-8").splitlines(), [job_id])
+                self.assertEqual(misses.read_text(encoding="utf-8").splitlines(), [])
+                self.assertEqual((jobs / f"{job_id}.log").read_text(encoding="utf-8"), entry["stdout_stderr"])
+
+                blob.unlink()
+                self.assertEqual(cc.load_cache_entries(cpath), [], "missing log blob must be a miss")
+                self.assertFalse(blob.exists(), "loading must not recreate a 0-byte log blob")
+                self.assertEqual(cc.load_cache_entries(cpath, load_logs=False), [])
+                if jobs.exists():
+                    for p in jobs.iterdir():
+                        p.unlink()
+                self.assertEqual(cc.cmd_preflight(args), 0)
+                self.assertEqual(hits.read_text(encoding="utf-8").splitlines(), [])
+                self.assertEqual(misses.read_text(encoding="utf-8").splitlines(), [job_id])
+                self.assertFalse((jobs / f"{job_id}.log").exists())
+
+                e_path = cc.results_cache_dir() / "evict.json"
+                for i in range(1, 6):
+                    cc.write_result_entry(
+                        e_path,
+                        {**entry, "stdout_stderr": f"output-{i}\n", "repo_files": {"x": f"h{i}"}},
+                        max_slots=4,
+                    )
+                data = json.loads(e_path.read_text(encoding="utf-8"))
+                refs = {data["log_file"]} | {h["log_file"] for h in data["history"]}
+                logs = {p.name for p in (e_path.parent / "logs").glob(f"{e_path.stem}.*.log")}
+                self.assertEqual(len(refs), 4)
+                self.assertEqual(logs, refs, "evicted history slots must leave zero orphan log blobs")
+                self.assertTrue(all((e_path.parent / "logs" / r).stat().st_size > 0 for r in refs))
+
+                dropped = data["history"][0]
+                dropped_blob = e_path.parent / "logs" / dropped["log_file"]
+                dropped_blob.unlink()
+                self.assertEqual(
+                    len(cc.load_cache_entries(e_path)), 3,
+                    "missing history log blob must be dropped instead of becoming empty",
+                )
+                self.assertFalse(dropped_blob.exists())
+                cc.write_result_entry(
+                    e_path,
+                    {**entry, "stdout_stderr": "output-6\n", "repo_files": {"x": "h6"}},
+                    max_slots=4,
+                )
+                data = json.loads(e_path.read_text(encoding="utf-8"))
+                refs = {data["log_file"]} | {h["log_file"] for h in data["history"]}
+                logs = {p.name for p in (e_path.parent / "logs").glob(f"{e_path.stem}.*.log")}
+                self.assertEqual(logs, refs)
+                self.assertNotIn(dropped["repo_files"], [h["repo_files"] for h in data["history"]])
+                self.assertTrue(all((e_path.parent / "logs" / r).stat().st_size > 0 for r in refs))
+            finally:
+                if old_cache_env is None:
+                    os.environ.pop("MACSHELL_CACHE_DIR", None)
+                else:
+                    os.environ["MACSHELL_CACHE_DIR"] = old_cache_env
+                if old_nocache is not None:
+                    os.environ["MACSHELL_CHECK_NOCACHE"] = old_nocache
 
 
     def test_qmllint_missing_rc_file_fails_closed_without_cache_entry(self):

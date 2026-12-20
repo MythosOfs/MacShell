@@ -128,49 +128,94 @@ def file_hash(path):
             return hashlib.sha256(fh.read()).hexdigest()
     except OSError:
         return "MISSING"
-def local_helpers(path, seen):
-    out = {}
+def module_candidates(dotted, roots):
+    parts = [x for x in dotted.split(".") if x]
+    if not parts:
+        return []
+    found = []
+    for root in roots:
+        for i in range(1, len(parts) + 1):
+            rel = os.path.join(*parts[:i])
+            for cand in (
+                os.path.join(root, rel + ".py"),
+                os.path.join(root, rel, "__init__.py"),
+            ):
+                if os.path.isfile(cand):
+                    found.append(cand)
+    return found
+def resolve_imports(path, out, seen):
     try:
         with open(path, "r", encoding="utf-8", errors="replace") as fh:
             src = fh.read()
         tree = ast.parse(src)
     except (OSError, SyntaxError, ValueError):
-        return out
-    names = set()
+        return
+    tests_real = os.path.realpath(tests_dir)
+    repo_real = os.path.realpath(os.getcwd())
+    roots = [tests_dir, os.getcwd()]
+    base = os.path.dirname(path)
+    targets = []
     for node in ast.walk(tree):
         if isinstance(node, ast.Import):
             for alias in node.names:
-                names.add(alias.name.split(".")[0])
+                targets.extend(module_candidates(alias.name, roots))
         elif isinstance(node, ast.ImportFrom):
-            if node.level == 0 and node.module:
-                names.add(node.module.split(".")[0])
-    for name in sorted(names):
-        for cand in (
-            os.path.join(tests_dir, name + ".py"),
-            os.path.join(tests_dir, name, "__init__.py"),
-            os.path.join(name + ".py"),
-            os.path.join(name, "__init__.py"),
-        ):
-            if os.path.isfile(cand):
-                real = os.path.realpath(cand)
-                if real not in seen:
-                    seen.add(real)
-                    out[real] = file_hash(cand)
-                    out.update(local_helpers(cand, seen))
-                break
+            if node.level > 0:
+                rel_base = base
+                for _ in range(node.level - 1):
+                    rel_base = os.path.dirname(rel_base)
+                search = [rel_base]
+                if node.module:
+                    targets.extend(module_candidates(node.module, search))
+                else:
+                    init = os.path.join(rel_base, "__init__.py")
+                    if os.path.isfile(init):
+                        targets.append(init)
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    sub = node.module + "." + alias.name if node.module else alias.name
+                    targets.extend(module_candidates(sub, search))
+            elif node.module:
+                targets.extend(module_candidates(node.module, roots))
+                for alias in node.names:
+                    if alias.name == "*":
+                        continue
+                    targets.extend(module_candidates(node.module + "." + alias.name, roots))
+    for cand in targets:
+        real = os.path.realpath(cand)
+        if real in seen or not os.path.isfile(real):
+            continue
+        if not (real == repo_real or real.startswith(repo_real + os.sep) or real.startswith(tests_real + os.sep)):
+            continue
+        seen.add(real)
+        out[real] = file_hash(real)
+        resolve_imports(real, out, seen)
+def local_helpers(path, seen):
+    out = {}
+    resolve_imports(os.path.realpath(path), out, seen)
     return out
 def is_dynamic(src, tree):
     if re.search(r"\bload_tests\b", src):
         return True
-    stack = [tree]
-    while stack:
-        node = stack.pop()
-        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
-            continue
-        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "setattr":
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Name) and node.id in ("setattr", "delattr"):
             return True
-        stack.extend(ast.iter_child_nodes(node))
+        if isinstance(node, ast.Attribute) and node.attr in ("setattr", "delattr"):
+            return True
+        if isinstance(node, ast.Subscript) and isinstance(node.value, ast.Call):
+            fn = node.value.func
+            if isinstance(fn, ast.Name) and fn.id in ("globals", "locals"):
+                return True
     return False
+def is_dynamic_file(path):
+    try:
+        with open(path, "r", encoding="utf-8", errors="replace") as fh:
+            helper_src = fh.read()
+        helper_tree = ast.parse(helper_src)
+    except (OSError, SyntaxError, ValueError):
+        return False
+    return is_dynamic(helper_src, helper_tree)
 total = 0
 dirty = False
 for f in files:
@@ -187,6 +232,7 @@ for f in files:
         ent = entries.get(mod)
         if (
             isinstance(ent, dict)
+            and ent.get("deps_ver") == 2
             and ent.get("ver") == py_key
             and ent.get("file") == fh_hex
             and isinstance(ent.get("helpers"), dict)
@@ -203,7 +249,12 @@ for f in files:
     except (SyntaxError, ValueError):
         total += 1
         continue
-    if is_dynamic(src, tree):
+    dynamic = is_dynamic(src, tree)
+    helpers = {}
+    if not dynamic:
+        helpers = local_helpers(f, {os.path.realpath(f)})
+        dynamic = any(is_dynamic_file(hp) for hp in helpers)
+    if dynamic:
         if use_cache and entries.pop(mod, None) is not None:
             dirty = True
         try:
@@ -211,17 +262,33 @@ for f in files:
         except Exception:
             total += 1
         continue
-    helpers = local_helpers(f, {os.path.realpath(f)})
     ok = True
+    before_mods = set(sys.modules)
     try:
         count = unittest.defaultTestLoader.loadTestsFromName(mod).countTestCases()
     except Exception:
         count = 1
         ok = False
+    if ok:
+        repo_real = os.path.realpath(os.getcwd())
+        main_real = os.path.realpath(f)
+        for mname, mobj in list(sys.modules.items()):
+            if mname in before_mods:
+                continue
+            mfile = getattr(mobj, "__file__", None)
+            if not mfile:
+                continue
+            real = os.path.realpath(mfile)
+            if real == main_real or not os.path.isfile(real):
+                continue
+            if real == repo_real or real.startswith(repo_real + os.sep):
+                helpers[real] = file_hash(real)
+                if is_dynamic_file(real):
+                    ok = False
     total += count
     if use_cache:
         if ok:
-            new_entry = {"ver": py_key, "file": fh_hex, "helpers": helpers, "count": count}
+            new_entry = {"ver": py_key, "deps_ver": 2, "file": fh_hex, "helpers": helpers, "count": count}
             if entries.get(mod) != new_entry:
                 entries[mod] = new_entry
                 dirty = True
@@ -314,6 +381,8 @@ is_low_cpu_job() {
         pyb-test_hillclimb_wave10_clock_polkit-rest|\
         py-test_hillclimb_wave10_clock_polkit.py|\
         py-test_sysmon_persistent.py|\
+        pym-test_hillclimb_wave7_shared_backdrop.SharedBackdropSource|\
+        pym-test_hillclimb_wave7_shared_backdrop.SharedBackdropRuntime|\
         py-test_hillclimb_wave7_shared_backdrop.py|\
         py-test_writing_tools.py|\
         py-test_transient_image_decode.py|\
@@ -1341,23 +1410,91 @@ by_mod_dep = {}
 for p in deps:
     by_mod_dep.setdefault(mod_of(p), []).append(p)
 shared_deps = by_mod_dep.get("shared", [])
+def code_tokens(src):
+    out = []
+    i = 0
+    n = len(src)
+    dq, sq, bq = chr(34), chr(39), chr(96)
+    while i < n:
+        c = src[i]
+        nxt = src[i + 1] if i + 1 < n else ""
+        if c == "/" and nxt == "/":
+            i += 2
+            while i < n and src[i] != "\n":
+                i += 1
+            out.append(" ")
+            continue
+        if c == "/" and nxt == "*":
+            i += 2
+            while i < n:
+                if src[i] == "*" and i + 1 < n and src[i + 1] == "/":
+                    i += 2
+                    break
+                if src[i] == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(" ")
+            continue
+        if c in (dq, sq, bq):
+            q = c
+            i += 1
+            while i < n:
+                ch = src[i]
+                if ch == chr(92):
+                    i += 2
+                    continue
+                if ch == q:
+                    i += 1
+                    break
+                if ch == "\n":
+                    out.append("\n")
+                i += 1
+            out.append(" ")
+            continue
+        out.append(c)
+        i += 1
+    return set(re.findall(r"\b[A-Z][A-Za-z0-9_]*\b", "".join(out)))
 with open(out_tsv, "w", encoding="utf-8") as out:
     for mod in sorted(by_mod_qml):
         mod_qmls = by_mod_qml[mod]
-        stems = {os.path.basename(p)[:-4]: p for p in mod_qmls if p.endswith(".qml")}
-        refs = {}
-        def code_tokens(src):
-            src = re.sub(r"/\*.*?\*/", "", src, flags=re.S)
-            src = re.sub(r"//[^\n]*", "", src)
-            src = re.sub(r"\x22(?:\\.|[^\x22\\])*\x22", "\x22\x22", src)
-            src = re.sub(r"\x27(?:\\.|[^\x27\\])*\x27", "\x27\x27", src)
-            return set(re.findall(r"\b[A-Z][A-Za-z0-9_]*\b", src))
+        stems = {}
         for p in mod_qmls:
-            own = os.path.basename(p)[:-4]
-            toks = code_tokens(texts.get(p, ""))
-            refs[p] = [stems[t] for t in toks if t in stems and t != own]
-        mod_qml_set = set(mod_qmls)
+            if p.endswith(".qml"):
+                stems.setdefault(os.path.basename(p)[:-4], []).append(p)
         m_deps = sorted(set(by_mod_dep.get(mod, []) + ([] if mod == "shared" else shared_deps)))
+        aliases = {}
+        for qp in m_deps:
+            if os.path.basename(qp) != "qmldir":
+                continue
+            try:
+                with open(qp, "r", encoding="utf-8", errors="replace") as qfh:
+                    qlines = qfh.read().splitlines()
+            except OSError:
+                continue
+            qbase = os.path.dirname(qp)
+            for line in qlines:
+                line = line.split("#", 1)[0].strip()
+                if not line:
+                    continue
+                parts = line.split()
+                while parts and parts[0] in ("singleton", "internal", "optional", "prefer"):
+                    parts.pop(0)
+                if len(parts) >= 3 and re.match(r"^[0-9]+(?:\.[0-9]+)?$", parts[1]) and parts[2].endswith(".qml"):
+                    target = os.path.normpath(os.path.join(qbase, parts[2])).replace(os.sep, "/")
+                    aliases.setdefault(parts[0], []).append(target)
+        refs = {}
+        for p in mod_qmls:
+            toks = code_tokens(texts.get(p, ""))
+            found = set()
+            for t in toks:
+                for dep in stems.get(t, []):
+                    if dep != p:
+                        found.add(dep)
+                for dep in aliases.get(t, []):
+                    if dep != p and dep in hashes:
+                        found.add(dep)
+            refs[p] = sorted(found)
+        mod_qml_set = set(mod_qmls)
         base_deps = [d for d in m_deps if d not in mod_qml_set]
         for p in mod_qmls:
             closure = []
@@ -1371,7 +1508,7 @@ with open(out_tsv, "w", encoding="utf-8") as out:
                         closure.append(dep)
                         stack.append(dep)
             kh = hashlib.sha256()
-            kh.update(f"v4-file\n{mod}\n{p}\n{ver}\n{flags}\n{err_re}\n{shadow_re}\n{rep_re}\n".encode("utf-8", "surrogateescape"))
+            kh.update(f"v5-file\n{mod}\n{p}\n{ver}\n{flags}\n{err_re}\n{shadow_re}\n{rep_re}\n".encode("utf-8", "surrogateescape"))
             for d in sorted(set(base_deps) | seen):
                 hval = hashes.get(d, "MISSING")
                 kh.update(f"{hval}  {d}\n".encode("utf-8", "surrogateescape"))
