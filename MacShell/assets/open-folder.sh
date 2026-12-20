@@ -9,8 +9,9 @@ p="$1"
 
 data_dirs() {
     printf '%s\n' "${XDG_DATA_HOME:-$HOME/.local/share}"
-    local IFS=:
-    for d in ${XDG_DATA_DIRS:-/usr/local/share:/usr/share}; do printf '%s\n' "$d"; done
+    local dirs d
+    IFS=: read -ra dirs <<< "${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for d in "${dirs[@]}"; do printf '%s\n' "$d"; done
 }
 desktop_file() {   # name.desktop -> full path
     local n="$1" d
@@ -30,8 +31,8 @@ is_fm() { is_gui "$1" && grep -qiE '^Categories=.*FileManager' "$1" 2>/dev/null;
 launch() {         # desktop file path -> opens $p with it
     local f="$1" n
     n=$(basename "$f")
-    if command -v gio >/dev/null 2>&1 && gio launch "$f" "$p" >/dev/null 2>&1; then return 0; fi
-    if command -v gtk-launch >/dev/null 2>&1 && gtk-launch "${n%.desktop}" "$p" >/dev/null 2>&1; then return 0; fi
+    if command -v gio >/dev/null 2>&1 && gio launch -- "$f" "$p" >/dev/null 2>&1; then return 0; fi
+    if command -v gtk-launch >/dev/null 2>&1 && gtk-launch -- "${n%.desktop}" "$p" >/dev/null 2>&1; then return 0; fi
     return 1
 }
 
@@ -51,8 +52,8 @@ done < <(data_dirs)
 
 # 3. well-known file managers
 for fm in dolphin nautilus thunar nemo pcmanfm-qt pcmanfm caja spacefm; do
-    if command -v "$fm" >/dev/null 2>&1; then setsid -f "$fm" "$p" >/dev/null 2>&1 < /dev/null; exit 0; fi
+    if command -v "$fm" >/dev/null 2>&1; then setsid -f -- "$fm" "$p" >/dev/null 2>&1 < /dev/null; exit 0; fi
 done
 
 # 4. last resort
-exec xdg-open "$p"
+exec xdg-open -- "$p"

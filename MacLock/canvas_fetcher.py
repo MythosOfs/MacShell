@@ -11,6 +11,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import urllib.error
+import urllib.parse
+import urllib.request
 from urllib.parse import urlencode, urljoin, urlsplit
 from urllib.request import Request, urlopen
 
@@ -26,6 +29,19 @@ ALLOWED_HOST_SUFFIXES = ("apple.com", "mzstatic.com", "scdn.co", "spotifycdn.com
 def _host_allowed(host):
     host = (host or "").lower().rstrip(".")
     return bool(host) and any(host == suffix or host.endswith("." + suffix) for suffix in ALLOWED_HOST_SUFFIXES)
+
+
+class _AllowedRedirectHandler(urllib.request.HTTPRedirectHandler):
+    """Refuse redirects to non-HTTPS or untrusted hosts before the follow-up request is made."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):
+        target = urllib.parse.urlsplit(newurl)
+        if target.scheme != "https" or not _host_allowed(target.hostname):
+            raise urllib.error.HTTPError(newurl, code, "redirect to a host outside the allowlist", headers, fp)
+        return super().redirect_request(req, fp, code, msg, headers, newurl)
+
+
+urllib.request.install_opener(urllib.request.build_opener(_AllowedRedirectHandler()))
 
 
 def read_url(url, limit, timeout=5):

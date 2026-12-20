@@ -660,12 +660,21 @@ def build_dbus_objects():
     return App, Advert, Agent
 
 
+_notify_procs = []
+
+
+def _reap_notify_procs():
+    _notify_procs[:] = [proc for proc in _notify_procs if proc.poll() is None]
+
+
 def notify(text):
+    _reap_notify_procs()
     try:
-        subprocess.Popen(["notify-send", "-a", "macbar", "iPhone Control", text],
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        proc = subprocess.Popen(["notify-send", "-a", "macbar", "iPhone Control", text],
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     except OSError:
-        pass
+        return
+    _notify_procs.append(proc)
 
 
 def open_input_devices():
@@ -853,6 +862,7 @@ class Bridge:
         self.quit()
 
     def beat(self):
+        _reap_notify_procs()
         self.watchdog.beat = time.monotonic()
         if self.watchdog.fired:                # the loop is back after a stall: finish the release properly
             self.watchdog.fired = False

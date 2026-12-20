@@ -386,6 +386,8 @@ def main():
     except BrokenPipeError:
         return 0
     finally:
+        for s in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP):
+            signal.signal(s, signal.SIG_IGN)
         bridge.cleanup()
 
 

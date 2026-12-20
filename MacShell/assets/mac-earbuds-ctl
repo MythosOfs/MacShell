@@ -635,6 +635,8 @@ def run_daemon():
 
         def cleanup_socket():
             nonlocal unix_server, bound_inode
+            signal.signal(signal.SIGTERM, signal.SIG_IGN)
+            signal.signal(signal.SIGINT, signal.SIG_IGN)
             if unix_server is not None:
                 try:
                     unix_server.close()
@@ -643,7 +645,8 @@ def run_daemon():
                 unix_server = None
             if bound_inode is not None:
                 try:
-                    if os.stat(UNIX_SOCK_PATH).st_ino == bound_inode:
+                    st = os.lstat(UNIX_SOCK_PATH)
+                    if stat.S_ISSOCK(st.st_mode) and st.st_ino == bound_inode:
                         os.remove(UNIX_SOCK_PATH)
                 except OSError:
                     pass
