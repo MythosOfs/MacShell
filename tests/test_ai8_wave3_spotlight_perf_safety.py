@@ -20,9 +20,11 @@ import os
 import pathlib
 import random
 import sqlite3
+import stat
 import struct
 import sys
 import tempfile
+import threading
 import time
 import unittest
 import zlib
@@ -237,7 +239,7 @@ class NameQueryTests(unittest.TestCase):
             legacy_best = min(legacy_best, time.perf_counter() - t0)
         print(f"\nAI8-WAVE3-NAME-1CHAR-50K: new={new_best * 1000:.3f}ms legacy={legacy_best * 1000:.3f}ms",
               flush=True)
-        self.assertLess(new_best, 40.0, f"50k 1-char query too slow: {new_best * 1000:.3f} ms")
+        self.assertLess(new_best, 0.040, f"50k 1-char query too slow: {new_best * 1000:.3f} ms")
         self.assertLess(new_best, legacy_best, "1-char scan did not get faster than the legacy heap")
 
     def test_50k_trigram_query_speed_and_parity(self):
@@ -412,6 +414,76 @@ class SearchSnapshotStalenessTests(unittest.TestCase):
                 self.assertTrue(sp._query_content_index(state, "tok02098x"))
                 self.assertFalse(state["over_cap"])
 
+    def _edit_behind_snapshot(self, docs: pathlib.Path) -> pathlib.Path:
+        """Edit one file in place and put the directory mtime back, so only the per-file check sees it."""
+        docs_mtime = docs.stat().st_mtime_ns
+        target = docs / "doc_1.md"
+        target.write_text("body fresh_marker_x grown well past the old size\n", encoding="utf-8")
+        st = target.stat()
+        os.utime(target, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+        os.utime(docs, ns=(docs.stat().st_atime_ns, docs_mtime))
+        return target
+
+    def test_over_cap_reindex_on_first_search_falls_back_to_rg(self):
+        with tempfile.TemporaryDirectory(prefix="ai8w3-scap-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            docs = base / "Documents"
+            docs.mkdir()
+            for i in range(3):
+                (docs / f"doc_{i}.md").write_text(f"body oldtok{i}x\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache"),
+                                              "HOME": str(base)}):
+                ss = _load("ss_ai8w3_scap", SEARCH_CORE_PY)
+                self.addCleanup(ss._close_all_root_indexes)
+                root = str(base.resolve())
+                ss._close_root_inotify(ss._build_root_index(root))
+                target = self._edit_behind_snapshot(docs)
+                rg_calls = []
+
+                def fake_rg(q, scan_roots, limit, cap, results, seen):
+                    rg_calls.append(q)
+                    results.append({"path": "rg-hit", "isDir": False, "snippet": "",
+                                    "size": 0, "mtime": 0.0, "score": 60})
+
+                with mock.patch.object(ss, "INDEX_MAX_RAM_BYTES", 0), \
+                        mock.patch.object(ss, "_collect_rg_hits", fake_rg):
+                    idx = ss._build_root_index(root)
+                    self.addCleanup(ss._close_root_inotify, idx)
+                    self.assertIn("unverified_text", idx)
+                    hits = ss._search_indexed(idx, "oldtok1x", "oldtok1x", 5)
+                self.assertTrue(idx["over_text_cap"], "a failed re-index must switch content to rg")
+                self.assertFalse(str(target.resolve()) in idx["text_by_path"])
+                self.assertEqual(rg_calls, ["oldtok1x"])
+                self.assertEqual([h["path"] for h in hits], ["rg-hit"])
+
+    def test_over_cap_reindex_on_first_content_query_falls_back_to_rg(self):
+        with tempfile.TemporaryDirectory(prefix="ai8w3-ccap-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            docs = base / "Documents"
+            docs.mkdir()
+            for i in range(3):
+                (docs / f"doc_{i}.md").write_text(f"body oldtok{i}x\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache"),
+                                              "HOME": str(base)}):
+                sp = _load("sp_ai8w3_ccap", PROVIDERS_CORE_PY)
+                self.addCleanup(sp._close_caches)
+                dirs = (str(docs.resolve()),)
+                sp._close_content_inotify(sp._build_content_index(dirs))
+                target = self._edit_behind_snapshot(docs)
+                rg_hit = {"kind": "content", "title": "rg-hit"}
+                with mock.patch.object(sp, "CONTENT_MAX_RAM_BYTES", 0), \
+                        mock.patch.object(sp, "content_dirs", return_value=list(dirs)), \
+                        mock.patch.object(sp, "_provide_content_rg", return_value=[rg_hit]) as rg:
+                    state = sp._build_content_index(dirs)
+                    self.assertIn("unverified", state)
+                    sp._install_content_state(dirs, state)
+                    hits = sp.provide_content("oldtok1x", time.monotonic() + 5)
+                    self.assertIsNone(sp._query_content_index(state, "oldtok0x"))
+                self.assertTrue(state["over_cap"])
+                self.assertFalse(str(target.resolve()) in state["path_to_idx"])
+                rg.assert_called_once()
+                self.assertEqual(hits, [rg_hit])
+
 
 class ContentSnapshotChaosTests(unittest.TestCase):
     """A corrupt or hostile content snapshot must be rejected and unlinked, never trusted."""
@@ -506,6 +578,78 @@ class ContentSnapshotChaosTests(unittest.TestCase):
         self.assertIsNone(sp._load_content_snapshot(dirs))
         self.assertTrue(os.path.isdir(snap))
 
+    def test_duplicate_paths_are_rejected(self):
+        sp, dirs, snap = self._setup("dupes")
+        raw = pathlib.Path(snap).read_bytes()
+        obj = list(marshal.loads(raw[sp._SNAP_HEADER.size:]))
+        obj[4] = obj[4] + (obj[4][0],)
+        self._write_payload(sp, snap, tuple(obj))
+        self.assertIsNone(sp._load_content_snapshot(dirs))
+        self.assertFalse(os.path.exists(snap))
+
+    def test_fifo_at_snapshot_path_does_not_hang(self):
+        sp, dirs, snap = self._setup("fifo")
+        os.unlink(snap)
+        os.mkfifo(snap)
+        _assert_load_returns_none_without_hanging(self, lambda: sp._load_content_snapshot(dirs), snap)
+
+
+def _assert_load_returns_none_without_hanging(case: unittest.TestCase, load, fifo: str) -> None:
+    out: list = []
+    worker = threading.Thread(target=lambda: out.append(load()), daemon=True)
+    worker.start()
+    worker.join(5.0)
+    if worker.is_alive():
+        # Release the blocked reader so the suite can go on, then fail.
+        os.close(os.open(fifo, os.O_WRONLY | os.O_NONBLOCK))
+        worker.join(5.0)
+        case.fail("snapshot open blocked on a FIFO")
+    case.assertEqual(out, [None])
+    case.assertTrue(stat.S_ISFIFO(os.lstat(fifo).st_mode), "a FIFO is not ours to unlink")
+
+
+class SearchSnapshotChaosTests(unittest.TestCase):
+    """The search snapshot gets the same rejection rules as the content snapshot."""
+
+    def _setup(self, name: str):
+        td = tempfile.TemporaryDirectory(prefix=f"ai8w3-s{name}-", dir="/tmp")
+        self.addCleanup(td.cleanup)
+        base = pathlib.Path(td.name)
+        (base / "Documents").mkdir()
+        (base / "Documents" / "note.md").write_text("needle_content body\n", encoding="utf-8")
+        (base / "Documents" / "other.md").write_text("other body\n", encoding="utf-8")
+        patcher = mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache"),
+                                               "HOME": str(base)})
+        patcher.start()
+        self.addCleanup(patcher.stop)
+        ss = _load(f"ss_ai8w3_{name}", SEARCH_CORE_PY)
+        self.addCleanup(ss._close_all_root_indexes)
+        root = str(base.resolve())
+        ss._close_root_inotify(ss._build_root_index(root))
+        snap = ss._snapshot_path("search", root.encode())
+        self.assertTrue(os.path.exists(snap))
+        return ss, root, ss._scan_roots_for(root), snap
+
+    def test_duplicate_entry_or_text_paths_are_rejected(self):
+        for column in (3, 4):
+            with self.subTest(column=column):
+                ss, root, scan_roots, snap = self._setup(f"dupes{column}")
+                raw = pathlib.Path(snap).read_bytes()
+                obj = list(marshal.loads(raw[ss._SNAP_HEADER.size:]))
+                self.assertTrue(obj[column])
+                obj[column] = obj[column] + (obj[column][0],)
+                payload = marshal.dumps(tuple(obj), 4)
+                pathlib.Path(snap).write_bytes(ss._SNAP_HEADER.pack(
+                    ss._SNAP_MAGIC, ss._SNAP_VERSION, zlib.crc32(payload) & 0xFFFFFFFF, len(payload)) + payload)
+                self.assertIsNone(ss._load_search_snapshot(root, scan_roots))
+                self.assertFalse(os.path.exists(snap))
+
+    def test_fifo_at_snapshot_path_does_not_hang(self):
+        ss, root, scan_roots, snap = self._setup("fifo")
+        os.unlink(snap)
+        os.mkfifo(snap)
+        _assert_load_returns_none_without_hanging(self, lambda: ss._load_search_snapshot(root, scan_roots), snap)
+
 
 class HostileFileReadTests(unittest.TestCase):
     """FIFOs and symlinks must never block or be followed when the indexer reads a file."""
@@ -527,6 +671,26 @@ class HostileFileReadTests(unittest.TestCase):
             self.assertIsNone(ss._read_capped_regular(link, 4096))
             self.assertIsNone(sp._read_capped_regular(link, 4096))
             self.assertEqual(ss._read_capped_regular(real, 4096), b"needle_content body\n")
+
+    def test_file_growing_past_the_cap_during_read_is_rejected(self):
+        ss = _load("ss_ai8w3_grow", SEARCH_CORE_PY)
+        sp = _load("sp_ai8w3_grow", PROVIDERS_CORE_PY)
+        real_fstat = os.fstat
+
+        def fstat_before_growth(fd):
+            st = real_fstat(fd)
+            return os.stat_result((st.st_mode, st.st_ino, st.st_dev, st.st_nlink, st.st_uid,
+                                   st.st_gid, 1, int(st.st_atime), int(st.st_mtime), int(st.st_ctime)))
+
+        with tempfile.TemporaryDirectory(prefix="ai8w3-grow-", dir="/tmp") as td:
+            grown = pathlib.Path(td) / "grown.md"
+            grown.write_bytes(b"x" * 4097)
+            exact = pathlib.Path(td) / "exact.md"
+            exact.write_bytes(b"y" * 4096)
+            for reader in (ss._read_capped_regular, sp._read_capped_regular):
+                with mock.patch("os.fstat", fstat_before_growth):
+                    self.assertIsNone(reader(str(grown), 4096), "grown file returned truncated")
+                    self.assertEqual(reader(str(exact), 4096), b"y" * 4096)
 
     def test_build_index_with_fifo_terminates(self):
         ss = _load("ss_ai8w3_fifo_idx", SEARCH_CORE_PY)

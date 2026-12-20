@@ -243,6 +243,8 @@ def _read_capped_regular(path: str, max_bytes: int) -> bytes | None:
                 break
             chunks.append(chunk)
             total += len(chunk)
+        if total > max_bytes:
+            return None
         return b"".join(chunks)
     except OSError:
         return None
@@ -849,7 +851,8 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
     raw = b""
     try:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            # O_NONBLOCK: a FIFO squatting on the snapshot path must not hang the open.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             # Includes ELOOP for a symlink: never follow or delete its target.
             return None
@@ -922,6 +925,10 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             entry_paths = _check_snapshot_columns(entries, 6, _SNAP_ENTRY_TYPES, "entry")[0]
             text_cols = _check_snapshot_columns(text_files, 6, _SNAP_TEXT_TYPES, "text")
             trigrams = _decode_snapshot_trigrams(stored_trigrams, len(text_files))
+            entry_by_path = dict(zip(entry_paths, range(len(entry_paths))))
+            text_by_path = dict(zip(text_cols[0], range(len(text_files))))
+            if len(entry_by_path) != len(entries) or len(text_by_path) != len(text_files):
+                raise ValueError("snapshot duplicate paths")
         except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
                 IndexError, struct.error, OSError):
             corrupt = True
@@ -942,8 +949,6 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 return None
         except OSError:
             return None
-    entry_by_path = dict(zip(entry_paths, range(len(entry_paths))))
-    text_by_path = dict(zip(text_cols[0], range(len(text_files))))
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
@@ -1479,7 +1484,9 @@ def _verify_snapshot_text(idx: dict) -> None:
             stale.append(path)
     for path in stale:
         if not _root_upsert_path(idx, path):
+            # Over the caps: drop the stale row and let rg serve content (_search_indexed).
             _root_remove_text(idx, path)
+            idx["over_text_cap"] = True
 
 
 def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:

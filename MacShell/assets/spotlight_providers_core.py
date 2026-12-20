@@ -1025,6 +1025,8 @@ def _read_capped_regular(path: str, max_bytes: int) -> bytes | None:
                 break
             chunks.append(chunk)
             total += len(chunk)
+        if total > max_bytes:
+            return None
         return b"".join(chunks)
     except OSError:
         return None
@@ -1504,7 +1506,8 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
     raw = b""
     try:
         try:
-            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW)
+            # O_NONBLOCK: a FIFO squatting on the snapshot path must not hang the open.
+            fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
         except OSError:
             # Includes ELOOP for a symlink: never follow or delete its target.
             return None
@@ -1587,6 +1590,9 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
                         ({str}, {str}, {str}, {str}, {int}, {int}, {int})):
                     if not set(map(type, map(itemgetter(j), live_files))) <= allowed:
                         raise ValueError("snapshot file types invalid")
+            path_to_idx = {entry[0]: i for i, entry in enumerate(files) if entry is not None}
+            if len(path_to_idx) != len(live_files):
+                raise ValueError("snapshot duplicate paths")
             n_files = len(files)
             trigrams: dict[str, array] = {}
             little = sys.byteorder == "little"
@@ -1653,7 +1659,6 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
                 return None
         except OSError:
             return None
-    path_to_idx = {entry[0]: i for i, entry in enumerate(files) if entry is not None}
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
@@ -1970,9 +1975,12 @@ def _verify_snapshot_files(state: dict) -> None:
             state["over_cap"] = True
 
 
-def _query_content_index(state: dict, query: str) -> list[dict]:
+def _query_content_index(state: dict, query: str) -> list[dict] | None:
+    """Indexed content hits, or None when the index is over its caps and rg must answer."""
     if "unverified" in state:
         _verify_snapshot_files(state)
+    if state["over_cap"]:
+        return None
     ql = query.lower()
     trigrams = state["trigrams"]
     lists = []
