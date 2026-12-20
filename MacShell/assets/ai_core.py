@@ -349,10 +349,21 @@ def locked_update_json(path, mutate) -> dict:
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
               timeout: float, keepalive=None) -> tuple[int, dict]:
-    """One loopback JSON round trip. A given `keepalive` reuses its HTTP/1.1 connection (e.g. /health probes)."""
+    """One loopback JSON round trip. A given `keepalive` reuses its HTTP/1.1 connection (e.g. /health probes).
+
+    A server that closed its idle side of a reused connection is not an error: the request is retried exactly
+    once on a fresh socket, which is what every keep-alive caller assumes.
+    """
     json = lazy("json")
     if keepalive is not None:
         with keepalive._lock:
+            conn, reused = keepalive._acquire_locked(host, port, timeout)
+            try:
+                return _http_json_roundtrip(conn, json, method, path, body, key, keepalive)
+            except BaseException as e:
+                keepalive._drop_locked()
+                if not reused or not keepalive_stale(e):
+                    raise
             conn, _reused = keepalive._acquire_locked(host, port, timeout)
             try:
                 return _http_json_roundtrip(conn, json, method, path, body, key, keepalive)
@@ -364,6 +375,14 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
         return _http_json_roundtrip(conn, json, method, path, body, key, None)
     finally:
         conn.close()
+
+
+def keepalive_stale(err: BaseException) -> bool:
+    """True when `err` means the server closed a reused keep-alive socket before answering."""
+    if isinstance(err, (ConnectionError, EOFError)):
+        return True
+    http_client = lazy("http.client")
+    return isinstance(err, (http_client.BadStatusLine, http_client.IncompleteRead))
 
 
 def _http_json_roundtrip(conn, json, method: str, path: str, body: dict | None, key: str,

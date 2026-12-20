@@ -38,40 +38,29 @@ def _rid_bytes(req_id):
 
 
 def _fast_delta_line(line: bytes, rid: bytes | None) -> bytes | None:
-    """Inject `"id"` into a validated `{"type":"delta","delta":"..."}` line without a json round trip.
+    """Append `"id"` to a delta line whose exact shape was proven by one strict `json.loads`.
 
-    Returns None unless the line is exactly that shape with valid UTF-8 and a plain object suffix, so every other
-    type, escape, nesting or malformed byte falls back to json.loads/json.dumps.
+    Only `{"type":"delta","delta":"<string>"}` with no further field qualifies, so the spliced bytes stay valid
+    JSON; every other type, extra field, bad escape, control character, invalid UTF-8, lone surrogate escape or
+    trailing garbage returns None and takes the json.loads/json.dumps fallback. Parsing once and skipping the
+    dump is what makes a stream of small deltas cheaper than a full round trip.
     """
-    if rid is None or not line.startswith(DELTA_PREFIX):
+    if rid is None or not line.startswith(DELTA_PREFIX) or not line.endswith(b"}"):
         return None
-    i, n = len(DELTA_PREFIX), len(line)
-    while i < n:
-        c = line[i]
-        if c == 0x5C:                       # backslash: skip the escaped byte
-            i += 2
-            continue
-        if c == 0x22:                       # closing quote of the delta string
-            break
-        if c < 0x20:
-            return None
-        if c < 0x80:
-            i += 1
-            continue
-        step = 2 if c < 0xE0 else 3 if c < 0xF0 else 4 if c < 0xF8 else 0
-        if not step or i + step > n:
-            return None
-        for k in range(1, step):
-            if line[i + k] & 0xC0 != 0x80:
-                return None
-        i += step
-    else:
+    try:
+        obj = _json().loads(line)
+    except (ValueError, RecursionError):
         return None
-    rest = line[i + 1:]
-    if rest != b"}" and not (rest.startswith(b',\"') and rest.endswith(b"}") and b"}" not in rest[:-1]
-                             and rest.count(b'"') % 2 == 0):
+    if not isinstance(obj, dict) or len(obj) != 2 or obj.get("type") != "delta":
         return None
-    return line[:i + 1] + b',"id":' + rid + b"}"
+    text = obj.get("delta")
+    if not isinstance(text, str):
+        return None
+    try:
+        text.encode("utf-8")            # a lone \ud800 escape parses but is not representable text
+    except UnicodeEncodeError:
+        return None
+    return line[:-1] + b',"id":' + rid + b"}"
 
 
 def _finite(obj):

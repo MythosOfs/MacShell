@@ -384,6 +384,8 @@ class NotifDaemon:
         if self._stopping:              # a queued model job must not start a llama-server after stop_llama()
             return "stopping"
         with self._proc_guard():
+            if self._stopping:          # cleanup began while we waited for the guard: never spawn now
+                return "stopping"
             if self.proc and self.proc.poll() is None and self.model == model:
                 if getattr(self, "_verified", False):
                     return ""
@@ -419,6 +421,10 @@ class NotifDaemon:
             delay = HEALTH_POLL_SEC
             end = time.monotonic() + START_TIMEOUT
             while time.monotonic() < end:
+                if self._stopping:
+                    # serve()'s cleanup waits for this guard: stop the fresh server and let it through at once.
+                    self.stop_llama()
+                    return "stopping"
                 if self.proc.poll() is not None:
                     self.proc = None
                     self.model = ""

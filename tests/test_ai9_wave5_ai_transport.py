@@ -90,7 +90,7 @@ class NdjsonFastPathTests(unittest.TestCase):
         expected = []
         for i in range(2000):
             text = f"{i}: {payloads[i % len(payloads)]}"
-            lines.append(json.dumps({"type": "delta", "delta": text}, ensure_ascii=False, separators=(",", ":")))
+            lines.append(json.dumps({"type": "delta", "delta": text}, separators=(",", ":")))
             expected.append(text)
         chunk = ("\n".join(lines) + "\n").encode()
 
@@ -116,8 +116,50 @@ class NdjsonFastPathTests(unittest.TestCase):
                                   {"type": "delta", "delta": "nested", "x": {"a": 1}, "id": "req-7"},
                                   {"type": "nothing", "v": 1, "id": "req-7"}])
 
+    def test_fast_path_only_accepts_the_exact_delta_shape(self):
+        rid = ndjson_client._rid_bytes(9)
+        for good in (b'{"type":"delta","delta":"hi \\u00e4 \\ud83d\\ude00 \\"q\\" \\\\ \\n"}',
+                     b'{"type":"delta","delta":"raw \xc3\xa4"}',          # valid UTF-8 is valid JSON
+                     b'{"type":"delta","delta":""}'):
+            with self.subTest(good=good):
+                self.assertEqual(ndjson_client._fast_delta_line(good, rid), good[:-1] + b',"id":9}')
+        for bad in (
+            b'{"type":"delta","delta":"hi","x":1}',      # an extra field: the json round trip keeps it
+            b'{"type":"delta","delta":"hi"}x',           # trailing text
+            b'{"type":"delta","delta":"\\x41"}',       # unknown escape
+            b'{"type":"delta","delta":"\\u12"}',       # truncated \\uXXXX
+            b'{"type":"delta","delta":"\xff\xfe"}',    # invalid UTF-8
+            b'{"type":"delta","delta":"a\x01b"}',       # unescaped control character
+            b'{"type":"delta","delta":"\\ud800"}',     # lone high surrogate
+            b'{"type":"delta","delta":"\\udc00"}',     # lone low surrogate
+            b'{"type":"delta","delta":"open',            # unterminated string
+            b'{"type":"delta","delta":"x\\"',          # trailing backslash
+            b'{"type":"delta", "delta":"spaced"}',       # a non-canonical prefix is not spliced
+            b'{"type":"delta","delta":5}',               # not a string
+            b'{"type":"delta"}',                         # missing field
+            b'{"type":"done","delta":"x"}',              # another type
+        ):
+            with self.subTest(bad=bad):
+                self.assertIsNone(ndjson_client._fast_delta_line(bad, rid))
+        self.assertIsNone(ndjson_client._fast_delta_line(b'{"type":"delta","delta":"hi"}', None),
+                          "a request id that needs json quoting never takes the fast path")
+
+    def test_unusual_lines_keep_their_json_round_trip(self):
+        sock = _FeedSock(b'{"type":"delta","delta":"keep","x":1}\n'
+                         b'{"type":"delta","delta":"raw \xc3\xa4"}\n'
+                         b'{"type":"delta","delta":"\\ud800"}\n')
+        out = _Out()
+        with unittest.mock.patch.object(ndjson_client.sys, "stdout", out):
+            client = ndjson_client.NdjsonClient()
+            client.open(lambda: sock, 4, "done", {"ok": False}, 5.0)
+            client._pump(sock)
+        events = [json.loads(x) for x in out.getvalue().splitlines()]
+        self.assertEqual([e["delta"] for e in events], ["keep", "raw \u00e4", json.loads('"\\ud800"')])
+        self.assertEqual(events[0]["x"], 1, "an extra field must survive instead of being dropped")
+
     def test_malformed_line_finishes_with_the_failure_reply(self):
-        for bad in (b'{"type":"delta","delta":"\xff\xfe"}\n', b'{"type":"delta","delta":"a\x01b"}\n'):
+        for bad in (b'{"type":"delta","delta":"\xff\xfe"}\n', b'{"type":"delta","delta":"a\x01b"}\n',
+                    b'{"type":"delta","delta":"x"}trailing\n'):
             with self.subTest(bad=bad):
                 sock = _FeedSock(bad)
                 out = _Out()
@@ -151,8 +193,10 @@ class NdjsonFastPathTests(unittest.TestCase):
             pair[0].close()
 
     def test_microbench_fast_path_against_json_round_trip(self):
-        lines = [json.dumps({"type": "delta", "delta": f"token {i} äöü"}, ensure_ascii=False,
+        lines = [json.dumps({"type": "delta", "delta": f"token {i} äöü \U0001f600"},
                             separators=(",", ":")).encode() for i in range(2000)]
+        self.assertTrue(all(ndjson_client._fast_delta_line(x, b"1") for x in lines),
+                        "the benchmark must measure the fast path")
         chunk = b"\n".join(lines) + b"\n"
         t0 = time.perf_counter()
         sock = _FeedSock(chunk)
@@ -518,6 +562,240 @@ class LeaseCacheTests(unittest.TestCase):
                 d._complete("m.gguf", {"messages": []})
             seen.append(d._lease_cache[1][3])
         self.assertEqual(seen, [0, 2], "a fresh daemon must prove its own lease again")
+
+
+
+class NotifStoppingDeadlockTests(unittest.TestCase):
+    """serve()'s cleanup holds SIG_IGN and then stop_llama(): a model that is still loading must not block it."""
+
+    class _Proc:
+        pid = 424242
+
+        def __init__(self):
+            self.terminated = False
+
+        def poll(self):
+            return None
+
+        def wait(self, _timeout=None):
+            return 0
+
+        def terminate(self):
+            self.terminated = True
+
+        def kill(self):
+            self.terminated = True
+
+    def test_stopping_breaks_the_health_poll_at_once(self):
+        d = notif.NotifDaemon()
+        d._stopping = False
+        proc = self._Proc()
+        spawned = []
+        killed = []
+
+        def fake_popen(cmd, **kw):
+            spawned.append(cmd)
+            return proc
+
+        result = []
+        with tempfile.TemporaryDirectory() as td:
+            run = pathlib.Path(td) / "run"
+            run.mkdir(mode=0o700, exist_ok=True)
+            env = {"XDG_RUNTIME_DIR": str(run), "XDG_CACHE_HOME": str(pathlib.Path(td) / "cache"),
+                   "HOME": td}
+            with unittest.mock.patch.dict(os.environ, env, clear=False), \
+                    unittest.mock.patch.object(notif, "build_cmd", lambda *a: ["/bin/true"]), \
+                    unittest.mock.patch("subprocess.Popen", fake_popen), \
+                    unittest.mock.patch.object(notif, "_port_accepts", lambda port: False), \
+                    unittest.mock.patch.object(notif._core, "terminate_group", lambda p: killed.append(p)):
+                t = threading.Thread(target=lambda: result.append(d.ensure_llama("/m.gguf")), daemon=True)
+                t.start()
+                self.assertTrue(spawned or t.is_alive())
+                deadline = time.monotonic() + 5.0
+                while not spawned and time.monotonic() < deadline:
+                    time.sleep(0.005)
+                self.assertTrue(spawned, "ensure_llama must reach the health-poll loop")
+                time.sleep(0.05)                 # let it settle into the poll loop while holding _proc_guard()
+                d._stopping = True
+                t0 = time.monotonic()
+                d.stop_llama()                   # the SIGTERM path: it must not wait for START_TIMEOUT
+                waited = time.monotonic() - t0
+                t.join(5.0)
+        self.assertFalse(t.is_alive())
+        self.assertLess(waited, 0.3, f"stop_llama() waited {waited:.2f}s on the model thread")
+        self.assertEqual(result, ["stopping"])
+        self.assertIn(proc, killed, "the server that just started must be terminated again")
+        self.assertIsNone(d.proc)
+
+    def test_stopping_before_the_spawn_never_starts_a_server(self):
+        d = notif.NotifDaemon()
+        spawned = []
+        with unittest.mock.patch("subprocess.Popen", lambda *a, **kw: spawned.append(a)), \
+                unittest.mock.patch.object(notif._core, "free_port", lambda: spawned.append("port") or 1):
+            d._proc_guard()                              # the guard is free; the flag alone must stop the spawn
+            d._stopping = True
+            self.assertEqual(d.ensure_llama("/m.gguf"), "stopping")
+        self.assertEqual(spawned, [])
+
+
+class _ClosingKeepAliveServer:
+    """Answers one request per connection and then closes its side, leaving the client's socket stale."""
+
+    def __init__(self):
+        self.sock = socket.socket()
+        self.sock.bind(("127.0.0.1", 0))
+        self.sock.listen(8)
+        self.sock.settimeout(0.2)
+        self.port = self.sock.getsockname()[1]
+        self.connections = 0
+        self._stop = False
+        threading.Thread(target=self._run, daemon=True).start()
+
+    def _run(self):
+        while not self._stop:
+            try:
+                conn, _ = self.sock.accept()
+            except (OSError, socket.timeout):
+                continue
+            self.connections += 1
+            try:
+                conn.settimeout(5.0)
+                data = b""
+                while b"\r\n\r\n" not in data:
+                    chunk = conn.recv(4096)
+                    if not chunk:
+                        break
+                    data += chunk
+                conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 2\r\n"
+                             b"Content-Type: application/json\r\n\r\n{}")
+            except OSError:
+                pass
+            finally:
+                conn.close()
+
+    def close(self):
+        self._stop = True
+        try:
+            self.sock.close()
+        except OSError:
+            pass
+
+
+class KeepAliveRetryTests(unittest.TestCase):
+    def test_a_reused_socket_closed_by_the_server_is_retried_once(self):
+        srv = _ClosingKeepAliveServer()
+        ka = ai_core.KeepAlive()
+        try:
+            self.assertEqual(ai_core.http_json("127.0.0.1", srv.port, "GET", "/health", None, "", 5.0,
+                                               keepalive=ka), (200, {}))
+            status, _ = ai_core.http_json("127.0.0.1", srv.port, "GET", "/health", None, "", 5.0, keepalive=ka)
+        finally:
+            ka.drop()
+            srv.close()
+        self.assertEqual(status, 200, "the stale keep-alive socket must be replaced by one clean retry")
+        self.assertEqual(srv.connections, 2, "exactly one retry: two connections for two requests")
+
+    def test_a_dead_first_connection_is_not_retried(self):
+        probe = socket.socket()
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+        probe.close()
+        ka = ai_core.KeepAlive()
+        try:
+            with self.assertRaises(OSError):
+                ai_core.http_json("127.0.0.1", port, "GET", "/health", None, "", 1.0, keepalive=ka)
+        finally:
+            ka.drop()
+
+    def test_without_a_keepalive_a_closed_connection_is_not_retried(self):
+        srv = _ClosingKeepAliveServer()
+        try:
+            self.assertEqual(ai_core.http_json("127.0.0.1", srv.port, "GET", "/health", None, "", 5.0), (200, {}))
+        finally:
+            srv.close()
+
+
+class _HealthServer(BaseHTTPRequestHandler):
+    """HTTP/1.1 keep-alive responder that counts the sockets it accepted."""
+
+    protocol_version = "HTTP/1.1"
+    connections: set = set()
+
+    def log_message(self, *a):
+        pass
+
+    def do_GET(self):
+        type(self).connections.add(id(self.connection))
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.send_header("Content-Length", "2")
+        self.end_headers()
+        self.wfile.write(b"{}")
+
+
+class ShellHealthKeepAliveTests(unittest.TestCase):
+    def test_health_probes_share_one_connection(self):
+        _HealthServer.connections = set()
+        srv = ThreadingHTTPServer(("127.0.0.1", 0), _HealthServer)
+        threading.Thread(target=srv.serve_forever, daemon=True).start()
+        ka = shell_ai._core.KeepAlive()
+        try:
+            for _ in range(3):
+                self.assertTrue(shell_ai.health_ok(srv.server_address[1], "", ka))
+        finally:
+            ka.drop()
+            srv.shutdown()
+            srv.server_close()
+        self.assertEqual(len(_HealthServer.connections), 1,
+                         "Shell AI /health must reuse its keep-alive connection instead of reconnecting")
+
+    def test_shell_http_json_forwards_the_keepalive(self):
+        marker = object()
+        with unittest.mock.patch.object(shell_ai._core, "http_json", return_value=(200, {})) as core_json:
+            self.assertEqual(shell_ai.http_json("127.0.0.1", 1, "GET", "/health", None, "", 1.0,
+                                                keepalive=marker), (200, {}))
+        core_json.assert_called_once_with("127.0.0.1", 1, "GET", "/health", None, "", 1.0, keepalive=marker)
+
+    def test_completion_and_health_reach_the_local_json_helper(self):
+        self.assertEqual(getattr(shell_ai._h("http_json"), "__module__", ""), shell_ai.__name__,
+                         "call_with_keepalive only forwards for the module that owns the function")
+        d = shell_ai.Daemon.__new__(shell_ai.Daemon)
+        shell_ai.LlamaSlot.__init__(d)
+        with unittest.mock.patch.object(shell_ai._core, "http_json", return_value=(200, {})) as core_json:
+            d._complete("127.0.0.1", 1, {"messages": []}, "k", 1.0)
+        self.assertIs(core_json.call_args.kwargs["keepalive"], d._ka)
+
+
+class EffectiveIdleTests(unittest.TestCase):
+    def _daemon(self):
+        d = shell_ai.Daemon.__new__(shell_ai.Daemon)
+        shell_ai.LlamaSlot.__init__(d)
+        d.idle = 60.0
+        d.tiny = False
+        return d
+
+    def test_a_vision_only_gpu_server_reacts_to_vram_pressure(self):
+        d = self._daemon()
+        d.proc = None
+        d.vproc = types.SimpleNamespace(poll=lambda: None)
+        d.vgpu = True
+        with unittest.mock.patch.dict(os.environ, {"MACSHELL_SHELL_AI_IDLE": ""}, clear=False), \
+                unittest.mock.patch.object(shell_ai, "gpu_prefix", lambda: "/usr/bin/gpu-job"), \
+                unittest.mock.patch.object(shell_ai, "vram_free_bytes", lambda: 0):
+            self.assertEqual(d._effective_idle(), 0.0, "a loaded vision model must be unloaded under pressure too")
+        with unittest.mock.patch.dict(os.environ, {"MACSHELL_SHELL_AI_IDLE": ""}, clear=False), \
+                unittest.mock.patch.object(shell_ai, "gpu_prefix", lambda: "/usr/bin/gpu-job"), \
+                unittest.mock.patch.object(shell_ai, "vram_free_bytes", lambda: 64 * 1024 ** 3):
+            self.assertEqual(d._effective_idle(), 60.0)
+
+    def test_no_gpu_server_keeps_the_plain_idle(self):
+        d = self._daemon()
+        d.proc = None
+        d.vproc = None
+        with unittest.mock.patch.dict(os.environ, {"MACSHELL_SHELL_AI_IDLE": ""}, clear=False), \
+                unittest.mock.patch.object(shell_ai, "gpu_prefix", lambda: "/usr/bin/gpu-job"), \
+                unittest.mock.patch.object(shell_ai, "vram_free_bytes", lambda: 0):
+            self.assertEqual(d._effective_idle(), 60.0)
 
 
 if __name__ == "__main__":

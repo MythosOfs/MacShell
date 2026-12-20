@@ -1429,8 +1429,9 @@ def free_port() -> int:
     return _core.free_port()
 
 
-def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str, timeout: float) -> tuple[int, dict]:
-    return _core.http_json(host, port, method, path, body, key, timeout)
+def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
+              timeout: float, keepalive=None) -> tuple[int, dict]:
+    return _core.http_json(host, port, method, path, body, key, timeout, keepalive=keepalive)
 
 
 def stream_guard(sock, cancel, deadline: float):
@@ -1450,7 +1451,7 @@ _DEFAULT_KA = _core.KeepAlive(http_factory=lambda: _http())
 def health_ok(port: int, key: str, keepalive=None) -> bool:
     """One /health probe; the keep-alive connection saves the TCP connect on every poll."""
     try:
-        status, _ = _core.call_with_keepalive(_h("http_json"), "ai_core", "127.0.0.1", port, "GET", "/health",
+        status, _ = _core.call_with_keepalive(_h("http_json"), __name__, "127.0.0.1", port, "GET", "/health",
                                              None, key, 0.5, keepalive=keepalive)
         return status == 200
     except (OSError, _http().HTTPException):
@@ -2031,14 +2032,15 @@ class Daemon(LlamaSlot):
         FaultWindows teardown penalty, while unloading promptly under VRAM pressure."""
         if os.environ.get("MACSHELL_SHELL_AI_IDLE"):
             return self.idle
-        p = self.proc
-        if p is not None and p.poll() is None and not self.tiny and _h("gpu_prefix")():
-            free = _h("vram_free_bytes")()
-            if free is not None:
-                if free < VRAM_RESERVE:
-                    return 0.0
-                if free >= MULTISLOT_MIN_FREE_VRAM:
-                    return max(self.idle, shared_idle_high_vram())
+        if not self._gpu_server_loaded():     # a vision-only GPU server needs the same pressure handling
+            return self.idle
+        free = _h("vram_free_bytes")()
+        if free is not None:
+            if free < VRAM_RESERVE:
+                return 0.0
+            p = self.proc
+            if free >= MULTISLOT_MIN_FREE_VRAM and p is not None and p.poll() is None and not self.tiny:
+                return max(self.idle, shared_idle_high_vram())
         return self.idle
 
     def _unload_gpu_under_pressure(self) -> bool:
@@ -2330,7 +2332,7 @@ class Daemon(LlamaSlot):
         holding the single generation worker (and every later question) until the reply or the timeout."""
         ka = self._keepalive_for(port)
         if on_delta is None and cancel is None:
-            return _core.call_with_keepalive(_h("http_json"), "ai_core", host, port, "POST",
+            return _core.call_with_keepalive(_h("http_json"), __name__, host, port, "POST",
                                              "/v1/chat/completions", body, key, timeout, keepalive=ka)
         return _core.call_with_keepalive(_h("http_chat_stream"), __name__, host, port, body, key, timeout,
                                          on_delta, cancel, keepalive=ka)
