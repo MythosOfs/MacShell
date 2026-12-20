@@ -107,18 +107,15 @@ Scope {
         streamFlushTimer.stop();
         if (!streamDirty) return;
         streamDirty = false;
-        var start = streamChunks._flushed || 0;
-        if (start === 0) {
-            streamText = streamChunks.join("");
-        } else if (start < streamChunks.length) {
-            streamText = streamText + streamChunks.slice(start).join("");
-        }
-        streamChunks._flushed = streamChunks.length;
+        if (streamChunks.length === 0) return;
+        var delta = streamChunks.join("");
+        streamChunks = [];
+        streamText = streamText + delta;
     }
     function appendStream(delta) {
         var s = String(delta || "");
         if (s.length === 0) return;
-        var first = streamChunks.length === 0;
+        var first = streamText.length === 0;
         streamChunks.push(s);
         streamDirty = true;
         if (first) { flushStream(); return; }

@@ -14,11 +14,64 @@ import sys
 CLIENT_IDLE = 600.0
 NDJSON_MAX_LINE = 4 * 1024 * 1024   # hard cap for one NDJSON line / partial line without a newline
 MAX_LINE = NDJSON_MAX_LINE
+DELTA_PREFIX = b'{"type":"delta","delta":"'
 
 
 def _json():
     import json
     return json
+
+
+def _select():
+    import select
+    return select
+
+
+def _rid_bytes(req_id):
+    """`id` as injectable JSON bytes for int and plain ASCII ids, else None (json.dumps fallback)."""
+    if isinstance(req_id, int) and not isinstance(req_id, bool):
+        return str(int(req_id)).encode()
+    if isinstance(req_id, str) and 0 < len(req_id) <= 64:
+        if req_id.isascii() and all(c.isalnum() or c in "_-" for c in req_id):
+            return b'"' + req_id.encode() + b'"'
+    return None
+
+
+def _fast_delta_line(line: bytes, rid: bytes | None) -> bytes | None:
+    """Inject `"id"` into a validated `{"type":"delta","delta":"..."}` line without a json round trip.
+
+    Returns None unless the line is exactly that shape with valid UTF-8 and a plain object suffix, so every other
+    type, escape, nesting or malformed byte falls back to json.loads/json.dumps.
+    """
+    if rid is None or not line.startswith(DELTA_PREFIX):
+        return None
+    i, n = len(DELTA_PREFIX), len(line)
+    while i < n:
+        c = line[i]
+        if c == 0x5C:                       # backslash: skip the escaped byte
+            i += 2
+            continue
+        if c == 0x22:                       # closing quote of the delta string
+            break
+        if c < 0x20:
+            return None
+        if c < 0x80:
+            i += 1
+            continue
+        step = 2 if c < 0xE0 else 3 if c < 0xF0 else 4 if c < 0xF8 else 0
+        if not step or i + step > n:
+            return None
+        for k in range(1, step):
+            if line[i + k] & 0xC0 != 0x80:
+                return None
+        i += step
+    else:
+        return None
+    rest = line[i + 1:]
+    if rest != b"}" and not (rest.startswith(b',\"') and rest.endswith(b"}") and b"}" not in rest[:-1]
+                             and rest.count(b'"') % 2 == 0):
+        return None
+    return line[:i + 1] + b',"id":' + rid + b"}"
 
 
 def _finite(obj):
@@ -65,6 +118,44 @@ class NdjsonClient:
         self._streams: dict = {}
         self._broken = False
         self._auto_flush = True
+        self._text_pending = False
+        self._poller = None
+        self._fd_of: dict = {}          # source (0 or socket) -> registered fd
+        self._src_of: dict = {}         # registered fd -> source
+
+    def _register(self, src) -> None:
+        """Register one source (stdin or a stream socket) with the persistent poller."""
+        poller = self._poller
+        if poller is None or src in self._fd_of:
+            return
+        if src == 0:
+            fd = 0
+        else:
+            try:
+                fd = src.fileno()
+            except (OSError, ValueError, AttributeError):
+                return
+            if fd <= 0 or fd in self._src_of:
+                return
+        try:
+            poller.register(fd, _select().POLLIN)
+        except (OSError, ValueError, KeyError):
+            return
+        self._fd_of[src] = fd
+        self._src_of[fd] = src
+
+    def _unpoll(self, src) -> None:
+        fd = self._fd_of.pop(src, None)
+        if fd is None:
+            return
+        if self._src_of.get(fd) is src:
+            del self._src_of[fd]
+        poller = self._poller
+        if poller is not None:
+            try:
+                poller.unregister(fd)
+            except (OSError, ValueError, KeyError):
+                pass
 
     def write(self, obj: dict):
         if self._broken:
@@ -73,6 +164,8 @@ class NdjsonClient:
             sys.stdout.write(_dumps(obj) + "\n")
             if self._auto_flush:
                 sys.stdout.flush()
+            else:
+                self._text_pending = True
             return 0
         except (BrokenPipeError, OSError):
             self._broken = True
@@ -80,6 +173,7 @@ class NdjsonClient:
             return 0
 
     def _flush(self) -> None:
+        self._text_pending = False
         if self._broken:
             return
         try:
@@ -87,6 +181,29 @@ class NdjsonClient:
         except (BrokenPipeError, OSError):
             self._broken = True
             _mute_stdout()
+
+    def _write_raw(self, data: bytes) -> None:
+        """Write already serialized lines in one go; text buffered before them is flushed first to keep order."""
+        if self._broken:
+            return
+        try:
+            if self._text_pending:
+                self._flush()
+            buf = getattr(sys.stdout, "buffer", None)
+            if buf is None:
+                sys.stdout.write(data.decode("utf-8", errors="replace"))
+            else:
+                buf.write(data)
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            self._broken = True
+            _mute_stdout()
+
+    def _flush_raw(self, raw: bytearray) -> None:
+        if raw:
+            data = bytes(raw)
+            del raw[:]
+            self._write_raw(data)
 
     def open(self, connect, req_id, final: str, failure: dict, timeout: float,
              retry_empty_eof: bool = False) -> None:
@@ -103,17 +220,20 @@ class NdjsonClient:
             return
         self._streams[sock] = [bytearray(), req_id, final, failure, timeout, time.monotonic() + timeout,
                                connect, False, bool(retry_empty_eof), False]
+        self._register(sock)
 
     def drop(self, final: str) -> bool:
         """Close the open streams of one kind without an answer (their request was superseded)."""
         gone = [s for s, st in self._streams.items() if st[2] == final]
         for s in gone:
             del self._streams[s]
+            self._unpoll(s)
             s.close()
         return bool(gone)
 
     def _finish(self, sock, reply) -> None:
         st = self._streams.pop(sock)
+        self._unpoll(sock)
         sock.close()
         self.write({**(reply if isinstance(reply, dict) else st[3]), "type": st[2], "id": st[1]})
 
@@ -143,6 +263,8 @@ class NdjsonClient:
         if chunk:
             buf.extend(chunk)
         st[5] = self._now() + st[4]
+        rid = _rid_bytes(st[1])
+        raw = bytearray()               # fast-path delta lines of this chunk, written as one block
         pos = 0
         wrote = False
         while True:
@@ -154,26 +276,35 @@ class NdjsonClient:
             if len(line) > MAX_LINE:
                 if pos:
                     del buf[:pos]
+                self._flush_raw(raw)
                 self._finish(sock, None)
                 self._flush()
                 return
             if not line.strip():
+                continue
+            fast = _fast_delta_line(line, rid)
+            if fast is not None:
+                raw.extend(fast)
+                raw.extend(b"\n")
                 continue
             try:
                 obj = _json().loads(line)
             except (ValueError, RecursionError):
                 obj = None
             if isinstance(obj, dict) and obj.get("type") not in (None, "done"):
+                self._flush_raw(raw)
                 self.write({**obj, "id": st[1]})
                 wrote = True
                 continue
             if pos:
                 del buf[:pos]
+            self._flush_raw(raw)
             self._finish(sock, obj)
             self._flush()
             return
         if pos:
             del buf[:pos]
+        self._flush_raw(raw)
         if wrote:
             self._flush()
         if len(buf) > MAX_LINE:
@@ -184,6 +315,7 @@ class NdjsonClient:
             if len(st) > 8 and st[8] and not st[7] and not st[9]:
                 # Transparent single retry: EOF before any event (e.g. daemon still loading) -> one reconnect.
                 del self._streams[sock]
+                self._unpoll(sock)
                 sock.close()
                 try:
                     new_sock = st[6]()
@@ -195,6 +327,7 @@ class NdjsonClient:
                 remaining = max(0.0, old_deadline - now)
                 self._streams[new_sock] = [bytearray(), st[1], st[2], st[3], st[4], now + remaining,
                                            st[6], False, st[8], True]
+                self._register(new_sock)
                 return
             self._finish(sock, None)
             self._flush()
@@ -226,79 +359,92 @@ class NdjsonClient:
         idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
         pending = b""
         quiet_since = time.monotonic()
-        while True:
-            if self._broken:
-                return 0
-            now = time.monotonic()
-            for sock in [s for s, st in self._streams.items() if now >= st[5]]:
-                self._finish(sock, None)
-            for sock in list(self._streams):
-                try:
-                    fileno = sock.fileno()
-                except (OSError, ValueError, AttributeError):
-                    fileno = -1
-                if fileno < 0:
-                    self._finish(sock, None)
-            if self._streams:
-                quiet_since = now                   # an open answer is not quiet, however long it takes
-                wake = min(st[5] for st in self._streams.values())
-            else:
-                wake = quiet_since + idle
-                if now >= wake:
-                    return 0
-            timeout = max(0.0, wake - now)
-            ready = None
-            if hasattr(select, "poll"):
+        poller = None
+        if hasattr(select, "poll"):
+            try:
                 poller = select.poll()
-                src_by_fd = {0: 0}
-                poller.register(0, select.POLLIN)
+            except (OSError, ValueError):
+                poller = None
+        self._poller = poller
+        if poller is not None:
+            self._register(0)
+            for sock in list(self._streams):
+                self._register(sock)
+        mask = select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL
+        try:
+            while True:
+                if self._broken:
+                    return 0
+                now = time.monotonic()
+                for sock in [s for s, st in self._streams.items() if now >= st[5]]:
+                    self._finish(sock, None)
                 for sock in list(self._streams):
-                    if sock not in self._streams:
-                        continue
                     try:
                         fileno = sock.fileno()
                     except (OSError, ValueError, AttributeError):
                         fileno = -1
                     if fileno < 0:
                         self._finish(sock, None)
-                        continue
-                    if fileno in src_by_fd:
-                        continue
-                    src_by_fd[fileno] = sock
-                    poller.register(fileno, select.POLLIN)
-                mask = select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL
-                poll_ms = 0 if timeout <= 0 else max(1, math.ceil(timeout * 1000))
-                ready = [src_by_fd[fd] for fd, ev in poller.poll(poll_ms)
-                         if ev & mask and fd in src_by_fd]
-            if ready is None:
-                ready, _, _ = select.select([0, *self._streams], [], [], timeout)
-            if ready:
-                quiet_since = time.monotonic()
-            for src in ready:
-                if src != 0:
-                    if src in self._streams:        # a request handled in this round may have dropped it
-                        self._pump(src)
-                    continue
-                try:
-                    data = os.read(0, 65536)
-                except OSError:
-                    return 0
-                if not data:
-                    return 0
-                combined = pending + data
-                if len(combined) > MAX_LINE and b"\n" not in combined:
-                    return 0                        # abort an incomplete line at the cap instead of growing forever
-                *lines, pending = combined.split(b"\n")
-                if len(pending) > MAX_LINE:
-                    return 0
-                for line in lines:
-                    if len(line) > MAX_LINE:
+                if self._streams:
+                    quiet_since = now                   # an open answer is not quiet, however long it takes
+                    wake = min(st[5] for st in self._streams.values())
+                else:
+                    wake = quiet_since + idle
+                    if now >= wake:
                         return 0
-                    try:
-                        req = _json().loads(line)
-                    except (ValueError, RecursionError):
+                timeout = max(0.0, wake - now)
+                ready = None
+                if poller is not None:
+                    for sock in list(self._streams):
+                        self._register(sock)
+                    poll_ms = 0 if timeout <= 0 else max(1, math.ceil(timeout * 1000))
+                    src_of = self._src_of
+                    ready = []
+                    for fd, ev in poller.poll(poll_ms):
+                        if not ev & mask:
+                            continue
+                        src = 0 if fd == 0 else src_of.get(fd)
+                        if src is not None:
+                            ready.append(src)
+                if ready is None:
+                    ready, _, _ = select.select([0, *self._streams], [], [], timeout)
+                if ready:
+                    quiet_since = time.monotonic()
+                for src in ready:
+                    if src != 0:
+                        if src in self._streams:    # a request handled in this round may have dropped it
+                            self._pump(src)
                         continue
-                    if isinstance(req, dict):
-                        handle(req, self)
-                        if self._broken:
+                    try:
+                        data = os.read(0, 65536)
+                    except OSError:
+                        return 0
+                    if not data:
+                        return 0
+                    combined = pending + data
+                    if len(combined) > MAX_LINE and b"\n" not in combined:
+                        return 0                    # abort an incomplete line at the cap instead of growing forever
+                    *lines, pending = combined.split(b"\n")
+                    if len(pending) > MAX_LINE:
+                        return 0
+                    for line in lines:
+                        if len(line) > MAX_LINE:
                             return 0
+                        try:
+                            req = _json().loads(line)
+                        except (ValueError, RecursionError):
+                            continue
+                        if isinstance(req, dict):
+                            handle(req, self)
+                            if self._broken:
+                                return 0
+        finally:
+            self._poller = None
+            self._fd_of.clear()
+            self._src_of.clear()
+            for sock in list(self._streams):
+                del self._streams[sock]
+                try:
+                    sock.close()
+                except (OSError, ValueError):
+                    pass

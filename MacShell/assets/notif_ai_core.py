@@ -60,6 +60,7 @@ ASK_TIMEOUT = 60.0
 # must wake the connection thread with an error instead of hanging it for the life of the daemon.
 WAIT_TIMEOUT = START_TIMEOUT + ASK_TIMEOUT + 10.0
 HEALTH_POLL_SEC = 0.02
+LEASE_CACHE_TTL = 15.0          # a proven shared lease is reused this long instead of asking the shell daemon again
 SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
@@ -346,6 +347,8 @@ class NotifDaemon:
         self._proc_lock = _lazy("threading").RLock()
         self.last = time.monotonic()
         self._stop = False
+        self._stopping = False      # set in serve()'s cleanup: no new llama-server may start after stop_llama()
+        self._lease_cache = None    # (config stamp + model, lease, monotonic time) of the last proven lease
         self._model_jobs = None     # queue of the model thread while serve() runs
         self._wake_r = self._wake_w = -1
         self._wake_lock = _lazy("threading").RLock()
@@ -378,6 +381,8 @@ class NotifDaemon:
         _core.terminate_group(p)
 
     def ensure_llama(self, model: str) -> str:
+        if self._stopping:              # a queued model job must not start a llama-server after stop_llama()
+            return "stopping"
         with self._proc_guard():
             if self.proc and self.proc.poll() is None and self.model == model:
                 if getattr(self, "_verified", False):
@@ -411,6 +416,7 @@ class NotifDaemon:
             except OSError as e:
                 return f"could not start llama-server: {e.strerror}"
             self.model = model
+            delay = HEALTH_POLL_SEC
             end = time.monotonic() + START_TIMEOUT
             while time.monotonic() < end:
                 if self.proc.poll() is not None:
@@ -428,7 +434,8 @@ class NotifDaemon:
                             return ""
                     except Exception:
                         pass
-                time.sleep(HEALTH_POLL_SEC)
+                time.sleep(delay)
+                delay = _core.health_backoff_next(delay)
             self.stop_llama()
             return "the model did not start in time"
 
@@ -515,9 +522,32 @@ class NotifDaemon:
                 return r.status, {}
         raise last_error[0]
 
+    def _lease_key(self, model: str):
+        """Cache key of a shared lease: the model plus the shell config's identity, so a settings change re-proves it."""
+        try:
+            st = os.stat(_core.shell_config_path())
+            stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        return (model, stamp)
+
+    def _cached_lease(self, core, model: str):
+        """The shared lease re-proven at most every LEASE_CACHE_TTL instead of on every notification."""
+        cached = getattr(self, "_lease_cache", None)
+        key = self._lease_key(model)
+        now = time.monotonic()
+        if cached is not None and cached[0] == key and now - cached[2] < LEASE_CACHE_TTL:
+            return cached[1]
+        lease = _lease_shared(core, model)  # Shell AI's GPU server, same GGUF
+        self._lease_cache = (key, lease, now)
+        return lease
+
+    def _drop_lease_cache(self) -> None:
+        self._lease_cache = None
+
     def _complete(self, model: str, body: dict):
         core = _shared_core()
-        shared = _lease_shared(core, model) # Shell AI's GPU server, same GGUF
+        shared = self._cached_lease(core, model)
         if shared:
             self.stop_llama()
             slot = _lease_slot(shared)
@@ -537,6 +567,7 @@ class NotifDaemon:
             # lease is dropped for 408/5xx too instead of being retried against the same dead slot.
             if failure is not None or status == 408 or (isinstance(status, int) and status >= 500):
                 core.drop_shared_lease()
+                self._drop_lease_cache()
                 err = self.ensure_llama(model)
                 if err:
                     return {"ok": False, "error": "server", "detail": err}
@@ -574,7 +605,10 @@ class NotifDaemon:
 
     def _model_worker(self) -> None:
         while True:
-            fn, box, done = self._model_jobs.get()
+            job = self._model_jobs.get()
+            if job is None:                 # shutdown sentinel: the queue must not outlive serve()
+                return
+            fn, box, done = job
             try:
                 box.append(fn())
             except Exception as e:
@@ -814,9 +848,6 @@ class NotifDaemon:
             return 0
         sock = os.path.join(rd, SOCK_NAME)
         _sig = _lazy("signal")
-        _sig.signal(_sig.SIGTERM, _core.exit_on_signal)
-        if hasattr(_sig, "SIGINT"):
-            _sig.signal(_sig.SIGINT, _core.exit_on_signal)
         socket_mod = _lazy("socket")
         threading = _lazy("threading")
         # llama-server gets PR_SET_PDEATHSIG, which Linux ties to the spawning *thread*: spawned from a per-connection
@@ -897,6 +928,10 @@ class NotifDaemon:
                     sem.release()
 
         srv, bound_inode = _core.bind_unix_listener(sock, backlog=64)
+        # Installed only now: a SIGTERM that arrives before the socket exists must not leave a half-set-up daemon.
+        _sig.signal(_sig.SIGTERM, _core.exit_on_signal)
+        if hasattr(_sig, "SIGINT"):
+            _sig.signal(_sig.SIGINT, _core.exit_on_signal)
         srv.setblocking(False)
         stale_fd = _core.inotify_watch_dir(rd)
         try:
@@ -966,10 +1001,23 @@ class NotifDaemon:
                     except OSError:
                         pass
         finally:
+            for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
+                if signum is not None:
+                    try:
+                        _sig.signal(signum, _sig.SIG_IGN)     # a second SIGTERM must not cut the cleanup short
+                    except (OSError, ValueError):
+                        pass
             if stale_fd >= 0:
                 try:
                     os.close(stale_fd)
                 except OSError:
+                    pass
+            self._stopping = True
+            jobs = self._model_jobs
+            if jobs is not None:
+                try:
+                    jobs.put_nowait(None)
+                except Exception:
                     pass
             self.stop_llama()
             if self._triage_cv is not None:

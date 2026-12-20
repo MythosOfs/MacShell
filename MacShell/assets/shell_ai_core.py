@@ -1447,6 +1447,16 @@ def _sse_cap_error(acc: SSEAccumulator) -> tuple[int, dict]:
 _DEFAULT_KA = _core.KeepAlive(http_factory=lambda: _http())
 
 
+def health_ok(port: int, key: str, keepalive=None) -> bool:
+    """One /health probe; the keep-alive connection saves the TCP connect on every poll."""
+    try:
+        status, _ = _core.call_with_keepalive(_h("http_json"), "ai_core", "127.0.0.1", port, "GET", "/health",
+                                             None, key, 0.5, keepalive=keepalive)
+        return status == 200
+    except (OSError, _http().HTTPException):
+        return False
+
+
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                      on_delta, cancel=None, keepalive=None) -> tuple[int, dict]:
     """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data.
@@ -1540,6 +1550,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         break
                     total_bytes += len(chunk)
                     line_buf.extend(chunk)
+                    prior = saw_data
+                    batch: list[str] = []
                     pos = 0
                     while True:
                         nl = line_buf.find(b"\n", pos)
@@ -1558,10 +1570,17 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                             delta = acc.feed(obj)
                             if delta:
                                 saw_data = True
-                                if on_delta is not None:
-                                    on_delta(delta)
+                                batch.append(delta)
                     if pos:
                         del line_buf[:pos]
+                    if batch and on_delta is not None:
+                        # The very first token goes out alone so the preview starts at once; every later delta of
+                        # this read chunk travels in one on_delta (and so in one sendall) instead of one each.
+                        first = 0 if prior else 1
+                        if first:
+                            on_delta(batch[0])
+                        if len(batch) > first:
+                            on_delta("".join(batch[first:]))
                     if len(line_buf) > SSE_MAX_LINE:
                         ka._drop_locked()
                         return _sse_cap_error(acc)
@@ -1734,11 +1753,7 @@ class LlamaSlot:
             return False
         if not _h("_port_owned_by_process_group")(port, p.pid):
             return False
-        try:
-            status, _ = _h("http_json")("127.0.0.1", port, "GET", "/health", None, key, 0.5)
-            return status == 200
-        except (OSError, _http().HTTPException):
-            return False
+        return health_ok(port, key, getattr(self, "_ka", None))
 
     def ensure_llama(self, model: str, tiny: bool = False) -> str:
         draft = "" if tiny else _h("find_mtp_draft")(model)
@@ -1755,14 +1770,10 @@ class LlamaSlot:
             # Ownership MUST be proven before any request carries the Bearer key: a port racer would
             # otherwise capture it from the Authorization header. Only probe when the listener is ours.
             if _h("_port_owned_by_process_group")(self.port, p.pid):
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
-                    if status == 200:
-                        self._verified = True
-                        self._publish_lease()
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
+                if health_ok(self.port, self.key, getattr(self, "_ka", None)):
+                    self._verified = True
+                    self._publish_lease()
+                    return ""
             self.stop_llama()
         self.stop_llama()
         return self.start_llama(model, tiny, draft) or self._await_start()
@@ -1809,6 +1820,7 @@ class LlamaSlot:
     def _await_start(self) -> str:
         """Wait until the spawned server is ours and healthy."""
         owned = False
+        delay = HEALTH_POLL_SEC
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             with self._p_lock():
@@ -1835,16 +1847,13 @@ class LlamaSlot:
                     self.stop_llama()
                     return "the local model port was taken by another process"
                 owned = True
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", port, "GET", "/health", None, key, 0.5)
-                    if status == 200:
-                        self._verified = True
-                        self._starting = False
-                        self._publish_lease()
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
-            time.sleep(HEALTH_POLL_SEC)
+                if health_ok(port, key, getattr(self, "_ka", None)):
+                    self._verified = True
+                    self._starting = False
+                    self._publish_lease()
+                    return ""
+            time.sleep(delay)
+            delay = _core.health_backoff_next(delay)
         self.stop_llama()
         return "the model did not start in time (GPU busy?)"
 
@@ -1871,6 +1880,7 @@ class Daemon(LlamaSlot):
         self.vmmproj = ""
         self.vport = 0
         self.vkey = ""
+        self._vka = _core.KeepAlive(http_factory=lambda: _http())
         self.last = time.monotonic()
         self._stop = False
         self._stopping = False      # set before `stop` waits for the lock, so a queued ask does not run in front of it
@@ -1896,6 +1906,9 @@ class Daemon(LlamaSlot):
             self.vmmproj = ""
             self._vverified = False
             self.vgpu = False
+        ka = getattr(self, "_vka", None)
+        if ka is not None:
+            ka.drop()
         _core.terminate_group(p)
 
     def ensure_vision(self, model: str, mmproj: str) -> str:
@@ -1906,13 +1919,9 @@ class Daemon(LlamaSlot):
             if getattr(self, "_vverified", False):
                 return ""
             if _h("_port_owned_by_process_group")(self.vport, p.pid):
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", self.vport, "GET", "/health", None, self.vkey, 0.5)
-                    if status == 200:
-                        self._vverified = True
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
+                if health_ok(self.vport, self.vkey, getattr(self, "_vka", None)):
+                    self._vverified = True
+                    return ""
             self.stop_vision()
         self.stop_vision()
         err = ""
@@ -1944,6 +1953,7 @@ class Daemon(LlamaSlot):
         self.vmmproj = mmproj
         self.vgpu = gpu
         owned = False
+        delay = HEALTH_POLL_SEC
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             with self._p_lock():
@@ -1965,14 +1975,11 @@ class Daemon(LlamaSlot):
                     self.stop_vision()
                     return "the local vision port was taken by another process"
                 owned = True
-                try:
-                    status, _ = _h("http_json")("127.0.0.1", vport, "GET", "/health", None, vkey, 0.5)
-                    if status == 200:
-                        self._vverified = True
-                        return ""
-                except (OSError, _http().HTTPException):
-                    pass
-            time.sleep(HEALTH_POLL_SEC)
+                if health_ok(vport, vkey, getattr(self, "_vka", None)):
+                    self._vverified = True
+                    return ""
+            time.sleep(delay)
+            delay = _core.health_backoff_next(delay)
         self.stop_vision()
         return "the vision model did not start in time"
 
@@ -2034,6 +2041,24 @@ class Daemon(LlamaSlot):
                     return max(self.idle, shared_idle_high_vram())
         return self.idle
 
+    def _unload_gpu_under_pressure(self) -> bool:
+        """Under VRAM pressure only the GPU slots go; the daemon and the CPU tiny router stay for the next question."""
+        if not _h("gpu_prefix")():
+            return False
+        free = _h("vram_free_bytes")()
+        if free is None or free >= VRAM_RESERVE:
+            return False
+        unloaded = False
+        proc = self.proc
+        if proc is not None and proc.poll() is None and not getattr(self, "tiny", False):
+            self.stop_llama()
+            unloaded = True
+        vproc = self.vproc
+        if vproc is not None and vproc.poll() is None and getattr(self, "vgpu", False):
+            self.stop_vision()
+            unloaded = True
+        return unloaded
+
     def _gpu_server_loaded(self) -> bool:
         """True while a GPU llama-server (chat or vision) is alive; CPU-only models do not need the poll."""
         if not _h("gpu_prefix")():
@@ -2068,6 +2093,7 @@ class Daemon(LlamaSlot):
 
         def wait_and_warm() -> None:
             owned = False
+            delay = HEALTH_POLL_SEC
             end = time.monotonic() + START_TIMEOUT
             while time.monotonic() < end:
                 if self._stopping or self._warm_seq != warm_seq or self.proc is not proc or proc.poll() is not None:
@@ -2078,13 +2104,10 @@ class Daemon(LlamaSlot):
                     if not owned and not _h("_port_owned_by_process_group")(port, proc.pid):
                         return
                     owned = True
-                    try:
-                        status, _ = _h("http_json")("127.0.0.1", port, "GET", "/health", None, key, 0.5)
-                        if status == 200:
-                            break
-                    except (OSError, _http().HTTPException):
-                        pass
-                time.sleep(HEALTH_POLL_SEC)
+                    if health_ok(port, key, getattr(self, "_ka", None)):
+                        break
+                time.sleep(delay)
+                delay = _core.health_backoff_next(delay)
             else:
                 return
             with self._warm_lock:
@@ -2295,13 +2318,22 @@ class Daemon(LlamaSlot):
             result["context"] = context
         return result
 
-    @staticmethod
-    def _complete(host: str, port: int, body: dict, key: str, timeout: float, on_delta=None, cancel=None):
+    def _keepalive_for(self, port: int):
+        """The vision server owns its own keep-alive; everything else shares the chat slot's connection."""
+        vka = getattr(self, "_vka", None)
+        if vka is not None and getattr(self, "vport", 0) and int(port) == int(self.vport):
+            return vka
+        return getattr(self, "_ka", None)
+
+    def _complete(self, host: str, port: int, body: dict, key: str, timeout: float, on_delta=None, cancel=None):
         """One chat completion. From the daemon (cancel given) it streams, so a cancel stops it at once instead of
         holding the single generation worker (and every later question) until the reply or the timeout."""
+        ka = self._keepalive_for(port)
         if on_delta is None and cancel is None:
-            return _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, timeout)
-        return _h("http_chat_stream")(host, port, body, key, timeout, on_delta, cancel=cancel)
+            return _core.call_with_keepalive(_h("http_json"), "ai_core", host, port, "POST",
+                                             "/v1/chat/completions", body, key, timeout, keepalive=ka)
+        return _core.call_with_keepalive(_h("http_chat_stream"), __name__, host, port, body, key, timeout,
+                                         on_delta, cancel, keepalive=ka)
 
     def answer_selection(self, question: str, selection: str | None = None, window: dict | None = None,
                          on_delta=None, cancel=None) -> dict:
@@ -2315,9 +2347,12 @@ class Daemon(LlamaSlot):
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend
+        # The same tools block as _answer_chat keeps the rendered system prefix (and its ~500-token KV cache)
+        # byte-identical on SLOT_CHAT; "none" makes sure a selection question never turns into a tool call.
         body = {"model": "macshell-shell-ai", "temperature": 0.2, "max_tokens": 400,
                 "cache_prompt": True,
                 "messages": build_selection_messages(question, sel, win),
+                "tools": openai_tools(), "tool_choice": "none",
                 "chat_template_kwargs": {"enable_thinking": False}}
         if getattr(self, "num_slots", 1) > 1:
             body["id_slot"] = SLOT_CHAT
@@ -2498,6 +2533,9 @@ class Daemon(LlamaSlot):
                     busy_conns = bool(self._conns)
                 wait = None if busy_conns else self._effective_idle() - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
+                    if self._unload_gpu_under_pressure():
+                        self.last = time.monotonic()      # freed VRAM: keep serving instead of exiting
+                        continue
                     break
                 if wait is not None and self._gpu_server_loaded():
                     wait = min(wait, vram_poll_interval())
@@ -2548,6 +2586,12 @@ class Daemon(LlamaSlot):
                     except OSError:
                         pass
         finally:
+            for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
+                if signum is not None:
+                    try:
+                        _sig.signal(signum, _sig.SIG_IGN)     # a second SIGTERM must not cut the cleanup short
+                    except (OSError, ValueError):
+                        pass
             if stale_fd >= 0:
                 try:
                     os.close(stale_fd)

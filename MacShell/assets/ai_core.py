@@ -348,23 +348,49 @@ def locked_update_json(path, mutate) -> dict:
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
-              timeout: float) -> tuple[int, dict]:
+              timeout: float, keepalive=None) -> tuple[int, dict]:
+    """One loopback JSON round trip. A given `keepalive` reuses its HTTP/1.1 connection (e.g. /health probes)."""
     json = lazy("json")
-    http_client = lazy("http.client")
-    conn = http_client.HTTPConnection(host, port, timeout=timeout)
+    if keepalive is not None:
+        with keepalive._lock:
+            conn, _reused = keepalive._acquire_locked(host, port, timeout)
+            try:
+                return _http_json_roundtrip(conn, json, method, path, body, key, keepalive)
+            except BaseException:
+                keepalive._drop_locked()
+                raise
+    conn = lazy("http.client").HTTPConnection(host, port, timeout=timeout)
     try:
-        headers = {"Content-Type": "application/json"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        conn.request(method, path, json.dumps(body, allow_nan=False) if body is not None else None, headers)
-        r = conn.getresponse()
-        data = r.read(256 * 1024)
-        try:
-            return r.status, json.loads(data or b"{}")
-        except (ValueError, RecursionError):
-            return r.status, {}
+        return _http_json_roundtrip(conn, json, method, path, body, key, None)
     finally:
         conn.close()
+
+
+def _http_json_roundtrip(conn, json, method: str, path: str, body: dict | None, key: str,
+                         keepalive) -> tuple[int, dict]:
+    headers = {"Content-Type": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    conn.request(method, path, json.dumps(body, allow_nan=False) if body is not None else None, headers)
+    r = conn.getresponse()
+    data = r.read(256 * 1024)
+    if keepalive is not None and not response_drained(r):
+        keepalive._drop_locked()
+    try:
+        return r.status, json.loads(data or b"{}")
+    except (ValueError, RecursionError):
+        return r.status, {}
+
+
+HEALTH_POLL_BACKOFF = (0.02, 0.05, 0.1, 0.2)
+
+
+def health_backoff_next(delay: float) -> float:
+    """Next /health poll delay: 20 -> 50 -> 100 -> 200 ms, so a long model load costs few probes."""
+    for step in HEALTH_POLL_BACKOFF:
+        if delay < step:
+            return step
+    return HEALTH_POLL_BACKOFF[-1]
 
 
 def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:

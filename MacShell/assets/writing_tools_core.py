@@ -90,6 +90,7 @@ MAX_INSTRUCTION = 500
 START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
 HEALTH_POLL_SEC = 0.05
+LEASE_CACHE_TTL = 15.0          # a proven shared lease is reused this long instead of asking the shell daemon again
 SSE_LINE_MAX = 1024 * 1024        # one SSE `data:` line (a JSON chunk) may exceed 64 KiB; cap it explicitly
 SSE_TOTAL_MAX = 8 * 1024 * 1024   # hard cap on the whole event stream: past it the answer is unusable
 DEFAULT_MODEL_REL = AI_RUNTIME.DEFAULT_MODELS["text"]
@@ -443,8 +444,8 @@ def _lease_shared(core, model: str):
 
 
 def http_json(host: str, port: int, method: str, path: str, body: dict | None, key: str,
-              timeout: float) -> tuple[int, dict]:
-    return _core.http_json(host, port, method, path, body, key, timeout)
+              timeout: float, keepalive=None) -> tuple[int, dict]:
+    return _core.http_json(host, port, method, path, body, key, timeout, keepalive=keepalive)
 
 
 def stream_guard(sock, cancel, deadline: float):
@@ -556,6 +557,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         ka._drop_locked()
                         return 413, "".join(parts)
                     line_buf.extend(chunk)
+                    prior = saw_data
+                    batch: list[str] = []
                     pos = 0
                     finished = False
                     while True:
@@ -576,10 +579,17 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                             if delta:
                                 saw_data = True
                                 parts.append(delta)
-                                if on_delta is not None:
-                                    on_delta(delta)
+                                batch.append(delta)
                     if pos:
                         del line_buf[:pos]
+                    if batch and on_delta is not None:
+                        # The first token of the stream goes out alone (immediate preview); the rest of this read
+                        # chunk follows as one call instead of one call per token.
+                        first = 0 if prior else 1
+                        if first:
+                            on_delta(batch[0])
+                        if len(batch) > first:
+                            on_delta("".join(batch[first:]))
                     if finished:
                         break
                     if len(line_buf) > SSE_LINE_MAX:
@@ -624,6 +634,7 @@ class Daemon:
         self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
         self._wake_lock = _lazy("threading").RLock()
+        self._lease_cache = None    # (config stamp + model, lease, monotonic time) of the last proven lease
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
         self._ka = _core.KeepAlive(http_factory=lambda: _http())
         self._wake_r = self._wake_w = -1
@@ -685,6 +696,7 @@ class Daemon:
             return f"could not start llama-server: {e.strerror}"
         with self._proc_lock:
             self.model = model
+        delay = HEALTH_POLL_SEC
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self._stopping:             # a superseded rewrite keeps the model loading for the next one
@@ -703,7 +715,8 @@ class Daemon:
                     return "the local model port was taken by another process"
                 if self._healthy():
                     return ""
-            time.sleep(HEALTH_POLL_SEC)
+            time.sleep(delay)
+            delay = _core.health_backoff_next(delay)
         self.stop_llama()
         return "the model did not start in time"
 
@@ -715,11 +728,35 @@ class Daemon:
 
     def _healthy(self) -> bool:
         try:
-            status, _ = http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
+            status, _ = _core.call_with_keepalive(http_json, __name__, "127.0.0.1", self.port, "GET", "/health",
+                                                 None, self.key, 0.5, keepalive=getattr(self, "_ka", None))
         except (OSError, _http().HTTPException):
             return False
         self._verified = status == 200
         return self._verified
+
+    def _lease_key(self, model: str):
+        """Cache key of a shared lease: the model plus the shell config's identity, so a settings change re-proves it."""
+        try:
+            st = os.stat(_core.shell_config_path())
+            stamp = (st.st_ino, st.st_size, st.st_mtime_ns)
+        except OSError:
+            stamp = None
+        return (model, stamp)
+
+    def _cached_lease(self, model: str):
+        """The shared lease re-proven at most every LEASE_CACHE_TTL instead of on every rewrite."""
+        cached = getattr(self, "_lease_cache", None)
+        key = self._lease_key(model)
+        now = time.monotonic()
+        if cached is not None and cached[0] == key and now - cached[2] < LEASE_CACHE_TTL:
+            return cached[1]
+        lease = _lease_shared(_shared_core(), model)
+        self._lease_cache = (key, lease, now)
+        return lease
+
+    def _drop_lease_cache(self) -> None:
+        self._lease_cache = None
 
     def backend(self):
         cfg = load_config()
@@ -737,7 +774,7 @@ class Daemon:
             return {"ok": False, "error": "no-model", "text": "",
                     "message": "Kein Modell gefunden. Lege " + DEFAULT_MODEL_REL + " unter ~/models ab oder wähle "
                                "in den Einstellungen ein GGUF."}, None
-        shared = _lease_shared(_shared_core(), model)
+        shared = self._cached_lease(model)
         if shared:
             self.stop_llama()           # the GPU server answers: give the CPU copy's RAM back
             self.shared_model = model
@@ -806,6 +843,7 @@ class Daemon:
                         on_reset()
                 model = self.shared_model
                 _shared_core().drop_shared_lease()
+                self._drop_lease_cache()
                 self.shared_model = ""
                 self._shared_slot = None
                 err = self.ensure_llama(model)
@@ -949,6 +987,12 @@ class Daemon:
                     except OSError:
                         pass
         finally:
+            for signum in (_sig.SIGTERM, getattr(_sig, "SIGINT", None)):
+                if signum is not None:
+                    try:
+                        _sig.signal(signum, _sig.SIG_IGN)
+                    except (OSError, ValueError):
+                        pass
             if stale_fd >= 0:
                 try:
                     os.close(stale_fd)
