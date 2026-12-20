@@ -65,6 +65,14 @@ def runtime_dir() -> str:
     return _launcher_boot()["runtime_dir"]()
 
 
+def which(name: str, env=None, *, cached: bool = False) -> str:
+    return _launcher_boot()["which"](name, env=env, cached=cached)
+
+
+def clear_which_cache() -> None:
+    _launcher_boot()["clear_which_cache"]()
+
+
 def ensure_runtime_dir(path=None) -> str:
     rd = os.fspath(path) if path is not None else runtime_dir()
     stat = lazy("stat")

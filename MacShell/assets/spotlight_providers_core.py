@@ -125,31 +125,9 @@ def _kill_pg(pid: int) -> None:
             pass
 
 
-_WHICH_CACHE: dict[tuple[str, str], str] = {}
-_WHICH_LOCK = threading.Lock()
-
-
 def which(name: str) -> str:
-    """Full path of a command on PATH, or '' (cached keyed by PATH)."""
-    path_env = os.environ.get("PATH") or os.defpath
-    key = (name, path_env)
-    with _WHICH_LOCK:
-        cached = _WHICH_CACHE.get(key)
-    if cached is not None:
-        return cached
-    found = ""
-    for d in path_env.split(os.pathsep):
-        if not d:
-            continue
-        p = os.path.join(d, name)
-        if os.path.isfile(p) and os.access(p, os.X_OK):
-            found = p
-            break
-    with _WHICH_LOCK:
-        if len(_WHICH_CACHE) >= 64:
-            _WHICH_CACHE.clear()
-        _WHICH_CACHE[key] = found
-    return found
+    """Full path of a command on PATH, or '' (canonical bounded cache in `_launcher_boot`)."""
+    return _index_core().which(name)
 
 
 def _safe_req_id(val):
@@ -374,8 +352,8 @@ def _close_caches() -> None:
         _TTL_CACHE.clear()
         _CONTENT_DIRS_CACHE = None
         _HOME_REAL_CACHE = None
-    with _WHICH_LOCK:
-        _WHICH_CACHE.clear()
+    if _INDEX_CORE is not None:
+        _INDEX_CORE.clear_which_cache()
     with _MEDIA_REFRESH_LOCK:
         _MEDIA_REFRESH_STATE["running"] = False
     with _CONTENT_IDX_LOCK:

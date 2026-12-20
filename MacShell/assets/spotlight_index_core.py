@@ -17,8 +17,37 @@ import threading
 SNAP_MAX_DIRTY_DIRS = 16
 
 _AI_CORE = None
+_LAUNCHER_BOOT = None
 _VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "functions": None}
 _VEC_ACCEL_LOCK = threading.Lock()
+
+
+def _launcher_boot():
+    global _LAUNCHER_BOOT
+    if _LAUNCHER_BOOT is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_launcher_boot.py")
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _LAUNCHER_BOOT = ns
+    return _LAUNCHER_BOOT
+
+
+def which(name: str) -> str:
+    """Cached executable lookup on PATH (delegated to canonical `_launcher_boot.which`)."""
+    ai = ai_core()
+    if ai is not None:
+        return ai.which(name, cached=True)
+    return _launcher_boot()["which"](name, cached=True)
+
+
+def clear_which_cache() -> None:
+    """Clear the canonical executable lookup cache."""
+    ai = ai_core()
+    if ai is not None:
+        ai.clear_which_cache()
+    if _LAUNCHER_BOOT is not None:
+        _LAUNCHER_BOOT["clear_which_cache"]()
 
 
 def ai_core():

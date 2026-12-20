@@ -7198,6 +7198,179 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(posted2, [], "worker must skip POST when _stopping flipped before lock re-check")
         self.assertEqual(owner2.unlocked_reads, [])
 
+    def test_single_canonical_path_lookup(self):
+        """PATH executable lookup must live canonically in `_launcher_boot.py` without `shutil`."""
+        import importlib.util
+
+        canon_rel = "MacShell/assets/_launcher_boot.py"
+        standalone_rel = "MacShell/assets/screenshot-index-check.py"
+        canon_path = ROOT / canon_rel
+        canon_tree = ast.parse(_read_repo_text(canon_path), filename=canon_rel)
+        canon_fns = {n.name for n in canon_tree.body if isinstance(n, ast.FunctionDef)}
+        self.assertIn("which", canon_fns, f"{canon_rel} must define canonical which()")
+        self.assertIn("clear_which_cache", canon_fns, f"{canon_rel} must define clear_which_cache()")
+
+        offenders: list[str] = []
+        for rel in sorted(git_paths("ls-files", "-z", "--", "MacShell/assets/*.py")):
+            if rel == canon_rel:
+                continue
+            src = _read_repo_text(ROOT / rel)
+            tree = ast.parse(src, filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "get_exec_path":
+                    offenders.append(f"{rel}:{node.lineno}: local os.get_exec_path() scan (delegate to {canon_rel})")
+                if isinstance(node, (ast.Assign, ast.AnnAssign)):
+                    targets = node.targets if isinstance(node, ast.Assign) else [node.target]
+                    for tgt in targets:
+                        if isinstance(tgt, ast.Name) and tgt.id in ("_WHICH_CACHE", "_WHICH_LOCK"):
+                            offenders.append(
+                                f"{rel}:{node.lineno}: local {tgt.id} (use canonical cache in {canon_rel})"
+                            )
+                if isinstance(node, ast.FunctionDef) and node.name in ("which", "_which", "find_program"):
+                    if rel == standalone_rel:
+                        continue
+                    has_scan = any(
+                        isinstance(sub, ast.For)
+                        or (
+                            isinstance(sub, ast.Call)
+                            and isinstance(sub.func, ast.Attribute)
+                            and sub.func.attr in ("access", "get_exec_path", "split")
+                        )
+                        for sub in ast.walk(node)
+                    )
+                    if has_scan:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: hand-written PATH lookup in {node.name}() (delegate to {canon_rel})"
+                        )
+                if isinstance(node, ast.For):
+                    for_src = ast.get_source_segment(src, node) or ""
+                    if (
+                        "PATH" in for_src
+                        and ".split(" in for_src
+                        and "access(" in for_src
+                    ):
+                        if rel == standalone_rel:
+                            if "_launcher_boot.py" not in src:
+                                offenders.append(
+                                    f"{rel}:{node.lineno}: must prefer sibling _launcher_boot.py when present"
+                                )
+                            if "isfile(" not in for_src or "continue" not in for_src:
+                                offenders.append(
+                                    f"{rel}:{node.lineno}: standalone PATH fallback must skip empty segments and require isfile()"
+                                )
+                        else:
+                            offenders.append(
+                                f"{rel}:{node.lineno}: inline PATH scan loop (delegate to {canon_rel})"
+                            )
+
+        self.assertEqual(offenders, [], "Duplicated/unsafe PATH lookup(s):\n" + "\n".join(offenders))
+
+        # Behavioral checks on canonical _launcher_boot.which()
+        spec = importlib.util.spec_from_file_location("_inv_launcher_boot_which", str(canon_path))
+        boot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(boot)
+        boot.clear_which_cache()
+        self.addCleanup(boot.clear_which_cache)
+
+        self.assertEqual(boot.which("sh"), shutil.which("sh") or "")
+        self.assertEqual(boot.which("macshell-no-such-tool-595"), "")
+        self.assertEqual(boot.which(""), "")
+        self.assertEqual(boot.which("sh", env={}), shutil.which("sh", path="/bin:/usr/bin") or "")
+        self.assertEqual(boot.which("sh", env={"PATH": ""}), "")
+
+        with tempfile.TemporaryDirectory(prefix="inv-which-") as td:
+            root = Path(td)
+            bin_dir = root / "bin"
+            bin_dir.mkdir()
+            # Executable directory with same name must be rejected
+            exec_dir = bin_dir / "tool_dir"
+            exec_dir.mkdir()
+            exec_dir.chmod(0o755)
+            # Non-executable regular file must be rejected
+            noexec = bin_dir / "tool_noexec"
+            noexec.write_text("#!/bin/sh\n", encoding="utf-8")
+            noexec.chmod(0o644)
+            # Real executable file + symlink
+            real_exe = bin_dir / "tool_ok"
+            real_exe.write_text("#!/bin/sh\n", encoding="utf-8")
+            real_exe.chmod(0o755)
+            link_exe = bin_dir / "tool_link"
+            link_exe.symlink_to(real_exe)
+
+            self.assertEqual(boot.which("tool_dir", env={"PATH": str(bin_dir)}), "")
+            self.assertEqual(boot.which("tool_noexec", env={"PATH": str(bin_dir)}), "")
+            self.assertEqual(boot.which("tool_ok", env={"PATH": str(bin_dir)}), str(real_exe))
+            self.assertEqual(boot.which("tool_link", env={"PATH": str(bin_dir)}), str(link_exe))
+            self.assertEqual(boot.which(str(real_exe), env={"PATH": ""}), str(real_exe))
+            self.assertEqual(boot.which(str(exec_dir), env={"PATH": ""}), "")
+
+            # CWD safety on empty PATH segments
+            cwd_prog = root / "cwd_only_tool"
+            cwd_prog.write_text("#!/bin/sh\n", encoding="utf-8")
+            cwd_prog.chmod(0o755)
+            old_cwd = os.getcwd()
+            os.chdir(root)
+            self.addCleanup(os.chdir, old_cwd)
+            for path_val in ("", ":", f"/nonexistent{os.pathsep}", f"{os.pathsep}/nonexistent"):
+                self.assertEqual(boot.which(cwd_prog.name, env={"PATH": path_val}), "")
+
+            # Cached mode: hits cache without touching disk, bounded to <= 64 entries, clearable
+            ephemeral = bin_dir / "tool_cached"
+            ephemeral.write_text("#!/bin/sh\n", encoding="utf-8")
+            ephemeral.chmod(0o755)
+            env_c = {"PATH": str(bin_dir)}
+            self.assertEqual(boot.which("tool_cached", env=env_c, cached=True), str(ephemeral))
+            ephemeral.unlink()
+            self.assertEqual(
+                boot.which("tool_cached", env=env_c, cached=True),
+                str(ephemeral),
+                "cached=True must serve warm hit from RAM cache",
+            )
+            boot.clear_which_cache()
+            self.assertEqual(boot.which("tool_cached", env=env_c, cached=True), "")
+
+            for idx in range(80):
+                boot.which(f"missing_tool_{idx}", env=env_c, cached=True)
+            self.assertLessEqual(len(boot._WHICH_STATE["cache"]), 64)
+
+            # Concurrency sanity under cached=True
+            errors: list[Exception] = []
+
+            def worker(tid: int) -> None:
+                try:
+                    for j in range(30):
+                        res = boot.which("tool_ok" if j % 2 == 0 else f"miss_{tid}_{j}", env=env_c, cached=True)
+                        if j % 2 == 0 and res != str(real_exe):
+                            raise AssertionError(f"unexpected result: {res!r}")
+                except Exception as exc:
+                    errors.append(exc)
+
+            threads = [threading.Thread(target=worker, args=(t,)) for t in range(6)]
+            for th in threads:
+                th.start()
+            for th in threads:
+                th.join(5.0)
+            self.assertEqual(errors, [])
+
+        # Zero-dep subprocess check: _launcher_boot.which must not pull in os/shutil/bz2/lzma/threading
+        probe = (
+            "import sys; "
+            f"ns={{'__file__': {str(canon_path)!r}}}; "
+            f"exec(compile(open({str(canon_path)!r}).read(), {str(canon_path)!r}, 'exec'), ns); "
+            "assert ns['which']('sh', cached=True); "
+            "bad = sorted(m for m in ('os','shutil','bz2','lzma','threading') if m in sys.modules); "
+            "print(','.join(bad))"
+        )
+        res = subprocess.run(
+            [sys.executable, "-S", "-I", "-B", "-c", probe],
+            capture_output=True,
+            text=True,
+            timeout=15,
+            check=False,
+        )
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertEqual(res.stdout.strip(), "", f"unexpected stdlib imports pulled in by which(): {res.stdout.strip()}")
+
 
 if __name__ == "__main__":
     unittest.main()

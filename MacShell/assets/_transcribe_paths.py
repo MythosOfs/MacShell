@@ -59,14 +59,19 @@ def _exists(path):
         return False
 
 
-def _is_exec_file(path):
-    if not path:
-        return False
-    try:
-        st = posix.stat(path)
-    except OSError:
-        return False
-    return (st.st_mode & 0o170000) == 0o100000 and posix.access(path, posix.X_OK)
+_LAUNCHER_BOOT = None
+
+
+def _launcher_boot():
+    global _LAUNCHER_BOOT
+    if _LAUNCHER_BOOT is None:
+        here = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
+        path = here + "/_launcher_boot.py"
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _LAUNCHER_BOOT = ns
+    return _LAUNCHER_BOOT
 
 
 def home_dir(env=None):
@@ -78,15 +83,8 @@ def home_dir(env=None):
 
 
 def which(name, env=None):
-    """Full path of an executable command on PATH, or '' (avoids importing shutil/os)."""
-    path_val = _env_get("PATH", "", env=env) or "/bin:/usr/bin"
-    for d in path_val.split(":"):
-        if not d:
-            continue
-        p = _join(d, name)
-        if _is_exec_file(p):
-            return p
-    return ""
+    """Full path of an executable command on PATH, or '' (delegated to `_launcher_boot.which`)."""
+    return _launcher_boot()["which"](name, env=env)
 
 
 def first_existing(*candidates):

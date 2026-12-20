@@ -199,15 +199,23 @@ def valid_pid(pid: Any) -> bool:
     return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
 
 
+_LAUNCHER_BOOT: dict[str, Any] | None = None
+
+
+def _launcher_boot() -> dict[str, Any]:
+    global _LAUNCHER_BOOT
+    if _LAUNCHER_BOOT is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_launcher_boot.py")
+        ns: dict[str, Any] = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _LAUNCHER_BOOT = ns
+    return _LAUNCHER_BOOT
+
+
 def find_program(name: str) -> str:
-    """PATH lookup without shutil, whose import pulls in the bz2/lzma/zstd modules and their libraries for good."""
-    for d in os.get_exec_path():
-        if not d:
-            continue
-        path = os.path.join(d, name)
-        if os.access(path, os.X_OK) and not os.path.isdir(path):
-            return path
-    return ""
+    """PATH lookup without shutil, delegating to canonical zero-dep `_launcher_boot.which`."""
+    return _launcher_boot()["which"](name)
 
 
 def window_owner_pid(xid: int) -> int:

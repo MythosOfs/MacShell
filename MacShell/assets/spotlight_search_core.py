@@ -88,24 +88,8 @@ def _ascii_trigram_keys(low: str) -> set[str]:
     return _index_core().ascii_trigram_keys(low, get_accel=_vec_accel)
 
 
-_WHICH_CACHE: dict[tuple[str, str], str] = {}
-
-
 def _which(name: str) -> str:
-    path_env = os.environ.get("PATH") or os.defpath
-    key = (name, path_env)
-    cached = _WHICH_CACHE.get(key)
-    if cached is not None:
-        return cached
-    for d in path_env.split(os.pathsep):
-        if not d:
-            continue
-        p = os.path.join(d, name)
-        if os.path.isfile(p) and os.access(p, os.X_OK):
-            _WHICH_CACHE[key] = p
-            return p
-    _WHICH_CACHE[key] = ""
-    return ""
+    return _index_core().which(name)
 
 
 def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:

@@ -75,14 +75,26 @@ def signature(home, folder):
                 # No ctime, like the indexer's file_stamp: tagging a capture with its window xattrs bumps ctime only.
                 files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"])
     tools = []
+    boot_which = None
+    boot_path = os.path.join(HERE, "_launcher_boot.py")
+    if os.path.isfile(boot_path):
+        ns = {"__name__": "macshell_launcher_boot", "__file__": boot_path, "__package__": None}
+        with open(boot_path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), boot_path, "exec"), ns)
+        boot_which = ns.get("which")
     for tool in ("tesseract", "/usr/share/tessdata", "/usr/local/share/tessdata"):
         if tool == "tesseract":
-            found = None
-            for directory in os.environ.get("PATH", "").split(":"):
-                candidate = os.path.join(directory, tool)
-                if os.access(candidate, os.X_OK):
-                    found = candidate
-                    break
+            if boot_which is not None:
+                found = boot_which(tool) or None
+            else:
+                found = None
+                for directory in os.environ.get("PATH", "").split(":"):
+                    if not directory:
+                        continue
+                    candidate = os.path.join(directory, tool)
+                    if os.path.isfile(candidate) and os.access(candidate, os.X_OK):
+                        found = candidate
+                        break
             tool = found
             if not tool:
                 continue
