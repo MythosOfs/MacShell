@@ -9,6 +9,7 @@ from __future__ import annotations
 
 from array import array
 from bisect import bisect_left
+import gc
 import hashlib
 import heapq
 import math
@@ -277,6 +278,22 @@ def _reindex_entry_name(idx: dict, eidx: int, old_name: str, new_name: str) -> N
     count += _index_name_trigrams(entry_trigrams, new_name, eidx)
     idx["entry_posting_count"] = count
     idx["ram_bytes"] = _index_ram_bytes(idx)
+
+
+def _entry_trigram_index(idx: dict) -> dict[str, array]:
+    """Basename trigram postings, built on the first 3+ char name query and kept current by
+    _reindex_entry_name afterwards; loads and 1-2 char queries never pay for it."""
+    entry_trigrams = idx.get("entry_trigrams")
+    if entry_trigrams is None:
+        entry_trigrams = {}
+        count = 0
+        for eidx, item in enumerate(idx["entries"]):
+            if item is not None:
+                count += _index_name_trigrams(entry_trigrams, item[5], eidx)
+        idx["entry_trigrams"] = entry_trigrams
+        idx["entry_posting_count"] = count
+        idx["ram_bytes"] = _index_ram_bytes(idx)
+    return entry_trigrams
 
 
 def _basename_trigram_entries(entry_trigrams: dict[str, array], entries: list,
@@ -645,17 +662,76 @@ _SNAP_I64 = struct.Struct("<q")
 _SNAP_F64 = struct.Struct("<d")
 _SNAP_ENTRY_TYPES = ({str}, {bool}, {int}, {int, float}, {int}, {str})
 _SNAP_TEXT_TYPES = ({str}, {int}, {int, float}, {int}, {str}, {int})
-# Below this bucket size the per-bucket big-int SWAR setup costs more than max().
-_SWAR_MIN_BUCKET_BYTES = 64
+_SWAR_CHUNK_BYTES = 1 << 16
 
 
-def _check_snapshot_columns(live: list, width: int, allowed: tuple, label: str) -> None:
-    """Validate the record type/width/column types of a snapshot container."""
-    if not set(map(type, live)) <= {tuple} or set(map(len, live)) != {width}:
+def _check_snapshot_columns(rows: tuple, width: int, allowed: tuple, label: str) -> list[tuple]:
+    """Validate the record type/width/column types of a snapshot container and return its columns."""
+    if not rows:
+        return [()] * width
+    if set(map(type, rows)) != {tuple}:
         raise ValueError(f"snapshot {label} tuple invalid")
-    for j, column in enumerate(zip(*live)):
+    columns = list(zip(*rows, strict=True))
+    if len(columns) != width:
+        raise ValueError(f"snapshot {label} tuple invalid")
+    for j, column in enumerate(columns):
         if not set(map(type, column)) <= allowed[j]:
             raise ValueError(f"snapshot {label} types invalid")
+    return columns
+
+
+def _postings_below(blob: bytes, n: int) -> bool:
+    """True when every little-endian uint32 in blob (len % 4 == 0) is < n."""
+    if not blob:
+        return True
+    if n <= 0:
+        return False
+    if n > 0xFF00:
+        values = array("I")
+        values.frombytes(blob)
+        if sys.byteorder != "little":
+            values.byteswap()
+        return max(values) < n
+    # Lanes >= 0xFFFF0000 contain b"\xff\xff"; valid lanes (< 0xFF00) never do,
+    # not even across lane borders. Without such lanes, adding (2**16 - n) per
+    # 32-bit lane cannot carry into the next lane and sets a bit in 16..31
+    # exactly when the lane is >= n: one big-int add/and per chunk instead of
+    # boxing every posting. A short last chunk only meets zero lanes, which stay < n.
+    if b"\xff\xff" in blob:
+        return False
+    chunk = _SWAR_CHUNK_BYTES
+    rep = int.from_bytes(b"\x01\x00\x00\x00" * (min(len(blob), chunk) >> 2), "little")
+    high = rep * 0xFFFF0000
+    add = rep * (0x10000 - n)
+    from_bytes = int.from_bytes
+    for off in range(0, len(blob), chunk):
+        if (from_bytes(blob[off:off + chunk], "little") + add) & high:
+            return False
+    return True
+
+
+def _decode_snapshot_trigrams(stored: tuple, n_text: int) -> dict[str, array]:
+    """Validate snapshot (key, little-endian uint32 bytes) pairs and build the posting dict."""
+    if not stored:
+        return {}
+    if set(map(type, stored)) != {tuple} or set(map(len, stored)) != {2}:
+        raise ValueError("snapshot trigram entry invalid")
+    keys, raws = zip(*stored)
+    if set(map(type, keys)) != {str} or set(map(type, raws)) != {bytes}:
+        raise ValueError("snapshot trigram types invalid")
+    if any(size & 3 for size in set(map(len, raws))):
+        raise ValueError("snapshot trigram bucket unaligned")
+    if not _postings_below(b"".join(raws), n_text):
+        raise IndexError("snapshot posting index out of bounds")
+    little = sys.byteorder == "little"
+    trigrams: dict[str, array] = {}
+    for key, raw in stored:
+        bucket = array("I")
+        bucket.frombytes(raw)
+        if not little:
+            bucket.byteswap()
+        trigrams[key] = bucket
+    return trigrams
 
 
 def _snapshot_cache_dir() -> str | None:
@@ -750,6 +826,18 @@ def _discard_corrupt_snapshot(path: str) -> None:
 
 
 def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
+    # Every container marshal and the index dicts allocate here stays alive, so cyclic GC
+    # passes triggered by the allocation burst cannot free anything; pause them.
+    gc_was_enabled = gc.isenabled()
+    gc.disable()
+    try:
+        return _read_search_snapshot(root, scan_roots)
+    finally:
+        if gc_was_enabled:
+            gc.enable()
+
+
+def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
     import marshal
     path = _snapshot_path("search", root.encode("utf-8", errors="surrogatepass"))
     if path is None:
@@ -799,7 +887,7 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
             if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
                 raise ValueError("snapshot header mismatch")
-            payload = raw[hdr_len:]
+            payload = memoryview(raw)[hdr_len:]
             if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
                 raise ValueError("snapshot crc mismatch")
             obj = marshal.loads(payload)
@@ -831,62 +919,9 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             for d, old_mt in dir_mtimes.items():
                 if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
                     raise ValueError("snapshot dir_mtimes invalid")
-            entries_list = list(entries)
-            live_entries = [item for item in entries_list if item is not None]
-            if live_entries:
-                _check_snapshot_columns(live_entries, 6, _SNAP_ENTRY_TYPES, "entry")
-            text_list = list(text_files)
-            live_text = [item for item in text_list if item is not None]
-            if live_text:
-                _check_snapshot_columns(live_text, 6, _SNAP_TEXT_TYPES, "text")
-            n_text = len(text_list)
-            trigrams: dict[str, array] = {}
-            little = sys.byteorder == "little"
-            # SWAR bounds check on little-endian uint32 buckets: valid posting
-            # indices are < n_text (n_text <= 4096 for persisted snapshots), so
-            # high 16 bits must be zero and adding (2**16 - n_text) per 32-bit
-            # lane sets bit 16 exactly when a lane is >= n_text. Uses C big-int
-            # arithmetic over the raw bytes instead of boxing every posting.
-            swar_ok = 0 < n_text <= 0x10000
-            swar_cache: dict[int, tuple[int, int, int]] = {}
-            if swar_ok:
-                c_const = 0x10000 - n_text
-                high_pat = b"\x00\x00\xff\xff"
-                bit16_pat = b"\x00\x00\x01\x00"
-                add_pat = bytes((c_const & 0xFF, (c_const >> 8) & 0xFF, 0, 0))
-            for entry in stored_trigrams:
-                if type(entry) is not tuple or len(entry) != 2:
-                    raise ValueError("snapshot trigram entry invalid")
-                key, raw_bucket = entry
-                if type(key) is not str or not isinstance(raw_bucket, (bytes, bytearray, memoryview)):
-                    raise ValueError("snapshot trigram types invalid")
-                blen = len(raw_bucket)
-                if blen & 3:
-                    raise ValueError("snapshot trigram bucket unaligned")
-                bucket = array("I")
-                if blen:
-                    if n_text <= 0:
-                        raise IndexError("snapshot posting index out of bounds")
-                    if swar_ok and blen > _SWAR_MIN_BUCKET_BYTES:
-                        masks = swar_cache.get(blen)
-                        if masks is None:
-                            words = blen >> 2
-                            masks = (
-                                int.from_bytes(high_pat * words, "little"),
-                                int.from_bytes(bit16_pat * words, "little"),
-                                int.from_bytes(add_pat * words, "little"),
-                            )
-                            swar_cache[blen] = masks
-                        high_mask, bit16_mask, add_mask = masks
-                        x = int.from_bytes(raw_bucket, "little")
-                        if (x & high_mask) or ((x + add_mask) & bit16_mask):
-                            raise IndexError("snapshot posting index out of bounds")
-                    bucket.frombytes(raw_bucket)
-                    if not little:
-                        bucket.byteswap()
-                    if (not swar_ok or blen <= _SWAR_MIN_BUCKET_BYTES) and max(bucket) >= n_text:
-                        raise IndexError("snapshot posting index out of bounds")
-                trigrams[key] = bucket
+            entry_paths = _check_snapshot_columns(entries, 6, _SNAP_ENTRY_TYPES, "entry")[0]
+            text_cols = _check_snapshot_columns(text_files, 6, _SNAP_TEXT_TYPES, "text")
+            trigrams = _decode_snapshot_trigrams(stored_trigrams, len(text_files))
         except (ValueError, TypeError, EOFError, MemoryError, RecursionError,
                 IndexError, struct.error, OSError):
             corrupt = True
@@ -907,18 +942,8 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 return None
         except OSError:
             return None
-    lstat = os.lstat
-    for item in text_files:
-        if item is None:
-            continue
-        try:
-            st = lstat(item[0])
-        except OSError:
-            return None
-        if st.st_mtime_ns != item[3] or st.st_size != item[1]:
-            return None
-    entry_by_path = {item[0]: i for i, item in enumerate(entries_list) if item is not None}
-    text_by_path = {item[0]: i for i, item in enumerate(text_list) if item is not None}
+    entry_by_path = dict(zip(entry_paths, range(len(entry_paths))))
+    text_by_path = dict(zip(text_cols[0], range(len(text_files))))
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
@@ -940,13 +965,18 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         "root": root,
         "scan_roots": scan_roots,
         "dir_mtimes": dir_mtimes,
-        "entries": entries_list,
+        "entries": list(entries),
         "entry_by_path": entry_by_path,
         "free_entry_slots": [],
-        "text_files": text_list,
+        "text_files": list(text_files),
         "text_by_path": text_by_path,
         "free_text_slots": [],
         "trigrams": trigrams,
+        # Directory mtimes are checked above; per-file mtime/size of the restored text rows
+        # waits for the first search (_verify_snapshot_text) so the load stays one read.
+        "unverified_text": text_cols[0],
+        "entry_trigrams": None,
+        "entry_posting_count": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
@@ -985,8 +1015,6 @@ def _build_root_index(root: str) -> dict:
     text_files: list[tuple[str, int, float, int, str, int] | None] = []
     text_by_path: dict[str, int] = {}
     trigrams: dict[str, array] = {}
-    entry_trigrams: dict[str, array] = {}
-    entry_posting_count = 0
     text_bytes = 0
     posting_count = 0
     ram_bytes = 0
@@ -1103,7 +1131,6 @@ def _build_root_index(root: str) -> dict:
         for item in dir_entries:
             entry_by_path[item[0]] = len(entries)
             entries.append(item)
-            entry_posting_count += _index_name_trigrams(entry_trigrams, item[5], len(entries) - 1)
             if len(entries) >= INDEX_MAX_ENTRIES:
                 over_entry_cap = True
                 break
@@ -1111,7 +1138,6 @@ def _build_root_index(root: str) -> dict:
             for item in file_entries:
                 entry_by_path[item[0]] = len(entries)
                 entries.append(item)
-                entry_posting_count += _index_name_trigrams(entry_trigrams, item[5], len(entries) - 1)
                 if len(entries) >= INDEX_MAX_ENTRIES:
                     over_entry_cap = True
                     break
@@ -1128,9 +1154,7 @@ def _build_root_index(root: str) -> dict:
         posting_count = 0
         ram_bytes = 0
     else:
-        ram_bytes = _total_ram_bytes(
-            text_bytes, posting_count + entry_posting_count, len(trigrams) + len(entry_trigrams)
-        )
+        ram_bytes = _total_ram_bytes(text_bytes, posting_count, len(trigrams))
     if inotify_fd >= 0 and (over_entry_cap or not wd_to_dir):
         try:
             os.close(inotify_fd)
@@ -1150,8 +1174,8 @@ def _build_root_index(root: str) -> dict:
         "text_by_path": text_by_path,
         "free_text_slots": [],
         "trigrams": trigrams,
-        "entry_trigrams": entry_trigrams,
-        "entry_posting_count": entry_posting_count,
+        "entry_trigrams": None,
+        "entry_posting_count": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
@@ -1434,7 +1458,33 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
             break
 
 
+def _verify_snapshot_text(idx: dict) -> None:
+    """Re-read every snapshot text row whose file changed on disk before the index serves it."""
+    paths = idx.pop("unverified_text")
+    text_files = idx["text_files"]
+    text_by_path = idx["text_by_path"]
+    lstat = os.lstat
+    stale: list[str] = []
+    for path in paths:
+        tidx = text_by_path.get(path)
+        if tidx is None:
+            continue
+        item = text_files[tidx]
+        try:
+            st = lstat(path)
+        except OSError:
+            stale.append(path)
+            continue
+        if st.st_mtime_ns != item[3] or st.st_size != item[1]:
+            stale.append(path)
+    for path in stale:
+        if not _root_upsert_path(idx, path):
+            _root_remove_text(idx, path)
+
+
 def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
+    if "unverified_text" in idx:
+        _verify_snapshot_text(idx)
     cap = limit * 2
     if cap <= 0:
         return []
@@ -1444,10 +1494,9 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     # prefix/newest hit behind entry #200 must still win over a weak match at #1.
     # Store slim tuples; only build result dicts for the final winners.
     idx_entries = idx["entries"]
-    entry_trigrams = idx.get("entry_trigrams")
     items: list = idx_entries
-    if entry_trigrams is not None and len(ql) >= 3:
-        items = _basename_trigram_entries(entry_trigrams, idx_entries, ql)
+    if len(ql) >= 3 and "entry_trigrams" in idx:
+        items = _basename_trigram_entries(_entry_trigram_index(idx), idx_entries, ql)
     heappush = heapq.heappush
     heapreplace = heapq.heapreplace
     top: list[tuple[int, float, int, str, bool, int]] = []

@@ -18,6 +18,7 @@ import importlib.util
 import marshal
 import os
 import pathlib
+import random
 import sqlite3
 import struct
 import sys
@@ -220,22 +221,20 @@ class NameQueryTests(unittest.TestCase):
 
     def test_50k_single_char_speed_and_tie_break_parity(self):
         expected = _legacy_name_query(self.entries, "a", 20)
-
-        def _best(fn, repeats: int = 7) -> float:
-            best = float("inf")
-            for _ in range(repeats):
-                t0 = time.perf_counter()
-                fn()
-                best = min(best, time.perf_counter() - t0)
-            return best
-
         for _ in range(3):
             self.ss._search_indexed(self.idx, "a", "a", 20)
             _legacy_name_query(self.entries, "a", 20)
         actual = self.ss._search_indexed(self.idx, "a", "a", 20)
         self.assertEqual(actual, expected, "1-char heap fast path changed ranking or tie-breaking")
-        new_best = _best(lambda: self.ss._search_indexed(self.idx, "a", "a", 20))
-        legacy_best = _best(lambda: _legacy_name_query(self.entries, "a", 20))
+        # Interleaved so a load spike under the parallel test runner hits both sides alike.
+        new_best = legacy_best = float("inf")
+        for _ in range(9):
+            t0 = time.perf_counter()
+            self.ss._search_indexed(self.idx, "a", "a", 20)
+            new_best = min(new_best, time.perf_counter() - t0)
+            t0 = time.perf_counter()
+            _legacy_name_query(self.entries, "a", 20)
+            legacy_best = min(legacy_best, time.perf_counter() - t0)
         print(f"\nAI8-WAVE3-NAME-1CHAR-50K: new={new_best * 1000:.3f}ms legacy={legacy_best * 1000:.3f}ms",
               flush=True)
         self.assertLess(new_best, 40.0, f"50k 1-char query too slow: {new_best * 1000:.3f} ms")
@@ -280,8 +279,17 @@ class NameQueryTests(unittest.TestCase):
             root = str(pathlib.Path(td).resolve())
             idx = ss._build_root_index(root)
             self.addCleanup(ss._close_root_inotify, idx)
-            self.assertIn("entry_trigrams", idx)
+            self.assertIsNone(idx["entry_trigrams"])
+            gamma = docs / "gamma_notes.md"
+            gamma.write_text("gamma body\n", encoding="utf-8")
+            self.assertTrue(ss._root_upsert_path(idx, str(gamma.resolve())))
+            self.assertTrue(ss._search_indexed(idx, "g", "g", 5))
+            self.assertIsNone(idx["entry_trigrams"], "only a 3+ char name query may build the index")
+            ram_before = idx["ram_bytes"]
+            self.assertTrue(ss._search_indexed(idx, "rep", "rep", 5))
             self.assertGreater(idx["entry_posting_count"], 0)
+            self.assertEqual(idx["ram_bytes"], ss._index_ram_bytes(idx))
+            self.assertGreater(idx["ram_bytes"], ram_before)
             self.assertTrue(ss._search_indexed(idx, "report", "report", 5))
             self.assertTrue(ss._search_indexed(idx, "alpha_rep", "alpha_rep", 5))
 
@@ -297,6 +305,112 @@ class NameQueryTests(unittest.TestCase):
             self.assertTrue(ss._search_indexed(idx, "report", "report", 5))
             for tg in {t for t in idx["entry_trigrams"] if "beta" in t}:
                 self.assertTrue(idx["entry_trigrams"][tg], "empty basename trigram bucket left behind")
+            self.assertTrue(ss._search_indexed(idx, "gamma_no", "gamma_no", 5))
+
+
+class SearchSnapshotStalenessTests(unittest.TestCase):
+    """Snapshot indexes must check every posting on load and every file before serving it, whatever the size."""
+
+    def test_posting_bound_check_matches_brute_force(self):
+        ss = _load("ss_ai8w3_postings", SEARCH_CORE_PY)
+        rng = random.Random(575)
+        for _ in range(3000):
+            n = rng.choice([1, 2, 255, 256, 257, 4000, 4096, 0xFF00, 0xFF01, 0x10000,
+                            rng.randrange(1, 1 << 20)])
+            pool = [0, 1, n - 1, n, n + 1, 0xFF, 0x100, 0xFFFF, 0x10000, 0xFFFF0000,
+                    0xFFFFFFFF, (n & 0xFF00) | 0xFF, rng.randrange(1 << 32), rng.randrange(n)]
+            values = [rng.choice(pool) % (1 << 32) for _ in range(rng.randrange(0, 40))]
+            blob = array.array("I", values)
+            if sys.byteorder != "little":
+                blob.byteswap()
+            self.assertEqual(ss._postings_below(blob.tobytes(), n), all(v < n for v in values),
+                             (n, values))
+
+    def test_changed_and_deleted_files_in_large_snapshot_are_never_served(self):
+        with tempfile.TemporaryDirectory(prefix="ai8w3-stale-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            docs = base / "Documents"
+            docs.mkdir()
+            for i in range(2100):
+                (docs / f"doc_{i:05d}.md").write_text(f"body tok{i:05d}x\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache"),
+                                              "HOME": str(base)}):
+                ss = _load("ss_ai8w3_stale", SEARCH_CORE_PY)
+                self.addCleanup(ss._close_all_root_indexes)
+                root = str(base.resolve())
+                ss._close_root_inotify(ss._build_root_index(root))
+                warm = ss._build_root_index(root)
+                ss._close_root_inotify(warm)
+                self.assertIn("unverified_text", warm, "second build must come from the snapshot")
+                self.assertEqual(len(warm["text_by_path"]), 2100)
+                self.assertIsNone(warm["entry_trigrams"])
+
+                # In-place edit and a deletion with the directory mtime put back: only the
+                # per-file check can see either change.
+                docs_mtime = docs.stat().st_mtime_ns
+                last = docs / "doc_02099.md"
+                last.write_text("body fresh_marker_x\n", encoding="utf-8")
+                st = last.stat()
+                os.utime(last, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                gone = docs / "doc_00001.md"
+                gone_path = str(gone.resolve())
+                gone.unlink()
+                os.utime(docs, ns=(docs.stat().st_atime_ns, docs_mtime))
+                self.assertEqual(docs.stat().st_mtime_ns, docs_mtime)
+
+                idx = ss._build_root_index(root)
+                self.addCleanup(ss._close_root_inotify, idx)
+                self.assertIn("unverified_text", idx)
+                self.assertTrue(ss._search_indexed(idx, "d", "d", 5))
+                self.assertNotIn("unverified_text", idx, "the first query of any kind must verify")
+                self.assertFalse(gone_path in idx["text_by_path"], "deleted file still indexed")
+                self.assertFalse(gone_path in idx["entry_by_path"], "deleted file still indexed")
+                self.assertTrue(ss._search_indexed(idx, "fresh_marker_x", "fresh_marker_x", 5))
+                self.assertEqual(ss._search_indexed(idx, "tok02099x", "tok02099x", 5), [])
+                self.assertEqual(ss._search_indexed(idx, "tok00001x", "tok00001x", 5), [])
+                self.assertTrue(ss._search_indexed(idx, "tok02098x", "tok02098x", 5))
+                edited = idx["entries"][idx["entry_by_path"][str(last.resolve())]]
+                self.assertEqual(edited[2], last.stat().st_size)
+
+    def test_changed_and_deleted_files_in_content_snapshot_are_never_served(self):
+        with tempfile.TemporaryDirectory(prefix="ai8w3-cstale-", dir="/tmp") as td:
+            base = pathlib.Path(td)
+            docs = base / "Documents"
+            docs.mkdir()
+            for i in range(2100):
+                (docs / f"doc_{i:05d}.md").write_text(f"body tok{i:05d}x\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(base / "cache"),
+                                              "HOME": str(base)}):
+                sp = _load("sp_ai8w3_stale", PROVIDERS_CORE_PY)
+                self.addCleanup(sp._close_caches)
+                dirs = (str(docs.resolve()),)
+                sp._close_content_inotify(sp._build_content_index(dirs))
+                warm = sp._build_content_index(dirs)
+                sp._close_content_inotify(warm)
+                self.assertIn("unverified", warm, "second build must come from the snapshot")
+                self.assertEqual(len(warm["path_to_idx"]), 2100)
+
+                docs_mtime = docs.stat().st_mtime_ns
+                last = docs / "doc_02099.md"
+                last.write_text("body fresh_marker_x\n", encoding="utf-8")
+                st = last.stat()
+                os.utime(last, ns=(st.st_atime_ns, st.st_mtime_ns + 1_000_000))
+                gone = docs / "doc_00001.md"
+                gone_path = str(gone.resolve())
+                gone.unlink()
+                os.utime(docs, ns=(docs.stat().st_atime_ns, docs_mtime))
+                self.assertEqual(docs.stat().st_mtime_ns, docs_mtime)
+
+                state = sp._build_content_index(dirs)
+                self.addCleanup(sp._close_content_inotify, state)
+                self.assertIn("unverified", state)
+                self.assertEqual(sp._query_content_index(state, "tok02099x"), [])
+                self.assertNotIn("unverified", state, "the first query must verify")
+                self.assertFalse(gone_path in state["path_to_idx"], "deleted file still indexed")
+                self.assertEqual(sp._query_content_index(state, "tok00001x"), [])
+                self.assertTrue(sp._query_content_index(state, "fresh_marker_x"))
+                self.assertTrue(sp._query_content_index(state, "tok02098x"))
+                self.assertFalse(state["over_cap"])
 
 
 class ContentSnapshotChaosTests(unittest.TestCase):

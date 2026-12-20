@@ -1653,16 +1653,6 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
                 return None
         except OSError:
             return None
-    for entry in files:
-        if entry is None:
-            continue
-        path_s, _name, _shown, _text, old_mns, old_sz, _cost = entry
-        try:
-            st = os.lstat(path_s)
-        except OSError:
-            return None
-        if st.st_mtime_ns != old_mns or st.st_size != old_sz:
-            return None
     path_to_idx = {entry[0]: i for i, entry in enumerate(files) if entry is not None}
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
@@ -1698,6 +1688,9 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
         "wd_to_dir": wd_to_dir,
         "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
+        # Directory mtimes are checked above; per-file mtime/size waits for the
+        # first query (_verify_snapshot_files) so the load stays one read.
+        "unverified": True,
     }
 
 
@@ -1953,7 +1946,33 @@ def _start_content_build(dirs: tuple[str, ...]) -> None:
     threading.Thread(target=_run, name="content-index", daemon=True).start()
 
 
+def _verify_snapshot_files(state: dict) -> None:
+    """Re-read every snapshot file whose mtime/size changed on disk before the index serves it."""
+    del state["unverified"]
+    lstat = os.lstat
+    stale: dict[int, str] = {}
+    for idx, entry in enumerate(state["files"]):
+        if entry is None:
+            continue
+        path, _name, _shown, _text, old_mt, old_sz, _cost = entry
+        try:
+            st = lstat(path)
+        except OSError:
+            stale[idx] = path
+            continue
+        if st.st_mtime_ns != old_mt or st.st_size != old_sz:
+            stale[idx] = path
+    for idx in stale:
+        _content_remove_idx(state, idx)
+    for path in set(stale.values()):
+        if not _content_upsert_path(state, path):
+            # Over the caps: the stale row is already dropped; let rg serve content.
+            state["over_cap"] = True
+
+
 def _query_content_index(state: dict, query: str) -> list[dict]:
+    if "unverified" in state:
+        _verify_snapshot_files(state)
     ql = query.lower()
     trigrams = state["trigrams"]
     lists = []
