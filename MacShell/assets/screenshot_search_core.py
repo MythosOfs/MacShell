@@ -2838,52 +2838,51 @@ def serve() -> int:
         with active_lock:
             lock = conn_locks.get(conn)
             if lock is None:
-                lock = threading_mod.Lock()
-                conn_locks[conn] = lock
+                lock = conn_locks[conn] = threading_mod.Lock()
             return lock
+
+    def send_nonblocking(conn, payload: bytes, timeout: float) -> bool:
+        view = memoryview(payload)
+        deadline = time.monotonic() + timeout
+        poller = select.poll()
+        try:
+            poller.register(conn.fileno(), select.POLLOUT | select.POLLERR | select.POLLHUP)
+        except (OSError, ValueError):
+            return False
+        while view:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                return False
+            try:
+                events = poller.poll(remaining * 1000.0)
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return False
+            if not events:
+                return False
+            try:
+                sent = conn.send(view, getattr(socket, "MSG_DONTWAIT", 0))
+            except (BlockingIOError, InterruptedError):
+                continue
+            except (OSError, ValueError):
+                return False
+            if sent <= 0:
+                return False
+            view = view[sent:]
+        return True
 
     def push_line(conn, obj) -> bool:
         try:
             payload = json_mod.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
         except (TypeError, ValueError):
             return False
-        lock = conn_lock(conn)
-        if not lock.acquire(timeout=1.0):
+        with active_lock:
+            lock = conn_locks.get(conn)
+        if lock is None or not lock.acquire(timeout=1.0):
             return False
         try:
-            try:
-                previous_timeout = conn.gettimeout()
-                conn.settimeout(0.0)
-            except (OSError, ValueError):
-                return False
-            try:
-                view = memoryview(payload)
-                deadline = time.monotonic() + 1.0
-                while view:
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
-                        return False
-                    try:
-                        _, writable, _ = select.select([], [conn], [], remaining)
-                    except (OSError, ValueError):
-                        return False
-                    if not writable:
-                        return False
-                    try:
-                        sent = conn.send(view, getattr(socket, "MSG_DONTWAIT", 0))
-                    except BlockingIOError:
-                        continue
-                    except (OSError, ValueError):
-                        return False
-                    if sent <= 0:
-                        return False
-                    view = view[sent:]
-                return True
-            finally:
-                try:
-                    conn.settimeout(previous_timeout)
-                except (OSError, ValueError):
-                    pass
+            return send_nonblocking(conn, payload, 1.0)
         finally:
             lock.release()
 
@@ -3031,6 +3030,10 @@ def serve() -> int:
             # Monotone 5.0 s request-read deadline (slowloris disconnect, bounded keepalive).
             buf = b""
             read_deadline = None
+            conn.setblocking(False)
+            conn_lock(conn)
+            recv_poller = select.poll()
+            recv_poller.register(conn.fileno(), select.POLLIN | select.POLLHUP | select.POLLERR)
             while not stop.is_set():
                 with active_lock:
                     idle_watch = conn in watch_subs and not buf
@@ -3042,10 +3045,12 @@ def serve() -> int:
                     if wait <= 0:
                         break
                 try:
-                    with conn_lock(conn):
-                        conn.settimeout(wait)
-                    chunk = conn.recv(65536)
-                except (socket.timeout, TimeoutError):
+                    ready = recv_poller.poll(None if wait is None else wait * 1000.0)
+                except InterruptedError:
+                    continue
+                except (OSError, ValueError):
+                    break
+                if not ready:
                     # A watch subscriber's connection must stay open while it waits for pushes.
                     with active_lock:
                         subscribed = conn in watch_subs
@@ -3053,6 +3058,10 @@ def serve() -> int:
                         read_deadline = None
                         continue
                     break
+                try:
+                    chunk = conn.recv(65536)
+                except (BlockingIOError, InterruptedError):
+                    continue
                 except OSError:
                     break
                 if not chunk:
@@ -3062,10 +3071,7 @@ def serve() -> int:
                 buf += chunk
                 # Bound daemon NDJSON buffer to DAEMON_MAX_LINE_BYTES (4 MiB).
                 if len(buf) > DAEMON_MAX_LINE_BYTES:
-                    try:
-                        conn.sendall(b'{"ok":false,"error":"request too large"}\n')
-                    except OSError:
-                        pass
+                    send_nonblocking(conn, b'{"ok":false,"error":"request too large"}\n', 5.0)
                     break
                 while b"\n" in buf:
                     line, buf = buf.split(b"\n", 1)
@@ -3112,8 +3118,8 @@ def serve() -> int:
                             payload = b'{"ok":false,"error":"bad request"}\n'
                         try:
                             with conn_lock(conn):
-                                conn.settimeout(5.0)
-                                conn.sendall(payload)
+                                if not send_nonblocking(conn, payload, 5.0):
+                                    raise OSError("reply send failed")
                             if push_after is not None:
                                 push_line(conn, push_after)
                             if want_stop:

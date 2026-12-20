@@ -552,8 +552,67 @@ class InProcessDaemonTest(IsolatedBase):
             (self.folder / "Screenshot-2027-07-06_000002.png").write_bytes(b"\x89PNG\r\n\x1a\n")
             again = watcher.read(2.0)
             self.assertEqual((again or {}).get("type"), "indexed")
+            self.assertEqual((watcher.read(2.0) or {}).get("type"), "indexed")
             with lock:
-                self.assertEqual(len(calls), first_burst + 1, "new inotify event must reset the burst cap")
+                self.assertGreaterEqual(len(calls), first_burst + 2, "new inotify event must reset the burst cap")
+
+    def test_watch_subscribers_survive_concurrent_push_and_requests(self):
+        previous_interval = sys.getswitchinterval()
+        sys.setswitchinterval(1e-6)
+        self.addCleanup(sys.setswitchinterval, previous_interval)
+        with unittest.mock.patch.dict(os.environ, {"MACSHELL_SCREENSHOT_PUSH_DEBOUNCE_MS": "1"}):
+            self._daemon()
+
+            def quick_index(req):
+                return {"ok": True, "result": {"ocr": False, "vision": "off", "pending": False}}
+
+            with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": quick_index}):
+                subs = []
+                for _ in range(4):
+                    sub = RawSock(self.sock_path, timeout=3.0)
+                    self.addCleanup(sub.close)
+                    sub.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+                    self.assertTrue((sub.read(3.0) or {}).get("result", {}).get("watching"))
+                    subs.append(sub)
+                stats = [{"pong": 0, "indexed": 0, "sent": 0, "closed": False} for _ in subs]
+
+                def reader(sub, stat):
+                    while True:
+                        msg = sub.read(3.0)
+                        if msg is None:
+                            stat["closed"] = True
+                            return
+                        if msg.get("type") == "indexed":
+                            stat["indexed"] += 1
+                        elif (msg.get("result") or {}).get("pong"):
+                            stat["pong"] += 1
+
+                threads = [threading.Thread(target=reader, args=(sub, stat), daemon=True)
+                           for sub, stat in zip(subs, stats)]
+                for thread in threads:
+                    thread.start()
+                deadline = time.monotonic() + 2.0
+                n = 0
+                while time.monotonic() < deadline and not any(stat["closed"] for stat in stats):
+                    n += 1
+                    (self.folder / f"Screenshot-2027-07-09_{n:06d}.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+                    for sub, stat in zip(subs, stats):
+                        sub.sock.sendall(b'{"op":"ping"}\n')
+                        stat["sent"] += 1
+                    time.sleep(0.001)
+                end = time.monotonic() + 3.0
+                while time.monotonic() < end and not any(stat["closed"] for stat in stats) \
+                        and any(stat["pong"] < stat["sent"] for stat in stats):
+                    time.sleep(0.02)
+                self.assertEqual([stat["closed"] for stat in stats], [False] * len(subs), f"subscriber disconnected: {stats}")
+                for stat in stats:
+                    self.assertEqual(stat["pong"], stat["sent"])
+                    self.assertGreaterEqual(stat["indexed"], 1)
+                for sub in subs:
+                    sub.close()
+                for thread in threads:
+                    thread.join(3.0)
+        self.assertTrue(_sock_call(self.sock_path, {"op": "ping"}, timeout=1.0).get("ok"))
 
     def test_float_rename_since_ms_is_truncated_not_dropped(self):
         self._daemon()
