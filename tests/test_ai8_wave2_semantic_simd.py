@@ -278,6 +278,21 @@ class PackedMatrixZeroSlack(unittest.TestCase):
             )
             db.execute("INSERT INTO embeddings(id,model,digest,vec) VALUES(?,?,?,?)",
                        ("bad:0", "malformed-model", "b0", array.array("f", [0.5] * 40).tobytes()))
+            db.executemany(
+                "INSERT INTO embeddings(id,model,digest,vec) VALUES(?,?,?,?)",
+                ((f"poison:good:{i}", "poison-model", f"pg{i}",
+                  array.array("f", [0.25 * i] * 8).tobytes()) for i in range(6)),
+            )
+            db.executemany(
+                "INSERT INTO embeddings(id,model,digest,vec) VALUES(?,?,?,?)",
+                (("poison:short", "poison-model", "ps", b"\x7f"),
+                 ("poison:one", "poison-model", "po", array.array("f", [1.0]).tobytes())),
+            )
+            db.executemany(
+                "INSERT INTO embeddings(id,model,digest,vec) VALUES(?,?,?,?)",
+                ((f"growth:{i}", "growth-model", f"gr{i}",
+                  array.array("f", [0.5 * (i + 1)] * 8).tobytes()) for i in range(5)),
+            )
             db.commit()
         finally:
             db.close()
@@ -348,6 +363,54 @@ class PackedMatrixZeroSlack(unittest.TestCase):
             self.assertEqual(packed.ram_bytes(),
                              len(packed.i8_buf) + len(packed.scales) * packed.scales.itemsize)
         self.assertEqual(packed.n, 64 + 40 * 3)
+
+
+    def test_corrupt_short_rows_do_not_change_dim_or_drop_valid_rows(self):
+        digests, packed = self.sem._load_packed_from_db("poison-model")
+        self.assertEqual(digests, {f"poison:good:{i}": f"pg{i}" for i in range(6)})
+        self.assertEqual(packed.dim, 8, "a 1-byte or 4-byte row must not dictate the vector dim")
+        self.assertEqual(packed.n, 6)
+        self.assertEqual(len(packed.i8_buf), 6 * 8,
+                         f"i8_buf slack {len(packed.i8_buf) / (packed.n * packed.dim):.3f}x")
+        self.assertEqual(len(packed.scales), 6)
+        self.assertEqual(packed.ram_bytes(), 6 * 8 + 6 * 4)
+
+    def test_rows_above_the_sizing_estimate_grow_buffers_instead_of_overrunning(self):
+        real_mod = self.sem._sqlite3()
+        real_connect = real_mod.connect
+        stated = {"dim": 8}
+
+        class _UnderstatedCursor:
+            def fetchone(self):
+                return (stated["dim"] * 4, 1)
+
+        class _UnderstatingConn:
+            def __init__(self, conn):
+                self._conn = conn
+
+            def execute(self, sql, params=()):
+                if "GROUP BY length(vec)" in sql:
+                    return _UnderstatedCursor()
+                return self._conn.execute(sql, params)
+
+            def __getattr__(self, name):
+                return getattr(self._conn, name)
+
+        class _Sqlite3Double:
+            Error = real_mod.Error
+
+            @staticmethod
+            def connect(*args, **kwargs):
+                return _UnderstatingConn(real_connect(*args, **kwargs))
+
+        with mock.patch.object(self.sem, "_sqlite3", return_value=_Sqlite3Double):
+            digests, packed = self.sem._load_packed_from_db("growth-model")
+        self.assertEqual(packed.n, 5, "every row beyond the underestimated capacity must load")
+        self.assertEqual(packed.dim, 8)
+        self.assertEqual(len(digests), 5)
+        self.assertEqual(len(packed.i8_buf), 5 * 8)
+        self.assertEqual(len(packed.scales), 5)
+        self.assertEqual(packed.ram_bytes(), 5 * 8 + 5 * 4)
 
 
 class LockFreeRerankIO(unittest.TestCase):

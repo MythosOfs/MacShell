@@ -2702,15 +2702,26 @@ def _load_packed_from_db(key: str) -> tuple[dict[str, str], _PackedVectors]:
     try:
         with _lazy("contextlib").closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True)) as db:
             db.execute("PRAGMA mmap_size=268435456")
+            # One read transaction so the sizing queries and the streamed rows see the same snapshot.
+            db.execute("BEGIN")
+            # The dominant valid vector length, taken over a bounded prefix: grouping the whole table by
+            # length() costs ~39 ms on 20k rows and would double the cold load. A corrupt short/odd row is
+            # outvoted here instead of dictating dim (or emptying the index) for every valid row.
             head = db.execute(
-                "SELECT COUNT(*), MIN(length(vec)) FROM embeddings WHERE model=? AND typeof(vec)='blob'",
+                "SELECT len, COUNT(*) FROM (SELECT length(vec) AS len FROM embeddings "
+                "WHERE model=? AND typeof(vec)='blob' AND length(vec) >= 4 AND (length(vec) % 4) = 0 "
+                "LIMIT 2048) GROUP BY len ORDER BY COUNT(*) DESC, len DESC LIMIT 1",
                 (key,)).fetchone()
-            total = int(head[0] or 0) if head else 0
-            dim = int(head[1] or 0) // 4 if head else 0
-            if total <= 0 or dim <= 0:
+            dim = int(head[0]) // 4 if head else 0
+            if dim <= 0:
                 return digests, _PackedVectors()
-            i8_buf = bytearray(total * dim)
-            scales = _lazy("array").array("f", [0.0]) * total
+            cap = int(db.execute(
+                "SELECT COUNT(*) FROM embeddings WHERE model=? AND typeof(vec)='blob' AND length(vec)=?",
+                (key, dim * 4)).fetchone()[0] or 0)
+            if cap <= 0:
+                return digests, _PackedVectors()
+            i8_buf = bytearray(cap * dim)
+            scales = _lazy("array").array("f", [0.0]) * cap
             accel = _vec_accel()
             cur = db.execute(
                 "SELECT id, digest, vec FROM embeddings "
@@ -2719,16 +2730,21 @@ def _load_packed_from_db(key: str) -> tuple[dict[str, str], _PackedVectors]:
                 batch = cur.fetchmany(256)
                 if not batch:
                     break
+                if len(ids) + len(batch) > cap:
+                    cap = len(ids) + len(batch)
+                    i8_buf.extend(bytes(cap * dim - len(i8_buf)))
+                    scales.extend([0.0] * (cap - len(scales)))
                 id_col, digest_col, raw_col = zip(*batch)
                 _quantize_f32_chunk_into(raw_col, dim, i8_buf, len(ids) * dim, scales, len(ids),
                                          accel=accel)
                 digests.update(zip(map(str, id_col), map(str, digest_col)))
                 ids.extend(map(str, id_col))
+            db.execute("COMMIT")
     except (sqlite3.Error, OSError):
         return {}, _PackedVectors()
     if not ids:
         return {}, _PackedVectors()
-    if len(ids) < total:
+    if len(ids) < cap:
         del i8_buf[len(ids) * dim:]
         del scales[len(ids):]
     return digests, _PackedVectors.from_i8(ids, i8_buf, scales, dim)
