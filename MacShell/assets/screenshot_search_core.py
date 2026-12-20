@@ -1687,6 +1687,8 @@ SELECT 1 FROM (
 
 def _process_media(db, port, rename_since_ms, languages, state=None):
     sub = _mod("subprocess")
+    wrote = 0
+    described = 0
     if languages:
         pending = db.execute(_OCR_PENDING_SQL, (languages, languages)).fetchall()
         # Bounded parallel OCR (min(8, cpu_count), OMP_THREAD_LIMIT=1 per process).
@@ -1743,6 +1745,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
                 except ImageRejected:
                     with db:
                         db.execute("UPDATE shots_meta SET vision_done=-1 WHERE id=?", (rowid,))
+                    described += 1
                     continue  # A permanently rejected image must not block the queue. OCR remains searchable.
                 except (KeyError, IndexError, TypeError, ValueError, sub.SubprocessError):
                     continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
@@ -1759,6 +1762,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
                     db.execute("""UPDATE shots_meta SET title=?, description=?, tags=?, vision_done=1,
                         path=?, name=?, stamp=? WHERE id=?""",
                                (*metadata, path, os.path.basename(path), stamp, rowid))
+                described += 1
         finally:
             if conn is not None:
                 try:
@@ -1770,7 +1774,23 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
         pending = True
     if port and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
         pending = True
-    return vision, pending
+    return vision, pending, {"wrote": wrote, "described": described}
+
+
+def _unpack_media_result(media):
+    if isinstance(media, tuple) and len(media) >= 3 and isinstance(media[2], dict):
+        vision, pending, progress = media[:3]
+    else:
+        vision, pending = media[0], media[1]
+        progress = {}
+
+    def count(name):
+        value = progress.get(name, 0)
+        if isinstance(value, bool) or not isinstance(value, (int, float)):
+            return 0
+        return max(0, int(value))
+
+    return vision, pending, {"wrote": count("wrote"), "described": count("described")}
 
 
 def _full_index(db, folder, port, rename_since_ms):
@@ -1801,8 +1821,11 @@ def _full_index(db, folder, port, rename_since_ms):
 
     # tesseract --list-langs starts a process on every pass; with an empty index there is nothing to OCR or re-OCR.
     languages = _compute_languages(db)
-    vision, pending = _process_media(db, port, rename_since_ms, languages)
-    return {"ocr": bool(languages), "vision": vision, "pending": pending}, languages
+    vision, pending, progress = _unpack_media_result(
+        _process_media(db, port, rename_since_ms, languages))
+    result = {"ocr": bool(languages), "vision": vision, "pending": pending,
+              "indexed": len(to_delete) + len(to_insert), **progress}
+    return result, languages
 
 
 def index(db, folder, port, rename_since_ms):
@@ -1823,17 +1846,23 @@ def index(db, folder, port, rename_since_ms):
                             and not state.get("pending") and state.get("last_result") is not None
                             and not (languages and not old_languages)):
                         return dict(state["last_result"])
-                    vision, pending = _process_media(db, port, rename_since_ms, languages, state)
-                    result = {"ocr": bool(languages), "vision": vision, "pending": pending}
+                    vision, pending, progress = _unpack_media_result(
+                        _process_media(db, port, rename_since_ms, languages, state))
+                    result = {"ocr": bool(languages), "vision": vision, "pending": pending,
+                              "indexed": 0, **progress}
                     state["last_result"] = dict(result)
                     state["last_port"] = port
                     state["last_rename_since_ms"] = rename_since_ms
                     state["pending"] = bool(pending)
                     return result
+                before_changes = db.total_changes
                 if _apply_inotify_events(db, state, events):
+                    indexed = max(0, db.total_changes - before_changes)
                     languages = state.get("languages", "") or _h("_refresh_languages_if_due")(db, state)
-                    vision, pending = _process_media(db, port, rename_since_ms, languages, state)
-                    result = {"ocr": bool(languages), "vision": vision, "pending": pending}
+                    vision, pending, progress = _unpack_media_result(
+                        _process_media(db, port, rename_since_ms, languages, state))
+                    result = {"ocr": bool(languages), "vision": vision, "pending": pending,
+                              "indexed": indexed, **progress}
                     state["last_result"] = dict(result)
                     state["last_port"] = port
                     state["last_rename_since_ms"] = rename_since_ms
@@ -2117,6 +2146,9 @@ def _daemon_push_debounce() -> float:
         except ValueError:
             pass
     return 0.8
+
+
+_PENDING_REARM_MAX = 16
 
 
 def _watch_inotify_fds(folder: str):
@@ -2819,11 +2851,39 @@ def serve() -> int:
         if not lock.acquire(timeout=1.0):
             return False
         try:
-            conn.settimeout(1.0)
-            conn.sendall(payload)
-            return True
-        except OSError:
-            return False
+            try:
+                previous_timeout = conn.gettimeout()
+                conn.settimeout(0.0)
+            except (OSError, ValueError):
+                return False
+            try:
+                view = memoryview(payload)
+                deadline = time.monotonic() + 1.0
+                while view:
+                    remaining = deadline - time.monotonic()
+                    if remaining <= 0:
+                        return False
+                    try:
+                        _, writable, _ = select.select([], [conn], [], remaining)
+                    except (OSError, ValueError):
+                        return False
+                    if not writable:
+                        return False
+                    try:
+                        sent = conn.send(view, getattr(socket, "MSG_DONTWAIT", 0))
+                    except BlockingIOError:
+                        continue
+                    except (OSError, ValueError):
+                        return False
+                    if sent <= 0:
+                        return False
+                    view = view[sent:]
+                return True
+            finally:
+                try:
+                    conn.settimeout(previous_timeout)
+                except (OSError, ValueError):
+                    pass
         finally:
             lock.release()
 
@@ -2884,7 +2944,7 @@ def serve() -> int:
                     {"type": "watch_fallback", "reason": reason or "inotify unavailable"})
         with active_lock:
             watch_subs[conn] = {"fds": fds, "folder": folder, "rename_since_ms": rename_since_ms,
-                                "port": port, "due": None}
+                                "port": port, "due": None, "rearm_count": 0}
             last[0] = time.monotonic()
         # The fd set of the main select() changed: wake it, otherwise the first burst stays queued
         # in inotify until the idle timeout expires.
@@ -2935,12 +2995,25 @@ def serve() -> int:
             # Only subscribers of the indexed folder get this result (folder routing, no blind fan-out).
             with active_lock:
                 targets = [conn_ for conn_, sub in watch_subs.items() if sub.get("folder") == folder]
+                subs = [sub for sub in watch_subs.values() if sub.get("folder") == folder]
                 result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
-                if payload["ok"] and result.get("pending") is True:
-                    due_at = time.monotonic() + push_debounce
-                    for sub in watch_subs.values():
-                        if sub.get("folder") == folder:
-                            sub["due"] = due_at
+                if payload["ok"]:
+                    if result.get("pending") is not True:
+                        for sub in subs:
+                            sub["rearm_count"] = 0
+                    else:
+                        made_progress = any(
+                            isinstance(result.get(key), (int, float))
+                            and not isinstance(result.get(key), bool)
+                            and result.get(key) > 0
+                            for key in ("indexed", "wrote", "described", "updated")
+                        )
+                        if made_progress:
+                            due_at = time.monotonic() + push_debounce
+                            for sub in subs:
+                                if sub.get("rearm_count", 0) < _PENDING_REARM_MAX:
+                                    sub["rearm_count"] = sub.get("rearm_count", 0) + 1
+                                    sub["due"] = due_at
             for target in targets:
                 push_line(target, payload)
             wake()
@@ -2969,7 +3042,8 @@ def serve() -> int:
                     if wait <= 0:
                         break
                 try:
-                    conn.settimeout(wait)
+                    with conn_lock(conn):
+                        conn.settimeout(wait)
                     chunk = conn.recv(65536)
                 except (socket.timeout, TimeoutError):
                     # A watch subscriber's connection must stay open while it waits for pushes.
@@ -3196,8 +3270,14 @@ def serve() -> int:
                 if events:
                     with active_lock:
                         sub = watch_subs.get(owner)
-                        if sub is not None and sub.get("due") is None:
-                            sub["due"] = time.monotonic() + push_debounce
+                        if sub is not None:
+                            folder = sub.get("folder")
+                            due_at = time.monotonic() + push_debounce
+                            for sibling in watch_subs.values():
+                                if sibling.get("folder") == folder:
+                                    sibling["rearm_count"] = 0
+                                    if sibling.get("due") is None:
+                                        sibling["due"] = due_at
             watch_schedule_due()
             # Retired fds are closed here too (after the ready snapshot is fully processed, so no
             # closed fd can be drained), which keeps retire latency independent of the next iteration.

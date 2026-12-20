@@ -239,9 +239,10 @@ class IndexPlanAndBatchTest(IsolatedBase):
                 return [(rowid, f"text-{rowid}") for rowid, _path, _stamp in pending]
 
             with unittest.mock.patch.dict(mod.__dict__, {"_ocr_pending": fake_ocr}):
-                vision, pending = core._process_media(db, 0, 0, "eng")
+                vision, pending, progress = core._process_media(db, 0, 0, "eng")
             self.assertEqual(vision, "off")
             self.assertFalse(pending)
+            self.assertEqual(progress, {"wrote": 24, "described": 0})
             commits = [sql for sql in trace if sql.strip().upper().startswith("COMMIT")]
             begins = [sql for sql in trace if sql.strip().upper().startswith("BEGIN")]
             self.assertEqual(len(commits), 1, f"batch must commit once: {trace[:8]}")
@@ -419,7 +420,8 @@ class InProcessDaemonTest(IsolatedBase):
                 calls.append(dict(req))
                 count = len(calls)
             return {"ok": True, "result": {"ocr": True, "vision": "off",
-                                           "pending": count == 1}}
+                                           "pending": count == 1,
+                                           "wrote": 1 if count == 1 else 0}}
 
         with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": pending_once}):
             watcher = RawSock(self.sock_path, timeout=3.0)
@@ -436,6 +438,122 @@ class InProcessDaemonTest(IsolatedBase):
             time.sleep(0.35)
             with lock:
                 self.assertEqual(len(calls), 2, f"pending false must not re-arm forever: {calls}")
+
+    def test_pending_without_progress_does_not_rearm(self):
+        self._daemon()
+        calls = []
+        lock = threading.Lock()
+
+        def stuck(req):
+            with lock:
+                calls.append(dict(req))
+            return {"ok": True, "result": {"ocr": True, "vision": "off", "pending": True,
+                                           "indexed": 0, "wrote": 0, "described": 0}}
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": stuck}):
+            watcher = RawSock(self.sock_path, timeout=3.0)
+            self.addCleanup(watcher.close)
+            watcher.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+            self.assertTrue((watcher.read(3.0) or {}).get("result", {}).get("watching"))
+            (self.folder / "Screenshot-2027-07-04_000001.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            first = watcher.read(3.0)
+            self.assertEqual((first or {}).get("type"), "indexed")
+            self.assertTrue(first.get("result", {}).get("pending"))
+            self.assertIsNone(watcher.read(0.4), "pending without progress must not re-arm")
+            time.sleep(0.15)
+            self.assertIsNone(watcher.read(0.1))
+            with lock:
+                self.assertEqual(len(calls), 1, f"no-progress pending spun: {calls}")
+
+            (self.folder / "Screenshot-2027-07-04_000002.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            second = watcher.read(2.0)
+            self.assertEqual((second or {}).get("type"), "indexed")
+            self.assertIsNone(watcher.read(0.3))
+            with lock:
+                self.assertEqual(len(calls), 2, "a real new inotify event must still trigger one pass")
+
+    def test_permanently_failing_ocr_image_stops_rearming(self):
+        self._daemon()
+        ocr_calls = []
+        guard = threading.Lock()
+        real_which = self.mod.shutil.which
+
+        def fake_which(binary):
+            if binary == "tesseract":
+                return "/usr/bin/tesseract"
+            return real_which(binary)
+
+        def failing_ocr(pending, _languages):
+            with guard:
+                ocr_calls.append(len(pending))
+            return [(rowid, None) for rowid, _path, _stamp in pending]
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {
+                "ocr_languages": lambda: "eng",
+                "_ocr_pending": failing_ocr,
+        }), unittest.mock.patch.object(self.mod.shutil, "which", side_effect=fake_which):
+            watcher = RawSock(self.sock_path, timeout=3.0)
+            self.addCleanup(watcher.close)
+            watcher.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+            self.assertTrue((watcher.read(3.0) or {}).get("result", {}).get("watching"))
+            (self.folder / "Screenshot-2027-07-05_000001.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            events = []
+            deadline = time.monotonic() + 0.65
+            while time.monotonic() < deadline:
+                msg = watcher.read(max(0.02, deadline - time.monotonic()))
+                if msg is None:
+                    break
+                events.append(msg)
+            self.assertGreaterEqual(len(events), 1)
+            self.assertLessEqual(len(events), 2, f"stalled OCR image kept re-arming: {events}")
+            for event in events:
+                self.assertEqual(event.get("type"), "indexed")
+                self.assertTrue(event.get("result", {}).get("pending"))
+                self.assertEqual(event.get("result", {}).get("wrote"), 0)
+            self.assertIsNone(watcher.read(0.35), "permanently failing OCR must stop spinning")
+            with guard:
+                self.assertLessEqual(len(ocr_calls), 2, f"OCR kept retrying: {ocr_calls}")
+                self.assertTrue(ocr_calls)
+
+    def test_pending_rearm_cap_resets_on_new_inotify_event(self):
+        self._daemon()
+        calls = []
+        lock = threading.Lock()
+
+        def progressing(req):
+            with lock:
+                calls.append(dict(req))
+            return {"ok": True, "result": {"ocr": True, "vision": "off", "pending": True,
+                                           "indexed": 0, "wrote": 1, "described": 0}}
+
+        with unittest.mock.patch.dict(self.mod.__dict__, {"_daemon_index_request": progressing}):
+            watcher = RawSock(self.sock_path, timeout=3.0)
+            self.addCleanup(watcher.close)
+            watcher.send({"op": "watch", "folder": str(self.folder), "rename_since_ms": 0})
+            self.assertTrue((watcher.read(3.0) or {}).get("result", {}).get("watching"))
+            (self.folder / "Screenshot-2027-07-06_000001.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            events = 0
+            deadline = time.monotonic() + 2.2
+            while time.monotonic() < deadline:
+                msg = watcher.read(max(0.05, deadline - time.monotonic()))
+                if msg is None:
+                    break
+                if msg.get("type") == "indexed":
+                    events += 1
+            with lock:
+                first_burst = len(calls)
+            cap = self.mod._PENDING_REARM_MAX + 1
+            self.assertEqual(events, cap)
+            self.assertEqual(first_burst, cap, f"pending re-arm cap must stop the burst: {first_burst} passes")
+            time.sleep(0.2)
+            with lock:
+                self.assertEqual(len(calls), first_burst, "pending re-arming resumed without new events")
+
+            (self.folder / "Screenshot-2027-07-06_000002.png").write_bytes(b"\x89PNG\r\n\x1a\n")
+            again = watcher.read(2.0)
+            self.assertEqual((again or {}).get("type"), "indexed")
+            with lock:
+                self.assertEqual(len(calls), first_burst + 1, "new inotify event must reset the burst cap")
 
     def test_float_rename_since_ms_is_truncated_not_dropped(self):
         self._daemon()
