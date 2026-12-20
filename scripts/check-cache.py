@@ -10,6 +10,125 @@ Tracks exact runtime file, directory, and subprocess dependencies:
 """
 from __future__ import annotations
 
+import sys
+
+
+def _plan_splits_run(args_dir: str, cache_dir: str, nocache: bool, planner: str, mods: list[str]) -> int:
+    import hashlib
+    import os
+    if not planner:
+        return 2
+    py_ver = sys.version
+    cdir = None
+    if not nocache and cache_dir:
+        cdir = cache_dir
+        os.makedirs(cdir, exist_ok=True)
+    code = None
+    write_seq = 0
+
+    def write_plan_file(path: str, text: str) -> None:
+        nonlocal write_seq
+        write_seq += 1
+        tmp = f"{path}.tmp.{os.getpid()}.{write_seq}"
+        with open(tmp, "w", encoding="utf-8") as fh:
+            fh.write(text)
+        try:
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+
+    for mod in mods:
+        cache_file = ""
+        if cdir is not None:
+            try:
+                with open(os.path.join("tests", f"{mod}.py"), "rb") as fh:
+                    mod_hash = hashlib.sha256(fh.read()).hexdigest()
+            except OSError:
+                mod_hash = ""
+            if mod_hash:
+                h = hashlib.sha256()
+                h.update(planner.encode("utf-8"))
+                h.update(b"\0")
+                h.update(py_ver.encode("utf-8"))
+                h.update(b"\0")
+                h.update(mod_hash.encode("utf-8"))
+                h.update(b"\0")
+                cache_file = os.path.join(cdir, f"v3-{mod}-{h.hexdigest()}.plan")
+        if cache_file and os.path.isfile(cache_file):
+            try:
+                import json
+                with open(cache_file, encoding="utf-8") as fh:
+                    cached = json.load(fh)
+                plan_lines = cached["plan"]
+                plan_args = cached["args"]
+                if (
+                    not isinstance(plan_lines, list)
+                    or not all(isinstance(x, str) for x in plan_lines)
+                    or not isinstance(plan_args, dict)
+                ):
+                    raise ValueError("bad plan")
+                for key, val in plan_args.items():
+                    if (
+                        not isinstance(key, str)
+                        or not isinstance(val, list)
+                        or not all(isinstance(x, str) for x in val)
+                    ):
+                        raise ValueError("bad args")
+            except (OSError, ValueError, KeyError, TypeError):
+                pass
+            else:
+                for line in plan_lines:
+                    print(line)
+                for name, items in plan_args.items():
+                    write_plan_file(os.path.join(args_dir, name), "\n".join(items) + "\n")
+                continue
+        if code is None:
+            tests_dir = os.path.join(os.getcwd(), "tests")
+            if tests_dir not in sys.path:
+                sys.path.insert(0, tests_dir)
+            code = compile(planner, "<split_plan>", "exec")
+        saved_argv = sys.argv
+        sys.argv = ["split_plan", args_dir, mod, cache_file]
+        try:
+            exec(code, {"__name__": "__main__"})
+        except SystemExit:
+            pass
+        except BaseException:
+            print(f"py-{mod}.py")
+        finally:
+            sys.argv = saved_argv
+    return 0
+
+
+if __name__ == "__main__" and len(sys.argv) > 1 and sys.argv[1] == "plan-splits":
+    _opts = {"--args-dir": "", "--cache-dir": "", "--nocache": "0", "--planner-src": ""}
+    _mods: list[str] = []
+    _argv = sys.argv[2:]
+    _i = 0
+    while _i < len(_argv):
+        _a = _argv[_i]
+        if _a == "--":
+            _mods.extend(_argv[_i + 1:])
+            break
+        if _a in _opts:
+            if _i + 1 >= len(_argv):
+                raise SystemExit(2)
+            _opts[_a] = _argv[_i + 1]
+            _i += 2
+            continue
+        if _a.startswith("--"):
+            raise SystemExit(2)
+        _mods.append(_a)
+        _i += 1
+    raise SystemExit(_plan_splits_run(
+        _opts["--args-dir"], _opts["--cache-dir"], _opts["--nocache"] == "1",
+        _opts["--planner-src"], _mods,
+    ))
+
 import argparse
 import errno
 import fnmatch
@@ -2381,10 +2500,50 @@ def _strip_cache_history(entry: dict) -> dict:
     return {k: v for k, v in entry.items() if k not in ("entries", "history")}
 
 
-def load_cache_entries(cache_path: Path) -> list[dict]:
+def _log_blob_path(cache_path: Path, ref: str) -> Path:
+    return cache_path.parent / "logs" / ref
+
+
+def _write_log_blob(cache_path: Path, key: str, text: str) -> str:
+    logs_dir = cache_path.parent / "logs"
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    name = f"{cache_path.stem}.{key}.log"
+    path = logs_dir / name
+    data = text.encode("utf-8")
+    try:
+        if path.read_bytes() == data:
+            return name
+    except OSError:
+        pass
+    fd, tmp = tempfile.mkstemp(prefix=f".{name}.", suffix=".tmp", dir=logs_dir)
+    try:
+        with os.fdopen(fd, "wb") as fh:
+            fh.write(data)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+    return name
+
+
+def _externalize_log(cache_path: Path, entry: dict) -> dict:
+    clean = dict(_strip_cache_history(entry))
+    clean.pop("log_file", None)
+    text = clean.pop("stdout_stderr", None)
+    if text is not None:
+        key = _entry_snapshot_key(clean)
+        clean["log_file"] = _write_log_blob(cache_path, key, text)
+    return clean
+
+
+def load_cache_entries(cache_path: Path, *, load_logs: bool = True) -> list[dict]:
     """Load up to MAX_RESULT_SLOTS snapshots from a results-v1 cache file.
 
-    Backwards-compatible with legacy `entries` lists and single-slot JSON files.
+    Backwards-compatible with legacy `entries` lists, inline `stdout_stderr`
+    blobs and single-slot JSON files.
     """
     try:
         with open(cache_path, "r", encoding="utf-8") as fh:
@@ -2395,13 +2554,28 @@ def load_cache_entries(cache_path: Path) -> list[dict]:
         return []
     history = data.get("history")
     if isinstance(history, list):
-        return [_strip_cache_history(data)] + [
+        raw = [_strip_cache_history(data)] + [
             _strip_cache_history(e) for e in history if isinstance(e, dict)
         ]
-    raw_entries = data.get("entries")
-    if isinstance(raw_entries, list):
-        return [_strip_cache_history(e) for e in raw_entries if isinstance(e, dict)]
-    return [_strip_cache_history(data)]
+    else:
+        raw_entries = data.get("entries")
+        if isinstance(raw_entries, list):
+            raw = [_strip_cache_history(e) for e in raw_entries if isinstance(e, dict)]
+        else:
+            raw = [_strip_cache_history(data)]
+    if not load_logs:
+        return raw
+    entries: list[dict] = []
+    for entry in raw:
+        e = dict(entry)
+        ref = e.pop("log_file", None)
+        if ref is not None:
+            try:
+                e["stdout_stderr"] = _log_blob_path(cache_path, ref).read_text(encoding="utf-8")
+            except OSError:
+                e["stdout_stderr"] = ""
+        entries.append(e)
+    return entries
 
 
 def load_cache_entry(cache_path: Path) -> dict | None:
@@ -2412,10 +2586,10 @@ def load_cache_entry(cache_path: Path) -> dict | None:
 def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RESULT_SLOTS) -> None:
     """Atomically store a results-v1 entry in a multi-slot LRU (up to max_slots snapshots).
 
-    Stores the latest snapshot at the top level with older slots under `history`
-    so legacy single-slot readers and manifest inspections stay compatible.
+    Stores the latest snapshot at the top level with older slots under `history`;
+    log blobs live in the sibling `logs/` directory so preflight reads metadata only.
     """
-    clean = _strip_cache_history(entry)
+    clean = _externalize_log(cache_path, entry)
     new_key = _entry_snapshot_key(clean)
     ver = clean.get("version")
     jid = clean.get("job_id")
@@ -2432,6 +2606,7 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
             or old_clean.get("cmd") != cmd
         ):
             continue
+        old_clean = _externalize_log(cache_path, old_clean)
         ok = _entry_snapshot_key(old_clean)
         if ok in seen_keys:
             continue
@@ -2529,7 +2704,7 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 misses.append(job_id)
                 continue
             cpath = rdir / f"{job_cache_key(job_id, kind, cmd)}.json"
-            entries = load_cache_entries(cpath)
+            entries = load_cache_entries(cpath, load_logs=False)
             entry = find_valid_entry(
                 entries, repo_root, job_id, kind, cmd, policy,
                 file_memo, stat_memo, dir_memo, tree_memo, tool_memo,
@@ -2539,7 +2714,20 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 env_memo=env_memo,
             )
             if entry is not None:
-                (jobs_dir / f"{job_id}.log").write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
+                dst_log = jobs_dir / f"{job_id}.log"
+                ref = entry.get("log_file")
+                linked = False
+                if ref:
+                    src_log = rdir / "logs" / ref
+                    try:
+                        if dst_log.exists() or dst_log.is_symlink():
+                            dst_log.unlink()
+                        os.symlink(str(src_log.resolve()), dst_log)
+                        linked = True
+                    except OSError:
+                        linked = False
+                if not linked:
+                    dst_log.write_text(entry.get("stdout_stderr", ""), encoding="utf-8")
                 (jobs_dir / f"{job_id}.rc").write_text("0\n", encoding="utf-8")
                 (jobs_dir / f"{job_id}.cached").write_text("1\n", encoding="utf-8")
                 hits.append(job_id)
@@ -2559,6 +2747,12 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     Path(args.hits_out).write_text("\n".join(hits) + ("\n" if hits else ""), encoding="utf-8")
     Path(args.misses_out).write_text("\n".join(misses) + ("\n" if misses else ""), encoding="utf-8")
     return 0
+
+
+def cmd_plan_splits(args: argparse.Namespace) -> int:
+    return _plan_splits_run(
+        args.args_dir, args.cache_dir, args.nocache == "1", args.planner_src, args.mods,
+    )
 
 
 def cmd_run_py(args: argparse.Namespace) -> int:
@@ -3219,6 +3413,13 @@ def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description="MacShell check.sh input-hash result cache")
     sub = parser.add_subparsers(dest="subcmd", required=True)
 
+    p_plan = sub.add_parser("plan-splits")
+    p_plan.add_argument("--args-dir", required=True)
+    p_plan.add_argument("--cache-dir", default="")
+    p_plan.add_argument("--nocache", default="0")
+    p_plan.add_argument("--planner-src", required=True)
+    p_plan.add_argument("mods", nargs="+")
+
     p_pre = sub.add_parser("preflight")
     p_pre.add_argument("--repo", default=".")
     p_pre.add_argument("--specs", required=True)
@@ -3248,6 +3449,8 @@ def main(argv: list[str] | None = None) -> int:
     p_node.add_argument("cmd", nargs=argparse.REMAINDER)
 
     args = parser.parse_args(argv)
+    if args.subcmd == "plan-splits":
+        return cmd_plan_splits(args)
     if args.subcmd == "preflight":
         return cmd_preflight(args)
     if args.subcmd == "run-py":

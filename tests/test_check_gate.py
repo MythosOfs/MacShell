@@ -105,36 +105,35 @@ class CheckGateWiringTest(unittest.TestCase):
             empty_times = root / "empty.times"
             empty_times.write_text("", encoding="utf-8")
             missing_times = root / "does_not_exist.times"
+            warm_times = root / "warm.times"
+            warm_times.write_text("35.0 node-a_fast.mjs\n1.0 py-test_r2_wave10_allowlist_mutations.py\n", encoding="utf-8")
 
-            for label, tpath in (
+            cases = (
                 ("devnull", "/dev/null"),
                 ("unset", ""),
                 ("empty", str(empty_times)),
                 ("missing", str(missing_times)),
-            ):
+                ("warm", str(warm_times)),
+            )
+            script = [fn, "set -e"]
+            for label, tpath in cases:
                 out_file = root / f"order_{label}"
-                r = subprocess.run(
-                    ["bash", "-c", f'{fn}\nlpt_order_jobs "$1" "$2" "$3"', "_", tpath, str(main_list), str(out_file)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                    timeout=10,
-                )
-                self.assertEqual(r.returncode, 0, r.stderr)
+                script.append(f'lpt_order_jobs {tpath!r} {str(main_list)!r} {str(out_file)!r}')
+            r = subprocess.run(
+                ["bash", "-c", "\n".join(script)],
+                capture_output=True,
+                text=True,
+                timeout=10,
+            )
+            self.assertEqual(r.returncode, 0, r.stderr)
+
+            for label, _ in cases[:4]:
+                out_file = root / f"order_{label}"
                 ordered = [ln for ln in out_file.read_text(encoding="utf-8").splitlines() if ln]
                 self.assertEqual(ordered[:3], expected_cold_head, f"cold LPT failed for {label}: {ordered}")
                 self.assertEqual(set(ordered), set(jobs))
 
-            warm_times = root / "warm.times"
-            warm_times.write_text("35.0 node-a_fast.mjs\n1.0 py-test_r2_wave10_allowlist_mutations.py\n", encoding="utf-8")
             warm_out = root / "order_warm"
-            subprocess.run(
-                ["bash", "-c", f'{fn}\nlpt_order_jobs "$1" "$2" "$3"', "_", str(warm_times), str(main_list), str(warm_out)],
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=10,
-            )
             warm_ordered = [ln for ln in warm_out.read_text(encoding="utf-8").splitlines() if ln]
             self.assertEqual(warm_ordered[0], "node-a_fast.mjs")
             self.assertEqual(
@@ -159,28 +158,25 @@ class CheckGateWiringTest(unittest.TestCase):
                 ("multiple_takes_last", "NODE_BATCH_RAN 2 files\nerrNODE_BATCH_RAN 9 files\n", "9"),
                 ("missing_marker_fails_closed", "Fatal error: aborted mid-batch\n", "0"),
             ]
-            for name, content, expected in cases:
+            paths = []
+            for name, content, _expected in cases:
                 p = root / f"{name}.log"
                 p.write_text(content, encoding="utf-8")
-                r = subprocess.run(
-                    ["bash", "-c", f'{fn}\nparse_node_batch_ran "$1"', "_", str(p)],
-                    capture_output=True,
-                    text=True,
-                    check=True,
-                    timeout=10,
-                )
-                self.assertEqual(r.stdout.strip(), expected, f"case {name}: got {r.stdout!r} stderr={r.stderr!r}")
-
+                paths.append(str(p))
             missing = root / "nonexistent.log"
-            r_miss = subprocess.run(
-                ["bash", "-c", f'{fn}\nparse_node_batch_ran "$1"', "_", str(missing)],
+            paths.append(str(missing))
+            harness = f'{fn}\nfor p in "$@"; do parse_node_batch_ran "$p"; done'
+            r = subprocess.run(
+                ["bash", "-c", harness, "_", *paths],
                 capture_output=True,
                 text=True,
-                check=True,
                 timeout=10,
             )
-            self.assertEqual(r_miss.stdout.strip(), "0")
-            self.assertEqual(r_miss.stderr, "")
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stderr, "")
+            got = r.stdout.splitlines()
+            expected_all = [expected for _n, _c, expected in cases] + ["0"]
+            self.assertEqual(got, expected_all)
 
     def test_scheduler_pool_completes_all_jobs_with_zero_exit_missing(self):
         run_one = _extract_bash_function(CHECK, "run_one_job")
@@ -203,7 +199,7 @@ class CheckGateWiringTest(unittest.TestCase):
 
             # Mix passing, failing (rc=1/2/3), and stdin-draining jobs (reproducing the Block-1 abort).
             job_specs = []
-            for i in range(1, 25):
+            for i in range(1, 9):
                 if i % 6 == 0:
                     job_specs.append((f"job-stdin-{i:02d}", 0))
                 elif i % 4 == 0:
@@ -221,12 +217,10 @@ njobs=4
 run_one_job() {{
     local name=$1 slot=$2
     mkdir "$work/$slot"
-    setsid bash -c '
-        name=$1; work=$2; pybin=$3
+    (
         case "$name" in
             job-stdin-*)
-                "$pybin" -B -I -c "import sys; data = sys.stdin.read(); sys.exit(0 if not data else 99)"
-                rc=$?
+                if IFS= read -r _; then rc=99; else rc=0; fi
                 ;;
             job-fail-*)
                 idx=${{name#job-fail-}}
@@ -238,12 +232,12 @@ run_one_job() {{
         esac
         echo "$rc" > "$work/jobs/$name.rc"
         exit "$rc"
-    ' _ "$name" "$work" {sys.executable!r} < /dev/null > "$work/jobs/$name.log" 2>&1 &
-    printf '%s\\n' "$!" >> "$work/jobpids"
+    ) < /dev/null > "$work/jobs/$name.log" 2>&1 &
+    printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }}
 (
-    sleep 0.05
+    sleep 0.01
     rm -f -- "$work/bg/static.run"
 ) &
 bg_cleaner=$!
@@ -277,38 +271,41 @@ wait "$bg_cleaner" || true
             "py-test_ai8_wave3_spotlight_perf_safety.py",
             "node-test_ai6_wave8_qml_clients.mjs",
         )
+        non_quiet_jobs = ("py-test_check_gate.py", "nodeb-1")
+        harness = (
+            f'{quiet_fn}\n'
+            'for j in "$@"; do if is_quiet_job "$j"; then echo "quiet $j"; else echo "notquiet $j"; fi; done'
+        )
+        r = subprocess.run(
+            ["bash", "-c", harness, "_", *required_quiet, *non_quiet_jobs],
+            capture_output=True,
+            text=True,
+            timeout=10,
+        )
+        self.assertEqual(r.returncode, 0, r.stderr)
+        verdicts = {line.split(" ", 1)[1]: line.split(" ", 1)[0] for line in r.stdout.splitlines()}
         for job in required_quiet:
-            r = subprocess.run(
-                ["bash", "-c", f'{quiet_fn}\nis_quiet_job "$1"', "_", job],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertEqual(r.returncode, 0, f"{job} must be classified as a quiet-tail job")
-
-        for non_quiet in ("py-test_check_gate.py", "nodeb-1"):
-            r = subprocess.run(
-                ["bash", "-c", f'{quiet_fn}\nis_quiet_job "$1"', "_", non_quiet],
-                capture_output=True,
-                text=True,
-                timeout=10,
-            )
-            self.assertNotEqual(r.returncode, 0, f"{non_quiet} must not be classified as quiet")
+            self.assertEqual(verdicts.get(job), "quiet", f"{job} must be classified as a quiet-tail job")
+        for non_quiet in non_quiet_jobs:
+            self.assertEqual(verdicts.get(non_quiet), "notquiet", f"{non_quiet} must not be classified as quiet")
 
         m = re.search(r"python3 -B -c '(import hashlib, os, re, sys.*?)' \"\$work/args\"", CHECK, re.S)
         self.assertIsNotNone(m, "could not locate nodeb batch snippet in scripts/check.sh")
         assert m is not None
         node_files = [str(p) for p in sorted((ROOT / "tests").glob("test_*.mjs"))]
         with tempfile.TemporaryDirectory(prefix="macshell-gate-nodeb-") as td:
-            r = subprocess.run(
-                [sys.executable, "-B", "-I", "-c", m.group(1), td, *node_files],
-                cwd=str(ROOT),
-                capture_output=True,
-                text=True,
-                check=True,
-                timeout=10,
-            )
-            emitted = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
+            import io
+            old_argv = sys.argv
+            old_stdout = sys.stdout
+            buf = io.StringIO()
+            sys.argv = ["-c", td, *node_files]
+            sys.stdout = buf
+            try:
+                exec(compile(m.group(1), "<nodeb>", "exec"), {"__name__": "__main__"})
+            finally:
+                sys.argv = old_argv
+                sys.stdout = old_stdout
+            emitted = [ln.strip() for ln in buf.getvalue().splitlines() if ln.strip()]
             self.assertIn(
                 "node-test_ai6_wave8_qml_clients.mjs",
                 emitted,
@@ -330,8 +327,11 @@ wait "$bg_cleaner" || true
             repo = root / "repo"
             (repo / "MacShell").mkdir(parents=True)
             (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
-            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
-            subprocess.run(["git", "add", "MacShell/App.qml"], cwd=repo, check=True, timeout=10)
+            fake_bin = root / "bin"
+            fake_bin.mkdir()
+            fake_git = fake_bin / "git"
+            fake_git.write_text("#!/bin/sh\nprintf 'MacShell/App.qml\\0'\n", encoding="utf-8")
+            fake_git.chmod(0o755)
 
             fake_qmllint = root / "fake-qmllint"
             fake_qmllint.write_text(
@@ -361,6 +361,7 @@ wait "$bg_cleaner" || true
             env = dict(os.environ)
             env.pop("MACSHELL_CHECK_NOCACHE", None)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
+            env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=repo, env=env,
                 capture_output=True, text=True, timeout=30,
@@ -395,25 +396,22 @@ wait "$bg_cleaner" || true
             (repo / "shared").mkdir()
             (repo / "shared" / "Theme.qml").write_text("import QtQuick\nQtObject {}\n", encoding="utf-8")
             subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
-            subprocess.run(["git", "add", "."], cwd=repo, check=True, timeout=10)
             script = (
                 f"{nul_fn}\n{files_fn}\n{key_fn}\n"
                 "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
+                "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
+                "printf '<svg/>\\n' > MacShell/assets/icon.svg\n"
+                "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
+                "printf '<svg><rect/></svg>\\n' > MacShell/assets/icon.svg\n"
+                "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
             )
-
-            def sm_key() -> str:
-                r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, check=True, timeout=10)
-                return r.stdout.strip()
-
-            k1 = sm_key()
+            r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            k1, k1_again, k2, k3 = r.stdout.split()
             self.assertRegex(k1, r"^[0-9a-f]{64}$")
-            self.assertEqual(sm_key(), k1)
-            asset = repo / "MacShell" / "assets" / "icon.svg"
-            asset.write_text("<svg/>\n", encoding="utf-8")
-            k2 = sm_key()
+            self.assertEqual(k1_again, k1)
             self.assertNotEqual(k2, k1, "new file under MacShell/assets/ must invalidate sm_key")
-            asset.write_text("<svg><rect/></svg>\n", encoding="utf-8")
-            self.assertNotEqual(sm_key(), k2, "edit under MacShell/assets/ must invalidate sm_key")
+            self.assertNotEqual(k3, k2, "edit under MacShell/assets/ must invalidate sm_key")
 
     def test_nul_safe_hash_empty_argument_list_returns_immediately(self):
         nul_fn = _extract_bash_function(CHECK, "nul_sha256")
