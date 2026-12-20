@@ -81,6 +81,7 @@ import "OsdKinds.js" as OsdKinds
 import "shared"
 
 Scope {
+    id: screenRoot
     property var barRef: null
     property var barBpal: null
     property var barPal: null
@@ -1051,7 +1052,7 @@ Scope {
                         // it (sharp, and with only the compositor's weak blur) instead of the blurred backdrop. Here the backdrop is rendered
                         // once into `flat` and drawn over an opaque base, so the glass always receives alpha 1.
                         Backdrop {
-                            barRef: barRef
+                            barRef: screenRoot.barRef
                             uiRef: ui
                             winRef: win
                         }
@@ -2431,7 +2432,7 @@ Scope {
                         sourceComponent: Component {
                             BatteryPopover {
                                 id: batPop
-                                barRef: barRef
+                                barRef: screenRoot.barRef
                                 uiRef: ui
                                 palRef: barPal
                                 batPopLoader: batPopL
@@ -2448,7 +2449,7 @@ Scope {
                         sourceComponent: Component {
                             WeatherPopover {
                                 id: wxPop
-                                barRef: barRef
+                                barRef: screenRoot.barRef
                                 uiRef: ui
                                 palRef: barPal
                                 wxPopLoader: wxPopL
@@ -2465,7 +2466,7 @@ Scope {
                         sourceComponent: Component {
                             VolumePopover {
                                 id: volPop
-                                barRef: barRef
+                                barRef: screenRoot.barRef
                                 uiRef: ui
                                 palRef: barPal
                                 volPopLoader: volPopL
@@ -2476,14 +2477,14 @@ Scope {
                     // ═════════ keyboard layout popover (right-click the layout label) ═════════
                     KeyboardLayoutPopover {
                         id: kbPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         palRef: barPal
                     }
 
                     LiveTranscribePopover {
                         id: txPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         palRef: barPal
                     }
@@ -2497,7 +2498,7 @@ Scope {
                     }
                     NotificationPopups {
                         id: toastArea
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         clockRef: barClock
                         perScreenRef: perScreen
@@ -2532,7 +2533,7 @@ Scope {
                     Timer { id: helpFocusT; interval: 40; onTriggered: if (ui.pop === "help") helpSearchInput.forceActiveFocus() }
                     AppMenuDropdown {
                         id: menuPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         panelPalRef: barPanelPal
                     }
@@ -2540,7 +2541,7 @@ Scope {
                     // ═════════ system tray menu (right-click a tray icon) ═════════
                     TrayMenuPopup {
                         id: trayPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         panelPalRef: barPanelPal
                     }
@@ -2549,7 +2550,7 @@ Scope {
                     // Glass in the bar's tone (the items keep their bar colours); radius 14 like the menus = 6 (item hover) + 8 inset.
                     MenuBarOverflow {
                         id: overflowPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         bpalRef: barBpal
                         rightRowRef: rightRow
@@ -2572,7 +2573,7 @@ Scope {
                     Component {
                         id: wifiContent
                         WifiContent {
-                            barRef: barRef
+                            barRef: screenRoot.barRef
                             uiRef: ui
                             palRef: barPal
                             wifiAfterRef: barWifiAfter
@@ -2667,7 +2668,7 @@ Scope {
                     Component {
                         id: btContent
                         BluetoothContent {
-                            barRef: barRef
+                            barRef: screenRoot.barRef
                             uiRef: ui
                             palRef: barPal
                         }
@@ -2753,7 +2754,7 @@ Scope {
                     // ═════════ System Monitor Popover (Activity Monitor style) ═════════
                     SystemMonitorPopover {
                         id: sysPop
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         panelPalRef: barPanelPal
                     }
@@ -2761,7 +2762,7 @@ Scope {
                     // ═════════ calendar ═════════
                     CalendarPopover {
                         id: cal
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         palRef: barPal
                         clockRef: barClock
@@ -2845,7 +2846,7 @@ Scope {
 
                     WindowSwitcherPanel {
                         id: swPanel
-                        barRef: barRef
+                        barRef: screenRoot.barRef
                         uiRef: ui
                         palRef: barPal
                         swRootRef: swRoot

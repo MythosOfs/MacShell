@@ -16,7 +16,7 @@ Item {
     property string fam: "Open Runde"
     property real screenX: x
     property real screenY: y
-    property url mediaUrl: ""
+    property string mediaUrl: ""
     property bool editing: false
     property bool darkGlass: true
     property color borderTint: "#8A9AB5"      // Control Center border colour

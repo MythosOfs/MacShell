@@ -15,7 +15,7 @@ Item {
     property string fam: "Inter"
     property real screenX: x
     property real screenY: y
-    property url mediaUrl: ""
+    property string mediaUrl: ""
     property bool editing: false
     property bool darkGlass: true
     property bool paused: false

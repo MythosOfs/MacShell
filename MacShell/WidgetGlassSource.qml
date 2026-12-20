@@ -18,7 +18,7 @@ Item {
 
     property real screenW: 1920
     property real screenH: 1080
-    property url wallUrl: ""
+    property string wallUrl: ""
     property string wallVideo: ""       // animated wallpaper to play behind the glass ("" = none)
     property Item sharedWall: null      // MacWidgets / MacBar: the screen-sized LiveWall the WallCrop reads
     property real glassBlur: 5          // Appearance blur slider (+ the widget offset)

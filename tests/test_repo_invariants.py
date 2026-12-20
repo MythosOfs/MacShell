@@ -654,6 +654,7 @@ public:
     std::map<QString, bool> stackViewProps;
     bool fileUrlImported = false;
     bool fileUrlMethodShadowed = false;
+    bool stringNameMethodShadowed = false;
     int fileUrlAliasImports = 0;
     int localFileUrlDecls = 0;
     int localFileUrlSafeDecls = 0;
@@ -719,6 +720,7 @@ public:
     }
     bool visit(FunctionDeclaration *n) override {
         if (n->name == QLatin1String("FileUrl")) fileUrlMethodShadowed = true;
+        if (n->name == QLatin1String("String")) stringNameMethodShadowed = true;
         if (n->name == QLatin1String("localFileUrl")) {
             ++localFileUrlDecls;
             static const QRegularExpression wrapperRe(QStringLiteral(
@@ -986,6 +988,7 @@ public:
     std::map<QString, bool> stackViewProps;
     bool fileUrlImported = false;
     bool fileUrlMethodShadowed = false;
+    bool stringNameMethodShadowed = false;
     bool localFileUrlWrapperSafe = false;
     QString rootId;
 
@@ -1292,12 +1295,14 @@ public:
             return false;
         ExpressionNode *u = unwrapExpr(rhs);
         if (auto *cond = cast<ConditionalExpression *>(u)) {
+            QStringList okUrls, koUrls;
+            std::vector<Node *> okQtIds, koQtIds;
+            const bool okSafe = isUnshadowedFileUrlFromPathCall(cond->ok) || isSafeLocalFileUrlCall(cond->ok)
+                || (isSafeLiteralResolvedUrlOrIconPath(cond->ok, okUrls, okQtIds) && okUrls.isEmpty());
+            if (!okSafe) return false;
             QString ko;
-            if (evalPureStringLiteral(cond->ko, ko) && ko.isEmpty())
-                return isUnshadowedFileUrlFromPathCall(cond->ok) || isSafeLocalFileUrlCall(cond->ok);
-            QStringList iconUrls;
-            std::vector<Node *> iconQtIds;
-            return isSafeLiteralResolvedUrlOrIconPath(cond->ko, iconUrls, iconQtIds) && iconUrls.isEmpty();
+            if (evalPureStringLiteral(unwrapExpr(cond->ko), ko)) return ko.isEmpty();
+            return isSafeLiteralResolvedUrlOrIconPath(cond->ko, koUrls, koQtIds) && koUrls.isEmpty();
         }
         return isUnshadowedFileUrlFromPathCall(u) || isSafeLocalFileUrlCall(u);
     }
@@ -1378,6 +1383,16 @@ public:
         return true;
     }
 
+    bool isRuntimeJsonNameChain(ExpressionNode *e) const {
+        e = unwrapExpr(e);
+        auto *nameFm = cast<FieldMemberExpression *>(e);
+        if (!nameFm || nameFm->name != QLatin1String("name") || !isPureIdentifierMemberChain(e)) return false;
+        ExpressionNode *base = e;
+        while (auto *m = cast<FieldMemberExpression *>(base)) base = unwrapExpr(m->base);
+        auto *id = cast<IdentifierExpression *>(base);
+        return id && !isShadowedName(id->name.toString());
+    }
+
     bool isSafeSanitizedRuntimeJsonPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
         if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
         std::vector<ExpressionNode *> work, parts;
@@ -1405,13 +1420,27 @@ public:
         if (!ce || !ce->arguments || !ce->arguments->next || ce->arguments->next->next) return false;
         auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
         if (!fm || fm->name != QLatin1String("replace")) return false;
-        ExpressionNode *nameChain = unwrapExpr(fm->base);
-        auto *nameFm = cast<FieldMemberExpression *>(nameChain);
-        if (!nameFm || nameFm->name != QLatin1String("name") || !isPureIdentifierMemberChain(nameChain)) return false;
-        ExpressionNode *base = nameChain;
-        while (auto *m = cast<FieldMemberExpression *>(base)) base = unwrapExpr(m->base);
-        auto *id = cast<IdentifierExpression *>(base);
-        if (!id || isShadowedName(id->name.toString())) return false;
+        ExpressionNode *replaceBase = unwrapExpr(fm->base);
+        bool coerced = false;
+        if (auto *strCall = cast<CallExpression *>(replaceBase)) {
+            auto *strId = cast<IdentifierExpression *>(unwrapExpr(strCall->base));
+            if (strId && strId->name == QLatin1String("String") && !isShadowedName(QStringLiteral("String"))
+                && !stringNameMethodShadowed && idTypes.count(QStringLiteral("String")) == 0
+                && strCall->arguments && !strCall->arguments->next
+                && isRuntimeJsonNameChain(strCall->arguments->expression))
+                coerced = true;
+        }
+        if (!coerced) {
+            if (auto *abe = cast<BinaryExpression *>(replaceBase); abe && abe->op == QSOperator::Add) {
+                QString leftLit, rightLit;
+                const bool leftEmpty = evalPureStringLiteral(abe->left, leftLit) && leftLit.isEmpty();
+                const bool rightEmpty = evalPureStringLiteral(abe->right, rightLit) && rightLit.isEmpty();
+                if ((leftEmpty && isRuntimeJsonNameChain(abe->right))
+                    || (rightEmpty && isRuntimeJsonNameChain(abe->left)))
+                    coerced = true;
+            }
+        }
+        if (!coerced) return false;
         auto *re = cast<RegExpLiteral *>(unwrapExpr(ce->arguments->expression));
         if (!re || sliceSrc(src, ce->arguments->expression).trimmed() != QLatin1String("/[^a-zA-Z0-9_.-]/g"))
             return false;
@@ -1442,18 +1471,49 @@ public:
         return false;
     }
 
+    bool isSafeIconNameStringCall(ExpressionNode *e) const {
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
+        if (!ce || !ce->arguments || ce->arguments->next) return false;
+        auto *id = cast<IdentifierExpression *>(unwrapExpr(ce->base));
+        if (!id || id->name != QLatin1String("String") || isShadowedName(QStringLiteral("String"))) return false;
+        if (stringNameMethodShadowed || idTypes.count(QStringLiteral("String")) > 0) return false;
+        return isSafeSanitizedIconNamePart(ce->arguments->expression);
+    }
+
+    bool hasIconNameStringCoercion(ExpressionNode *e) const {
+        e = unwrapExpr(e);
+        if (!e) return false;
+        QString lit;
+        if (evalPureStringLiteral(e, lit)) return true;
+        if (isSafeIconNameStringCall(e)) return true;
+        if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Add)
+            return isSafeSanitizedIconNamePart(e)
+                && (hasIconNameStringCoercion(be->left) || hasIconNameStringCoercion(be->right));
+        if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Or)
+            return isSafeSanitizedIconNamePart(e)
+                && hasIconNameStringCoercion(be->left) && hasIconNameStringCoercion(be->right);
+        return false;
+    }
+
     bool isSafeSanitizedIconNamePart(ExpressionNode *e) const {
         e = unwrapExpr(e);
         if (!e) return false;
         QString lit;
         if (evalPureStringLiteral(e, lit)) {
-            static const QRegularExpression partRe(QStringLiteral("^[A-Za-z0-9_-]+$"));
+            static const QRegularExpression partRe(QStringLiteral("^[A-Za-z0-9_-]*$"));
             return partRe.match(lit).hasMatch();
         }
         if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Add)
             return isSafeSanitizedIconNamePart(be->left) && isSafeSanitizedIconNamePart(be->right);
         if (auto *be = cast<BinaryExpression *>(e); be && be->op == QSOperator::Or)
             return isSafeSanitizedIconNamePart(be->left) && isSafeSanitizedIconNamePart(be->right);
+        if (auto *ce = cast<CallExpression *>(e)) {
+            auto *id = cast<IdentifierExpression *>(unwrapExpr(ce->base));
+            if (id && id->name == QLatin1String("String") && !isShadowedName(QStringLiteral("String"))
+                && !stringNameMethodShadowed && idTypes.count(QStringLiteral("String")) == 0)
+                return isSafeIconNameStringCall(e);
+            return false;
+        }
         if (!isPureIdentifierMemberChain(e)) return false;
         ExpressionNode *base = e;
         while (auto *fm = cast<FieldMemberExpression *>(base)) base = unwrapExpr(fm->base);
@@ -1467,6 +1527,7 @@ public:
         auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
         if (!fm || fm->name != QLatin1String("replace")) return false;
         if (!isSafeSanitizedIconNamePart(fm->base)) return false;
+        if (!hasIconNameStringCoercion(fm->base)) return false;
         if (!cast<RegExpLiteral *>(unwrapExpr(ce->arguments->expression))) return false;
         if (sliceSrc(src, ce->arguments->expression).trimmed() != QLatin1String("/[^A-Za-z0-9_-]/g")) return false;
         QString repl;
@@ -2471,6 +2532,7 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist, bool batchMode)
         auditor.stackViewProps = std::move(meta.stackViewProps);
         auditor.fileUrlImported = meta.fileUrlImported;
         auditor.fileUrlMethodShadowed = meta.fileUrlMethodShadowed;
+        auditor.stringNameMethodShadowed = meta.stringNameMethodShadowed;
         auditor.localFileUrlWrapperSafe = meta.localFileUrlDecls == 1
             && meta.localFileUrlSafeDecls == 1 && !meta.rootHasLocalFileUrlProperty;
         auditor.rootId = meta.rootId;

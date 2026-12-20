@@ -2015,7 +2015,7 @@ Scope {
                 // Only written when the helper is installed.
                 FileView {
                     id: genieRectsFile
-                    path: root.genieRuntime + "/macshell-dock-rects-" + win.modelData.name.replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json"
+                    path: root.genieRuntime + "/macshell-dock-rects-" + String(win.modelData.name).replace(/[^a-zA-Z0-9_.-]/g, "_") + ".json"
                     printErrors: false
                     atomicWrites: true
                 }
@@ -2526,8 +2526,8 @@ Scope {
                         width: win.modelData.width
                         height: win.modelData.height
 
-                        readonly property url targetPath: root.fileUrl(root.wallpaperFor(win.modelData.name))
-                        property url shownPath: ""
+                        readonly property string targetPath: root.fileUrl(root.wallpaperFor(win.modelData.name))
+                        property string shownPath: ""
                         onTargetPathChanged: if (targetPath.toString() === "") shownPath = ""
                         // placeholder until a wallpaper loads: deliberately colourful so a missing wallpaper is obvious
                         Rectangle {
@@ -2557,7 +2557,7 @@ Scope {
                             width: 1; height: 1
                             onStatusChanged: {
                                 root.dlog("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
-                                if (status === Image.Ready) bd.shownPath = source;
+                                if (status === Image.Ready) bd.shownPath = source.toString();
                             }
                             source: bd.targetPath !== bd.shownPath ? FileUrl.fromPath(bd.targetPath) : ""
                             fillMode: Image.PreserveAspectCrop
@@ -3218,6 +3218,7 @@ Scope {
                                     brightness: (ma.pressed ? -0.3 : 0.0) + (root.iconTint ? 0.14 * root.iconTintStrength : 0.0)
                                     contrast: root.iconTint ? 0.04 * root.iconTintStrength : 0.0
                                     colorizationColor: root.iconTintColor
+                                    onBrightnessChanged: fillTex.scheduleUpdate()
                                 }
                                 ShaderEffectSource {
                                     id: fillTex

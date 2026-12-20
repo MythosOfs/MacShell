@@ -2087,7 +2087,7 @@ Scope {
     FileView { id: netFile; path: "/proc/net/dev"; preload: false; blockAllReads: true; printErrors: false }
     FileView {
         id: gpuFile
-        path: root._sysResSrc && root._sysResSrc.gpu !== "NVIDIA" ? "/sys/class/drm/" + root._sysResSrc.gpuPath : ""
+        path: root._sysResSrc && root._sysResSrc.gpu !== "NVIDIA" && root._sysResSrc.gpuPath !== "" ? "/sys/class/drm/" + root._sysResSrc.gpuPath : ""
         preload: false; blockAllReads: true; printErrors: false
     }
     Instantiator {
@@ -5677,7 +5677,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
 
-            readonly property url snap: FileUrl.fromPath(root.shotTmp + "/macshot-" + root.shotId + "-" + modelData.name + ".ppm")
+            readonly property string snap: FileUrl.fromPath(root.shotTmp + "/macshot-" + root.shotId + "-" + modelData.name + ".ppm")
             readonly property real k: frozen.implicitWidth > 0 ? frozen.implicitWidth / width : 1     // snapshot pixels per logical pixel
             property real ax: 0
             property real ay: 0
