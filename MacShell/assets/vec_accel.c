@@ -21,7 +21,7 @@
 #define VEC_ACCEL_HAS_VNNI 1
 #endif
 
-#define VEC_ACCEL_ABI_VERSION 4u
+#define VEC_ACCEL_ABI_VERSION 3u
 
 uint32_t vec_accel_abi_version(void) {
     return VEC_ACCEL_ABI_VERSION;

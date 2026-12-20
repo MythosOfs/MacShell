@@ -38,14 +38,6 @@ Item {
         var m = Math.floor(total / 60), s = total % 60;
         return m + ":" + (s < 10 ? "0" : "") + s;
     }
-    property real seconds: 0
-    function applyEvent(ev) {
-        if (!ev || typeof ev !== "object") return;
-        if (ev.type !== undefined && ev.type !== "tick" && ev.type !== "event") return;
-        if (ev.seconds !== undefined) seconds = Math.max(0, Number(ev.seconds) || 0);
-    }
-    readonly property real clockSeconds: seconds > 0 ? seconds
-        : (barRef ? Math.max(0, Number(barRef.txSecs) || 0) : 0)
 
     property real mx: 0
     readonly property bool latchOn: !!uiRef && uiRef.pop === "transcribe"
@@ -315,7 +307,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 0
                 Text {
-                    text: txPop.clockText(txPop.clockSeconds)
+                    text: txPop.clockText(barRef ? barRef.txSecs : 0)
                     color: txPop._pal.fg
                     font.family: txPop._font(Font.DemiBold)
                     font.pixelSize: 26

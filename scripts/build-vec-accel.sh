@@ -7,7 +7,6 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd -P)"
 SRC="$ROOT/MacShell/assets/vec_accel.c"
 PREFIX="${HOME:-/tmp}/.local/lib/macshell-ai"
-OUT=""
 CC_BIN="${CC:-}"
 MARCH="${MACSHELL_VEC_ACCEL_MARCH:-native}"
 BUILD_DIR=""
@@ -18,7 +17,7 @@ LOCK_FILE="${XDG_RUNTIME_DIR:-${TMPDIR:-/tmp}}/macshell-vec-accel-build-$(id -u)
 
 usage() {
     cat <<'USAGE'
-Usage: scripts/build-vec-accel.sh [--prefix <dir>] [--out <file>] [--src <file>] [--cc <compiler>] [--march <target>]
+Usage: scripts/build-vec-accel.sh [--prefix <dir>] [--src <file>] [--cc <compiler>] [--march <target>]
 
 Builds MacShell/assets/vec_accel.c with -O3 -march=<target> -fno-math-errno -fno-trapping-math
 -shared -fPIC and installs libvec_accel.so into <prefix> (default: ~/.local/lib/macshell-ai),
@@ -32,9 +31,6 @@ while [[ $# -gt 0 ]]; do
         --prefix)
             [[ $# -ge 2 ]] || { echo "error: --prefix needs a directory" >&2; exit 2; }
             PREFIX="$2"; shift 2 ;;
-        --out)
-            [[ $# -ge 2 ]] || { echo "error: --out needs a file path" >&2; exit 2; }
-            OUT="$2"; shift 2 ;;
         --src)
             [[ $# -ge 2 ]] || { echo "error: --src needs a C source file" >&2; exit 2; }
             SRC="$2"; shift 2 ;;
@@ -69,15 +65,9 @@ fi
 [[ "$MARCH" =~ ^[A-Za-z0-9._-]+$ ]] || { echo "error: invalid --march target: $MARCH" >&2; exit 2; }
 SRC="$(cd "$(dirname "$SRC")" && pwd -P)/$(basename "$SRC")"
 
-if [[ -n "$OUT" ]]; then
-    mkdir -p "$(dirname "$OUT")"
-    PREFIX="$(cd "$(dirname "$OUT")" && pwd -P)"
-    LIB_OUT="$PREFIX/$(basename "$OUT")"
-else
-    mkdir -p "$PREFIX"
-    PREFIX="$(cd "$PREFIX" && pwd -P)"
-    LIB_OUT="$PREFIX/libvec_accel.so"
-fi
+mkdir -p "$PREFIX"
+PREFIX="$(cd "$PREFIX" && pwd -P)"
+LIB_OUT="$PREFIX/libvec_accel.so"
 COMPAT_LINK="$PREFIX/libvec_dot.so"
 
 cleanup() {
@@ -131,14 +121,14 @@ if grep -Eq 'not found' <<<"$LDD_OUT"; then
     exit 5
 fi
 
-# Pre-install ABI v4 smoke gate: never publish a .so that fails basic symbol/behavior checks.
+# Pre-install ABI v3 smoke gate: never publish a .so that fails basic symbol/behavior checks.
 if ! python3 -S -I -B - "$SO_TMP" <<'PY'
 import ctypes
 import sys
 
 lib = ctypes.CDLL(sys.argv[1])
 lib.vec_accel_abi_version.restype = ctypes.c_uint32
-assert int(lib.vec_accel_abi_version()) == 4, "unexpected ABI version"
+assert int(lib.vec_accel_abi_version()) == 3, "unexpected ABI version"
 
 dim = 36
 rows = 4
@@ -178,7 +168,7 @@ assert abs(dst[0] + 1.0) < 1e-6 and abs(dst[1]) < 1e-6, list(dst)
 assert abs(dst[2] - 32767.0 / 32768.0) < 1e-5, dst[2]
 PY
 then
-    echo "error: ABI v4 smoke gate failed for $SO_TMP" >&2
+    echo "error: ABI v3 smoke gate failed for $SO_TMP" >&2
     exit 6
 fi
 

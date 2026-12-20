@@ -88,7 +88,7 @@ class VecAccelRmsTests(unittest.TestCase):
         cls.addClassCleanup(cls._tmp.cleanup)
         cls.so_path = Path(cls._tmp.name) / "libvec_accel.so"
         comp = subprocess.run(
-            ["bash", BUILD_SCRIPT, "--out", str(cls.so_path)],
+            ["bash", BUILD_SCRIPT, "--prefix", cls._tmp.name],
             capture_output=True, text=True, timeout=120,
         )
         if comp.returncode != 0:
@@ -100,8 +100,9 @@ class VecAccelRmsTests(unittest.TestCase):
         self.lib.frames_rms_s16le.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p]
         self.lib.frames_rms_s16le.restype = ctypes.c_size_t
 
-    def test_abi_v4_and_frames_rms_parity(self):
-        self.assertEqual(int(self.lib.vec_accel_abi_version()), 4)
+    def test_abi_v3_additive_symbol_and_frames_rms_parity(self):
+        self.assertEqual(int(self.lib.vec_accel_abi_version()), 3)
+        self.assertIsNotNone(getattr(self.lib, "frames_rms_s16le", None))
         samples = array.array("h", (int(9000 * math.sin(i * 0.07)) for i in range(16000 * 2)))
         raw = samples.tobytes()
         frame_samples = 480
@@ -110,7 +111,10 @@ class VecAccelRmsTests(unittest.TestCase):
         src = (ctypes.c_int16 * len(samples)).from_buffer_copy(raw)
         got = int(self.lib.frames_rms_s16le(src, len(samples), frame_samples, out))
         self.assertEqual(got, n_frames)
-        ref = lt.frames_rms(memoryview(raw).cast("h"), frame_samples)
+        ref = [
+            math.sqrt(sum(int(x) * int(x) for x in samples[i:i + frame_samples]) / frame_samples)
+            for i in range(0, len(samples) - frame_samples + 1, frame_samples)
+        ]
         max_diff = max(abs(out[i] - ref[i]) for i in range(n_frames))
         self.assertLess(max_diff, 1e-2, f"frames_rms parity diff {max_diff}")
         self.assertLess(max_diff, 1e-3, f"frames_rms precision diff {max_diff}")
@@ -142,6 +146,21 @@ class VecAccelRmsTests(unittest.TestCase):
         print(f"\n[ai9-w4] 60s frames_rms_s16le={best * 1000:.3f}ms ({n_frames} frames)")
         self.assertLess(best, 1.0 / 1000.0, f"60s frames_rms took {best * 1000:.3f}ms")
         self.assertGreater(out[0], 0.0)
+
+    def test_python_frames_rms_uses_accelerated_helper(self):
+        os.environ["MACSHELL_VEC_ACCEL_LIB"] = str(self.so_path)
+        self.addCleanup(lambda: os.environ.pop("MACSHELL_VEC_ACCEL_LIB", None))
+        self.addCleanup(lt._FRAMES_RMS_ACCEL.clear)
+        lt._FRAMES_RMS_ACCEL.clear()
+        samples = array.array("h", (int(5000 * math.sin(i * 0.03)) for i in range(16000)))
+        got = lt.frames_rms(samples, 480)
+        self.assertIsNotNone(lt._frames_rms_accel(), "frames_rms did not bind frames_rms_s16le")
+        ref = [
+            math.sqrt(sum(int(x) * int(x) for x in samples[i:i + 480]) / 480)
+            for i in range(0, len(samples) - 480 + 1, 480)
+        ]
+        self.assertEqual(len(got), len(ref))
+        self.assertLess(max(abs(a - b) for a, b in zip(got, ref)), 1e-3)
 
     def test_memoryview_and_odd_tail_use_fast_conversion_path(self):
         values = [-32768, -32767, -1234, -1, 0, 1, 7, 32767, 1234, 5]
@@ -234,6 +253,42 @@ class PersistentBinaryWorkerTests(unittest.TestCase):
                 self.assertEqual(client._sock.fileno(), fileno, "worker connection was recreated mid-stream")
         self.assertEqual(client.shutdown(timeout=2.0).get("state"), "shutdown")
 
+    def test_inbound_pcm_json_key_is_stripped(self):
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            c.settimeout(2.0)
+            c.connect(self.sock_path)
+            c.sendall((json.dumps({
+                "cmd": "transcribe", "wavPath": "/tmp/fake.wav", "_pcm": "injected",
+            }) + "\n").encode())
+            resp = _read_line(c)
+        self.assertTrue(resp.get("ok"), resp)
+        self.assertEqual(self.session.calls[-1]["wav_path"], "/tmp/fake.wav")
+        self.assertIsNone(self.session.calls[-1]["pcm"])
+
+    def test_timeout_is_not_retried_and_closes_socket(self):
+        client = lt.SttWorkerClient(socket_path=self.sock_path)
+
+        class _FakeSock:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        fake = _FakeSock()
+        client._sock = fake
+        attempts = []
+
+        def slow(*_a, **_k):
+            attempts.append(1)
+            raise TimeoutError("slow request")
+
+        with mock.patch.object(client, "_exchange", side_effect=slow):
+            with self.assertRaises(TimeoutError):
+                client._persistent_exchange({"cmd": "ping"}, 30.0, None)
+        self.assertEqual(len(attempts), 1, "timeout was retried as a fresh Q4 request")
+        self.assertTrue(fake.closed)
+        self.assertIsNone(client._sock)
+
     def test_pcm_b64_compatibility_and_cap(self):
         pcm = b"\x01\x02\x03\x04" * 16
         with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
@@ -318,7 +373,7 @@ class HybridVoicedFinalizeTests(unittest.TestCase):
             partials: list[str] = []
             st = lt.StreamingTranscriber(
                 wav_path, td, lambda *a, **k: {"text": "runner"},
-                model="q4", partial_model="nano", partial_nano=True,
+                model="q4", bin_path="/fake/transcribe-bin", partial_model="nano", partial_nano=True,
                 final_model="q4", final_nano=False, hybrid=True,
                 worker_client=worker, on_partial=partials.append,
                 min_chunk_s=0.5, max_chunk_s=1.0, poll_interval=0.02,
@@ -332,7 +387,10 @@ class HybridVoicedFinalizeTests(unittest.TestCase):
                 self.assertEqual(partials, ["fast partial"],
                                  "blocking Q4 prewarm blocked the running Nano partial")
                 self.assertEqual(worker.warmups[0]["model"], "nano")
-                self.assertTrue(any(w["model"] == "q4" and w["nano"] is False for w in worker.warmups))
+                self.assertTrue(any(
+                    w["model"] == "q4" and w["nano"] is False and w["bin_path"] == "/fake/transcribe-bin"
+                    for w in worker.warmups
+                ))
             finally:
                 worker.release_final.set()
             res = st.finalize()
@@ -360,6 +418,23 @@ class HybridVoicedFinalizeTests(unittest.TestCase):
             st._drain_ready_chunks()
             st.failed_chunks = 1
             st.finalize()
+            q4 = [c for c in worker.calls if c["model"] == "q4"][-1]
+            self.assertEqual(q4["wav_path"], voiced)
+            self.assertIsNone(q4["pcm"])
+
+        with tempfile.TemporaryDirectory() as td:
+            voiced = self._write_wav(td, 0.0, 2.0)
+            worker = _HybridWorker()
+            st = lt.StreamingTranscriber(
+                voiced, td, lambda *a, **k: {"text": "runner"},
+                model="q4", partial_model="nano", partial_nano=True,
+                final_model="q4", final_nano=False, hybrid=True,
+                worker_client=worker, min_chunk_s=0.5, max_chunk_s=1.0, poll_interval=0.02,
+            )
+            st._drain_ready_chunks()
+            st._final_pcm = bytearray(b"\x01\x02" * 64)
+            with mock.patch.object(lt, "MAX_WORKER_PCM_BYTES", 16):
+                st.finalize()
             q4 = [c for c in worker.calls if c["model"] == "q4"][-1]
             self.assertEqual(q4["wav_path"], voiced)
             self.assertIsNone(q4["pcm"])
@@ -400,7 +475,7 @@ class SignalAndIdleSafetyTests(unittest.TestCase):
             self.assertLess(src.index("SIG_IGN", finally_pos), src.index("close_wake()", finally_pos))
             self.assertLess(src.index("set_wakeup_fd(old_wfd)", finally_pos), src.index("close_wake()", finally_pos))
 
-    def test_idle_status_is_lightweight_and_tick_support_present(self):
+    def test_idle_status_is_lightweight_and_full_status_events_present(self):
         with mock.patch.object(lt, "availability", return_value={"available": False}), \
                 mock.patch.object(lt, "SttWorkerClient", side_effect=AssertionError("allocated")):
             status = lt.idle_status()
@@ -408,9 +483,10 @@ class SignalAndIdleSafetyTests(unittest.TestCase):
         self.assertFalse(status["recording"])
         self.assertFalse(status["available"])
         pop = Path(POPOVER_PATH).read_text(encoding="utf-8")
-        self.assertIn("applyEvent", pop)
-        self.assertIn('"tick"', pop)
-        self.assertIn('"type": "tick"', CORE_SRC)
+        self.assertNotIn("applyEvent", pop)
+        self.assertNotIn('"type": "tick"', CORE_SRC)
+        self.assertIn('send_line(conn, {"type": "event", **st})', CORE_SRC)
+        self.assertIn('daemon.status(avail=cached_avail)', CORE_SRC)
 
 
 if __name__ == "__main__":
