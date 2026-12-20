@@ -365,20 +365,12 @@ Scope {
     function onPanelClosed() {
         debounce.stop();
         semDebounce.stop();
-        clientIdleTimer.stop();
         if (typeof sc.cancelAsk === "function") sc.cancelAsk();
-        if (providerProc.running) {
-            sc.providerStopping = true;
-            sc.providerClientReady = false;
-            sc.providerPendingQuery = "";
-            providerProc.running = false;
-        }
-        if (semProc.running) {
-            sc.semStopping = true;
-            sc.semClientReady = false;
-            sc.semPendingQuery = "";
-            semProc.running = false;
-        }
+        sc.providerActiveReqId = ++sc.providerReqSeq;
+        sc.providerPendingQuery = "";
+        sc.semActiveReqId = ++sc.semReqSeq;
+        sc.semPendingQuery = "";
+        clientIdleTimer.restart();
     }
     Timer {
         id: clientIdleTimer

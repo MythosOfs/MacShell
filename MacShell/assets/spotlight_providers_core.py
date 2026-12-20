@@ -299,7 +299,7 @@ def web_url(url: str) -> str:
 _CACHE_LOCK = threading.Lock()
 _BOOKMARKS_CACHE: dict[str, tuple[tuple[int, int, int], list[tuple[str, str, str, str, str, str]]]] = {}
 _HISTORY_LOCK = threading.Lock()
-_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object]] = {}
+_HISTORY_CACHE: dict[str, tuple[tuple[int, int, int], object, list[tuple[str, str, int, str, str]]]] = {}
 _HISTORY_QUERY_CACHE: OrderedDict[tuple[str, tuple[int, int, int], str], list[dict]] = OrderedDict()
 _HISTORY_QUERY_CACHE_MAX = 64
 _ATEXIT_REGISTERED = False
@@ -326,13 +326,14 @@ def _close_caches() -> None:
     _CLOSING = True
     _stop_hypr_watcher()
     with _HISTORY_LOCK:
-        for _key, con in list(_HISTORY_CACHE.values()):
+        for value in list(_HISTORY_CACHE.values()):
             try:
-                con.close()
+                value[1].close()
             except Exception:
                 pass
         _HISTORY_CACHE.clear()
         _HISTORY_QUERY_CACHE.clear()
+    _reap_spawned_daemons()
     with _CACHE_LOCK:
         _BOOKMARKS_CACHE.clear()
         _TTL_CACHE.clear()
@@ -437,6 +438,25 @@ def history_db_uri(path: str) -> str:
     return "file:" + quote(str(path)) + "?mode=ro&immutable=1"
 
 
+def _history_entries(con) -> list[tuple[str, str, int, str, str]]:
+    rows = con.execute(
+        "SELECT url, title, visit_count, last_visit_time FROM urls "
+        "WHERE hidden = 0 ORDER BY visit_count DESC, last_visit_time DESC LIMIT 50000"
+    ).fetchall()
+    entries: list[tuple[str, str, int, str, str]] = []
+    for url, title, visits, _last in rows:
+        clean = web_url(str(url or ""))
+        if not clean:
+            continue
+        title_s = str(title or "")
+        try:
+            visits_i = max(0, int(visits or 0))
+        except (TypeError, ValueError):
+            visits_i = 0
+        entries.append((clean, title_s, visits_i, clean.lower(), title_s.lower()))
+    return entries
+
+
 def provide_history(query: str, deadline: float) -> list[dict]:
     path = os.path.join(helium_dir(), "History")
     try:
@@ -456,20 +476,20 @@ def provide_history(query: str, deadline: float) -> list[dict]:
     q = query.strip()
     if len(q) < 2:
         return []
+    if time.monotonic() >= deadline:
+        return []
     q_low = q.lower()
     import math
     import sqlite3
-    from urllib.parse import urlsplit
-    like = "%" + q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_") + "%"
     with _HISTORY_LOCK:
         cached = _HISTORY_CACHE.get(path)
         con = cached[1] if (cached and cached[0] == stat_key) else None
-        if con is not None:
-            q_key = (path, stat_key, q_low)
-            q_hits = _HISTORY_QUERY_CACHE.get(q_key)
-            if q_hits is not None:
-                _HISTORY_QUERY_CACHE.move_to_end(q_key)
-                return q_hits
+        q_key = (path, stat_key, q_low)
+        q_hits = _HISTORY_QUERY_CACHE.get(q_key)
+        if q_hits is not None:
+            _HISTORY_QUERY_CACHE.move_to_end(q_key)
+            return q_hits
+        entries = cached[2] if con is not None else None
         if con is None:
             if cached:
                 try:
@@ -487,63 +507,65 @@ def provide_history(query: str, deadline: float) -> list[dict]:
             except sqlite3.Error:
                 pass
             if len(_HISTORY_CACHE) >= 4:
-                for _k, old_con in list(_HISTORY_CACHE.values()):
+                for value in list(_HISTORY_CACHE.values()):
                     try:
-                        old_con.close()
+                        value[1].close()
                     except Exception:
                         pass
                 _HISTORY_CACHE.clear()
-            _HISTORY_CACHE[path] = (stat_key, con)
+            try:
+                con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
+                entries = _history_entries(con)
+            except sqlite3.OperationalError as error:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                if "interrupted" in str(error).lower():
+                    return []
+                return []
+            except sqlite3.Error:
+                try:
+                    con.close()
+                except Exception:
+                    pass
+                return []
+            finally:
+                try:
+                    con.set_progress_handler(None, 0)
+                except sqlite3.Error:
+                    pass
+            _HISTORY_CACHE[path] = (stat_key, con, entries)
             global _ATEXIT_REGISTERED
             if not _ATEXIT_REGISTERED:
                 import atexit
                 atexit.register(_close_caches)
                 _ATEXIT_REGISTERED = True
-        try:
-            con.set_progress_handler(lambda: 1 if time.monotonic() > deadline else 0, 2000)
-            rows = con.execute(
-                "SELECT url, title, visit_count, last_visit_time FROM urls "
-                "WHERE hidden = 0 AND (title LIKE ? ESCAPE '\\' OR url LIKE ? ESCAPE '\\') "
-                "ORDER BY visit_count DESC, last_visit_time DESC LIMIT 40", (like, like)).fetchall()
-        except sqlite3.OperationalError as error:
-            if "interrupted" in str(error).lower():
+        assert entries is not None
+        hits: list[dict] = []
+        for row_i, (url, title, visits, url_low, title_low) in enumerate(entries):
+            if (row_i & 63) == 0 and time.monotonic() >= deadline:
                 return []
-            _HISTORY_CACHE.pop(path, None)
-            _HISTORY_QUERY_CACHE.clear()
-            try:
-                con.close()
-            except Exception:
-                pass
-            return []
-        except sqlite3.Error:
-            _HISTORY_CACHE.pop(path, None)
-            _HISTORY_QUERY_CACHE.clear()
-            try:
-                con.close()
-            except Exception:
-                pass
-            return []
-        finally:
-            try:
-                con.set_progress_handler(None, 0)
-            except sqlite3.Error:
-                pass
-    hits = []
-    for url, title, visits, _last in rows:
-        url = web_url(str(url or ""))
-        if not url:
-            continue
-        title = str(title or "")
-        sc = match_score(q, title, urlsplit(url).netloc, url)
-        if sc:
-            bonus = min(10, int(math.log2(1 + max(0, int(visits or 0)))))
-            hits.append({"kind": "history", "title": title or url, "sub": urlsplit(url).netloc,
+            start = url_low.find("//")
+            if start >= 0:
+                start += 2
+                end = url_low.find("/", start)
+                netloc_low = url_low[start:end if end >= 0 else None]
+            else:
+                netloc_low = ""
+            sc = _score_fields(q_low, (title_low, netloc_low, url_low))
+            if not sc:
+                continue
+            netloc = url.split("//", 1)[-1].split("/", 1)[0] if "//" in url else ""
+            bonus = min(10, int(math.log2(1 + visits)))
+            hits.append({"kind": "history", "title": title or url, "sub": netloc,
                          "score": sc + bonus, "action": {"type": "url", "url": url}})
-    with _HISTORY_LOCK:
-        _HISTORY_QUERY_CACHE[(path, stat_key, q_low)] = hits
+            if len(hits) >= 40:
+                break
+        _HISTORY_QUERY_CACHE[q_key] = hits
         if len(_HISTORY_QUERY_CACHE) > _HISTORY_QUERY_CACHE_MAX:
             _HISTORY_QUERY_CACHE.popitem(last=False)
-    return hits
+        return hits
 
 
 def _unix_peer_ok(sock) -> bool:
@@ -1391,8 +1413,10 @@ def _content_upsert_path(state: dict, path: str) -> bool:
 
 
 _SNAP_MAGIC = b"MSAICONT"
-# v2: file records no longer retain a second lowercase copy of the body.
-_SNAP_VERSION = 2
+_SNAP_VERSION = 4
+_SNAP_DIRS_MAGIC = b"MDIR"
+_SNAP_DIRS_TRAILER = struct.Struct("<4sI")
+_SNAP_MAX_DIRTY_DIRS = 16
 _SNAP_HEADER = struct.Struct("<8sIIQ")
 _SNAP_U32 = struct.Struct("<I")
 _SNAP_I64 = struct.Struct("<q")
@@ -1428,6 +1452,57 @@ def _discard_corrupt_snapshot(path: str) -> None:
         pass
 
 
+def _encode_snapshot_dirs(dir_mtimes: dict[str, int]) -> bytes:
+    parts = [struct.pack("<I", len(dir_mtimes))]
+    for d, mt_ns in dir_mtimes.items():
+        raw = d.encode("utf-8", errors="surrogatepass")
+        parts.append(struct.pack("<Iq", len(raw), int(mt_ns)))
+        parts.append(raw)
+    return b"".join(parts)
+
+
+def _decode_snapshot_dirs(blob: bytes) -> dict[str, int]:
+    mv = memoryview(blob)
+    end = len(mv)
+    if end < 4:
+        raise ValueError("snapshot dir block truncated")
+    (count,) = struct.unpack_from("<I", mv, 0)
+    if count > 200000:
+        raise ValueError("snapshot dir count invalid")
+    off = 4
+    out: dict[str, int] = {}
+    for _ in range(count):
+        if off + 12 > end:
+            raise ValueError("snapshot dir entry truncated")
+        name_len, mt_ns = struct.unpack_from("<Iq", mv, off)
+        off += 12
+        if name_len > 65536 or off + name_len > end:
+            raise ValueError("snapshot dir name invalid")
+        try:
+            name = bytes(mv[off:off + name_len]).decode("utf-8", errors="surrogatepass")
+        except UnicodeDecodeError:
+            raise ValueError("snapshot dir name decode invalid")
+        off += name_len
+        out[name] = mt_ns
+    if off != end:
+        raise ValueError("snapshot dir block trailing bytes")
+    return out
+
+
+def _snapshot_dirty_dirs(dir_mtimes: dict[str, int]) -> tuple[list[str], int]:
+    dirty: list[str] = []
+    for d, old_mt in dir_mtimes.items():
+        try:
+            changed = os.stat(d).st_mtime_ns != old_mt
+        except OSError:
+            changed = True
+        if changed:
+            dirty.append(d)
+            if len(dirty) > _SNAP_MAX_DIRTY_DIRS:
+                break
+    return dirty, len(dirty)
+
+
 def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
     import marshal
     key = "\x00".join(dirs).encode("utf-8", errors="surrogatepass")
@@ -1459,9 +1534,13 @@ def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
     )
     try:
         payload = marshal.dumps(obj, 4)
+        dir_block = _encode_snapshot_dirs(state["dir_mtimes"])
     except (ValueError, TypeError):
         return
-    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, zlib.crc32(payload) & 0xFFFFFFFF, len(payload))
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    crc = zlib.crc32(dir_block, crc) & 0xFFFFFFFF
+    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, crc, len(payload))
+    trailer = dir_block + _SNAP_DIRS_TRAILER.pack(_SNAP_DIRS_MAGIC, len(dir_block))
     directory = os.path.dirname(path)
     fd = -1
     tmp_path = None
@@ -1472,6 +1551,7 @@ def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
             fd = -1
             fh.write(header)
             fh.write(payload)
+            fh.write(trailer)
         os.replace(tmp_path, path)
         tmp_path = None
     except OSError:
@@ -1487,6 +1567,134 @@ def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
                 os.unlink(tmp_path)
             except OSError:
                 pass
+
+
+def _content_remove_subtree(state: dict, d: str) -> None:
+    prefix = d + os.sep
+    for p in [p for p in state["path_to_idx"] if p == d or p.startswith(prefix)]:
+        idx = state["path_to_idx"].get(p)
+        if idx is not None:
+            _content_remove_idx(state, idx)
+
+
+def _apply_content_delta(state: dict, dirty_dirs: list[str]) -> bool:
+    path_to_idx = state["path_to_idx"]
+    files = state["files"]
+    cache_dir = _snapshot_cache_dir()
+    cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
+    for d in dirty_dirs:
+        try:
+            dst = os.stat(d)
+        except OSError:
+            _content_remove_subtree(state, d)
+            state["dir_mtimes"].pop(d, None)
+            continue
+        if not stat.S_ISDIR(dst.st_mode):
+            _content_remove_subtree(state, d)
+            state["dir_mtimes"].pop(d, None)
+            continue
+        existing = [p for p in path_to_idx if os.path.dirname(p) == d]
+        seen: set[str] = set()
+        try:
+            with os.scandir(d) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name[0] == ".":
+                        continue
+                    try:
+                        is_dir_real = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        is_dir_real = False
+                    path = entry.path
+                    if is_dir_real:
+                        if name in _CONTENT_SKIP_DIRS:
+                            continue
+                        if cache_abs and os.path.abspath(path) == cache_abs:
+                            continue
+                        if path not in state["dir_mtimes"]:
+                            return False
+                        continue
+                    seen.add(path)
+                    old_idx = path_to_idx.get(path)
+                    try:
+                        st2 = entry.stat(follow_symlinks=False)
+                        sz, mns = int(st2.st_size), int(st2.st_mtime_ns)
+                    except OSError:
+                        sz, mns = 0, 0
+                    if old_idx is not None:
+                        old_entry = files[old_idx]
+                        if old_entry is not None and old_entry[4] == mns and old_entry[5] == sz:
+                            continue
+                    if not _content_upsert_path(state, path):
+                        return False
+        except OSError:
+            _content_remove_subtree(state, d)
+            state["dir_mtimes"].pop(d, None)
+            continue
+        for p in existing:
+            if p not in seen:
+                idx = path_to_idx.get(p)
+                if idx is not None:
+                    _content_remove_idx(state, idx)
+        state["dir_mtimes"][d] = int(dst.st_mtime_ns)
+    return True
+
+
+def _verify_snapshot_files_paths(state: dict, paths: list[str]) -> None:
+    lstat = os.lstat
+    stale: dict[int, str] = {}
+    path_to_idx = state["path_to_idx"]
+    files = state["files"]
+    for path in paths:
+        idx = path_to_idx.get(path)
+        if idx is None:
+            continue
+        entry = files[idx]
+        if entry is None:
+            continue
+        _p, _name, _shown, _text, old_mt, old_sz, _cost = entry
+        try:
+            st = lstat(path)
+        except OSError:
+            stale[idx] = path
+            continue
+        if st.st_mtime_ns != old_mt or st.st_size != old_sz:
+            stale[idx] = path
+    for idx in stale:
+        _content_remove_idx(state, idx)
+    for path in set(stale.values()):
+        if not _content_upsert_path(state, path):
+            state["over_cap"] = True
+
+
+def _start_verify_files_async(state: dict) -> None:
+    if "unverified" not in state:
+        return
+    paths = [entry[0] for entry in state["files"] if entry is not None]
+    lock = threading.Lock()
+    ev = threading.Event()
+    gate = threading.Event()
+    state["_verify_lock"] = lock
+    state["_verify_event"] = ev
+    state["_verify_gate"] = gate
+    state["_verify_applied"] = False
+
+    def _run() -> None:
+        gate.wait()
+        try:
+            with lock:
+                if not state.get("_verify_applied"):
+                    _verify_snapshot_files_paths(state, paths)
+                    state["_verify_applied"] = True
+        except Exception:
+            pass
+        finally:
+            ev.set()
+
+    threading.Thread(target=_run, name="content-verify", daemon=True).start()
+    timer = threading.Timer(0.05, gate.set)
+    timer.daemon = True
+    timer.start()
 
 
 def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
@@ -1543,11 +1751,30 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
             if len(raw) < hdr_len:
                 raise ValueError("truncated snapshot header")
             magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
-            if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
-                raise ValueError("snapshot header mismatch")
-            payload = raw[hdr_len:]
-            if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+            if magic != _SNAP_MAGIC:
+                raise ValueError("snapshot magic mismatch")
+            if version != _SNAP_VERSION:
+                return None
+            trailer_len = _SNAP_DIRS_TRAILER.size
+            if len(raw) < hdr_len + trailer_len:
+                raise ValueError("truncated snapshot trailer")
+            dirs_magic, dirs_len = _SNAP_DIRS_TRAILER.unpack_from(raw, len(raw) - trailer_len)
+            if dirs_magic != _SNAP_DIRS_MAGIC or dirs_len > len(raw) - hdr_len - trailer_len:
+                raise ValueError("snapshot dir block invalid")
+            payload_end = len(raw) - trailer_len - dirs_len
+            if plen != payload_end - hdr_len:
+                raise ValueError("snapshot payload length mismatch")
+            mv = memoryview(raw)
+            payload = mv[hdr_len:payload_end]
+            dir_block = mv[payload_end:len(raw) - trailer_len]
+            computed_crc = zlib.crc32(payload) & 0xFFFFFFFF
+            computed_crc = zlib.crc32(dir_block, computed_crc) & 0xFFFFFFFF
+            if computed_crc != crc:
                 raise ValueError("snapshot crc mismatch")
+            block_dir_mtimes = _decode_snapshot_dirs(bytes(dir_block))
+            dirty_dirs, dirty_count = _snapshot_dirty_dirs(block_dir_mtimes)
+            if dirty_count > _SNAP_MAX_DIRTY_DIRS:
+                return None
             obj = marshal.loads(payload)
             if not isinstance(obj, tuple) or len(obj) != 10:
                 raise ValueError("snapshot root tuple invalid")
@@ -1575,6 +1802,8 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
             for d, old_mt in dir_mtimes.items():
                 if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
                     raise ValueError("snapshot dir_mtimes invalid")
+            if dir_mtimes != block_dir_mtimes:
+                raise ValueError("snapshot dir prefix mismatch")
             files = list(stored_files)
             live_files = [item for item in files if item is not None]
             if live_files:
@@ -1592,9 +1821,6 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
             n_files = len(files)
             trigrams: dict[str, array] = {}
             little = sys.byteorder == "little"
-            # SWAR bounds check on little-endian uint32 buckets: a posting index
-            # must be < n_files, so high 16 bits are zero and adding (2**16 - n)
-            # per lane sets bit 16 exactly when a lane is out of range.
             swar_ok = 0 < n_files <= 0x10000
             swar_cache: dict[int, tuple[int, int, int]] = {}
             if swar_ok:
@@ -1649,17 +1875,35 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
                 pass
         if corrupt and owned_regular:
             _discard_corrupt_snapshot(path)
-    for d, old_mt in dir_mtimes.items():
-        try:
-            if os.stat(d).st_mtime_ns != old_mt:
-                return None
-        except OSError:
+    state = {
+        "key": dirs,
+        "dir_mtimes": dict(block_dir_mtimes),
+        "files": files,
+        "path_to_idx": path_to_idx,
+        "free_slots": [],
+        "trigrams": trigrams,
+        "text_bytes": text_bytes,
+        "posting_count": posting_count,
+        "ram_bytes": ram_bytes,
+        "over_cap": over_cap,
+        "home": home,
+        "home_prefix": home_prefix,
+        "inotify_fd": -1,
+        "wd_to_dir": {},
+        "inotify_ok": False,
+        "last_check": time.monotonic(),
+        "unverified": True,
+    }
+    if dirty_dirs:
+        if not _apply_content_delta(state, dirty_dirs):
             return None
+        if not state["free_slots"] and not state["over_cap"]:
+            _save_content_snapshot(dirs, state)
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
     if inotify_fd >= 0:
-        for d in dir_mtimes:
+        for d in state["dir_mtimes"]:
             wd = _inotify_add_watch(inotify_fd, d)
             if wd >= 0:
                 wd_to_dir[wd] = d
@@ -1672,27 +1916,11 @@ def _load_content_snapshot(dirs: tuple[str, ...]) -> dict | None:
                 pass
             inotify_fd = -1
             inotify_ok = False
-    return {
-        "key": dirs,
-        "dir_mtimes": dir_mtimes,
-        "files": files,
-        "path_to_idx": path_to_idx,
-        "free_slots": [],
-        "trigrams": trigrams,
-        "text_bytes": text_bytes,
-        "posting_count": posting_count,
-        "ram_bytes": ram_bytes,
-        "over_cap": over_cap,
-        "home": home,
-        "home_prefix": home_prefix,
-        "inotify_fd": inotify_fd,
-        "wd_to_dir": wd_to_dir,
-        "inotify_ok": inotify_ok,
-        "last_check": time.monotonic(),
-        # Directory mtimes are checked above; per-file mtime/size waits for the
-        # first query (_verify_snapshot_files) so the load stays one read.
-        "unverified": True,
-    }
+    state["inotify_fd"] = inotify_fd
+    state["wd_to_dir"] = wd_to_dir
+    state["inotify_ok"] = inotify_ok
+    _start_verify_files_async(state)
+    return state
 
 
 def _build_content_index(dirs: tuple[str, ...]) -> dict:
@@ -1948,27 +2176,26 @@ def _start_content_build(dirs: tuple[str, ...]) -> None:
 
 
 def _verify_snapshot_files(state: dict) -> None:
-    """Re-read every snapshot file whose mtime/size changed on disk before the index serves it."""
-    del state["unverified"]
-    lstat = os.lstat
-    stale: dict[int, str] = {}
-    for idx, entry in enumerate(state["files"]):
-        if entry is None:
-            continue
-        path, _name, _shown, _text, old_mt, old_sz, _cost = entry
-        try:
-            st = lstat(path)
-        except OSError:
-            stale[idx] = path
-            continue
-        if st.st_mtime_ns != old_mt or st.st_size != old_sz:
-            stale[idx] = path
-    for idx in stale:
-        _content_remove_idx(state, idx)
-    for path in set(stale.values()):
-        if not _content_upsert_path(state, path):
-            # Over the caps: the stale row is already dropped; let rg serve content.
-            state["over_cap"] = True
+    state.pop("unverified", None)
+    gate = state.get("_verify_gate")
+    if gate is not None:
+        gate.set()
+    ev = state.get("_verify_event")
+    if ev is not None:
+        ev.wait()
+    lock = state.get("_verify_lock")
+    paths = [entry[0] for entry in state["files"] if entry is not None]
+    if lock is not None:
+        with lock:
+            if not state.get("_verify_applied"):
+                _verify_snapshot_files_paths(state, paths)
+                state["_verify_applied"] = True
+    else:
+        _verify_snapshot_files_paths(state, paths)
+    state.pop("_verify_gate", None)
+    state.pop("_verify_event", None)
+    state.pop("_verify_lock", None)
+    state.pop("_verify_applied", None)
 
 
 def _query_content_index(state: dict, query: str) -> list[dict] | None:
@@ -2346,6 +2573,22 @@ def _client_idle() -> float:
     return 600.0
 
 
+_SPAWNED_DAEMONS: list = []
+_SPAWNED_DAEMONS_LOCK = threading.Lock()
+
+
+def _reap_spawned_daemons() -> None:
+    with _SPAWNED_DAEMONS_LOCK:
+        alive = []
+        for proc in _SPAWNED_DAEMONS:
+            try:
+                if proc.poll() is None:
+                    alive.append(proc)
+            except Exception:
+                pass
+        _SPAWNED_DAEMONS[:] = alive
+
+
 def _daemon_connect(timeout: float = 30.0):
     import socket
     path = _daemon_socket_path()
@@ -2371,16 +2614,24 @@ def _daemon_connect(timeout: float = 30.0):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     import fcntl
     import subprocess
-    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+    lock_fd = os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    try:
+        os.fchmod(lock_fd, 0o600)
+    except OSError:
+        pass
+    with os.fdopen(lock_fd, "r+", encoding="utf-8") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             return connect_once()
         except OSError:
             pass
+        _reap_spawned_daemons()
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        subprocess.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
+        proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                                start_new_session=True, close_fds=True)
+        with _SPAWNED_DAEMONS_LOCK:
+            _SPAWNED_DAEMONS.append(proc)
         deadline = time.monotonic() + 5.0
         last_error = None
         while time.monotonic() < deadline:
@@ -2531,29 +2782,51 @@ def client_loop(*, already_ready: bool = False) -> int:
                 emit({"ok": False, "error": "request too large"})
                 pending = b""
                 dropping = True
+            decoded: list[tuple[str, object]] = []
             for line in lines:
                 if len(line) > CLIENT_MAX_LINE_BYTES:
-                    emit({"ok": False, "error": "request too large"})
+                    decoded.append(("too_large", None))
                     continue
                 if not line.strip():
                     continue
                 try:
                     req = _json_loads(line.decode("utf-8", errors="replace"))
                 except (ValueError, RecursionError):
-                    emit({"ok": False, "error": "bad request"})
+                    decoded.append(("bad_request", None))
                     continue
                 if not isinstance(req, dict):
+                    decoded.append(("bad_request", None))
+                    continue
+                decoded.append(("request", req))
+            last_search = -1
+            for i, (kind, req) in enumerate(decoded):
+                if kind == "request" and isinstance(req, dict):
+                    op_val = req.get("op") or req.get("cmd")
+                    if isinstance(op_val, str) and op_val.strip().lower() == "search":
+                        last_search = i
+            for i, (kind, req) in enumerate(decoded):
+                if kind == "too_large":
+                    emit({"ok": False, "error": "request too large"})
+                    continue
+                if kind == "bad_request":
                     emit({"ok": False, "error": "bad request"})
                     continue
+                assert isinstance(req, dict)
                 req_id = _safe_req_id(req["id"]) if "id" in req else 0
                 op = req.get("op") or req.get("cmd")
-                if op == "ping":
+                if isinstance(op, str):
+                    op_low = op.strip().lower()
+                else:
+                    op_low = ""
+                if op_low == "search" and i != last_search:
+                    continue
+                if op_low == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})
-                elif op == "stop":
+                elif op_low == "stop":
                     drop_sock()
                     _daemon_stop()
                     emit({"id": req_id, "ok": True, "result": {"stopped": True}})
-                elif op == "search":
+                elif op_low == "search":
                     query = str(req.get("query") or "")[:200]
                     providers, budget = _parse_search_opts(req)
                     dreq: dict = {"op": "search", "query": query}
@@ -2597,7 +2870,15 @@ def serve() -> int:
             return 1
     except OSError:
         return 1
-    bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+    try:
+        bind_lock_fd = os.open(path + ".bind.lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)
+    except OSError:
+        return 1
+    try:
+        os.fchmod(bind_lock_fd, 0o600)
+    except OSError:
+        pass
+    bind_lock = os.fdopen(bind_lock_fd, "r+", encoding="utf-8")
     srv = None
     bound_inode = None
     tmp_path = None
@@ -2705,12 +2986,20 @@ def serve() -> int:
     last = [time.monotonic()]
     client_sem = threading.BoundedSemaphore(32)
 
-    def on_signal(_sig, _frame):
-        stop.set()
-        wake()
+    signalled = [False]
+    signal_main = threading.current_thread() is threading.main_thread()
+    old_wfd = None
 
-    signal.signal(signal.SIGTERM, on_signal)
-    signal.signal(signal.SIGINT, on_signal)
+    def on_signal(_sig, _frame):
+        signalled[0] = True
+
+    if signal_main:
+        try:
+            old_wfd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+            signal.signal(signal.SIGTERM, on_signal)
+            signal.signal(signal.SIGINT, on_signal)
+        except (OSError, ValueError):
+            pass
 
     def socket_identity_ok() -> bool:
         if bound_inode is None:
@@ -2798,18 +3087,26 @@ def serve() -> int:
                     except OSError:
                         pass
                     break
-                if deadline is None:
-                    deadline = time.monotonic() + 5.0
-                remaining_read = deadline - time.monotonic()
-                if remaining_read <= 0:
-                    break
-                try:
-                    conn.settimeout(remaining_read)
-                    chunk = conn.recv(65536)
-                except socket.timeout:
-                    break
-                except OSError:
-                    break
+                if buf:
+                    if deadline is None:
+                        deadline = time.monotonic() + 5.0
+                    remaining_read = deadline - time.monotonic()
+                    if remaining_read <= 0:
+                        break
+                    try:
+                        conn.settimeout(remaining_read)
+                        chunk = conn.recv(65536)
+                    except socket.timeout:
+                        break
+                    except OSError:
+                        break
+                else:
+                    deadline = None
+                    try:
+                        conn.settimeout(None)
+                        chunk = conn.recv(65536)
+                    except (socket.timeout, OSError):
+                        break
                 if not chunk:
                     break
                 buf += chunk
@@ -2832,6 +3129,9 @@ def serve() -> int:
 
     try:
         while not stop.is_set():
+            if signalled[0]:
+                stop.set()
+                break
             if not socket_identity_ok():
                 stop.set()
                 wake()
@@ -2852,6 +3152,9 @@ def serve() -> int:
             try:
                 ready, _, _ = select.select(watch_fds, [], [], sel_timeout)
             except (OSError, ValueError):
+                break
+            if signalled[0]:
+                stop.set()
                 break
             if wake_r in ready:
                 _inotify_core().drain_nonblocking(wake_r)
@@ -2904,6 +3207,17 @@ def serve() -> int:
                 except OSError:
                     pass
     finally:
+        if signal_main:
+            try:
+                signal.signal(signal.SIGTERM, signal.SIG_IGN)
+                signal.signal(signal.SIGINT, signal.SIG_IGN)
+            except (OSError, ValueError):
+                pass
+            if old_wfd is not None:
+                try:
+                    signal.set_wakeup_fd(old_wfd)
+                except (OSError, ValueError):
+                    pass
         stop.set()
         try:
             srv.close()

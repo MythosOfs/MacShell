@@ -19,6 +19,7 @@ import stat
 import struct
 import sys
 import tempfile
+import threading
 import time
 import zlib
 
@@ -655,10 +656,11 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
 
 
 _SNAP_MAGIC = b"MSAISRCH"
-# v3: entries carry a precomputed ``basename_low``; text_files dropped the
-# duplicated lowercase copy of the document body (half the text RAM).
-_SNAP_VERSION = 3
+_SNAP_VERSION = 4
 _SNAP_HEADER = struct.Struct("<8sIIQ")
+_SNAP_DIRS_MAGIC = b"MDIR"
+_SNAP_DIRS_TRAILER = struct.Struct("<4sI")
+_SNAP_MAX_DIRTY_DIRS = 16
 _SNAP_U32 = struct.Struct("<I")
 _SNAP_I64 = struct.Struct("<q")
 _SNAP_F64 = struct.Struct("<d")
@@ -758,6 +760,57 @@ def _snapshot_path(prefix: str, key: bytes) -> str | None:
     return os.path.join(directory, prefix + "-" + hashlib.sha256(key).hexdigest()[:24] + ".snap")
 
 
+def _encode_snapshot_dirs(dir_mtimes: dict[str, int]) -> bytes:
+    parts = [struct.pack("<I", len(dir_mtimes))]
+    for d, mt_ns in dir_mtimes.items():
+        raw = d.encode("utf-8", errors="surrogatepass")
+        parts.append(struct.pack("<Iq", len(raw), int(mt_ns)))
+        parts.append(raw)
+    return b"".join(parts)
+
+
+def _decode_snapshot_dirs(blob: bytes) -> dict[str, int]:
+    mv = memoryview(blob)
+    end = len(mv)
+    if end < 4:
+        raise ValueError("snapshot dir block truncated")
+    (count,) = struct.unpack_from("<I", mv, 0)
+    if count > 200000:
+        raise ValueError("snapshot dir count invalid")
+    off = 4
+    out: dict[str, int] = {}
+    for _ in range(count):
+        if off + 12 > end:
+            raise ValueError("snapshot dir entry truncated")
+        name_len, mt_ns = struct.unpack_from("<Iq", mv, off)
+        off += 12
+        if name_len > 65536 or off + name_len > end:
+            raise ValueError("snapshot dir name invalid")
+        try:
+            name = bytes(mv[off:off + name_len]).decode("utf-8", errors="surrogatepass")
+        except UnicodeDecodeError:
+            raise ValueError("snapshot dir name decode invalid")
+        off += name_len
+        out[name] = mt_ns
+    if off != end:
+        raise ValueError("snapshot dir block trailing bytes")
+    return out
+
+
+def _snapshot_dirty_dirs(dir_mtimes: dict[str, int]) -> tuple[list[str], int]:
+    dirty: list[str] = []
+    for d, old_mt in dir_mtimes.items():
+        try:
+            changed = os.stat(d).st_mtime_ns != old_mt
+        except OSError:
+            changed = True
+        if changed:
+            dirty.append(d)
+            if len(dirty) > _SNAP_MAX_DIRTY_DIRS:
+                return dirty, len(dirty)
+    return dirty, len(dirty)
+
+
 def _save_search_snapshot(root: str, idx: dict) -> None:
     import marshal
     path = _snapshot_path("search", root.encode("utf-8", errors="surrogatepass"))
@@ -790,9 +843,13 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
     )
     try:
         payload = marshal.dumps(obj, 4)
+        dir_block = _encode_snapshot_dirs(idx["dir_mtimes"])
     except (ValueError, TypeError):
         return
-    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, zlib.crc32(payload) & 0xFFFFFFFF, len(payload))
+    crc = zlib.crc32(payload) & 0xFFFFFFFF
+    crc = zlib.crc32(dir_block, crc) & 0xFFFFFFFF
+    header = _SNAP_HEADER.pack(_SNAP_MAGIC, _SNAP_VERSION, crc, len(payload))
+    trailer = dir_block + _SNAP_DIRS_TRAILER.pack(_SNAP_DIRS_MAGIC, len(dir_block))
     directory = os.path.dirname(path)
     fd = -1
     tmp_path = None
@@ -803,6 +860,7 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
             fd = -1
             fh.write(header)
             fh.write(payload)
+            fh.write(trailer)
         os.replace(tmp_path, path)
         tmp_path = None
     except OSError:
@@ -837,6 +895,116 @@ def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
     finally:
         if gc_was_enabled:
             gc.enable()
+
+
+def _remove_search_subtree(idx: dict, d: str) -> None:
+    prefix = d + os.sep
+    for p in [p for p in idx["entry_by_path"] if p == d or p.startswith(prefix)]:
+        _root_remove_entry(idx, p)
+
+
+def _apply_search_delta(idx: dict, dirty_dirs: list[str]) -> bool:
+    entry_by_path = idx["entry_by_path"]
+    entries = idx["entries"]
+    cache_dir = _snapshot_cache_dir()
+    cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
+    for d in dirty_dirs:
+        try:
+            dst = os.stat(d)
+        except OSError:
+            _remove_search_subtree(idx, d)
+            idx["dir_mtimes"].pop(d, None)
+            continue
+        if not stat.S_ISDIR(dst.st_mode):
+            _remove_search_subtree(idx, d)
+            idx["dir_mtimes"].pop(d, None)
+            continue
+        existing = [p for p in entry_by_path if os.path.dirname(p) == d]
+        seen: set[str] = set()
+        ok = True
+        try:
+            with os.scandir(d) as it:
+                for entry in it:
+                    name = entry.name
+                    if not name or name[0] == ".":
+                        continue
+                    try:
+                        is_dir_real = entry.is_dir(follow_symlinks=False)
+                    except OSError:
+                        is_dir_real = False
+                    try:
+                        is_sym = entry.is_symlink()
+                    except OSError:
+                        is_sym = False
+                    if is_dir_real:
+                        if name in SKIP_DIRS:
+                            continue
+                        if cache_abs and os.path.abspath(entry.path) == cache_abs:
+                            continue
+                    elif is_sym:
+                        try:
+                            if entry.is_dir() and name in SKIP_DIRS:
+                                continue
+                        except OSError:
+                            pass
+                    path = entry.path
+                    seen.add(path)
+                    old_e = entry_by_path.get(path)
+                    if is_dir_real and old_e is None:
+                        ok = False
+                        break
+                    try:
+                        st2 = entry.stat(follow_symlinks=False)
+                        sz, mns = int(st2.st_size), int(st2.st_mtime_ns)
+                    except OSError:
+                        sz, mns = 0, 0
+                    old_rec = entries[old_e] if old_e is not None else None
+                    if old_rec is not None and old_rec[2] == sz and old_rec[4] == mns:
+                        continue
+                    if not _root_upsert_path(idx, path):
+                        ok = False
+                        break
+        except OSError:
+            _remove_search_subtree(idx, d)
+            idx["dir_mtimes"].pop(d, None)
+            continue
+        if not ok:
+            return False
+        for p in existing:
+            if p not in seen:
+                _root_remove_entry(idx, p)
+        idx["dir_mtimes"][d] = int(dst.st_mtime_ns)
+    return True
+
+
+def _start_verify_text_async(idx: dict) -> None:
+    paths = idx.get("unverified_text")
+    if paths is None:
+        return
+    lock = threading.Lock()
+    ev = threading.Event()
+    gate = threading.Event()
+    idx["_verify_lock"] = lock
+    idx["_verify_event"] = ev
+    idx["_verify_gate"] = gate
+    idx["_verify_applied"] = False
+
+    def _run() -> None:
+        gate.wait()
+        try:
+            with lock:
+                if not idx.get("_verify_applied"):
+                    _verify_snapshot_text_paths(idx, paths)
+                    idx["_verify_applied"] = True
+        except Exception:
+            pass
+        finally:
+            ev.set()
+
+    threading.Thread(target=_run, name="spotlight-verify", daemon=True).start()
+    timer = threading.Timer(0.05, gate.set)
+    timer.daemon = True
+    timer.start()
 
 
 def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
@@ -888,11 +1056,30 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             if len(raw) < hdr_len:
                 raise ValueError("truncated snapshot header")
             magic, version, crc, plen = _SNAP_HEADER.unpack_from(raw, 0)
-            if magic != _SNAP_MAGIC or version != _SNAP_VERSION or plen != len(raw) - hdr_len:
-                raise ValueError("snapshot header mismatch")
-            payload = memoryview(raw)[hdr_len:]
-            if (zlib.crc32(payload) & 0xFFFFFFFF) != crc:
+            if magic != _SNAP_MAGIC:
+                raise ValueError("snapshot magic mismatch")
+            if version != _SNAP_VERSION:
+                return None
+            trailer_len = _SNAP_DIRS_TRAILER.size
+            if len(raw) < hdr_len + trailer_len:
+                raise ValueError("truncated snapshot trailer")
+            dirs_magic, dirs_len = _SNAP_DIRS_TRAILER.unpack_from(raw, len(raw) - trailer_len)
+            if dirs_magic != _SNAP_DIRS_MAGIC or dirs_len > len(raw) - hdr_len - trailer_len:
+                raise ValueError("snapshot dir block invalid")
+            payload_end = len(raw) - trailer_len - dirs_len
+            if plen != payload_end - hdr_len:
+                raise ValueError("snapshot payload length mismatch")
+            mv = memoryview(raw)
+            payload = mv[hdr_len:payload_end]
+            dir_block = mv[payload_end:len(raw) - trailer_len]
+            computed_crc = zlib.crc32(payload) & 0xFFFFFFFF
+            computed_crc = zlib.crc32(dir_block, computed_crc) & 0xFFFFFFFF
+            if computed_crc != crc:
                 raise ValueError("snapshot crc mismatch")
+            block_dir_mtimes = _decode_snapshot_dirs(bytes(dir_block))
+            dirty_dirs, dirty_count = _snapshot_dirty_dirs(block_dir_mtimes)
+            if dirty_count > _SNAP_MAX_DIRTY_DIRS:
+                return None
             obj = marshal.loads(payload)
             if not isinstance(obj, tuple) or len(obj) != 10:
                 raise ValueError("snapshot root tuple invalid")
@@ -922,6 +1109,8 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             for d, old_mt in dir_mtimes.items():
                 if not isinstance(d, str) or not isinstance(old_mt, int) or isinstance(old_mt, bool):
                     raise ValueError("snapshot dir_mtimes invalid")
+            if dir_mtimes != block_dir_mtimes:
+                raise ValueError("snapshot dir prefix mismatch")
             entry_paths = _check_snapshot_columns(entries, 6, _SNAP_ENTRY_TYPES, "entry")[0]
             text_cols = _check_snapshot_columns(text_files, 6, _SNAP_TEXT_TYPES, "text")
             trigrams = _decode_snapshot_trigrams(stored_trigrams, len(text_files))
@@ -943,17 +1132,43 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 pass
         if corrupt and owned_regular:
             _discard_corrupt_snapshot(path)
-    for d, old_mt in dir_mtimes.items():
-        try:
-            if os.stat(d).st_mtime_ns != old_mt:
-                return None
-        except OSError:
+    idx = {
+        "root": root,
+        "scan_roots": scan_roots,
+        "dir_mtimes": dict(block_dir_mtimes),
+        "entries": list(entries),
+        "entry_by_path": entry_by_path,
+        "free_entry_slots": [],
+        "text_files": list(text_files),
+        "text_by_path": text_by_path,
+        "free_text_slots": [],
+        "trigrams": trigrams,
+        # Directory mtimes are checked above; per-file mtime/size of the restored text rows
+        # is verified in the background after the inotify watches are attached.
+        "unverified_text": text_cols[0],
+        "entry_trigrams": None,
+        "entry_posting_count": 0,
+        "text_bytes": text_bytes,
+        "posting_count": posting_count,
+        "ram_bytes": ram_bytes,
+        "over_entry_cap": bool(flags & 1),
+        "over_text_cap": bool(flags & 2),
+        "text_capped": bool(flags & 4),
+        "inotify_fd": -1,
+        "wd_to_dir": {},
+        "inotify_ok": False,
+        "last_check": time.monotonic(),
+    }
+    if dirty_dirs:
+        if not _apply_search_delta(idx, dirty_dirs):
             return None
+        if not idx["free_entry_slots"] and not idx["free_text_slots"] and not idx["over_entry_cap"] and not idx["over_text_cap"]:
+            _save_search_snapshot(root, idx)
     inotify_fd = _inotify_init()
     wd_to_dir: dict[int, str] = {}
     inotify_ok = inotify_fd >= 0
     if inotify_fd >= 0:
-        for d in dir_mtimes:
+        for d in idx["dir_mtimes"]:
             wd = _inotify_add_watch(inotify_fd, d)
             if wd >= 0:
                 wd_to_dir[wd] = d
@@ -966,33 +1181,11 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 pass
             inotify_fd = -1
             inotify_ok = False
-    return {
-        "root": root,
-        "scan_roots": scan_roots,
-        "dir_mtimes": dir_mtimes,
-        "entries": list(entries),
-        "entry_by_path": entry_by_path,
-        "free_entry_slots": [],
-        "text_files": list(text_files),
-        "text_by_path": text_by_path,
-        "free_text_slots": [],
-        "trigrams": trigrams,
-        # Directory mtimes are checked above; per-file mtime/size of the restored text rows
-        # waits for the first search (_verify_snapshot_text) so the load stays one read.
-        "unverified_text": text_cols[0],
-        "entry_trigrams": None,
-        "entry_posting_count": 0,
-        "text_bytes": text_bytes,
-        "posting_count": posting_count,
-        "ram_bytes": ram_bytes,
-        "over_entry_cap": bool(flags & 1),
-        "over_text_cap": bool(flags & 2),
-        "text_capped": bool(flags & 4),
-        "inotify_fd": inotify_fd,
-        "wd_to_dir": wd_to_dir,
-        "inotify_ok": inotify_ok,
-        "last_check": time.monotonic(),
-    }
+    idx["inotify_fd"] = inotify_fd
+    idx["wd_to_dir"] = wd_to_dir
+    idx["inotify_ok"] = inotify_ok
+    _start_verify_text_async(idx)
+    return idx
 
 def _build_root_index(root: str) -> dict:
     scan_roots = _scan_roots_for(root)
@@ -1463,9 +1656,7 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
             break
 
 
-def _verify_snapshot_text(idx: dict) -> None:
-    """Re-read every snapshot text row whose file changed on disk before the index serves it."""
-    paths = idx.pop("unverified_text")
+def _verify_snapshot_text_paths(idx: dict, paths: list[str]) -> None:
     text_files = idx["text_files"]
     text_by_path = idx["text_by_path"]
     lstat = os.lstat
@@ -1487,6 +1678,28 @@ def _verify_snapshot_text(idx: dict) -> None:
             # Over the caps: drop the stale row and let rg serve content (_search_indexed).
             _root_remove_text(idx, path)
             idx["over_text_cap"] = True
+
+
+def _verify_snapshot_text(idx: dict) -> None:
+    gate = idx.get("_verify_gate")
+    if gate is not None:
+        gate.set()
+    ev = idx.get("_verify_event")
+    if ev is not None:
+        ev.wait()
+    paths = idx.pop("unverified_text", None)
+    lock = idx.get("_verify_lock")
+    if lock is not None and paths is not None:
+        with lock:
+            if not idx.get("_verify_applied"):
+                _verify_snapshot_text_paths(idx, paths)
+                idx["_verify_applied"] = True
+    elif paths is not None:
+        _verify_snapshot_text_paths(idx, paths)
+    idx.pop("_verify_gate", None)
+    idx.pop("_verify_event", None)
+    idx.pop("_verify_lock", None)
+    idx.pop("_verify_applied", None)
 
 
 def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
@@ -1592,7 +1805,11 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
                 else:
                     return _search_indexed(idx, q, ql, limit)
         if idx is None:
+            with _INDEX_LOCK:
+                was_building = root in _INDEX_BUILDING
             _start_index_build(root)
+            if was_building:
+                return []
         elif need_sync_rebuild:
             if active_entries <= 2000:
                 new_idx = _build_root_index(root)
@@ -1606,7 +1823,11 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
                     with _INDEX_LOCK:
                         return _search_indexed(new_idx, q, ql, limit)
             else:
+                with _INDEX_LOCK:
+                    was_building = root in _INDEX_BUILDING
                 _start_index_build(root)
+                if was_building:
+                    return []
 
     results: list[dict] = []
     seen: set[str] = set()
@@ -1845,10 +2066,10 @@ def client_loop(*, already_ready: bool = False) -> int:
                         return 0
                     pending = b""
                     dropping = True
+            decoded: list[tuple[str, object]] = []
             for raw_line in lines:
                 if len(raw_line) > CLIENT_MAX_LINE_BYTES:
-                    if not write_line(dumps({"id": None, "ok": False, "error": "request too large"}) + "\n"):
-                        return 0
+                    decoded.append(("too_large", None))
                     continue
                 line = raw_line.strip()
                 if not line:
@@ -1856,12 +2077,34 @@ def client_loop(*, already_ready: bool = False) -> int:
                 try:
                     req = json.loads(line.decode("utf-8", errors="replace"))
                 except (ValueError, RecursionError):
+                    decoded.append(("invalid_json", None))
+                    continue
+                if not isinstance(req, dict):
+                    decoded.append(("invalid_request", None))
+                    continue
+                decoded.append(("request", req))
+            last_search = -1
+            for i, (kind, req) in enumerate(decoded):
+                if kind == "request" and isinstance(req, dict):
+                    op = str(req.get("op") or req.get("cmd") or "").strip().lower()
+                    if op == "search":
+                        last_search = i
+            for i, (kind, req) in enumerate(decoded):
+                if kind == "too_large":
+                    if not write_line(dumps({"id": None, "ok": False, "error": "request too large"}) + "\n"):
+                        return 0
+                    continue
+                if kind == "invalid_json":
                     if not write_line(dumps({"id": None, "ok": False, "error": "invalid json"}) + "\n"):
                         return 0
                     continue
-                if not isinstance(req, dict):
+                if kind == "invalid_request":
                     if not write_line(dumps({"id": None, "ok": False, "error": "invalid request"}) + "\n"):
                         return 0
+                    continue
+                assert isinstance(req, dict)
+                op = str(req.get("op") or req.get("cmd") or "").strip().lower()
+                if op == "search" and i != last_search:
                     continue
                 try:
                     resp, should_stop = _handle_client_request(req)

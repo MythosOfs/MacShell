@@ -3763,7 +3763,7 @@ Scope {
     }
     Timer { interval: 1400; running: root.txClientFallback && (root.txRecording || root.txBusy || root.txPopOpen); onTriggered: root.txRefresh() }
     function pickColor() { sh("c=$(hyprpicker -a) && [ -n \"$c\" ] && notify-send -a macbar 'Color copied' \"$c\""); }
-    // ── Spotlight file search + Quick Look preview (AI2-PERF-001: persistent NDJSON clients, 0 forks/keystroke) ──
+    // ── Spotlight file search + Quick Look preview: one persistent NDJSON client, 0 forks/keystroke ──
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     property bool fileSearchUseClient: true
     property bool fileSearchClientReady: false
@@ -3781,12 +3781,16 @@ Scope {
         if (!q || q.length === 0) return;
         root.fileSearchFor = q;
         root.fileSearchPending = true;
-        root.fileSearchActiveReqId = ++root.fileSearchReqSeq;
+        var nextId = Math.max(Number(root.fileSearchReqSeq) || 0, Number(root.spPreviewReqSeq) || 0) + 1;
+        root.fileSearchReqSeq = nextId;
+        root.spPreviewReqSeq = nextId;
+        root.fileSearchActiveReqId = nextId;
         spotSearchIdleTimer.restart();
         try {
             fileSearchProc.write(JSON.stringify({ id: root.fileSearchActiveReqId, op: "search", query: q }) + "\n");
         } catch (e) {
             root.fileSearchClientReady = false;
+            root.spPreviewClientReady = false;
             root.fileSearchPending = false;
             if (fileSearchProc.running) fileSearchProc.running = false;
         }
@@ -3811,8 +3815,11 @@ Scope {
         root.fileSearchPending = true;
         if (!fileSearchProc.running) {
             root.fileSearchStopping = false;
+            root.spPreviewStopping = false;
             root.fileSearchClientReady = false;
+            root.spPreviewClientReady = false;
             root.fileSearchGotLine = false;
+            root.spPreviewGotLine = false;
             root.fileSearchPendingQuery = root.fileQuery;
             fileSearchProc.running = true;
             return;
@@ -3846,14 +3853,21 @@ Scope {
         }
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
+            if (root.fileSearchStopping || root.spPreviewStopping) return;
             root.fileSearchClientReady = true;
+            root.spPreviewClientReady = true;
             root.fileSearchFailCount = 0;
-            var pq = root.fileSearchPendingQuery || root.fileQuery;
+            root.spPreviewFailCount = 0;
+            var pq = root.fileSearchPendingQuery || "";
             root.fileSearchPendingQuery = "";
             if (pq.length > 0) root.sendFileSearchQuery(pq);
+            var pp = root.spPreviewPendingPath || "";
+            root.spPreviewPendingPath = "";
+            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") root.sendSpotPreview(pp);
             return;
         }
-        if (msg.id !== undefined && Number(msg.id) !== root.fileSearchActiveReqId) return;
+        if (msg.op === "preview") return;
+        if (msg.id !== undefined && Number(msg.id) !== Number(root.fileSearchActiveReqId)) return;
         if (msg.ok === true && Array.isArray(msg.result)) {
             root.fileSearchFailCount = 0;
             root.fileSearchFailedFor = "";
@@ -3862,24 +3876,56 @@ Scope {
             root.fileSearchPending = false;
         }
     }
+    function handleSpotlightClientLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (Array.isArray(msg)) { root.handleFileSearchLine(s); return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            root.fileSearchGotLine = true;
+            root.spPreviewGotLine = true;
+            root.handleFileSearchLine(s);
+            return;
+        }
+        var id = msg.id === undefined ? -1 : Number(msg.id);
+        var op = msg.op || msg.cmd || "";
+        if (op === "preview" || (Number(root.spPreviewActiveReqId) > 0 && id === Number(root.spPreviewActiveReqId))) {
+            root.spPreviewGotLine = true;
+            root.handleSpotPreviewLine(s);
+            return;
+        }
+        root.fileSearchGotLine = true;
+        root.handleFileSearchLine(s);
+    }
     Process {
         id: fileSearchProc
         command: ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
         stdinEnabled: true
-        stdout: SplitParser { onRead: line => root.handleFileSearchLine(line) }
+        stdout: SplitParser { onRead: line => root.handleSpotlightClientLine(line) }
         onExited: (exitCode, exitStatus) => {
-            var wasReady = root.fileSearchClientReady;
-            var gotLine = root.fileSearchGotLine;
-            var stopping = root.fileSearchStopping;
+            var wasReady = root.fileSearchClientReady || root.spPreviewClientReady;
+            var gotLine = root.fileSearchGotLine || root.spPreviewGotLine;
+            var stopping = root.fileSearchStopping || root.spPreviewStopping;
+            var prevPath = root.spPreviewForPath || root.spPreviewPath;
             root.fileSearchClientReady = false;
+            root.spPreviewClientReady = false;
             root.fileSearchPendingQuery = "";
+            root.spPreviewPendingPath = "";
             root.fileSearchGotLine = false;
+            root.spPreviewGotLine = false;
             root.fileSearchStopping = false;
+            root.spPreviewStopping = false;
+            root.spPreviewInFlight = false;
             if (stopping) { root.fileSearchPending = false; return; }
             if (root.fileSearchUseClient && !wasReady && !gotLine && exitCode === 2) {
                 root.fileSearchUseClient = false;
+                root.spPreviewUseClient = false;
                 root.fileSearchFailCount = 0;
+                root.spPreviewFailCount = 0;
                 if (root.fileQuery.length > 0) fileSearchRetryTimer.restart();
+                if (root.spPreviewPath) spPreviewRetryTimer.restart();
                 return;
             }
             var crashed = exitCode !== 0 || exitStatus !== 0;
@@ -3887,9 +3933,16 @@ Scope {
                 root.fileSearchFailCount = Math.min(5, root.fileSearchFailCount + 1);
                 root.fileSearchFailedFor = root.fileQuery;
                 root.fileSearchPending = false;
+                root.spPreviewFailCount = Math.min(5, root.spPreviewFailCount + 1);
+                root.spPreviewFailedPath = prevPath;
+                if (prevPath === root.spPreviewPath && !gotLine) root.spPreviewData = { ok: false, text: "" };
                 if (root.fileQuery.length > 0 && root.fileSearchFailCount < 3) {
                     fileSearchRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.fileSearchFailCount - 1));
                     fileSearchRetryTimer.restart();
+                }
+                if (root.spPreviewPath && root.spPreviewPath !== prevPath && root.spPreviewFailCount < 3) {
+                    spPreviewRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.spPreviewFailCount - 1));
+                    spPreviewRetryTimer.restart();
                 }
                 return;
             }
@@ -3898,6 +3951,10 @@ Scope {
                 fileSearchRetryTimer.restart();
             } else if (!gotLine) {
                 root.fileSearchPending = false;
+            }
+            if (root.spPreviewPath && root.spPreviewPath !== prevPath) {
+                spPreviewRetryTimer.interval = 60;
+                spPreviewRetryTimer.restart();
             }
         }
     }
@@ -3940,21 +3997,26 @@ Scope {
     property int spPreviewReqSeq: 0
     property int spPreviewActiveReqId: 0
     property string spPreviewPendingPath: ""
+    property string spPreviewForPath: ""
     property int spPreviewFailCount: 0
     property string spPreviewFailedPath: ""
 
     function sendSpotPreview(p) {
         if (!p) return;
-        spPreviewProc.forPath = p;
-        root.spPreviewActiveReqId = ++root.spPreviewReqSeq;
+        root.spPreviewForPath = p;
+        var nextId = Math.max(Number(root.fileSearchReqSeq) || 0, Number(root.spPreviewReqSeq) || 0) + 1;
+        root.fileSearchReqSeq = nextId;
+        root.spPreviewReqSeq = nextId;
+        root.spPreviewActiveReqId = nextId;
         root.spPreviewInFlight = true;
         spotSearchIdleTimer.restart();
         try {
-            spPreviewProc.write(JSON.stringify({ id: root.spPreviewActiveReqId, op: "preview", path: p }) + "\n");
+            fileSearchProc.write(JSON.stringify({ id: root.spPreviewActiveReqId, op: "preview", path: p }) + "\n");
         } catch (e) {
             root.spPreviewInFlight = false;
+            root.fileSearchClientReady = false;
             root.spPreviewClientReady = false;
-            if (spPreviewProc.running) spPreviewProc.running = false;
+            if (fileSearchProc.running) fileSearchProc.running = false;
         }
     }
     function handleSpotPreviewLine(line) {
@@ -3963,71 +4025,36 @@ Scope {
         root.spPreviewGotLine = true;
         var msg = null;
         try { msg = JSON.parse(s); } catch (e) { return; }
-        if (!msg || typeof msg !== "object") return;
+        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
         if (msg.type === "ready") {
+            if (root.fileSearchStopping || root.spPreviewStopping) return;
+            root.fileSearchClientReady = true;
             root.spPreviewClientReady = true;
+            root.fileSearchFailCount = 0;
             root.spPreviewFailCount = 0;
-            var pp = root.spPreviewPendingPath || root.spPreviewPath;
+            var pq = root.fileSearchPendingQuery || "";
+            root.fileSearchPendingQuery = "";
+            if (pq.length > 0) root.sendFileSearchQuery(pq);
+            var pp = root.spPreviewPendingPath || "";
             root.spPreviewPendingPath = "";
             if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") root.sendSpotPreview(pp);
             return;
         }
+        if (msg.op === "search") return;
+        if (msg.id !== undefined && Number(msg.id) !== Number(root.spPreviewActiveReqId)) return;
         if (!root.spPreviewUseClient) {
             root.spPreviewInFlight = false;
-            if (spPreviewProc.forPath === root.spPreviewPath) root.spPreviewData = msg;
+            if ((root.spPreviewForPath || root.spPreviewPath) === root.spPreviewPath) root.spPreviewData = msg;
             return;
         }
-        if (msg.id !== undefined && Number(msg.id) !== root.spPreviewActiveReqId) return;
         root.spPreviewInFlight = false;
         root.spPreviewFailCount = 0;
         root.spPreviewFailedPath = "";
-        if (spPreviewProc.forPath === root.spPreviewPath) {
+        if ((root.spPreviewForPath || root.spPreviewPath) === root.spPreviewPath) {
             root.spPreviewData = (msg.ok === true && msg.result && typeof msg.result === "object")
                 ? msg.result : { ok: false, text: "" };
         } else if (root.spPreviewPath && Spotlight.fileKindFromPath(root.spPreviewPath, false) !== "image") {
             root.sendSpotPreview(root.spPreviewPath);
-        }
-    }
-    Process {
-        id: spPreviewProc
-        property string forPath: ""
-        command: root.spPreviewUseClient
-            ? ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
-            : ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "preview", forPath]
-        stdinEnabled: true
-        stdout: SplitParser { onRead: line => root.handleSpotPreviewLine(line) }
-        onExited: (exitCode, exitStatus) => {
-            var wasReady = root.spPreviewClientReady;
-            var gotLine = root.spPreviewGotLine;
-            var stopping = root.spPreviewStopping;
-            var prevPath = forPath;
-            root.spPreviewClientReady = false;
-            root.spPreviewPendingPath = "";
-            root.spPreviewGotLine = false;
-            root.spPreviewStopping = false;
-            root.spPreviewInFlight = false;
-            if (stopping) return;
-            if (root.spPreviewUseClient && !wasReady && !gotLine && exitCode === 2) {
-                root.spPreviewUseClient = false;
-                root.spPreviewFailCount = 0;
-                if (root.spPreviewPath) spPreviewRetryTimer.restart();
-                return;
-            }
-            var crashed = exitCode !== 0 || exitStatus !== 0;
-            if (crashed) {
-                root.spPreviewFailCount = Math.min(5, root.spPreviewFailCount + 1);
-                root.spPreviewFailedPath = prevPath;
-                if (prevPath === root.spPreviewPath && !gotLine) root.spPreviewData = { ok: false, text: "" };
-                if (root.spPreviewPath && root.spPreviewPath !== prevPath && root.spPreviewFailCount < 3) {
-                    spPreviewRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.spPreviewFailCount - 1));
-                    spPreviewRetryTimer.restart();
-                }
-                return;
-            }
-            if (root.spPreviewPath && prevPath !== root.spPreviewPath) {
-                spPreviewRetryTimer.interval = 60;
-                spPreviewRetryTimer.restart();
-            }
         }
     }
     Timer { id: spPreviewRetryTimer; interval: 300; repeat: false; onTriggered: if (root.spPreviewPath) root.requestSpotPreview(root.spPreviewPath) }
@@ -4035,13 +4062,16 @@ Scope {
     Timer {
         id: spPreviewWatchdog
         interval: 4000
-        running: spPreviewProc.running && root.spPreviewInFlight
+        running: fileSearchProc.running && root.spPreviewInFlight
         onTriggered: {
-            var p = spPreviewProc.forPath;
+            var p = root.spPreviewForPath || root.spPreviewPath;
             root.spPreviewInFlight = false;
+            root.fileSearchClientReady = false;
             root.spPreviewClientReady = false;
             root.spPreviewPendingPath = "";
-            spPreviewProc.running = false;
+            root.fileSearchStopping = true;
+            root.spPreviewStopping = true;
+            if (fileSearchProc.running) fileSearchProc.running = false;
             if (p === root.spPreviewPath) root.spPreviewData = { ok: false, text: "" };
         }
     }
@@ -4056,15 +4086,12 @@ Scope {
         root.spPreviewInFlight = false;
         if (fileSearchProc.running) {
             root.fileSearchStopping = true;
+            root.spPreviewStopping = true;
             root.fileSearchClientReady = false;
+            root.spPreviewClientReady = false;
             fileSearchProc.running = false;
         }
         if (fileSearchFallbackProc.running) fileSearchFallbackProc.running = false;
-        if (spPreviewProc.running) {
-            root.spPreviewStopping = true;
-            root.spPreviewClientReady = false;
-            spPreviewProc.running = false;
-        }
     }
     Timer {
         id: spotSearchIdleTimer
@@ -4076,31 +4103,32 @@ Scope {
         var clean = String(p || "").trim();
         if (clean !== spPreviewPath) { spPreviewFailCount = 0; spPreviewFailedPath = ""; }
         spPreviewPath = clean;
-        if (!clean) { spPreviewData = null; spPreviewPendingPath = ""; return; }
+        if (!clean) { spPreviewData = null; spPreviewPendingPath = ""; spPreviewInFlight = false; return; }
         var k = Spotlight.fileKindFromPath(clean, false);
-        if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; spPreviewPendingPath = ""; return; }
+        if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; spPreviewPendingPath = ""; spPreviewInFlight = false; return; }
         if (spPreviewFailedPath === clean && spPreviewFailCount >= 3) return;
         spotSearchIdleTimer.restart();
         if (!spPreviewUseClient) {
-            if (spPreviewProc.running) return;
-            spPreviewProc.forPath = clean;
-            spPreviewGotLine = false;
-            spPreviewInFlight = true;
-            spPreviewProc.running = true;
+            spPreviewInFlight = false;
+            spPreviewData = { ok: false, text: "" };
             return;
         }
-        if (!spPreviewProc.running) {
+        spPreviewForPath = clean;
+        if (!fileSearchProc.running) {
+            fileSearchStopping = false;
             spPreviewStopping = false;
+            fileSearchClientReady = false;
             spPreviewClientReady = false;
+            fileSearchGotLine = false;
             spPreviewGotLine = false;
             spPreviewPendingPath = clean;
-            spPreviewProc.forPath = clean;
             spPreviewInFlight = true;
-            spPreviewProc.running = true;
+            fileSearchProc.running = true;
             return;
         }
-        if (!spPreviewClientReady) {
+        if (!fileSearchClientReady || !spPreviewClientReady) {
             spPreviewPendingPath = clean;
+            spPreviewInFlight = true;
             return;
         }
         sendSpotPreview(clean);
@@ -4134,13 +4162,15 @@ Scope {
     }
 
     property string dictQuery: ""
+    property string dictUrlWord: ""
     property var dictResult: null
     property bool dictPending: false
     property string dictDoneWord: ""          // the word whose lookup finished (found or not): it is not fetched again
     Process {
         id: dictProc
         property string word: ""
-        command: ["sh", "-c", "curl -fsS --max-time 4 \"https://api.dictionaryapi.dev/api/v2/entries/en/$1\" 2>/dev/null || true", "sh", word]
+        property string encodedWord: ""
+        command: ["sh", "-c", "curl -g -fsS --max-time 4 \"https://api.dictionaryapi.dev/api/v2/entries/en/$1\" 2>/dev/null || true", "sh", encodedWord]
         stdout: StdioCollector {
             onStreamFinished: {
                 if (dictProc.word !== root.dictQuery) return;
@@ -4161,14 +4191,17 @@ Scope {
         onTriggered: {
             if (root.dictQuery === "" || dictProc.running) return;
             dictProc.word = root.dictQuery;
+            dictProc.encodedWord = root.dictUrlWord || encodeURIComponent(root.dictQuery);
             root.dictPending = true;
             dictProc.running = true;
         }
     }
     function lookupWord(w) {
         var clean = String(w || "").trim().toLowerCase();
+        if (/[\/\\?#]/.test(clean)) return;
         if (clean === dictQuery && (dictPending || clean === dictDoneWord)) return;
         dictQuery = clean;
+        dictUrlWord = encodeURIComponent(clean);
         dictResult = null;
         if (!clean) { dictPending = false; return; }
         dictPending = true;
