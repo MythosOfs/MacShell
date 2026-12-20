@@ -135,12 +135,12 @@ sock2=""
 case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
     '') ;;
     *)
-        for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$(id -u)" "/tmp"; do
+        _uid=$(id -u)
+        for d in "${XDG_RUNTIME_DIR:-}" "/run/user/$_uid" "/tmp"; do
             _s="$d/hypr/$HYPRLAND_INSTANCE_SIGNATURE/.socket2.sock"
             [ -n "$d" ] && [ -S "$_s" ] || continue
             # /tmp is world-writable: only trust a socket there if it belongs to our own UID
-            # shellcheck disable=SC3067 # -O is a bash test extension (the scripts run under /bin/sh -> bash)
-            if [ "$d" = "/tmp" ] && [ ! -O "$_s" ]; then continue; fi
+            if [ "$d" = "/tmp" ] && [ "$(stat -c '%u' -- "$_s" 2>/dev/null)" != "$_uid" ]; then continue; fi
             sock2="$_s"
             break
         done

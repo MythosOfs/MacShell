@@ -4732,6 +4732,65 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(ai_core.parse_sse_line("data: [1, 2]"), ("skip", None))
         self.assertEqual(ai_core.parse_sse_line("data: {broken"), ("skip", None))
 
+    def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
+        """Every `# noqa` in shipped MacShell/assets/*.py must state why, and #!/bin/sh scripts must not suppress SC3xxx.
+
+        Unexplained `# noqa: BLE001` hides overly broad exception catches, and `# shellcheck disable=SC3067`
+        inside a `#!/bin/sh` script breaks on non-bash POSIX shells (e.g. dash).
+        """
+        import io
+        import tokenize
+
+        noqa_re = re.compile(r"(?i)#\s*noqa\b")
+        explained_noqa_re = re.compile(
+            r"(?i)^#\s*noqa:\s*[A-Z0-9]+(?:\s*,\s*[A-Z0-9]+)*\s*(?:-|—|:|\(|#)\s*\S"
+        )
+        sc3_re = re.compile(r"#\s*shellcheck\s+disable=[^\n]*\bSC3\d{3}\b")
+
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            src = path.read_text(encoding="utf-8")
+            for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                if tok.type != tokenize.COMMENT:
+                    continue
+                if noqa_re.search(tok.string) and not explained_noqa_re.match(tok.string.strip()):
+                    offenders.append(
+                        f"{rel}:{tok.start[0]}: unexplained noqa suppression (tighten or add `- <why>`): {tok.string.strip()}"
+                    )
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "hypr-macshell/scripts", "MacShell", "MacLock", "MacGreeter", "scripts",
+        ):
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            try:
+                raw = path.read_bytes()
+            except OSError:
+                continue
+            if not raw.startswith(b"#!/bin/sh"):
+                continue
+            for no, line in enumerate(raw.decode("utf-8", errors="replace").splitlines(), 1):
+                if sc3_re.search(line):
+                    offenders.append(
+                        f"{rel}:{no}: #!/bin/sh script suppresses POSIX bashism warning (use POSIX sh instead): {line.strip()}"
+                    )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} crept lint suppression(s):\n" + "\n".join(offenders),
+        )
+
     def test_no_bytecode_or_archives(self):
         top_dirs = (
             "MacShell", "MacLock", "MacGreeter", "MacInstaller", "shared", "compat",

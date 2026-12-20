@@ -435,7 +435,7 @@ class SupervisorTests(Env):
 
     def test_tmp_event_socket_fallback_requires_own_uid(self):
         src = SUPERVISOR.read_text()
-        self.assertIn('[ "$d" = "/tmp" ] && [ ! -O "$_s" ]', src)
+        self.assertIn('[ "$d" = "/tmp" ] && [ "$(stat -c \'%u\' -- "$_s" 2>/dev/null)" != "$_uid" ]', src)
 
     def test_wallsup_log_is_trimmed_atomically_above_64k(self):
         src = SUPERVISOR.read_text()

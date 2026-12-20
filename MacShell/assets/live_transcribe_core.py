@@ -2952,7 +2952,7 @@ class Daemon:
             result = self.summarize(body)
             with self.lock:
                 self.summary = str(result).strip()
-        except Exception as err:  # noqa: BLE001
+        except Exception as err:  # noqa: BLE001 - background summary thread surfaces any backend error via self.error
             with self.lock:
                 self.error = _text(err)
         finally:
@@ -3866,7 +3866,7 @@ def main(argv: list[str] | None = None) -> int:
             try:
                 _print({"ok": True, "summary": summarize_text(args.text)})
                 return 0
-            except Exception as err:  # noqa: BLE001
+            except Exception as err:  # noqa: BLE001 - CLI always returns structured JSON errors instead of a traceback
                 _print({"ok": False, "error": _text(err)})
                 return 1
         resp = _await_idle(request({"cmd": "summary"}, timeout=8))

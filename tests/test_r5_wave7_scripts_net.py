@@ -596,7 +596,7 @@ while :; do /bin/sleep 0.2; done
         self.assertIn("-gt 65536", src)
         self.assertIn("tail -n 200", src)
         self.assertIn('mv -f "$_lt" "$log"', src)
-        self.assertIn('[ "$d" = "/tmp" ] && [ ! -O "$_s" ]', src)
+        self.assertIn('[ "$d" = "/tmp" ] && [ "$(stat -c \'%u\' -- "$_s" 2>/dev/null)" != "$_uid" ]', src)
 
     def test_python_fallback_caps_event_line_and_ipc_server_is_quoted(self):
         src = WALLSUP.read_text(encoding="utf-8")

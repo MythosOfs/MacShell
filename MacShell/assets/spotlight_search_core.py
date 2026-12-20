@@ -1690,7 +1690,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     continue
                 try:
                     resp, should_stop = _handle_client_request(req)
-                except Exception as err:  # noqa: BLE001
+                except Exception as err:  # noqa: BLE001 - NDJSON client loop isolates per-request failures into error responses
                     err_id = _safe_req_id(req["id"]) if "id" in req else None
                     resp, should_stop = {"id": err_id, "ok": False, "error": str(err)}, False
                 if not write_line(dumps(resp) + "\n"):
