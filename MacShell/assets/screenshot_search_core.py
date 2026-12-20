@@ -9,7 +9,7 @@ import stat
 import sys
 import time
 
-# AI2-PERF-011: defer heavy stdlib imports until first use.
+# Defer heavy stdlib imports until first use.
 _LAZY_MODS = {
     "errno": "errno",
     "fcntl": "fcntl",
@@ -131,7 +131,7 @@ MAX_IMAGE_BYTES = 16 * 1024 * 1024
 IMAGE_TYPES = {".png": "image/png", ".jpg": "image/jpeg", ".jpeg": "image/jpeg"}
 VISION_MAX_SIDE = 1440
 VISION_TIMEOUT_MAX = 180.0
-# AI7-Wave2: bounded vision body read. Anything above this leaves the keep-alive connection out of
+# Bounded vision body read. Anything above this leaves the keep-alive connection out of
 # sync, so the shared batch connection must be closed instead of poisoning the next request.
 VISION_MAX_RESPONSE_BYTES = 128 * 1024
 SQLITE_MMAP_SIZE = 268435456
@@ -456,7 +456,7 @@ PROMPT_WITH_WINDOW_APP = (
 
 
 def _safe_limit(raw, default: int = 60) -> int:
-    """AI5-BUG-012: reject bool/NaN/Infinity/malformed limits instead of crashing a worker."""
+    """Reject bool/NaN/Infinity/malformed limits instead of crashing a worker."""
     try:
         if isinstance(raw, (int, float)) and not isinstance(raw, bool) and _mod("math").isfinite(raw):
             return max(1, min(60, int(raw)))
@@ -474,6 +474,14 @@ def _safe_req_id(val):
     if isinstance(val, str):
         return val[:64]
     return None
+
+
+def _rename_since_ms(raw):
+    if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+        return None
+    if not _mod("math").isfinite(raw):
+        return None
+    return int(raw)
 
 
 def storage():
@@ -625,7 +633,7 @@ def ocr_languages():
                            if entry.name.endswith(".traineddata"))
         except OSError:
             continue
-        # AI7-Wave2: osd.traineddata is script/orientation detection, never a valid OCR language.
+        # osd.traineddata is script/orientation detection, never a valid OCR language.
         langs = [lang for lang in langs if lang != "osd"]
         if langs:
             installed = langs
@@ -1015,7 +1023,7 @@ def rename_capture(path, stamp, title, since_ms):
 
 
 def vision_timeout(prompt_text: str = "", max_tokens: int = 512) -> float:
-    """AI2-BUG-013: dynamic HTTP timeout for screenshot vision indexing (CPU-safe, configurable via env)."""
+    """Dynamic HTTP timeout for screenshot vision indexing (CPU-safe, configurable via env)."""
     raw = os.environ.get("MACSHELL_SCREENSHOT_VISION_TIMEOUT")
     if raw:
         try:
@@ -1031,7 +1039,7 @@ def vision_timeout(prompt_text: str = "", max_tokens: int = 512) -> float:
 
 
 def _sniff_image_codec(data: bytes) -> str:
-    """AI6-Wave5: trust image magic bytes, never the file extension alone."""
+    """Trust image magic bytes, never the file extension alone."""
     head = bytes(data[:32])
     if head.startswith(b"\x89PNG\r\n\x1a\n"):
         return "png"
@@ -1055,14 +1063,14 @@ def describe(data, mime_type, port, window_app="", *, connection=None, owner_ok=
     # Direct loopback connection: no proxy or redirected uploads, and only to a listener that belongs to
     # this user (a foreign process that grabbed the port must never receive the screenshot). Asked first:
     # while the model server is down every index pass ends here, before it resizes an image for nobody.
-    # AI6-Wave5: a batch checks ownership once and passes owner_ok=True for every image.
+    # A batch checks ownership once and passes owner_ok=True for every image.
     if owner_ok is None and not _h("_port_owned_by_current_uid")(port):
         raise OSError("vision port is not owned by the current user")
     if owner_ok is False:
         raise OSError("vision port is not owned by the current user")
     magick = _mod("shutil").which("magick")
     if magick:
-        # AI6-Wave5: pick the decoder from the actual bytes (fall back to auto-detection).
+        # Pick the decoder from the actual bytes (fall back to auto-detection).
         codec = _sniff_image_codec(data)
         input_spec = f"{codec}:-[0]" if codec else "-[0]"
         # Limit visual tokens without touching the original or lowering OCR resolution.
@@ -1099,7 +1107,7 @@ def describe(data, mime_type, port, window_app="", *, connection=None, owner_ok=
             pass
 
     def drop_connection() -> None:
-        # AI7-Wave2: a keep-alive response that was not drained completely (oversize body, unread
+        # A keep-alive response that was not drained completely (oversize body, unread
         # remainder, transport error) desynchronizes the shared connection: the next request in the
         # same batch would raise ResponseNotReady. Closing it makes the next image open a fresh TCP
         # connection automatically (HTTPConnection.auto_open).
@@ -1173,7 +1181,7 @@ def _ocr_pending(pending, languages):
             return None
         need = int(info.st_size)
         with cond:
-            # AI6-Wave5: bound concurrent image bytes (e.g. 8 x 16 MiB) to the byte budget.
+            # Bound concurrent image bytes (e.g. 8 x 16 MiB) to the byte budget.
             while used[0] + need > budget:
                 cond.wait()
             used[0] += need
@@ -1209,7 +1217,7 @@ def _ocr_pending(pending, languages):
         return list(pool.map(one, pending))
 
 
-# ── AI4-PERF-004: shots_meta B-Tree index + External-Content FTS5 + lossless migration ──
+# ── shots_meta B-Tree indexes + External-Content FTS5 + lossless migration ──
 
 _SCHEMA_META_SQL = """CREATE TABLE IF NOT EXISTS shots_meta (
     id INTEGER PRIMARY KEY,
@@ -1225,6 +1233,16 @@ _SCHEMA_META_SQL = """CREATE TABLE IF NOT EXISTS shots_meta (
     vision_done INTEGER
 )"""
 _SCHEMA_INDEX_SQL = "CREATE INDEX IF NOT EXISTS idx_shots_meta_modified ON shots_meta(modified DESC)"
+_SCHEMA_INDEX_SQLS = (
+    _SCHEMA_INDEX_SQL,
+    "CREATE INDEX IF NOT EXISTS idx_shots_meta_path ON shots_meta(path)",
+    "CREATE INDEX IF NOT EXISTS idx_shots_meta_vision_pending ON shots_meta(modified DESC) WHERE vision_done IS NULL",
+    "CREATE INDEX IF NOT EXISTS idx_shots_meta_ocr_lang ON shots_meta(ocr_lang, modified DESC)",
+)
+_REQUIRED_INDEXES = frozenset({
+    "idx_shots_meta_modified", "idx_shots_meta_path",
+    "idx_shots_meta_vision_pending", "idx_shots_meta_ocr_lang",
+})
 _SCHEMA_FTS_SQL = """CREATE VIRTUAL TABLE IF NOT EXISTS shots USING fts5(
     name, title, description, tags, ocr, path UNINDEXED, stamp UNINDEXED,
     modified UNINDEXED, ocr_lang UNINDEXED, vision_done UNINDEXED,
@@ -1299,16 +1317,20 @@ def ensure_schema(db) -> bool:
         ).fetchall()
     }
     if "shots_meta" in existing_tables and "shots" in existing_tables:
-        has_idx = db.execute(
-            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_shots_meta_modified'"
-        ).fetchone() is not None
+        indexes = {
+            r[0] for r in db.execute(
+                "SELECT name FROM sqlite_master WHERE type='index' "
+                "AND name IN ('idx_shots_meta_modified', 'idx_shots_meta_path', "
+                "'idx_shots_meta_vision_pending', 'idx_shots_meta_ocr_lang')"
+            ).fetchall()
+        }
         triggers = {
             r[0] for r in db.execute(
                 "SELECT name FROM sqlite_master WHERE type='trigger' "
                 "AND name IN ('shots_meta_ai', 'shots_meta_ad', 'shots_meta_au')"
             ).fetchall()
         }
-        if has_idx and triggers == _REQUIRED_TRIGGERS:
+        if indexes == _REQUIRED_INDEXES and triggers == _REQUIRED_TRIGGERS:
             return False
 
     def _apply() -> bool:
@@ -1325,7 +1347,8 @@ def ensure_schema(db) -> bool:
                 SELECT rowid, name, title, description, tags, ocr, path, stamp, modified, ocr_lang, vision_done
                 FROM shots""")
             db.execute("DROP TABLE shots")
-            db.execute(_SCHEMA_INDEX_SQL)
+            for stmt in _SCHEMA_INDEX_SQLS:
+                db.execute(stmt)
             db.execute(_SCHEMA_FTS_SQL)
             db.execute("INSERT INTO shots(shots) VALUES('rebuild')")
             db.execute(_SCHEMA_TRIGGER_AI_SQL)
@@ -1334,7 +1357,8 @@ def ensure_schema(db) -> bool:
             return True
 
         db.execute(_SCHEMA_META_SQL)
-        db.execute(_SCHEMA_INDEX_SQL)
+        for stmt in _SCHEMA_INDEX_SQLS:
+            db.execute(stmt)
         db.execute(_SCHEMA_FTS_SQL)
         db.execute(_SCHEMA_TRIGGER_AI_SQL)
         db.execute(_SCHEMA_TRIGGER_AD_SQL)
@@ -1356,7 +1380,7 @@ def open_index_db(db_path=None, timeout: float = 2.0):
     return db
 
 
-# ── AI5-PERF-005: Linux inotify incremental screenshot indexer ──
+# ── Linux inotify incremental screenshot indexer ──
 
 _IN_MODIFY = 0x00000002
 _IN_CLOSE_WRITE = 0x00000008
@@ -1380,7 +1404,15 @@ _IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUN
 
 _INOTIFY_CORE = None
 _INOTIFY_STATES = {}
+_INOTIFY_LOCK = None
 _INOTIFY_ATEXIT = False
+
+
+def _inotify_lock():
+    global _INOTIFY_LOCK
+    if _INOTIFY_LOCK is None:
+        _INOTIFY_LOCK = _mod("threading").Lock()
+    return _INOTIFY_LOCK
 
 
 def _inotify_core():
@@ -1421,7 +1453,8 @@ def _inotify_drain(fd: int):
 
 
 def _inotify_destroy_state(key) -> None:
-    state = _INOTIFY_STATES.pop(key, None)
+    with _inotify_lock():
+        state = _INOTIFY_STATES.pop(key, None)
     if state is None:
         return
     fd = state.get("fd", -1)
@@ -1434,7 +1467,9 @@ def _inotify_destroy_state(key) -> None:
 
 
 def _close_all_inotify_states() -> None:
-    for key in list(_INOTIFY_STATES):
+    with _inotify_lock():
+        keys = list(_INOTIFY_STATES)
+    for key in keys:
         _inotify_destroy_state(key)
 
 
@@ -1504,7 +1539,8 @@ def _make_inotify_state(key, folder):
         "pending": False,
         "last_result": None,
     }
-    _INOTIFY_STATES[key] = state
+    with _inotify_lock():
+        _INOTIFY_STATES[key] = state
     _register_inotify_atexit()
     return state
 
@@ -1576,7 +1612,7 @@ def _apply_inotify_events(db, state, events) -> bool:
 
 
 def _compute_languages(db) -> str:
-    # AI5-Wave4 follow-up: compute languages even on an empty index so incremental inserts still get OCR.
+    # Compute languages even on an empty index so incremental inserts still get OCR.
     if _mod("shutil").which("tesseract"):
         return _h("ocr_languages")()
     return ""
@@ -1593,7 +1629,7 @@ def _languages_recheck_interval() -> float:
 
 
 def _refresh_languages_if_due(db, state) -> str:
-    """AI6-Wave5: detect tesseract installed after daemon start without spawning on every fast path."""
+    """Detect tesseract installed after daemon start without spawning on every fast path."""
     languages = state.get("languages", "")
     if languages:
         return languages
@@ -1611,7 +1647,7 @@ def _refresh_languages_if_due(db, state) -> str:
 
 
 def _reset_languages_state(state) -> None:
-    """AI7-Wave2: forget OCR languages and start the recheck cooldown after a tesseract loss."""
+    """Forget OCR languages and start the recheck cooldown after a tesseract loss."""
     if state is None:
         return
     state["languages"] = ""
@@ -1619,29 +1655,59 @@ def _reset_languages_state(state) -> None:
     state["languages_next_check"] = time.monotonic() + _languages_recheck_interval()
 
 
+_OCR_PENDING_SQL = """SELECT id, path, stamp FROM (
+    SELECT id, path, stamp, modified FROM (
+        SELECT id, path, stamp, modified FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
+        WHERE ocr_lang IS NULL ORDER BY modified DESC LIMIT 24
+    )
+    UNION ALL
+    SELECT id, path, stamp, modified FROM (
+        SELECT id, path, stamp, modified FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
+        WHERE ocr_lang < ? ORDER BY modified DESC LIMIT 24
+    )
+    UNION ALL
+    SELECT id, path, stamp, modified FROM (
+        SELECT id, path, stamp, modified FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
+        WHERE ocr_lang > ? ORDER BY modified DESC LIMIT 24
+    )
+    ORDER BY modified DESC LIMIT 24
+)"""
+_OCR_PENDING_EXISTS_SQL = """SELECT 1 FROM (
+    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang WHERE ocr_lang IS NULL LIMIT 1
+)
+UNION ALL
+SELECT 1 FROM (
+    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang WHERE ocr_lang < ? LIMIT 1
+)
+UNION ALL
+SELECT 1 FROM (
+    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang WHERE ocr_lang > ? LIMIT 1
+) LIMIT 1"""
+
+
 def _process_media(db, port, rename_since_ms, languages, state=None):
     sub = _mod("subprocess")
     if languages:
-        pending = db.execute("""SELECT id, path, stamp FROM shots_meta
-            WHERE ocr_lang IS NULL OR ocr_lang <> ? ORDER BY modified DESC LIMIT 24""",
-                             (languages,)).fetchall()
-        # AI-PERF-010: bounded parallel OCR (min(8, cpu_count), OMP_THREAD_LIMIT=1 per process).
+        pending = db.execute(_OCR_PENDING_SQL, (languages, languages)).fetchall()
+        # Bounded parallel OCR (min(8, cpu_count), OMP_THREAD_LIMIT=1 per process).
         if pending:
             ocr_rows = None
             try:
                 ocr_rows = _h("_ocr_pending")(pending, languages)
             except FileNotFoundError:
-                # AI7-Wave2: tesseract vanished after it was detected -> reset + cooldown, retry later.
+                # Tesseract vanished after it was detected -> reset + cooldown, retry later.
                 _h("_reset_languages_state")(state)
-            wrote = 0
+            updates = []
             for rowid, text in (ocr_rows or ()):
                 if text is None:
                     continue  # disappeared/changed, one-off timeout or broken read: retry next pass
-                wrote += 1
+                updates.append((text, languages, rowid))
+            if updates:
                 with db:
-                    db.execute("UPDATE shots_meta SET ocr=?, ocr_lang=? WHERE id=?", (text, languages, rowid))
+                    db.executemany("UPDATE shots_meta SET ocr=?, ocr_lang=? WHERE id=?", updates)
+            wrote = len(updates)
             if ocr_rows is not None and not wrote and _mod("shutil").which("tesseract") is None:
-                # AI7-Wave2: empty result and no tesseract on PATH -> stale languages, reset + cooldown.
+                # Empty result and no tesseract on PATH -> stale languages, reset + cooldown.
                 _h("_reset_languages_state")(state)
 
     vision = "off"
@@ -1651,7 +1717,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
         pending = db.execute("""SELECT id, path, stamp FROM shots_meta
             WHERE vision_done IS NULL ORDER BY modified DESC LIMIT 8""").fetchall()
         if pending:
-            # AI6-Wave5: one /proc ownership check and one keep-alive HTTP connection per batch.
+            # One /proc ownership check and one keep-alive HTTP connection per batch.
             owner_ok = _h("_port_owned_by_current_uid")(port)
             if not owner_ok:
                 vision = "unavailable"
@@ -1700,8 +1766,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
                 except Exception:
                     pass
     pending = False
-    if languages and db.execute("SELECT 1 FROM shots_meta WHERE ocr_lang IS NULL OR ocr_lang <> ? LIMIT 1",
-                                (languages,)).fetchone():
+    if languages and db.execute(_OCR_PENDING_EXISTS_SQL, (languages, languages)).fetchone():
         pending = True
     if port and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
         pending = True
@@ -1743,13 +1808,14 @@ def _full_index(db, folder, port, rename_since_ms):
 def index(db, folder, port, rename_since_ms):
     _h("ensure_schema")(db)
     key = (_db_state_key(db), _folder_state_key(folder))
-    state = _INOTIFY_STATES.get(key)
+    with _inotify_lock():
+        state = _INOTIFY_STATES.get(key)
     if state is not None:
         if _inotify_state_valid(state):
             events = _h("_inotify_drain")(state["fd"])
             if events is not None and not any(mask & _IN_REBUILD_MASK for _wd, mask, _name in events):
                 if not events:
-                    # AI5-PERF-005 no-op fast path: zero events + unchanged dirs -> skip 10k lstat/FTS scan.
+                    # No-op fast path: zero events + unchanged dirs -> skip 10k lstat/FTS scan.
                     old_languages = state.get("languages", "")
                     languages = old_languages or _h("_refresh_languages_if_due")(db, state)
                     if (state.get("languages_known") and state.get("last_port") == port
@@ -1784,7 +1850,7 @@ def index(db, folder, port, rename_since_ms):
     if state is not None:
         state["languages"] = languages
         state["languages_known"] = True
-        # AI7-Wave2: a failed languages probe (or a missing tesseract binary) must not force a process
+        # A failed languages probe (or a missing tesseract binary) must not force a process
         # spawn on every fast path; only a present binary without languages waits for the cooldown.
         state["languages_next_check"] = (
             0.0 if (languages or _mod("shutil").which("tesseract") is None)
@@ -1797,9 +1863,9 @@ def index(db, folder, port, rename_since_ms):
     return result
 
 
-# ── AI2-PERF-011 / AI4-PERF-004: cached read-only SQLite connection + mmap_size ──
+# ── cached read-only SQLite connection + mmap_size ──
 
-_DB_CACHE: dict[str, tuple[tuple[int, int, int, int, int, int], object]] = {}
+_DB_CACHE: dict[str, tuple[tuple[int, int], object]] = {}
 _DB_HAS_META: dict[str, bool] = {}
 _DB_LOCK = None
 _DB_ATEXIT = False
@@ -1820,19 +1886,14 @@ def _db_lock():
     return _DB_LOCK
 
 
-def _db_stat_key(db_path: str) -> tuple[int, int, int, int, int, int] | None:
+def _db_stat_key(db_path: str) -> tuple[int, int] | None:
     try:
         st = os.stat(db_path)
         if not stat.S_ISREG(st.st_mode):
             return None
     except OSError:
         return None
-    try:
-        wst = os.stat(db_path + "-wal")
-        wal_sig = (wst.st_ino, wst.st_mtime_ns, wst.st_size)
-    except OSError:
-        wal_sig = (0, 0, 0)
-    return (st.st_ino, st.st_mtime_ns, st.st_size, wal_sig[0], wal_sig[1], wal_sig[2])
+    return (st.st_dev, st.st_ino)
 
 
 def _close_db_cache() -> None:
@@ -1881,7 +1942,7 @@ def _open_search_db(db_path: str):
 
 
 def _search_scan_cap(limit: int) -> int:
-    """AI7-Wave2: hard bound on rows inspected per search so dead entries cannot starve a query."""
+    """Hard bound on rows inspected per search so dead entries cannot starve a query."""
     cap = max(int(limit) * 16, 1024)
     raw = os.environ.get("MACSHELL_SCREENSHOT_MAX_SCAN_ROWS")
     if raw:
@@ -1893,8 +1954,8 @@ def _search_scan_cap(limit: int) -> int:
 
 
 def _build_search_sql(match: str, has_meta: bool, scan_cap: int):
-    # AI6-Wave5: cursor batches so dead entries cannot starve results.
-    # AI7-Wave2: a hard SQL LIMIT bounds the scan (dead rows at the top of the ranking).
+    # Cursor batches so dead entries cannot starve results.
+    # A hard SQL LIMIT bounds the scan (dead rows at the top of the ranking).
     if has_meta:
         if match:
             return (
@@ -2018,7 +2079,7 @@ def search(query, limit: int = 60):
     return out
 
 
-# ── persistent query daemon (AI-PERF-008 / AI2-BUG-003 / AI4-BUG-011 / AI4-PERF-006) ──
+# ── persistent query daemon ──
 
 def _unix_peer_ok(sock) -> bool:
     """Only accept same-uid peers via SO_PEERCRED."""
@@ -2059,7 +2120,7 @@ def _daemon_push_debounce() -> float:
 
 
 def _watch_inotify_fds(folder: str):
-    """AI7-Wave2: one non-blocking inotify fd watching the screenshot source dirs of `folder`."""
+    """One non-blocking inotify fd watching the screenshot source dirs of `folder`."""
     if os.environ.get("MACSHELL_SCREENSHOT_PUSH_INOTIFY") == "0":
         return [], "inotify disabled"
     fd = _h("_inotify_init")()
@@ -2146,7 +2207,7 @@ def _daemon_connect(timeout: float = 30.0):
         except OSError:
             pass
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
-        # AI4-PERF-002: spawn daemon with -S -I -B (skip site-packages, isolate env, no bytecode).
+        # Spawn daemon with -S -I -B (skip site-packages, isolate env, no bytecode).
         sub.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
                   stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
                   start_new_session=True, close_fds=True)
@@ -2234,7 +2295,7 @@ def _daemon_stop() -> None:
 
 
 def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
-    """Persistent stdin/stdout NDJSON client for ScreenshotSearch.qml (AI2-PERF-001 / AI4-PERF-002)."""
+    """Persistent stdin/stdout NDJSON client for ScreenshotSearch.qml."""
     if not ready_emitted:
         sys.stdout.write('{"type":"ready"}\n')
         sys.stdout.flush()
@@ -2246,7 +2307,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
     pending = b""
     dropping = False
     quiet_since = time.monotonic()
-    # AI7-Wave2: daemon push watch. While watching, the client stays awake in select([stdin, sock]) and
+    # Daemon push watch. While watching, the client stays awake in select([stdin, sock]) and
     # forwards "indexed"/"watch_fallback" events straight to stdout, so QML needs no watcher process.
     sock_buf = b""
     watch_target = None
@@ -2445,9 +2506,10 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         elif op == "watch":
             fallback_sent = False
             watch_failures = 0
+            parsed_rename = _h("_rename_since_ms")(req.get("rename_since_ms", 0))
             watch_target = {
                 "folder": str(req.get("folder") or "")[:4096],
-                "rename_since_ms": _safe_req_id(req.get("rename_since_ms", 0)),
+                "rename_since_ms": 0 if parsed_rename is None else parsed_rename,
                 "port": os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"),
             }
             reconnect_at = None
@@ -2522,7 +2584,7 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
             rem = (quiet_since + idle) - now
             if watch_target is None and rem <= 0:
                 return 0
-            # AI7-Wave2: while watching, the client stays awake and multiplexes stdin with the daemon socket.
+            # While watching, the client stays awake and multiplexes stdin with the daemon socket.
             timeout = None if (watch_target is not None and rem <= 0) else rem
             if watch_target is not None and sock is None:
                 if reconnect_at is not None and now < reconnect_at:
@@ -2568,9 +2630,9 @@ def _daemon_index_request(req: dict) -> dict:
             raise ValueError("MACSHELL_SCREENSHOT_VISION_PORT must be a local TCP port")
         folder = str(req.get("folder") or "")
         raw_rename = req.get("rename_since_ms", 0)
-        if isinstance(raw_rename, bool):
+        rename_since_ms = _h("_rename_since_ms")(raw_rename)
+        if rename_since_ms is None:
             raise ValueError("invalid rename_since_ms")
-        rename_since_ms = int(raw_rename)
     except (TypeError, ValueError, OverflowError):
         return {"ok": False, "error": "invalid request"}
     try:
@@ -2615,7 +2677,7 @@ def serve() -> int:
             return 1
     except OSError:
         return 1
-    # AI2-BUG-003: serialize bind/probe on .bind.lock and publish socket atomically after chmod(0600) + listen(64).
+    # Serialize bind/probe on .bind.lock and publish socket atomically after chmod(0600) + listen(64).
     bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
     srv = None
     bound_inode = None
@@ -2688,7 +2750,7 @@ def serve() -> int:
 
     wake_closed = [False]
     sem = threading_mod.BoundedSemaphore(32)
-    # AI6-Wave5: RLock so a signal arriving while the main loop holds active_lock can still wake().
+    # RLock so a signal arriving while the main loop holds active_lock can still wake().
     active_lock = threading_mod.RLock()
 
     def wake() -> None:
@@ -2702,7 +2764,7 @@ def serve() -> int:
                 # and the main loop cannot miss the wake; a closed pipe only happens after the loop.
                 pass
 
-    # AI6-Wave5: watch the socket's directory so an external unlink/replace ends the daemon promptly.
+    # Watch the socket's directory so an external unlink/replace ends the daemon promptly.
     sock_watch_fd = -1
     socket_name = os.fsencode(os.path.basename(path))
     if bound_inode is not None:
@@ -2728,32 +2790,45 @@ def serve() -> int:
     conns: set = set()
     threads: set = set()
     last = [time.monotonic()]
-    # AI7-Wave2: push watch subscribers. The daemon owns the inotify fds and indexes in-process, so a
+    # Push watch subscribers. The daemon owns the inotify fds and indexes in-process, so a
     # watched folder needs no inotifywait process and no client polling. Two ownership rules keep the
     # daemon alive: connection threads only *retire* a watch (fds are closed by the main loop alone,
     # because a cross-thread close races select()/drain and used to kill the daemon with EBADF), and the
     # debounced index pass runs on one dedicated worker thread so accept/search/stop stay responsive.
-    write_lock = threading_mod.Lock()
+    conn_locks: dict = {}
     watch_subs: dict = {}
     retired_fds: list = []
     push_debounce = _h("_daemon_push_debounce")()
     index_job: list = [None]
     index_wake = threading_mod.Event()
 
+    def conn_lock(conn):
+        with active_lock:
+            lock = conn_locks.get(conn)
+            if lock is None:
+                lock = threading_mod.Lock()
+                conn_locks[conn] = lock
+            return lock
+
     def push_line(conn, obj) -> bool:
         try:
             payload = json_mod.dumps(obj, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
         except (TypeError, ValueError):
             return False
-        with write_lock:
-            try:
-                conn.sendall(payload)
-                return True
-            except OSError:
-                return False
+        lock = conn_lock(conn)
+        if not lock.acquire(timeout=1.0):
+            return False
+        try:
+            conn.settimeout(1.0)
+            conn.sendall(payload)
+            return True
+        except OSError:
+            return False
+        finally:
+            lock.release()
 
     def retire_fds(fds) -> None:
-        # AI7-Wave2/R6-Wave9B: queue and wake in one critical section. The main loop drains
+        # Queue and wake in one critical section. The main loop drains
         # retired_fds, rebuilds its fd set and enters select() while holding active_lock, so a retire
         # that becomes visible to it always has a wake byte in the pipe (or a full pipe, which is
         # readable) before it can block. A wake queued after that drain is therefore never lost.
@@ -2794,9 +2869,9 @@ def serve() -> int:
                 raise ValueError("invalid port")
             port = int(raw_port)
             raw_rename = req.get("rename_since_ms", 0) or 0
-            if isinstance(raw_rename, bool):
+            rename_since_ms = _h("_rename_since_ms")(raw_rename)
+            if rename_since_ms is None:
                 raise ValueError("invalid rename_since_ms")
-            rename_since_ms = int(raw_rename)
         except (TypeError, ValueError, OverflowError):
             return {"ok": False, "error": "invalid request"}, None
         if not 0 <= port <= 65535:
@@ -2860,6 +2935,12 @@ def serve() -> int:
             # Only subscribers of the indexed folder get this result (folder routing, no blind fan-out).
             with active_lock:
                 targets = [conn_ for conn_, sub in watch_subs.items() if sub.get("folder") == folder]
+                result = payload.get("result") if isinstance(payload.get("result"), dict) else {}
+                if payload["ok"] and result.get("pending") is True:
+                    due_at = time.monotonic() + push_debounce
+                    for sub in watch_subs.values():
+                        if sub.get("folder") == folder:
+                            sub["due"] = due_at
             for target in targets:
                 push_line(target, payload)
             wake()
@@ -2874,21 +2955,27 @@ def serve() -> int:
     def handle(conn) -> None:
         cur_thread = threading_mod.current_thread()
         try:
-            # AI5-BUG-014: monotone 5.0 s request-read deadline (slowloris disconnect, bounded keepalive).
+            # Monotone 5.0 s request-read deadline (slowloris disconnect, bounded keepalive).
             buf = b""
             read_deadline = None
             while not stop.is_set():
-                wait = 5.0 if read_deadline is None else read_deadline - time.monotonic()
-                if wait <= 0:
-                    break
+                with active_lock:
+                    idle_watch = conn in watch_subs and not buf
+                if idle_watch:
+                    wait = None
+                    read_deadline = None
+                else:
+                    wait = 5.0 if read_deadline is None else read_deadline - time.monotonic()
+                    if wait <= 0:
+                        break
                 try:
                     conn.settimeout(wait)
                     chunk = conn.recv(65536)
                 except (socket.timeout, TimeoutError):
-                    # AI7-Wave2: a watch subscriber's connection must stay open while it waits for pushes.
+                    # A watch subscriber's connection must stay open while it waits for pushes.
                     with active_lock:
                         subscribed = conn in watch_subs
-                    if subscribed:
+                    if subscribed and not buf:
                         read_deadline = None
                         continue
                     break
@@ -2899,7 +2986,7 @@ def serve() -> int:
                 if read_deadline is None:
                     read_deadline = time.monotonic() + 5.0
                 buf += chunk
-                # AI4-BUG-011: bound daemon NDJSON buffer to DAEMON_MAX_LINE_BYTES (4 MiB).
+                # Bound daemon NDJSON buffer to DAEMON_MAX_LINE_BYTES (4 MiB).
                 if len(buf) > DAEMON_MAX_LINE_BYTES:
                     try:
                         conn.sendall(b'{"ok":false,"error":"request too large"}\n')
@@ -2944,13 +3031,14 @@ def serve() -> int:
                                 resp = _h("_daemon_index_request")(req)
                             else:
                                 resp = {"ok": False, "error": "unsupported request"}
-                        # AI2-BUG-003: send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
+                        # Send reply before stop.set() so stop callers never hit EOF / JSONDecodeError.
                         try:
                             payload = json_mod.dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
                         except (TypeError, ValueError):
                             payload = b'{"ok":false,"error":"bad request"}\n'
                         try:
-                            with write_lock:
+                            with conn_lock(conn):
+                                conn.settimeout(5.0)
                                 conn.sendall(payload)
                             if push_after is not None:
                                 push_line(conn, push_after)
@@ -2981,6 +3069,7 @@ def serve() -> int:
             with active_lock:
                 conns.discard(conn)
                 threads.discard(cur_thread)
+                conn_locks.pop(conn, None)
                 last[0] = time.monotonic()
             watch_unregister(conn)
             try:
@@ -2992,7 +3081,7 @@ def serve() -> int:
             except (ValueError, AttributeError):
                 pass
 
-    # AI7-Wave2: the debounced index pass runs off the accept/search thread (joined in the finally below).
+    # The debounced index pass runs off the accept/search thread (joined in the finally below).
     index_thread = threading_mod.Thread(target=index_worker, daemon=True)
     try:
         index_thread.start()
@@ -3000,10 +3089,10 @@ def serve() -> int:
         index_thread = None
 
     try:
-        # AI4-PERF-006: 0-Hz idle select() — block for the full remaining idle timeout (or indefinitely while busy)
+        # 0-Hz idle select(): block for the full remaining idle timeout (or indefinitely while busy)
         # until an accept(), stop/signal wake-pipe event, or actual idle expiration.
         while not stop.is_set():
-            # AI7-Wave2: the main loop is the only owner that closes inotify fds, so a retire request from
+            # The main loop is the only owner that closes inotify fds, so a retire request from
             # a connection thread is drained here, outside select() and before the next fd set is built.
             drain_retired_fds()
             if bound_inode is not None and socket_lost():
@@ -3019,7 +3108,7 @@ def serve() -> int:
                     need_wake[0] = True
                     timeout = None
                 elif watching and remaining <= 0:
-                    # AI7-Wave2: an active watch subscriber keeps the daemon awake in the 0-Hz select().
+                    # An active watch subscriber keeps the daemon awake in the 0-Hz select().
                     need_wake[0] = False
                     timeout = None
                 else:
@@ -3047,7 +3136,7 @@ def serve() -> int:
                 continue
             except (OSError, ValueError) as select_error:
                 if isinstance(select_error, OSError) and select_error.errno == errno_mod.EBADF:
-                    # AI7-Wave2: a stale watch fd must never take the daemon down. Drop the affected
+                    # A stale watch fd must never take the daemon down. Drop the affected
                     # fd set, tell those subscribers to fall back, and rebuild on the next iteration.
                     with active_lock:
                         stale = [fd for sub in watch_subs.values() for fd in sub.get("fds", ())]
@@ -3092,13 +3181,15 @@ def serve() -> int:
                         break
             for fd in ready:
                 owner = fd_owner.get(fd)
-                # AI7-Wave2/R6-Wave9B: the snapshot may still name an fd whose subscription was
+                # The snapshot may still name an fd whose subscription was
                 # retired while select() was blocked; never drain/push for an unregistered watch.
-                if owner is None or owner not in watch_subs:
+                with active_lock:
+                    registered = owner is not None and owner in watch_subs
+                if not registered:
                     continue
                 events = _h("_inotify_drain")(fd)
                 if events is None:
-                    # AI7-Wave2: a broken watch fd must degrade to the client-side fallback watcher.
+                    # A broken watch fd must degrade to the client-side fallback watcher.
                     watch_unregister(owner)
                     push_line(owner, {"type": "watch_fallback", "reason": "inotify error"})
                     continue
@@ -3186,7 +3277,7 @@ def serve() -> int:
                     os.close(fd)
                 except OSError:
                     pass
-        # AI7-Wave2: no watch inotify fd may survive the daemon loop.
+        # No watch inotify fd may survive the daemon loop.
         with active_lock:
             stale_watch = list(watch_subs)
         for conn_ in stale_watch:

@@ -43,13 +43,15 @@ Scope {
         refresh();
     }
     onEnabledChanged: {
-        if (enabled) { watchRestartPending = false; watchWanted = true; runIndex(); refresh(); armPushWatch(); }
+        if (enabled) { watchRestartPending = false; watchWanted = true; pushRetryCount = 0; runIndex(); refresh(); armPushWatch(); }
         else {
             watchRestartPending = false;
             watchWanted = false;
             pushActive = false;
             pendingWatch = false;
             watchRetry.stop();
+            pushRetry.stop();
+            pushRetryCount = 0;
             debounce.stop();
             clientIdleTimer.stop();
             indexer.running = false;
@@ -67,7 +69,7 @@ Scope {
         if (!enabled) return;
         indexDebounce.restart();
         if (root.pushActive) root.sendWatch();
-        // BUG-221: changing folder updates Process.command, which does not restart a running inotifywait.
+        // Changing folder updates Process.command, which does not restart a running inotifywait.
         if (screenshotWatcher.running) {
             watchRestartPending = true;
             watchRetry.stop();
@@ -88,10 +90,11 @@ Scope {
     property bool watchWanted: false
     property bool watchFallback: false
     property bool watchRestartPending: false
-    // AI7-Wave2: the daemon pushes "indexed" events over the persistent client socket, so no inotifywait
+    // The daemon pushes "indexed" events over the persistent client socket, so no inotifywait
     // process and no 20 s polling timer are needed while pushActive is true.
     property bool pushActive: false
     property bool pendingWatch: false
+    property int pushRetryCount: 0
     readonly property bool watchActive: root.enabled && !root.paused && root.watchWanted && !root.watchFallback
     readonly property string watchScript: [
         'cfg="${XDG_CONFIG_HOME:-$HOME/.config}/user-dirs.dirs"',
@@ -122,6 +125,13 @@ Scope {
         }
     }
     Timer { id: watchRetry; interval: 5000; onTriggered: root.watchWanted = true }
+    Timer {
+        id: pushRetry
+        interval: 5000
+        onTriggered: {
+            if (root.enabled && !root.paused && !root.pushActive) root.armPushWatch();
+        }
+    }
     Timer { id: indexDebounce; interval: 800; onTriggered: root.runIndex() }
     Timer {
         interval: 20000
@@ -239,7 +249,7 @@ Scope {
         if (msg.type === "watch") {
             root.pendingWatch = false;
             root.pushActive = msg.ok === true;
-            if (root.pushActive) { root.watchWanted = false; watchRetry.stop(); }
+            if (root.pushActive) { root.watchWanted = false; root.pushRetryCount = 0; pushRetry.stop(); watchRetry.stop(); }
             return;
         }
         if (msg.type === "watch_fallback") {
@@ -251,11 +261,15 @@ Scope {
         }
         if (msg.type === "indexed") {
             root.indexFailed = msg.ok !== true;
+            if (msg.ok === true && msg.result && msg.result.pending === true) {
+                if (root.enabled && !root.paused && root.request !== "") debounce.restart();
+                return;
+            }
             if (root.enabled && !root.paused && root.request !== "") debounce.restart();
             return;
         }
         if (msg.id !== undefined && Number(msg.id) !== root.activeReqId) return;
-        // AI2-BUG-018: latest-query-wins immediately over persistent stdin (no 180 ms double-debounce).
+        // Latest-query-wins immediately over persistent stdin (no 180 ms double-debounce).
         if (lookup.forRequest !== root.request) {
             if (root.request !== "") root.sendQuery(root.request);
             return;
@@ -295,7 +309,15 @@ Scope {
         onExited: (code, status) => {
             root.clientReady = false;
             root.pendingRequest = "";
+            root.pushActive = false;
             if (!root.enabled) return;
+            if (!root.paused) {
+                root.watchWanted = true;
+                if (root.pushRetryCount < 3) {
+                    root.pushRetryCount += 1;
+                    pushRetry.restart();
+                }
+            }
             if (root.request !== "" && forRequest !== root.request) {
                 root.refresh();
                 return;
