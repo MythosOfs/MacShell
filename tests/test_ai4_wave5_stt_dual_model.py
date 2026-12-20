@@ -280,7 +280,7 @@ class DualModelLruAndRoutingTests(unittest.TestCase):
             cfg = Path(td) / "ai-runtime.json"
             cfg.write_text(json.dumps({"sttStreamFast": True}), encoding="utf-8")
             with mock.patch.dict(os.environ, {"MACSHELL_AI_CONFIG": str(cfg), "MACSHELL_STT_PROFILE": ""}, clear=False):
-                ai._SETTINGS[:] = [None, {}]
+                ai._SETTINGS = None
                 self.assertEqual(ai.stt_profile(), "stt_stream_fast")
                 self.assertTrue(ai.stt_stream_fast())
 
