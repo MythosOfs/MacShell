@@ -3017,10 +3017,15 @@ def serve() -> int:
                 push_line(target, payload)
             wake()
 
-    def on_signal(_sig, _frame):
-        stop.set()
-        wake()
+    # The handler runs between bytecodes of the main thread, possibly while that thread holds
+    # stop's non-reentrant Condition lock inside stop.set(), so it takes no lock: it only flags,
+    # and the C-level wakeup fd wakes select(). The main loop turns the flag into stop.
+    signalled = [False]
 
+    def on_signal(_sig, _frame):
+        signalled[0] = True
+
+    old_wakeup_fd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
     signal.signal(signal.SIGTERM, on_signal)
     signal.signal(signal.SIGINT, on_signal)
 
@@ -3171,7 +3176,7 @@ def serve() -> int:
     try:
         # 0-Hz idle select(): block for the full remaining idle timeout (or indefinitely while busy)
         # until an accept(), stop/signal wake-pipe event, or actual idle expiration.
-        while not stop.is_set():
+        while not stop.is_set() and not signalled[0]:
             # The main loop is the only owner that closes inotify fds, so a retire request from
             # a connection thread is drained here, outside select() and before the next fd set is built.
             drain_retired_fds()
@@ -3229,7 +3234,7 @@ def serve() -> int:
                 break
             if wake_r in ready:
                 _inotify_core().drain_nonblocking(wake_r)
-                if stop.is_set():
+                if stop.is_set() or signalled[0]:
                     break
             if sock_watch_fd >= 0 and sock_watch_fd in ready:
                 events = _h("_inotify_drain")(sock_watch_fd)
@@ -3323,6 +3328,11 @@ def serve() -> int:
                 except OSError:
                     pass
     finally:
+        # A late SIGTERM/SIGINT must not kill the shutdown: Python resets its own handlers to
+        # SIG_DFL during finalization, but leaves SIG_IGN in place, so the exit status stays 0.
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.set_wakeup_fd(old_wakeup_fd)
         stop.set()
         index_wake.set()
         if sock_watch_fd >= 0:

@@ -119,13 +119,14 @@ class IsolatedBase(unittest.TestCase):
                     except OSError:
                         pass
 
-    def start_daemon(self, sock_path: str, stderr_path: Path | None = None, idle: str = "15"):
+    def start_daemon(self, sock_path: str, stderr_path: Path | None = None, idle: str = "15",
+                     cmd: list[str] | None = None):
         env = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": sock_path,
                "MACSHELL_SCREENSHOT_DAEMON_IDLE": idle}
         err = open(stderr_path, "wb") if stderr_path else subprocess.DEVNULL
         try:
             proc = subprocess.Popen(
-                [sys.executable, "-S", "-I", "-B", str(SHOT), "serve"],
+                cmd or [sys.executable, "-S", "-I", "-B", str(SHOT), "serve"],
                 env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=err,
             )
         finally:
@@ -459,6 +460,29 @@ class DaemonChaosHardeningTest(IsolatedBase):
         self.assertTrue(replacement.exists())
         self.assertEqual(replacement.read_text(encoding="utf-8"), "new-owner")
         self._socks.clear()  # cleanup must not touch the intentionally replaced path
+
+    def test_sigterm_during_main_thread_stop_set_does_not_deadlock(self):
+        # Deliver SIGTERM while the main thread holds an Event's Condition lock inside set(): the
+        # Python handler then runs re-entrantly in that frame and must not take the same lock.
+        prelude = (
+            "import os, runpy, signal, sys, threading\n"
+            "class Event(threading.Event):\n"
+            "    def set(self):\n"
+            "        if sys._getframe(1).f_code.co_name != 'serve':\n"
+            "            return super().set()\n"
+            "        with self._cond:\n"
+            "            os.kill(os.getpid(), signal.SIGTERM)\n"
+            "            self._flag = True\n"
+            "            self._cond.notify_all()\n"
+            "threading.Event = Event\n"
+            "sys.argv = [sys.argv[1], 'serve']\n"
+            "runpy.run_path(sys.argv[0], run_name='__main__')\n"
+        )
+        sock = self.track_sock(self.t / "reentrant.sock")
+        proc = self.start_daemon(sock, cmd=[sys.executable, "-S", "-I", "-B", "-c", prelude, str(SHOT)])
+        self.assertTrue(_sock_call(sock, {"op": "ping"})["ok"])
+        os.unlink(sock)  # the main loop sees the lost socket and calls stop.set() itself
+        self.assertEqual(proc.wait(timeout=10), 0)
 
     def test_daemon_op_index_uses_persistent_inotify_state_and_delta(self):
         sock = self.track_sock(self.t / "index-daemon.sock")

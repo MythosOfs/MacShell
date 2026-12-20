@@ -847,10 +847,13 @@ class DaemonWatchRoutingTest(IsolatedBase):
         env_patch = unittest.mock.patch.dict(os.environ, env, clear=False)
         env_patch.start()
         self.addCleanup(env_patch.stop)
-        # serve() installs signal handlers, which only a main thread may do.
+        # serve() installs signal handlers and a wakeup fd, which only a main thread may do.
         signal_patch = unittest.mock.patch.object(signal, "signal")
         signal_patch.start()
         self.addCleanup(signal_patch.stop)
+        wakeup_patch = unittest.mock.patch.object(signal, "set_wakeup_fd", return_value=-1)
+        wakeup_patch.start()
+        self.addCleanup(wakeup_patch.stop)
         self.index_calls: list = []
         self._errors: list = []
 
