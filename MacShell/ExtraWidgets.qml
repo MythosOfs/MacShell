@@ -91,33 +91,75 @@ Item {
     Timer { id: stockTimer; interval: 10 * 60 * 1000; repeat: true; running: root.wantsStocks && !root.asleep; onTriggered: root.refreshStocks() }
 
     // notes + reminders (plain files you can edit anywhere)
+    // Quickshell drops a FileView operation that starts while another one is in flight, and a watched file also reports the
+    // shell's own write. So writes and reloads are serialized per file: one in flight, one pending write (the latest wins),
+    // and the watcher is ignored while a write, a reload or the short cooldown after a save is active.
     property bool _writingNotes: false
-    property bool _writingRem: false
+    property bool _reloadingNotes: false
+    property bool _seedingNotes: false
+    property bool _needSeedNotes: false
     property bool _notesSeeded: false
+    property bool _writingRem: false
+    property bool _reloadingRem: false
+    property bool _seedingRem: false
+    property bool _needSeedRem: false
     property bool _remSeeded: false
+    property var _pendingRem: null
+    readonly property string _notesSeed: "# Notes\n\nWrite anything here — it shows up on the desktop.\nOpen this file from the Notes widget.\n"
+    readonly property string _remSeed: "- [ ] Try the new widgets\n- [x] Install MacShell\n- [ ] Click a circle to tick it off\n"
+    // the config directory must exist before a seed is written: create it, then seed what asked for it
+    Process { id: mkCfg; command: ["mkdir", "-p", root.cfgDir]; onExited: { root.seedNotes(); root.seedReminders(); } }
+    function wantSeed(notes) {
+        if (notes) _needSeedNotes = true; else _needSeedRem = true;
+        if (!mkCfg.running) mkCfg.running = true;
+    }
     function seedNotes() {
-        if (_notesSeeded || _writingNotes) return;
-        _notesSeeded = true;
+        if (!_needSeedNotes || _notesSeeded || _writingNotes || _reloadingNotes) return;
+        _needSeedNotes = false;
+        _seedingNotes = true;
         _writingNotes = true;
-        notesFile.setText("# Notes\n\nWrite anything here — it shows up on the desktop.\nOpen this file from the Notes widget.\n");
+        notesFile.setText(_notesSeed);
     }
     function seedReminders() {
-        if (_remSeeded || _writingRem) return;
-        _remSeeded = true;
-        _writingRem = true;
-        remFile.setText("- [ ] Try the new widgets\n- [x] Install MacShell\n- [ ] Click a circle to tick it off\n");
+        if (!_needSeedRem || _remSeeded) return;
+        if (_writingRem || _reloadingRem) { Qt.callLater(seedReminders); return; }
+        _needSeedRem = false;
+        _seedingRem = true;
+        writeReminders(_remSeed);
     }
-    function writeReminders(t) { _writingRem = true; remFile.setText(t); }
+    function reloadNotes() { if (_writingNotes || _reloadingNotes || notesCool.running) return; _reloadingNotes = true; notesFile.reload(); }
+    function reloadRem() { if (_writingRem || _reloadingRem) return; _reloadingRem = true; remFile.reload(); }
+    function writeReminders(t) {
+        if (_writingRem || _reloadingRem) { _pendingRem = t; return; }
+        _writingRem = true;
+        remFile.setText(t);
+    }
+    // what the file will hold once queued writes land (reads for edits must not use a stale text())
+    function remCurrent() { return _pendingRem !== null ? _pendingRem : (remFile.loaded ? remFile.text() : ""); }
+    function flushRem() {
+        if (_pendingRem === null || _writingRem || _reloadingRem) return;
+        var t = _pendingRem;
+        _pendingRem = null;
+        writeReminders(t);
+    }
+    Timer { id: notesCool; interval: 250 }
+    Timer { id: remCool; interval: 250 }
     FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false
-               onFileChanged: { if (!root._writingNotes) reload(); }
-               onLoadFailed: Qt.callLater(root.seedNotes)
-               onSaved: { var seeded = root._writingNotes && !loaded; root._writingNotes = false; if (seeded) Qt.callLater(reload); }
-               onSaveFailed: root._writingNotes = false }
+               onFileChanged: root.reloadNotes()
+               onLoaded: root._reloadingNotes = false
+               onLoadFailed: function(error) { root._reloadingNotes = false; if (error === FileViewError.FileNotFound) Qt.callLater(root.wantSeed, true); }
+               onSaved: { root._writingNotes = false; notesCool.restart(); if (root._seedingNotes) { root._seedingNotes = false; root._notesSeeded = true; } Qt.callLater(root.reloadNotes); }
+               onSaveFailed: { root._writingNotes = false; root._seedingNotes = false; } }
     FileView { id: remFile; path: root.cfgDir + "/reminders.md"; atomicWrites: true; blockWrites: true; watchChanges: true; printErrors: false
-               onFileChanged: { if (!root._writingRem) reload(); }
-               onLoadFailed: Qt.callLater(root.seedReminders)
-               onSaved: { var seeded = root._writingRem && !loaded; root._writingRem = false; if (seeded) Qt.callLater(reload); }
-               onSaveFailed: root._writingRem = false }
+               onFileChanged: { if (!remCool.running) root.reloadRem(); }
+               onLoaded: { root._reloadingRem = false; root.flushRem(); }
+               onLoadFailed: function(error) { root._reloadingRem = false; if (error === FileViewError.FileNotFound) Qt.callLater(root.wantSeed, false); root.flushRem(); }
+               onSaved: {
+                   root._writingRem = false; remCool.restart();
+                   if (root._seedingRem) { root._seedingRem = false; root._remSeeded = true; }
+                   if (root._pendingRem !== null) root.flushRem(); else Qt.callLater(root.reloadRem);
+               }
+               onSaveFailed: { root._writingRem = false; root._seedingRem = false; root.flushRem(); } }
     readonly property string notesText: notesFile.loaded ? notesFile.text() : ""
     readonly property var reminders: {
         var t = remFile.loaded ? remFile.text() : "", out = [], l = t.split("\n");
@@ -155,9 +197,9 @@ Item {
         if (wantsStocks) refreshStocks();
     }
     function toggleReminder(lineNo) {
-        if (!remFile.loaded) return;
+        if (!remFile.loaded && root._pendingRem === null) return;
         // BUG-161: toggle only the leading markdown checkbox prefix, preserving any "[ ]" in the reminder text.
-        var updated = DesktopWidgets.toggleReminderText(remFile.text(), lineNo);
+        var updated = DesktopWidgets.toggleReminderText(root.remCurrent(), lineNo);
         if (updated === null) return;
         root.writeReminders(updated);
         root.syncReminders();
@@ -168,15 +210,15 @@ Item {
     function addReminder(text) {
         var t = String(text || "").trim();
         if (t === "") return;
-        var cur = remFile.loaded ? remFile.text() : "";
+        var cur = root.remCurrent();
         if (cur !== "" && cur.charAt(cur.length - 1) !== "\n") cur += "\n";
         root.writeReminders(cur + "- [ ] " + t + "\n");
         root.syncReminders();
         if (bar) bar.playSound("pop", 0.5);
     }
     function setReminderText(lineNo, text) {
-        if (!remFile.loaded) return;
-        var l = remFile.text().split("\n");
+        if (!remFile.loaded && root._pendingRem === null) return;
+        var l = root.remCurrent().split("\n");
         if (lineNo < 0 || lineNo >= l.length) return;
         var t = String(text || "").trim();
         if (t === "") { deleteReminder(lineNo); return; }
@@ -185,8 +227,8 @@ Item {
         root.syncReminders();
     }
     function deleteReminder(lineNo) {
-        if (!remFile.loaded) return;
-        var l = remFile.text().split("\n");
+        if (!remFile.loaded && root._pendingRem === null) return;
+        var l = root.remCurrent().split("\n");
         if (lineNo < 0 || lineNo >= l.length) return;
         l.splice(lineNo, 1);
         root.writeReminders(l.join("\n"));

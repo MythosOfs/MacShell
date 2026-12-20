@@ -46,20 +46,29 @@ class StructureTests(unittest.TestCase):
         self.assertIsNone(re.search(r"setText\([^;]*\);\s*(?:\w+\.)?reload\(\)", s))
         for flag in ("_writingNotes", "_writingRem"):
             self.assertIn(f"root.{flag} = false", s)
-            self.assertIn("onSaveFailed: root." + flag, s)
-        self.assertIn("if (!root._writingNotes) reload()", s)
-        self.assertIn("if (!root._writingRem) reload()", s)
-        self.assertEqual(s.count("onLoadFailed: Qt.callLater("), 2)
-        self.assertIn("_notesSeeded", s)
-        self.assertIn("_remSeeded", s)
+        self.assertIn("onSaveFailed: { root._writingNotes = false", s)
+        self.assertIn("onSaveFailed: { root._writingRem = false", s)
+        self.assertIn("function reloadRem() { if (_writingRem || _reloadingRem) return;", s)
+        self.assertIn("if (!remCool.running) root.reloadRem()", s)
+        self.assertIn("Qt.callLater(root.reloadRem)", s)
+        self.assertIn("error === FileViewError.FileNotFound", s)
+        self.assertIn('"mkdir", "-p"', s)
+        # seeded flags are only set after a successful save, so a failed first write can be retried
+        self.assertIn("root._notesSeeded = true", s)
+        self.assertIn("root._remSeeded = true", s)
+        self.assertNotRegex(s, r"_(?:notes|rem)Seeded = true;\s*_writing")
 
     def test_safe_capture_gates_on_fullscreen_unmap(self):
         s = (ROOT / "MacShell" / "SafeCapture.qml").read_text()
         self.assertRegex(s, r"readonly property bool gone:.*!alive\(want\).*fullscreen === true")
         self.assertRegex(s, r"live:.*!gone")
         self.assertIn("captureSource: held", s)
+        self.assertIn("t.appId !== undefined || t.fullscreen !== undefined", s)
+        self.assertIn("rejoinT.stop(); reviveA.stop(); reviveB.stop(); reviving = false;", s)
+        self.assertRegex(s, r"readonly property bool armed:.*!gone")
+        self.assertRegex(s, r"if \(gone\) return;\s*Gate\.noteFail\(\);")
         self.assertIn("sc.held = null", s)
-        self.assertRegex(s, r"if \(want === null \|\| gone \|\| !alive\(want\)\) return;")
+        self.assertRegex(s, r"if \(want === null \|\| !alive\(want\) \|\| want\.fullscreen === true\) return;")
 
 
 if __name__ == "__main__":

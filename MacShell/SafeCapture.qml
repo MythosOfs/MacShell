@@ -41,7 +41,7 @@ ScreencopyView {
     property var held: null              // what is actually attached
     property bool dead: false            // rebuilt too often without ever getting a picture: stop asking (see above)
     property bool reviving: false        // the source is being rebuilt right now
-    readonly property bool armed: want !== null && held === want && !dead && !reviving && !hold && hasContent === true   // safe to request a single frame
+    readonly property bool armed: want !== null && held === want && !dead && !reviving && !hold && !gone && hasContent === true   // safe to request a single frame
 
     // `pulse` is how a single frame is requested (see snap()): switching `live` on makes Quickshell request one frame ONLY when a
     // capture context exists, and silently does nothing when it does not. captureFrame() itself logs "Cannot capture frame, as no
@@ -67,12 +67,12 @@ ScreencopyView {
     // the source is released after the grace period, and a fresh capture is attached again once the target is back (debounced).
     readonly property bool gone: want !== null && (!alive(want) || want.fullscreen === true)
     onGoneChanged: {
-        if (gone) { attachT.stop(); goneT.restart(); return; }
+        if (gone) { attachT.stop(); rejoinT.stop(); reviveA.stop(); reviveB.stop(); reviving = false; goneT.restart(); return; }
         goneT.stop();
         if (want !== null && held === null && !reviving && !hold && !dead) rejoinT.restart();
     }
     Timer { id: goneT; interval: sc.graceMs; onTriggered: { if (sc.gone) sc.held = null; } }
-    Timer { id: rejoinT; interval: 150; onTriggered: { if (!sc.gone && sc.held === null && !sc.reviving && !sc.hold) sc.attach(); } }
+    Timer { id: rejoinT; interval: 150; onTriggered: { if (sc.want !== null && !sc.gone && sc.held === null && !sc.reviving && !sc.hold && !sc.dead) sc.attach(); } }
 
     // one frame, only when it is safe. Never calls captureFrame() directly, so it can never warn.
     function snap() {
@@ -88,7 +88,7 @@ ScreencopyView {
     function alive(t) {
         if (t === null || t === undefined) return false;
         try {
-            if (!(t.wayland !== undefined || t.address !== undefined)) return true;
+            if (!(t.wayland !== undefined || t.address !== undefined || t.appId !== undefined || t.fullscreen !== undefined)) return true;
             var ts = ToplevelManager.toplevels.values;
             for (var i = 0; i < ts.length; i++) if (ts[i] === t) return true;
             return false;
@@ -102,7 +102,7 @@ ScreencopyView {
     property real heldAt: 0              // when the current source was attached
     property bool ended: false           // Hyprland ended the capture (it HAD a picture and lost it): no frame is in flight any more
     function recover(fast) {
-        if (want === null || held === null || reviving || dead || hold) return;
+        if (want === null || held === null || reviving || dead || hold || want.fullscreen === true) return;
         // The window is already gone (abrupt close / Force Quit): wait out the grace period and release the source, but
         // never rebuild a capture on the dying toplevel (attach() refuses it too).
         if (!alive(want)) {
@@ -161,6 +161,7 @@ ScreencopyView {
         // it HAD a picture and lost it: Hyprland ended the capture. Rebuild right away (no frame is in flight any more)
         hadContent = false;
         ended = true;
+        if (gone) return;
         Gate.noteFail();
         if (held !== null && want !== null && !hold && !Gate.isStorm()) recover(true);
     }
@@ -175,7 +176,7 @@ ScreencopyView {
     property int missTicks: 0
     Timer {
         interval: 250; repeat: true
-        running: sc.want !== null && sc.held !== null && !sc.dead && !sc.reviving && !sc.hold && sc.hasContent === false
+        running: sc.want !== null && sc.held !== null && !sc.dead && !sc.reviving && !sc.hold && !sc.gone && sc.hasContent === false
         onTriggered: { if (++sc.missTicks >= 2) { sc.missTicks = 0; sc.recover(); } }
         onRunningChanged: if (!running) sc.missTicks = 0
     }
@@ -186,7 +187,7 @@ ScreencopyView {
     // A capture context is created through attach(): globally at most one every few ms (CaptureGate.slotDelay), so a workspace switch,
     // a batch of new windows or the shell's own start never creates dozens of contexts in the same instant.
     function attach() {
-        if (want === null || gone || !alive(want)) return;
+        if (want === null || !alive(want) || want.fullscreen === true) return;
         var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
         if (d <= 0) { held = want; return; }
@@ -197,9 +198,10 @@ ScreencopyView {
 
     onWantChanged: {
         tries = 0; missTicks = 0; dead = false;
-        wakeT.stop(); reviveA.stop(); reviveB.stop(); reviving = false;
+        wakeT.stop(); reviveA.stop(); reviveB.stop(); goneT.stop(); rejoinT.stop(); reviving = false;
         if (want !== null && alive(want)) { releaseT.stop(); if (held !== want) attach(); else attachT.stop(); }
         else { attachT.stop(); if (held !== null) releaseT.restart(); }
+        if (gone) goneT.restart();
     }
     Component.onCompleted: { log("created"); if (want !== null) attach(); }
     Component.onDestruction: log("destroyed")
