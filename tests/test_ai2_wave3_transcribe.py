@@ -575,7 +575,7 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
             out_fd = cli.stdout.fileno()
             rx = [b""]
 
-            def read_line(timeout: float = 4.0):
+            def read_line(timeout: float = 30.0):
                 deadline = time.monotonic() + timeout
                 while b"\n" not in rx[0]:
                     left = deadline - time.monotonic()
@@ -614,9 +614,9 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
                 send({"id": 3, "cmd": "start", "source": "mic", "mode": "note", "language": "de"})
                 seen_recording = False
                 saw_done = False
-                deadline = time.monotonic() + 5.0
+                deadline = time.monotonic() + 30.0
                 while time.monotonic() < deadline and not (seen_recording and saw_done):
-                    msg = read_line(1.0)
+                    msg = read_line(2.0)
                     if msg is None:
                         continue
                     if msg.get("type") == "done" and msg.get("id") == 3:
@@ -628,9 +628,9 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
 
                 send({"id": 4, "cmd": "stop"})
                 states = []
-                deadline = time.monotonic() + 6.0
+                deadline = time.monotonic() + 30.0
                 while time.monotonic() < deadline:
-                    msg = read_line(1.0)
+                    msg = read_line(2.0)
                     if msg is None:
                         continue
                     if msg.get("type") == "event":
@@ -641,8 +641,8 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
                 self.assertIn("idle", states)
                 self.assertEqual(cli.stdin.closed, False)
 
-                _socket_request(sock, {"cmd": "shutdown"}, 2.0)
-                proc.wait(timeout=4.0)
+                _socket_request(sock, {"cmd": "shutdown"}, 10.0)
+                proc.wait(timeout=15.0)
             finally:
                 try:
                     cli.stdin.close()

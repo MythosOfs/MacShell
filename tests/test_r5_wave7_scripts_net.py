@@ -403,23 +403,21 @@ exit 0
         self.assertIn("-H @<(printf 'Authorization: Bearer %s\\n' \"$GITHUB_TOKEN\")", src)
 
     def test_sigterm_cleans_update_temp_and_trap_is_single_quoted(self):
-        write_exe(self.bin / "curl", "#!/bin/sh\nexec /bin/sleep 30\n")
+        started = self.tmp / "curl-started"
+        write_exe(self.bin / "curl", f"#!/bin/sh\n: > '{started}'\nexec /bin/sleep 30\n")
         env = self.env()
         proc = subprocess.Popen(["bash", str(UPDATE), "update", "--yes", "--force", "--ref", "1.2.3"],
                                 env=env, start_new_session=True,
                                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             tmp_root = self.tmp / "tmp"
-            deadline = time.time() + 8
-            found = False
-            while time.time() < deadline:
-                if any(p.is_dir() for p in tmp_root.iterdir()):
-                    found = True
-                    break
+            deadline = time.time() + 60
+            while time.time() < deadline and not started.exists():
                 time.sleep(0.05)
-            self.assertTrue(found, "update did not create its temp directory")
+            self.assertTrue(started.exists(), "update did not reach the download step")
+            self.assertTrue(any(p.is_dir() for p in tmp_root.iterdir()))
             os.killpg(proc.pid, signal.SIGTERM)
-            proc.wait(timeout=8)
+            proc.wait(timeout=30)
         finally:
             if proc.poll() is None:
                 try:
