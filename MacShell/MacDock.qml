@@ -2409,7 +2409,6 @@ Scope {
 
                 readonly property bool stackOpen: root.stackFolder !== null && (root.stackScreen === "" || root.stackScreen === win.modelData.name)
                 readonly property bool tucked: wantsHide && !revealed && !menuOpen && !stackOpen && !dragging && !tearing
-                readonly property bool resting: !hh.hovered && !menuOpen && !stackOpen && !dragging && !tearing
                 readonly property real refLeft: (width - root.totalW0) / 2
                 readonly property real refTop: (height - root.totalW0) / 2
                 readonly property real activeTop: height - root.margin - root.bgHeight
@@ -2662,7 +2661,7 @@ Scope {
                                         ? !(root.bar && root.bar.gaming)
                                         : !ui.tucked)
                                     hold: quiet || gw.gone || gw.closing || gw.fsHold
-                                    wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked && !ui.resting && !gw.fsHold
+                                    wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked && !gw.fsHold
                                     Timer {
                                         // With Real-time glass ON no periodic snaps for !gw.overlap
                                         // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.

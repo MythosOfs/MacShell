@@ -679,7 +679,7 @@ Scope {
     property string spotWant: "home"          // which Spotlight panel the next request opens: home | clip | emoji | apps
     property int nightTemp: 4000
     // Control Center: ids of the enabled controls, in order (edit with Control Center → Edit Controls)
-    property var ccControls: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "tv", "display", "sound"]
+    property var ccControls: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "gaming", "nightshift", "keepawake", "tv", "mirroring", "display", "sound"]
     // Control Center: where each control sits, "id:col:row" strings (a string list so the settings signature notices changes). Controls
     // without an entry are placed first-fit; once the user edits the layout every control gets an entry, so nothing re-flows by itself.
     property var ccPos: []

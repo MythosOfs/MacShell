@@ -1357,7 +1357,7 @@ Item {
                                         width: (ccEditRow.width - barCtx.ccGap) / 2
                                         t: ccPalCtx; gx: ccg
                                         text: I18n.tr("Reset")
-                                        onClicked: { barCtx.ccControls = barCtx.ccDefault.slice(); barCtx.ccPos = []; barCtx.ccSizes = []; }
+                                        onClicked: { barCtx.ccControls = barCtx.ccDefault.slice(); barCtx.ccPos = []; barCtx.ccSizes = barCtx.ccDefaultSizes.slice(); }
                                     }
                                     CCPill { barCtx: cc.barCtx;
                                         width: uiCtx.ccEdit ? (ccEditRow.width - barCtx.ccGap) / 2 : ccEditRow.width

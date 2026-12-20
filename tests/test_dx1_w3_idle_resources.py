@@ -308,32 +308,69 @@ class MacBarIdleGates(unittest.TestCase):
         cat = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'\{ id: "(\w+)",.*?w: (\d), h: (\d)', MACBAR)}
         ids = json.loads(re.search(r"readonly property var ccDefault: (\[.*?\])", MACBAR).group(1))
         sizes = json.loads(re.search(r"readonly property var ccDefaultSizes: (\[.*?\])", MACBAR).group(1))
-        self.assertIn("gaming", ids)
+        init = json.loads(re.search(r"property var ccControls: (\[.*?\])", MACBAR).group(1))
+        self.assertEqual(init, ids, "ccControls initial value matches ccDefault")
+        self.assertIn("gaming", init)
+        self.assertIn("mirroring", init)
         self.assertIn("cg.indexOf(\"gaming\") < 0", MACBAR)
-        for s in sizes:
-            i, w, h = s.split(":")
-            cat[i] = (int(w), int(h))
-        def pack(control_ids):
+        def catalog(active_sizes):
+            c = dict(cat)
+            for s in active_sizes:
+                i, w, h = s.split(":")
+                c[i] = (int(w), int(h))
+            return c
+        def pack(control_ids, active_sizes):
+            c = catalog(active_sizes)
             occ = set()
             for i in control_ids:
-                w, h = cat[i]
+                w, h = c[i]
                 r = 0
                 while True:
-                    c = next((c for c in range(5 - w) if all((y, x) not in occ for y in range(r, r + h) for x in range(c, c + w))), None)
-                    if c is not None:
-                        occ.update((y, x) for y in range(r, r + h) for x in range(c, c + w))
+                    col = next((col for col in range(5 - w) if all((y, x) not in occ for y in range(r, r + h) for x in range(col, col + w))), None)
+                    if col is not None:
+                        occ.update((y, x) for y in range(r, r + h) for x in range(col, col + w))
                         break
                     r += 1
             rows = max(y for y, _ in occ) + 1
-            self.assertEqual(len(occ), rows * 4, "default Control Center layout has a hole")
+            self.assertEqual(len(occ), rows * 4, f"Control Center layout has a hole: {control_ids}")
             self.assertEqual(len(occ) % 4, 0)
             return rows
         for settings in ({}, {"wallpaper": "/tmp/x.jpg"}):
-            controls = settings.get("ccControls", ids)[:]
+            controls = settings.get("ccControls", init)[:]
+            active_sizes = settings.get("ccSizes", sizes)[:]
+            # fresh settings / failed bar settings keep the initial controls; migrations only add missing ids
             if not settings.get("ccMigGame", False) and "gaming" not in controls:
-                controls.append("gaming")
+                controls.insert(controls.index("record") + 1 if "record" in controls else len(controls), "gaming")
+            if not settings.get("ccMigRec", False) and "record" not in controls:
+                controls.insert(controls.index("focus") + 1 if "focus" in controls else len(controls), "record")
+            if not settings.get("ccMigTv", False) and "tv" not in controls:
+                controls.insert(controls.index("gaming") + 1 if "gaming" in controls else len(controls), "tv")
             self.assertEqual(controls.count("gaming"), 1, settings)
-            self.assertGreaterEqual(pack(controls), 1)
+            self.assertEqual(controls.count("mirroring"), 1, settings)
+            self.assertGreaterEqual(pack(controls, active_sizes), 1)
+
+    def test_control_center_reset_restores_default_sizes_without_holes(self):
+        panel = (SHELL / "ControlCenterPanel.qml").read_text(encoding="utf-8")
+        self.assertIn("barCtx.ccSizes = barCtx.ccDefaultSizes.slice()", panel)
+        self.assertNotIn("barCtx.ccSizes = []", panel)
+        cat = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'\{ id: "(\w+)",.*?w: (\d), h: (\d)', MACBAR)}
+        ids = json.loads(re.search(r"readonly property var ccDefault: (\[.*?\])", MACBAR).group(1))
+        sizes = json.loads(re.search(r"readonly property var ccDefaultSizes: (\[.*?\])", MACBAR).group(1))
+        for s in sizes:
+            i, w, h = s.split(":")
+            cat[i] = (int(w), int(h))
+        occ = set()
+        for i in ids:
+            w, h = cat[i]
+            r = 0
+            while True:
+                col = next((col for col in range(5 - w) if all((y, x) not in occ for y in range(r, r + h) for x in range(col, col + w))), None)
+                if col is not None:
+                    occ.update((y, x) for y in range(r, r + h) for x in range(col, col + w))
+                    break
+                r += 1
+        rows = max(y for y, _ in occ) + 1
+        self.assertEqual(len(occ), rows * 4, "reset Control Center layout has a hole")
 
     def test_fresh_settings_keep_the_default_layout(self):
         self.assertIn("root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true;", MACBAR)

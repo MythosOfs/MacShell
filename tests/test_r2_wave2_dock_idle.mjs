@@ -94,6 +94,38 @@ function extractBlock(src, header) {
         "glassRT off pauses safety timer while tucked",
     );
 
+    // Resting Real-time Dock glass stays live behind overlapping windows; only fullscreen transitions are held
+    const holdExpr = /hold:\s*([^\n]+)/.exec(scBlock)?.[1]?.trim();
+    assert.ok(holdExpr, "GlassCapture hold binding found in MacDock.qml");
+    assert.doesNotMatch(wantLiveExpr, /resting|hovered/, "resting Dock must not freeze Real-time glass updates");
+    const evalFullscreen = ({ glassRT, canRun, overlap, tucked, fsHold }) => {
+        const ctx = vm.createContext({
+            root: { glassRT },
+            ui: { tucked },
+            gw: { overlap, fsHold, gone: false, closing: false },
+            sc: { canRun, armed: true, wantLive: false },
+            quiet: false,
+            canRun,
+        });
+        const wantLive = vm.runInContext(`(${wantLiveExpr})`, ctx);
+        const hold = vm.runInContext(`(${holdExpr})`, ctx);
+        return { wantLive, hold };
+    };
+    assert.deepEqual(
+        evalFullscreen({ glassRT: true, canRun: true, overlap: true, tucked: false, fsHold: false }),
+        { wantLive: true, hold: false },
+        "resting Real-time Dock glass keeps streaming behind overlapping windows",
+    );
+    assert.deepEqual(
+        evalFullscreen({ glassRT: true, canRun: true, overlap: true, tucked: false, fsHold: true }),
+        { wantLive: false, hold: true },
+        "fullscreen transition hold suppresses new frames on the toggled window",
+    );
+    assert.match(scBlock, /want:\s*\([^\n]*!gw\.fsHold/);
+    const hyprHandler = extractFn(dockQml, "handleDockHyprEvent");
+    assert.match(hyprHandler, /if \(name === "fullscreen"\) \{ root\.fullscreenHold = true; fullscreenHoldT\.restart\(\); \}/,
+        "raw fullscreen event arms the capture hold before foreign-toplevel state updates");
+
     // One-shot snaps on initial held attach and workspace return remain intact
     assert.match(scBlock, /onHeldChanged:\s*\{\s*if \(held !== null && sc\.canRun\) firstShot\.restart\(\);\s*\}/);
     assert.match(dockQml, /onGoneChanged:\s*if \(!gone && !sc\.wantLive && sc\.armed\) sc\.snap\(\)/);
