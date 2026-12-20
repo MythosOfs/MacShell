@@ -480,7 +480,7 @@ Scope {
         { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell" }
     ]
 
-    // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup (R2-PERF-007).
+    // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup.
     LazyLoader {
         id: prefsLoader
     }
@@ -1227,7 +1227,7 @@ Scope {
         return m;
     }
 
-    // R2-PERF-009: Coalesce startup/toplevel/settings bursts into one rebuild per frame without losing events.
+    // Coalesce startup/toplevel/settings bursts into one rebuild per frame without losing events.
     property bool rebuildQueued: false
     function scheduleRebuild() {
         if (rebuildQueued) return;
@@ -1531,7 +1531,7 @@ Scope {
         return name !== "windowtitle" && name !== "windowtitlev2"
             && name !== "activewindow" && name !== "screencast" && name !== "screencastv2";
     }
-    // B2 (Item 549 R2-Wave 11): compositor events that wake paced overlap captures into a short 60 fps live burst.
+    // Compositor events that wake paced overlap captures into a short 60 fps live burst.
     // Explicitly ignores screencast/screencastv2 (our own captures), windowtitle/windowtitlev2, and raw activewindow
     // (which Hyprland also emits on pure title updates); focus changes wake via activewindowv2 only on address change.
     property int glassBurstTick: 0
@@ -1782,7 +1782,7 @@ Scope {
             // Escape (and the rest of ui's key handling) reaches it.
             WlrLayershell.keyboardFocus: (ui.menuOpen || ui.stackOpen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-            // R2-BUG-001: Deterministic click-outside dismissal for the Dock context menu and folder stack
+            // Deterministic click-outside dismissal for the Dock context menu and folder stack
             // (works even when hideMode === "never", without conflicting with WlrKeyboardFocus.Exclusive).
             // Mapped ONLY while a popup is open (0 idle cost) over the exact complement of `win` so it
             // never overlaps `win`, never interferes with Escape/hover, and immediately closes on any outside press.
@@ -2507,7 +2507,7 @@ Scope {
                         // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
                         readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
-                        // R2-PERF-014: flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
+                        // flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
                         // inside `flatRoot` (the sourceItem of `bsrc`) forced a redundant full-screen FBO render and a
                         // secondary dirty/commit pass ~12 ms after every capture frame. Kept as a disabled zero-cost stub
                         // (`sourceItem: null`, `visible: false`) only because tests/test_window_management.mjs asserts its id/live.
@@ -2619,11 +2619,11 @@ Scope {
                                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
                                     glassOn: !ui.tucked && gw.overlap
                                     want: (gw.near && !gw.gone && !gw.closing && !root.backdropDraining) ? gw.tl : null
-                                    // B2 (R2-Wave 11): event-/motion-paced live bursts (1.3 s smooth 60 fps on any
+                                    // Event-/motion-paced live bursts (1.3 s smooth 60 fps on any
                                     // window/workspace/focus/dock activity, then 0.4 Hz idle refresh while static).
                                     paceIdle: true
                                     activityTick: root.glassBurstTick + ui.glassBurstTick
-                                    // Real-time glass ON (R2-PERF-001 Option A): a window that reaches the Dock STREAMS (live: every
+                                    // Real-time glass ON: a window that reaches the Dock STREAMS (live: every
                                     // frame the compositor renders during activity bursts). Non-overlapping windows (!gw.overlap) and tucked Docks take NO
                                     // periodic 1.2 s / 3 s snaps (frames are invisible in idle); one-shot initial snap on held /
                                     // workspace change remains, and gw.overlap immediately starts wantLive in the same frame.
@@ -2635,7 +2635,7 @@ Scope {
                                     hold: quiet || gw.gone || gw.closing
                                     wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked
                                     Timer {
-                                        // PERF-021 / R2-PERF-001 Option A: with Real-time glass ON no periodic snaps for !gw.overlap
+                                        // With Real-time glass ON no periodic snaps for !gw.overlap
                                         // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.
                                         interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 1000
                                         repeat: true

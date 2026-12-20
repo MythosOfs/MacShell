@@ -102,7 +102,6 @@ Scope {
 
     // shared helpers from shell.qml (window geometry poller, wallpaper lookup)
     property var hub: null
-    // R2-PERF-005: true when shell.qml's central pre-filtered Hyprland event hub is attached.
     // All MacBar Hyprland event consumers attach to root.hub so our own screencast/screencastv2 events never wake
     // MacBar in idle; a standalone fallback keeps Hyprland.onRawEvent working when hub is null.
     readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
@@ -6151,9 +6150,9 @@ Scope {
     onSettingsSigChanged: if (settingsReady) saveTimer.restart()
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 
-    // R2-BUG-014 / R2-PERF-008: coalesce rapid FileView writes through Qt.callLater and serialize against an
-    // in-flight store.setText() (completed by onSaved / onSaveFailed) so Quickshell's FileView never drops an
-    // active write operation ("got operation finished from dropped operation").
+    // Coalesce rapid FileView writes through Qt.callLater and serialize against an in-flight store.setText()
+    // (completed by onSaved / onSaveFailed) so Quickshell's FileView never drops an active write operation
+    // ("got operation finished from dropped operation").
     property string storeWritePending: ""
     property bool storeWriteScheduled: false
     property bool storeWriteInFlight: false
@@ -7770,10 +7769,10 @@ Scope {
             // the same spot was lost (E2E-BUG-003). Once the shrink has been committed the cursor is moved onto its own
             // position, which makes Hyprland hand the pointer to the window below.
             property bool pointerRefocus: false
-            // R2-BUG-010 (E2E-BUG-003): the dispatch in onAfterAnimating runs right before w.update() commits the
-            // shrunk set_size, so Hyprland can receive the IPC before the Wayland commit lands. A single follow-up
-            // dispatch waits for frameSwapped (the committed frame) + a 1-frame settle, and cancels immediately if
-            // a modal re-opens or another resize starts (never calls w.update(), so no render loop).
+            // The dispatch in onAfterAnimating runs right before w.update() commits the shrunk set_size, so Hyprland
+            // can receive the IPC before the Wayland commit lands. A single follow-up dispatch waits for frameSwapped
+            // (the committed frame) + a 1-frame settle, and cancels immediately if a modal re-opens or another resize
+            // starts (never calls w.update(), so no render loop).
             property bool pointerRefocusWaitingSwap: false
             property bool pointerRefocusPending: false
             function armPointerRefocusPostCommit() {
@@ -8637,7 +8636,7 @@ Scope {
                 // full-height mask only exists on the monitor that owns the menu). Raw events keep this free of polling.
                 // MenuBar.shouldDismissOnHyprEvent ignores the empty activewindowv2 that Hyprland emits for the menu's own
                 // keyboard grab (it would otherwise close every menu ~120 ms after opening).
-                // R2-PERF-005: consume the pre-filtered central hub (and disconnect completely when no modal is open);
+                // Consume the pre-filtered central hub (and disconnect completely when no modal is open);
                 // fall back to Hyprland directly only when MacBar is loaded standalone without shell.qml's hub.
                 function handleDismissHyprEvent(name, data) {
                     if (!ui.modalOpen) return;
@@ -9164,7 +9163,7 @@ Scope {
                                         required property bool actPulse
                                         required property string actAction
                                         required property string actStop
-                                        // R2-PERF-004: only animate while this pill is actually visible on screen (not hidden,
+                                        // Only animate while this pill is actually visible on screen (not hidden,
                                         // not auto-hidden, not tucked in a closed overflow shelf, not in Game Mode).
                                         readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || overflowPop.shown) && actPulse && !root.reduceMotion && !root.gaming
                                         height: 20; radius: 10

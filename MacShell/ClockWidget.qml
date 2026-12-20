@@ -86,7 +86,7 @@ Item {
         w.now = d
     }
 
-    // R5-WAVE4: 1 Hz instead of 33 ms. The dial ticks are interpolated on the render thread by a
+    // 1 Hz instead of 33 ms. The dial ticks are interpolated on the render thread by a
     // `Behavior on opacity` (see the Repeater delegate below), so the JS engine wakes up once a second
     // instead of 30 times (~7200 binding evaluations/s -> ~240) and still gets a smooth sweep.
     // Pause while hidden behind windows or gaming.
@@ -269,7 +269,7 @@ Item {
             rotation: tick.a
             color: w.dark ? "white" : "#0C0D0F"
             opacity: (w.dark ? 0.9 : 1.0) * (ahead + (past - ahead) * frac)
-            // R5-WAVE4: the 1 Hz tick only sets the target opacity; the render thread glides between
+            // the 1 Hz tick only sets the target opacity; the render thread glides between
             // the two values (950 of 1000 ms, linear), so the sweep stays smooth without JS wakeups.
             Behavior on opacity {
                 enabled: !w.wrapReset && !w.preview && w.visible && !w.occluded

@@ -26,7 +26,7 @@ Item {
     property alias want: cap.want
     property bool wantLive: false
     property bool hold: false
-    // B2 (Item 549 R2-Wave 11): Event-/motion-paced live capture for always-on surfaces (the Dock).
+    // Event-/motion-paced live capture for always-on surfaces (the Dock).
     // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
     // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
     // sustained motion like drag/resize/hover sweep), then drops `cap.wantLive` to false while keeping the
@@ -230,7 +230,7 @@ Item {
         function onImplicitHeightChanged() { if (glassCap.hasContent && glassCap.keepOk) glassCap.updKeep(); }
         // `live` dropping is the end of a frame request: a single shot (snap(), also the one after a resize) or a stream that stopped.
         // That frame lands a moment later, so the kept copy is due once more (see keepT).
-        // R2-PERF-001 + R2-Wave 11 Opus polish: only restart a running keepT on the false -> true transition of keepDue
+        // Only restart a running keepT on the false -> true transition of keepDue
         // (e.g. a live stream stopping) so rapid <500 ms snaps cannot starve the keep copy indefinitely.
         function onLiveChanged() {
             if (!cap.live) {
@@ -270,7 +270,7 @@ Item {
         running: glassCap.keepOk && (glassCap.streamLive || glassCap.keepDue)
         onTriggered: {
             keep.scheduleUpdate();
-            // R2-PERF-001: clear keepDue on the first tick after the single-shot request (~500 ms with jitter margin)
+            // Clear keepDue on the first tick after the single-shot request (~500 ms with jitter margin)
             // instead of firing a second redundant tick at 1000 ms.
             if (!glassCap.streamLive && Date.now() - glassCap.askedAt >= interval - 30) glassCap.keepDue = false;
         }

@@ -276,7 +276,7 @@ Scope {
                         visible: status === Image.Ready
                         source: root.info.userlogo ? FileUrl.fromPath(root.info.userlogo) : ""
                         sourceSize.width: 224; sourceSize.height: 224
-                        asynchronous: true                 // R5-WAVE4: no synchronous decode while the About window animates open
+                        asynchronous: true                 // no synchronous decode while the About window animates open
                         fillMode: Image.PreserveAspectFit
                         smooth: true; mipmap: true
                     }
@@ -287,7 +287,7 @@ Scope {
                         visible: !userLogo.visible && status === Image.Ready
                         source: userLogo.visible ? "" : root.distroLogo
                         sourceSize.width: 224; sourceSize.height: 224
-                        asynchronous: true                 // R5-WAVE4: distro logo decoded off the UI thread
+                        asynchronous: true                 // distro logo decoded off the UI thread
                         fillMode: Image.PreserveAspectFit
                         smooth: true; mipmap: true
                     }

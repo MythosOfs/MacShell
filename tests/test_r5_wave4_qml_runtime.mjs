@@ -1,4 +1,4 @@
-// R5-Wave 4 (Item 557): secondary QML runtime — ClockWidget 30 Hz -> 1 Hz with render-thread tick
+// Secondary QML runtime — ClockWidget 30 Hz -> 1 Hz with render-thread tick
 // interpolation, atomic MacWidgets FileViews, MissionControl on the shared hub + async wallpaper
 // decode, the remaining synchronous image decodes, and the last non-AI qmllint [missing-property]
 // warnings. Pure source/AST-shape checks: no QML engine, no display, runs in milliseconds.
@@ -62,7 +62,7 @@ test("R5-WAVE4 ClockWidget: 1 Hz timer, minuteKey-driven displayTime, Behavior o
     assert.match(ticks, /Behavior on opacity\s*\{\s*enabled:\s*!w\.wrapReset && !w\.preview && w\.visible && !w\.occluded\s*;?\s*NumberAnimation\s*\{\s*duration:\s*950;\s*easing\.type:\s*Easing\.Linear\s*\}\s*\}/,
         "tick delegates must interpolate opacity with a 950 ms linear NumberAnimation gated off on wrap/preview/hidden/occluded");
 
-    // R6-WAVE4 wrap guard: wrapReset must be set when secs decrease (59 -> 0) so the 60 ticks jump instead
+    // wrap guard: wrapReset must be set when secs decrease (59 -> 0) so the 60 ticks jump instead
     // of fading backwards, and it must clear again on the next normal tick.
     assert.match(src, /property bool wrapReset:\s*false/, "ClockWidget must declare wrapReset");
     assert.match(src, /onTriggered:\s*w\.applyNow\(new Date\(\)\)/, "timer must update via applyNow()");
@@ -80,7 +80,7 @@ test("R5-WAVE4 ClockWidget: 1 Hz timer, minuteKey-driven displayTime, Behavior o
     assert.equal(fake.wrapReset, false, "normal 1 -> 2 tick must keep the Behavior enabled");
 });
 
-// ── 1b. R6-WAVE4 LGlass: liveBackdrop opt-out gates the live FBO capture ──
+// ── 1b. LGlass: liveBackdrop opt-out gates the live FBO capture ──
 test("R6-WAVE4 LGlass: liveBackdrop gates bsrc.live and bblur.live", () => {
     const src = read("MacShell/LGlass.qml");
     assert.match(src, /property bool liveBackdrop:\s*true/,

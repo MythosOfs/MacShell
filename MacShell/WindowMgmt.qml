@@ -12,7 +12,7 @@ import "shared/Fonts.js" as Fonts
 Scope {
     id: root
     property var hub: null
-    // R3-PERF-007: true when shell.qml's central pre-filtered Hyprland event hub is attached.
+    // True when shell.qml's central pre-filtered Hyprland event hub is attached.
     readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     readonly property var dock: hub ? hub.dock : null
     readonly property var bar: hub ? hub.bar : null
@@ -803,7 +803,7 @@ Scope {
     }
 
     // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug (BUG-041).
-    // R3-PERF-007: attach to shell.qml's pre-filtered hub so screencast/screencastv2 events never wake WindowMgmt;
+    // Attach to shell.qml's pre-filtered hub so screencast/screencastv2 events never wake WindowMgmt;
     // keep a standalone fallback with the same front-door filter when hub is null.
     function handleHyprEvent(en, data) {
         if (en === "closewindow") {

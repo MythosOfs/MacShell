@@ -1,4 +1,4 @@
-"""R3-Wave 1: Game Mode / wallpaper script fixes (R3-BUG-001..006, R3-PERF-008, R3-PERF-010).
+"""Game Mode / wallpaper script fixes.
 
 Black-box tests: every script runs against its own temp HOME / XDG_RUNTIME_DIR with fake binaries first in PATH.
 No live Hyprland, mpvpaper, GPU, qs or desktop state is touched.
@@ -191,7 +191,7 @@ class GamingModeBug001(Env):
         self.assertEqual(proc_state(own.pid), "T")
 
     def test_marker_written_without_socket(self):
-        # R3-BUG-004 script part: the supervisor must be able to start paused before the socket exists
+        # the supervisor must be able to start paused before the socket exists
         self.assertEqual(self.sh(WALLPAUSE, "DP-2", "pause").returncode, 0)
         self.assertEqual((self.run_dir / "macshell-mpv-DP-2.paused").read_text().strip(), "true")
 
@@ -385,7 +385,7 @@ class SupervisorTests(Env):
         self.assertTrue(wait_for(lambda: p.poll() is not None, 10))
 
     def test_late_supervisor_of_older_pick_never_overwrites_pidfile(self):
-        # R3-BUG-005: A's supervisor starts after B was picked; wallsup.pid must keep pointing at B's supervisor
+        # A's supervisor starts after B was picked; wallsup.pid must keep pointing at B's supervisor
         b = self.start_player(own=True)  # stands in for B's supervisor group; wallsup.pid == b.pid
         (self.run_dir / "macshell-mpv-DP-1.sup.pid").write_text("12345\n")
         state = self.home / "wallpaper-video"

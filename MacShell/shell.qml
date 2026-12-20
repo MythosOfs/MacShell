@@ -536,8 +536,7 @@ ShellRoot {
         Timer { id: geoReqT; onTriggered: sharedHub.geoFlush() }
         // Relaxed one-shot refresh for WindowDecor title / focus updates without waking 60 Hz geometry polling
         Timer { id: decorSync; interval: 40; onTriggered: sharedHub.geoRead() }
-        // R2-PERF-005: ONE central Hyprland rawEvent dispatch for shell.qml. The 11 per-file listeners stay for now
-        // (MacBar/Dock/... follow in later waves); future consumers attach to these hub signals instead of adding
+        // ONE central Hyprland rawEvent dispatch for shell.qml. Future consumers attach to these hub signals instead of adding
         // another Hyprland.onRawEvent handler. Our own screencast / screencastv2 events are dropped at the very front,
         // before any state change or signal emission.
         signal hyprRawEvent(string name, string data)
@@ -797,7 +796,7 @@ ShellRoot {
             running: (sharedHub.barWantsGeo || sharedHub.dockWantsGeo || sharedHub.decorWantsGeo || sharedHub.wmWantsGeo) && sharedHub.ipcBroken
             onTriggered: sharedHub.ipcBroken = false // main poll Timer (triggeredOnStart: true) immediately runs ipcPoll()
         }
-        // R2-PERF-002: while the Hyprland event stream is healthy the safety poll runs every 10 s (it only catches
+        // While the Hyprland event stream is healthy the safety poll runs every 10 s (it only catches
         // changes nobody announced; events still trigger refreshGeo/geoFlush at once). During IPC failure / recovery
         // (ipcBroken or ipcRecovery after a miss) keep the fast 1 s probe so the shell recovers within a second.
         property bool ipcRecovery: false

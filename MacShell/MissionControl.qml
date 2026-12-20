@@ -11,7 +11,7 @@ import "shared/BatchSplit.js" as BatchSplit
 Scope {
     id: root
     property var hub: null
-    // R3-PERF-007: true when shell.qml's central pre-filtered Hyprland event hub is attached.
+    // True when shell.qml's central pre-filtered Hyprland event hub is attached.
     readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     readonly property var dock: hub ? hub.dock : null
     readonly property var bar: hub ? hub.bar : null
@@ -255,11 +255,11 @@ Scope {
     }
     Component.onCompleted: registerLayerRule(false)
     Timer { id: ruleReload; interval: 400; onTriggered: root.registerLayerRule(true) }
-    // R3-PERF-007: attach to shell.qml's pre-filtered hub so screencast* events never wake MissionControl in idle.
+    // Attach to shell.qml's pre-filtered hub so screencast* events never wake MissionControl in idle.
     function handleConfigReloadEvent(en) {
         if (en === "configreloaded") ruleReload.restart();
     }
-    // R5-WAVE9C: one sharedHub listener for both configreloaded and window events (window events only while shown/!warmHold)
+    // One sharedHub listener for both configreloaded and window events (window events only while shown/!warmHold)
     Connections {
         target: root.hasHyprHub ? root.hub : null
         function onHyprRawEvent(name, data) {
@@ -578,7 +578,7 @@ Scope {
         onTriggered: root.refreshNow()
     }
 
-    // R5-WAVE4: the window-event body moved into a function so both the hub signal and the Hyprland fallback
+    // The window-event body moved into a function so both the hub signal and the Hyprland fallback
     // can call it. Prefer the shell's pre-filtered hub over a second listener on Hyprland.rawEvent, so
     // Mission Control is not woken by our own `screencast` / `screencastv2` previews (the hub drops them).
     function handleWindowEvent(name, data) {
@@ -959,7 +959,7 @@ Scope {
                                                 anchors.fill: parent
                                                 visible: mcWin.wpUrl !== ""
                                                 source: mcWin.wpUrl
-                                                // R5-WAVE4: the (up to 24 MP) wallpaper decode must not block the
+                                                // The (up to 24 MP) wallpaper decode must not block the
                                                 // UI thread while Mission Control's open animation runs.
                                                 asynchronous: true
                                                 fillMode: Image.PreserveAspectCrop

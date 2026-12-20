@@ -225,7 +225,7 @@ Item {
                                                                     width: 16; height: 16
                                                                     source: tabRow.tab && tabRow.tab.favIconUrl ? tabRow.tab.favIconUrl : ""
                                                                     sourceSize.width: 32; sourceSize.height: 32
-                                                                    asynchronous: true          // R5-WAVE4: favicons come from the browser tab mixer, never decode on the UI thread
+                                                                    asynchronous: true          // favicons come from the browser tab mixer, never decode on the UI thread
                                                                     fillMode: Image.PreserveAspectFit; smooth: true; mipmap: true
                                                                     visible: status === Image.Ready
                                                                 }
