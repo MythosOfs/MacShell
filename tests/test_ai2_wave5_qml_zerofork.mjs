@@ -37,7 +37,7 @@ function qmlFunction(src, name) {
     assert.ok(sDeb && Number(sDeb[1]) <= 30, `semantic debounce should be <= 30 ms, got ${sDeb && sDeb[1]}`);
     assert.ok(shDeb && Number(shDeb[1]) <= 30, `screenshot debounce should be <= 30 ms, got ${shDeb && shDeb[1]}`);
 
-    assert.match(shot, /id:\s*lookup[\s\S]*?command:\s*\["python3",\s*"-S",\s*"-B",\s*root\.script,\s*"client"\]/);
+    assert.match(shot, /id:\s*lookup[\s\S]*?command:\s*\["python3",\s*"-S",\s*"-I",\s*"-B",\s*root\.script,\s*"client"\]/);
     assert.match(shot, /id:\s*lookup[\s\S]*?stdinEnabled:\s*true/);
     assert.match(shot, /id:\s*clientIdleTimer/);
 }

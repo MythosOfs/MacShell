@@ -11,95 +11,113 @@ function tokens(s) {
     return String(s || "").match(/\s+|[A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF]+|[^\sA-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF]/g) || [];
 }
 
+function popcount(v) {
+    v = v >>> 0;
+    v = v - ((v >>> 1) & 0x55555555);
+    v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
+    return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
+}
+
 // Word-level diff. Same runs stay plain, deletions are red + struck through, additions green.
 // A very large input falls back to a common-prefix/suffix split so the O(n*m) table stays small.
 function diff(a, b) {
     var x = tokens(a), y = tokens(b);
     if (x.length + y.length > 1400) return coarse(x, y);
-    var n = x.length, m = y.length;
-    if (n === 0) { var onlyB = []; for (var q0 = 0; q0 < m; q0++) push(onlyB, "add", y[q0]); return onlyB; }
-    if (m === 0) { var onlyA = []; for (var p0 = 0; p0 < n; p0++) push(onlyA, "del", x[p0]); return onlyA; }
-    // Bit-parallel LCS (Hyyrö): same recurrence/tie-break as the old Map table, but each DP row is a
-    // 32-bit word list (n*m/32 operations instead of n*m Map/RAM cells). Rows are kept for traceback.
-    var ids = new Map(), nextId = 1, xv = [], yv = [];
-    for (var xi = 0; xi < n; xi++) {
-        var t = x[xi], id = ids.get(t);
-        if (id === undefined) { id = nextId++; ids.set(t, id); }
-        xv.push(id);
+    var n = x.length, m = y.length, lim = n < m ? n : m, pre = 0;
+    while (pre < lim && x[pre] === y[pre]) pre++;
+    var sx = n, sy = m;
+    while (sx > pre && sy > pre && x[sx - 1] === y[sy - 1]) { sx--; sy--; }
+    var out = [];
+    if (pre) push(out, "same", x.slice(0, pre).join(""));
+    var res = middle(x, y, pre, sx, sy, out);
+    // The forward traceback of the untrimmed table may still pair a trimmed suffix token with a
+    // token left over in the middle; the run order (and so the output) would differ, so redo it.
+    if (res && sx < n && crossesSuffix(x, y, pre, sx, sy, res)) {
+        sx = n; sy = m;
+        out = [];
+        if (pre) push(out, "same", x.slice(0, pre).join(""));
+        middle(x, y, pre, n, m, out);
     }
-    for (var yi = 0; yi < m; yi++) {
-        var t2 = y[yi], id2 = ids.get(t2);
-        if (id2 === undefined) { id2 = nextId++; ids.set(t2, id2); }
-        yv.push(id2);
-    }
-    var W = (m + 31) >>> 5;
-    var posBy = new Map();
-    for (var j = 0; j < m; j++) {
-        var pos = m - 1 - j, mid = yv[j], plist = posBy.get(mid);
-        if (!plist) { plist = []; posBy.set(mid, plist); }
-        plist.push(pos);
-    }
-    var matches = new Map();
-    posBy.forEach(function (plist, idm) {
-        var words = [];
-        for (var wi = 0; wi < W; wi++) {
-            var v = 0;
-            for (var p = 0; p < plist.length; p++) {
-                var q = plist[p];
-                if ((q >>> 5) === wi) v |= (1 << (q & 31));
-            }
-            words.push(v >>> 0);
-        }
-        matches.set(idm, words);
-    });
-    var S = [], rows = [];
-    for (var z = 0; z < W; z++) S.push(0);
-    for (var r = n - 1; r >= 0; r--) {
-        var mbits = matches.get(xv[r]);
-        if (mbits) {
-            var YB = [], carry = 1;
-            for (var w = 0; w < W; w++) {
-                var sw = S[w];
-                YB.push(((sw << 1) | carry) >>> 0);
-                carry = sw >>> 31;
-            }
-            var XB = [], D = [], borrow = 0;
-            for (var w2 = 0; w2 < W; w2++) {
-                var xb = (S[w2] | mbits[w2]) >>> 0;
-                XB.push(xb);
-                var d = xb - YB[w2] - borrow;
-                borrow = d < 0 ? 1 : 0;
-                D.push(d >>> 0);
-            }
-            var NS = [];
-            for (var w3 = 0; w3 < W; w3++) NS.push((XB[w3] & ~D[w3]) >>> 0);
-            S = NS;
-        }
-        rows.push(S);
-    }
-    function popcount(v) {
-        v = v >>> 0;
-        v = v - ((v >>> 1) & 0x55555555);
-        v = (v & 0x33333333) + ((v >>> 2) & 0x33333333);
-        return (((v + (v >>> 4)) & 0x0F0F0F0F) * 0x01010101) >>> 24;
-    }
-    function lcs(r0, c0) {
-        if (r0 >= n || c0 >= m) return 0;
-        var count = m - c0, full = count >>> 5, rem = count & 31;
-        var row = rows[n - 1 - r0], total = 0;
-        for (var w = 0; w < full; w++) total += popcount(row[w]);
-        if (rem) total += popcount(row[full] & ((1 << rem) - 1));
-        return total;
-    }
-    var out = [], p = 0, q = 0;
-    while (p < n && q < m) {
-        if (xv[p] === yv[q]) { push(out, "same", x[p]); p++; q++; }
-        else if (lcs(p + 1, q) >= lcs(p, q + 1)) { push(out, "del", x[p]); p++; }
-        else { push(out, "add", y[q]); q++; }
-    }
-    while (p < n) { push(out, "del", x[p]); p++; }
-    while (q < m) { push(out, "add", y[q]); q++; }
+    if (sx < n) push(out, "same", x.slice(sx).join(""));
     return out;
+}
+
+// Bit-parallel LCS (Hyyrö) over the trimmed middle: one flat Uint32Array row table, match masks as
+// packed bits, and a per-row prefix popcount array so the traceback needs one word lookup, not a
+// W-word popcount scan. Returns the leftover middle position range, or null when both sides ran out.
+function middle(x, y, pre, sx, sy, out) {
+    var n1 = sx - pre, m1 = sy - pre, i;
+    if (n1 === 0) { if (m1) push(out, "add", y.slice(pre, sy).join("")); return [0, 0, 0, m1]; }
+    if (m1 === 0) { push(out, "del", x.slice(pre, sx).join("")); return [0, 0, n1, 0]; }
+    var ids = Object.create(null), nextId = 1, xv = new Uint32Array(n1), yv = new Uint32Array(m1);
+    for (i = 0; i < n1; i++) {
+        var t = x[pre + i], id = ids[t];
+        if (id === undefined) { id = nextId++; ids[t] = id; }
+        xv[i] = id;
+    }
+    for (i = 0; i < m1; i++) {
+        var t2 = y[pre + i], id2 = ids[t2];
+        if (id2 === undefined) { id2 = nextId++; ids[t2] = id2; }
+        yv[i] = id2;
+    }
+    var W = (m1 + 31) >>> 5;
+    var masks = new Uint32Array(nextId * W);
+    for (i = 0; i < m1; i++) {
+        var col = m1 - 1 - i;
+        masks[yv[i] * W + (col >>> 5)] |= 1 << (col & 31);
+    }
+    var rows = new Uint32Array((n1 + 1) * W);
+    var cum = new Uint16Array((n1 + 1) * (W + 1));
+    for (var r = n1 - 1; r >= 0; r--) {
+        var row = r * W, nxt = row + W, mb = xv[r] * W, cb = r * (W + 1);
+        var carry = 1, borrow = 0, acc = 0;
+        for (var w = 0; w < W; w++) {
+            var sw = rows[nxt + w];
+            var yb = ((sw << 1) | carry) >>> 0;
+            carry = sw >>> 31;
+            var xb = (sw | masks[mb + w]) >>> 0;
+            var d = xb - yb - borrow;
+            borrow = d < 0 ? 1 : 0;
+            var v = (xb & ~(d >>> 0)) >>> 0;
+            rows[row + w] = v;
+            cum[cb + w] = acc;
+            acc += popcount(v);
+        }
+        cum[cb + W] = acc;
+    }
+    var p = 0, q = 0;
+    while (p < n1 && q < m1) {
+        if (xv[p] === yv[q]) { push(out, "same", x[pre + p]); p++; q++; }
+        else if (lcs(p + 1, q) >= lcs(p, q + 1)) { push(out, "del", x[pre + p]); p++; }
+        else { push(out, "add", y[pre + q]); q++; }
+    }
+    if (p < n1) push(out, "del", x.slice(pre + p, sx).join(""));
+    if (q < m1) push(out, "add", y.slice(pre + q, sy).join(""));
+    if (p >= n1 && q >= m1) return null;
+    return [p, q, n1, m1];
+
+    // LCS length of x[p..] vs y[q..]: popcount of the row bits at and above q's column.
+    function lcs(r, c) {
+        if (r >= n1 || c >= m1) return 0;
+        var hi = m1 - c, wf = hi >>> 5, rem = hi & 31;
+        var v = cum[r * (W + 1) + wf];
+        if (rem) v += popcount(rows[r * W + wf] & ((1 << rem) - 1));
+        return v;
+    }
+}
+
+function crossesSuffix(x, y, pre, sx, sy, res) {
+    var tail = x.length - sx, i, j;
+    if ((sx - pre - res[0] + sy - pre - res[1]) * (tail + 1) > 8192) return true;
+    for (i = pre + res[0]; i < sx; i++) {
+        var t = x[i];
+        for (j = sx; j < x.length; j++) if (x[j] === t) return true;
+    }
+    for (i = pre + res[1]; i < sy; i++) {
+        var t2 = y[i];
+        for (j = sx; j < x.length; j++) if (x[j] === t2) return true;
+    }
+    return false;
 }
 
 function coarse(x, y) {

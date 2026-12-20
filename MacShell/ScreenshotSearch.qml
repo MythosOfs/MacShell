@@ -29,10 +29,10 @@ Scope {
     }
 
     onRequestChanged: {
-        hits = [];
         failed = false;
         failedFor = "";
         if (request === "") {
+            hits = [];
             pending = false;
             debounce.stop();
             if (lookup.running) clientIdleTimer.restart();
@@ -157,7 +157,7 @@ Scope {
     }
     Process {
         id: indexer
-        command: ["python3", "-S", "-B", root.checkScript, "index", "--folder=" + root.folder,
+        command: ["python3", "-S", "-I", "-B", root.checkScript, "index", "--folder=" + root.folder,
                   "--rename-since-ms=" + root.renameSinceMs.toFixed(0)]
         onExited: (code, status) => {
             if (!root.enabled) return;
@@ -312,7 +312,7 @@ Scope {
     Process {
         id: lookup
         property string forRequest: ""
-        command: ["python3", "-S", "-B", root.script, "client"]
+        command: ["python3", "-S", "-I", "-B", root.script, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleClientLine(line) }
         onExited: (code, status) => {
