@@ -32,7 +32,7 @@ function normalizeRightOrder(raw) {
     return out;
 }
 
-// Settings › Menu Bar rows (#1): each picks "always" | "active" (Show When Active) | "never". Rows with `bar` already have a status item;
+// Settings › Menu Bar rows: each picks "always" | "active" (Show When Active) | "never". Rows with `bar` already have a status item;
 // for them the bar widget stays the on/off state (Never = widget off) and only always/active is stored. The others are Control Center
 // controls pinned into the "ccPinned" slot of the bar.
 var BAR_CONTROLS = [
@@ -216,7 +216,7 @@ function shouldDismissOnHyprEvent(name, data) {
 
 // An `activewindowv2` back to the window that was focused when the menu/popover opened is the focus returning from a layer
 // that just let go of the keyboard (Spotlight closing because the Control Center replaced it), not a click into a window:
-// it must not close the menu that just opened (E2E-BUG-004). Addresses compare without a 0x prefix, case-insensitive.
+// it must not close the menu that just opened. Addresses compare without a 0x prefix, case-insensitive.
 function normalizeAddr(a) {
     return String(a === undefined || a === null ? "" : a).replace(/^\s*0x/i, "").trim().toLowerCase();
 }
@@ -616,7 +616,7 @@ function popEscapeAction(st) {
     return "closePop";
 }
 
-// Small most-recently-used cache as an array of { key, ... } entries, oldest first (BUG-022: the auto-contrast tone cache
+// Small most-recently-used cache as an array of { key, ... } entries, oldest first (the auto-contrast tone cache
 // grew by one entry per popup position forever). lruGet moves a hit to the end; lruPut replaces the key's entry and drops
 // the oldest entries beyond max.
 function lruGet(list, key) {
@@ -637,7 +637,7 @@ function lruPut(list, entry, max) {
 
 // The device outputs (sinks that are not streams). Their name and type are known before a node is bound, its properties
 // (api.bluez5.profile, device.bus) only after. The Bluetooth auto-switch reads those of every output, so the outputs stay
-// bound while the stream-heavy full node list is not (PERF-017 review: Game Mode left a new headset unbound).
+// bound while the stream-heavy full node list is not (Game Mode left a new headset unbound).
 function deviceSinks(nodes) {
     return (nodes || []).filter(function (n) { return n && n.isSink && !n.isStream; });
 }

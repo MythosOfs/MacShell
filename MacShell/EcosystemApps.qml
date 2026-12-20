@@ -297,7 +297,7 @@ Scope {
         tmRestoreProc.exitCode = -1;
         root.tmRestoreFinal = "";
         root.tmStatusOk = true;
-        // Unique, never overwriting target (BUG-165): cp -a sees a missing target, so a directory is not nested.
+        // Unique, never overwriting target: cp -a sees a missing target, so a directory is not nested.
         tmRestoreProc.command = ["sh", "-c",
             "base=\"$2\"; dest=\"$base\"; n=1; while [ -e \"$dest\" ] || [ -L \"$dest\" ]; do dest=\"$base-$n\"; n=$((n+1)); done; " +
             "mkdir -p \"$(dirname \"$dest\")\" && cp -a -- \"$1\" \"$dest\" && printf '%s' \"$dest\"",
@@ -506,7 +506,7 @@ Scope {
     property var finderTags: ({})
     property var finderTagDirs: ({})
     property string finderTagFilter: ""
-    property bool finderParentVisible: false   // Miller column 1 is only laid out at >= 540 px (#263)
+    property bool finderParentVisible: false   // Miller column 1 is only laid out at >= 540 px
     property var fnCurProc: null
     property var fnParProc: null
     property int fnCurToken: 0
@@ -553,7 +553,7 @@ Scope {
     }
     function saveFinderTags() {
         // FileView.setText with atomicWrites writes a unique temp file and renames it: no argv size limit and
-        // rapid tag toggles never race each other (BUG-163).
+        // rapid tag toggles never race each other.
         finderTagsStore.setText(JSON.stringify(finderTags, null, 2) + "\n");
     }
     function toggleFinderTag(path, tagId) {
@@ -592,7 +592,7 @@ Scope {
     }
     function finderRefreshParent() {
         // Only scan the parent folder when its Miller column is actually laid out. A narrow Finder window
-        // hides column 1, so the old unconditional second `find` was pure work with no visible result (#263).
+        // hides column 1, so the old unconditional second `find` was pure work with no visible result.
         if (!finderParentVisible) return;
         startFinderPar(finderParentDir);
     }
@@ -611,7 +611,7 @@ Scope {
             id: fnCurJob
             property int runToken: 0
             property string targetPath: ""
-            // %Y (not %y) reports the type of a symlink target, so symlinked folders stay folders (BUG-192).
+            // %Y (not %y) reports the type of a symlink target, so symlinked folders stay folders.
             command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k2,2 -k3,3f | head -n 120", "sh", targetPath]
             stdout: StdioCollector { onStreamFinished: root.finishFinderCur(fnCurJob.runToken, fnCurJob.targetPath, text) }
         }
@@ -697,7 +697,7 @@ Scope {
                             width: parent.width; height: parent.height - 38; spacing: 8
                             readonly property bool showParentCol: width >= 540
                             // Fetch the parent listing only while column 1 is visible, and refresh it when the window
-                            // grows back wide enough to show the column again (#263).
+                            // grows back wide enough to show the column again.
                             onShowParentColChanged: {
                                 root.finderParentVisible = showParentCol;
                                 if (showParentCol) root.finderRefreshParent();

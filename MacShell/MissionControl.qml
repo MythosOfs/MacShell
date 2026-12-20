@@ -28,7 +28,7 @@ Scope {
     property bool showAllSpaces: false         // Mission Control: current space vs all spaces
     property var pickedWs: ({})                // screen name -> workspace picked in Mission Control; unpicked screens show their own active one
     property var extraSpaces: []               // user-created empty workspace IDs while Mission Control is open
-    property var extraSpaceMon: ({})           // workspace ID -> monitor name that created it (BUG-111)
+    property var extraSpaceMon: ({})           // workspace ID -> monitor name that created it
     property int selectedIdx: 0
     property int snapshotTick: 0               // forces refresh when windows move between spaces
 
@@ -204,7 +204,7 @@ Scope {
                 root.geoProcGot = false;
                 root.geoProcSeq = root.geoQ.length > 0 ? root.geoQ[0] : root.evSeq;
             } else {
-                // BUG-040: failed start or exit without onStreamFinished must still drain geoQ so geoSeq stays aligned.
+                // failed start or exit without onStreamFinished must still drain geoQ so geoSeq stays aligned.
                 if (!root.geoProcGot && root.geoQ.length > 0) root.geoQ.shift();
                 root.geoFinish();
             }
@@ -302,7 +302,7 @@ Scope {
     }
 
     function refreshNow() {
-        // PERF-008: bundle monitor+toplevel refreshes through hub.refreshGeo() when available.
+        // bundle monitor+toplevel refreshes through hub.refreshGeo() when available.
         if (hub && hub.refreshGeo) hub.refreshGeo(true);
         else try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { }
         if (geoRunning()) geoAgain = true;
@@ -520,7 +520,7 @@ Scope {
         else go();
     }
 
-    // BUG-111: collect workspace IDs across all monitors so "+" never steals another monitor's workspace.
+    // collect workspace IDs across all monitors so "+" never steals another monitor's workspace.
     function allWorkspaceIds() {
         var ids = extraSpaces.slice();
         var cs = allClients();
@@ -841,7 +841,7 @@ Scope {
                             event.accepted = true;
                         } else if (root.mode === "mission" && event.key >= Qt.Key_1 && event.key <= Qt.Key_9) {
                             var num = event.key - Qt.Key_0;
-                            // BUG-155: only jump to a workspace ID that exists on this monitor.
+                            // only jump to a workspace ID that exists on this monitor.
                             var hasSpace = false;
                             for (var si = 0; si < mcWin.spaces.length; si++) {
                                 if (mcWin.spaces[si].id === num) { hasSpace = true; break; }

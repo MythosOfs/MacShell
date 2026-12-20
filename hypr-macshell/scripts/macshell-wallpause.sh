@@ -18,7 +18,7 @@ else
 fi
 
 # Only OUR players: the mpvpaper processes in the process group of the MacShell wallpaper supervisor (pid in $supfile,
-# see macshell-setwall.sh). Never `pkill -x mpvpaper`: that also hit mpvpaper instances the user started (R3-BUG-002).
+# see macshell-setwall.sh). Never `pkill -x mpvpaper`: that also hit mpvpaper instances the user started.
 # Without a valid supervisor group nothing is signalled.
 supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"
 own_players() {
@@ -31,14 +31,14 @@ own_players() {
 sig_players() { # sig_players <STOP|CONT>
     for _p in $(own_players); do kill "-$1" "$_p" 2>/dev/null; done
 }
-# Game Mode keeps the players stopped: never wake them (R3-BUG-001) and send no IPC, only persist the marker.
+# Game Mode keeps the players stopped: never wake them and send no IPC, only persist the marker.
 gaming=0
 [ -e "$run/macshell-gaming.state" ] && gaming=1
 # a Game Mode SIGSTOP blocks mpv from handling the IPC packet: wake it first (only outside Game Mode)
 [ "$gaming" = 1 ] || sig_players CONT
 
 # One JSON line to an mpv IPC socket. `nc -U -N` needs openbsd-netcat (not a dependency, and the pause then silently
-# did nothing): socat first, then python3, and netcat only as the last resort (BUG-215).
+# did nothing): socat first, then python3, and netcat only as the last resort.
 ipc_send() { # ipc_send <socket> <json>
     if command -v socat >/dev/null 2>&1; then
         printf '%s\n' "$2" | timeout 1 socat - "UNIX-CONNECT:$1" >/dev/null 2>&1
@@ -55,7 +55,7 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
 }
 
 # the marker is written even when the socket does not exist yet, so a supervisor that is about to (re)spawn that
-# output starts paused (R3-BUG-004)
+# output starts paused
 mark() { printf '%s\n' "$v" > "$run/macshell-mpv-$1.paused"; }
 seen=""
 if [ "$1" = all ]; then

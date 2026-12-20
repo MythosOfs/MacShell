@@ -4,12 +4,12 @@
 #   macshell-wallsupervisor.sh <src> <play> <state> <mpv-opts> <supfile> <run-dir> <log> [output...]
 # Started detached (setsid) by macshell-setwall.sh in its own process group; stop_video kills that group.
 src="$1"; play="$2"; state="$3"; opts="$4"; supfile="$5"; run="$6"; log="$7"; shift 7
-# fork-free: `read` is a builtin, `$(cat ...)` forked a subshell and a cat on every call (R3-PERF-008)
+# fork-free: `read` is a builtin, `$(cat ...)` forked a subshell and a cat on every call
 state_ok() { cur=""; IFS= read -r cur 2>/dev/null < "$state"; [ "$cur" = "$src" ]; }
 
 # Register as THE supervisor under the same lock macshell-setwall.sh holds for check -> stop_video -> start_video, and
 # only if this wallpaper is still the chosen one: a late supervisor of an older pick must never overwrite the pidfile
-# of the newer one (R3-BUG-005). The lock fd is closed before any player is spawned, so players never inherit it.
+# of the newer one. The lock fd is closed before any player is spawned, so players never inherit it.
 if command -v flock >/dev/null 2>&1; then
     exec 9>"$run/macshell-setwall.lock" && flock 9
 fi
@@ -20,7 +20,7 @@ rm -f "$run"/macshell-mpv-*.sup.pid
 exec 9>&-
 
 # Send one JSON line to mpv's IPC socket. `nc -U -N` needs openbsd-netcat, which is not a dependency, so the video
-# wallpaper never paused on setups that only have busybox/traditional netcat (BUG-215). socat first, then python3
+# wallpaper never paused on setups that only have busybox/traditional netcat. socat first, then python3
 # (a MacShell dependency), and only then netcat - if it supports -N at all.
 ipc_send() { # ipc_send <socket> <json>
     if command -v socat >/dev/null 2>&1; then
@@ -57,7 +57,7 @@ spawn_out() {
             if [ -S "$run/macshell-mpv-$out.sock" ] && [ "$paused" = true ]; then
                 ipc_send "$run/macshell-mpv-$out.sock" '{"command":["set_property","pause",true]}'
             fi
-            # Game Mode is on: a (re)spawned player must not decode while the game runs (R3-BUG-003)
+            # Game Mode is on: a (re)spawned player must not decode while the game runs
             [ -e "$run/macshell-gaming.state" ] && kill -STOP "$mpid" 2>/dev/null
             wait "$mpid"
             state_ok || exit 0
@@ -130,7 +130,7 @@ reconcile
 
 # Hyprland announces hotplug on its event socket (.socket2.sock): listening there costs no forks while nothing
 # happens, and a new or removed monitor is handled as soon as the event arrives. The old loop forked
-# `hyprctl -j monitors | jq` every 2 s forever, i.e. 60 forks a minute while the user is idle (PERF-121).
+# `hyprctl -j monitors | jq` every 2 s forever, i.e. 60 forks a minute while the user is idle.
 sock2=""
 case "${HYPRLAND_INSTANCE_SIGNATURE:-}" in
     '') ;;
@@ -187,7 +187,7 @@ evread() { # evread <fifo path> — follow the event socket into <fifo>; reconne
         printf 'event-fallback\n' > "$1" 2>/dev/null
         return 0
     fi
-    # A stale socket path (Hyprland restarted) used to be retried twice a second forever, a fork storm (R3-BUG-006).
+    # A stale socket path (Hyprland restarted) used to be retried twice a second forever, a fork storm.
     # Now: exponential backoff 1 -> 30 s; after 5 failures re-resolve the newest socket; after 10 give up to polling.
     fails=0; delay=1
     while :; do

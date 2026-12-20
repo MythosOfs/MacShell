@@ -93,7 +93,7 @@ function buildDesktopStacks(items, enabled, groupBy, nowMs) {
     return out;
 }
 
-// BUG-160: preserve previously fetched stock quotes when a fetch fails or only returns a subset.
+// preserve previously fetched stock quotes when a fetch fails or only returns a subset.
 function mergeStockQuotes(prev, rawText) {
     var out = {};
     if (prev && typeof prev === "object") {
@@ -113,7 +113,7 @@ function mergeStockQuotes(prev, rawText) {
     return out;
 }
 
-// BUG-161: toggle only the leading markdown checkbox prefix, never "[ ]" / "[x]" inside the reminder text.
+// toggle only the leading markdown checkbox prefix, never "[ ]" / "[x]" inside the reminder text.
 function toggleReminderLine(line) {
     var s = String(line === undefined || line === null ? "" : line);
     return s.replace(/^(\s*[-*]\s*)\[( |x|X)\]/, function (_, prefix, mark) {

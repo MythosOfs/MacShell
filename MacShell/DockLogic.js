@@ -63,7 +63,7 @@ function updateRecentApps(prevRecent, closedKeys, pinnedSet, runningSet, maxCoun
 
 function badgeNameMatch(candidate, key) {
     if (candidate === key) return true;
-    // BUG-183: only whole-word prefixes/continuations count, never substrings ("obs" in Obsidian, "mail" in
+    // only whole-word prefixes/continuations count, never substrings ("obs" in Obsidian, "mail" in
     // "Thunderbird Mail"), and a partial name must be at least 4 characters long.
     if (candidate.length < 4 || key.length < 4) return false;
     var sep = /[^a-z0-9\u00c0-\u024f]/;
@@ -140,7 +140,7 @@ function normalizeLocalPaths(paths) {
 // command: the entry's Exec as an argv (Quickshell's DesktopEntry.command, quoting already resolved). It runs as it is,
 // never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
 // without a file code the paths are appended.
-// %F/%U take the whole list in one invocation. %f/%u are single-file codes (BUG-184): one invocation per path.
+// %F/%U take the whole list in one invocation. %f/%u are single-file codes: one invocation per path.
 // buildOpenFilesArgs stays backward compatible (always a flat string[] for one invocation, as MacDock passes it
 // straight to execDetached); buildOpenFilesInvocations returns every invocation for multi-file %f/%u drops.
 function buildOneOpenInvocation(command, paths, singlePath) {
@@ -270,7 +270,7 @@ function probeAlive(u) {
     try { return !!u && typeof u.dockZone === "function"; } catch (err) { return false; }
 }
 // The Dock zone of every live probe (monitor name → rect) and the names of the dead ones. One bad probe must never abort
-// the rest: a single throw used to freeze smart hide's busy map for every monitor until the shell restarted (Item 525).
+// the rest: a single throw used to freeze smart hide's busy map for every monitor until the shell restarted.
 function collectDockZones(probes) {
     var rects = {}, dead = [];
     for (var nm in probes) {

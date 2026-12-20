@@ -141,7 +141,7 @@ Scope {
         imgDimsProc.running = false;
     }
 
-    // BUG-174: hide the pill/toolbar first, wait one event-loop turn (a frame) plus 50 ms before shooting so the
+    // hide the pill/toolbar first, wait one event-loop turn (a frame) plus 50 ms before shooting so the
     // compositor has dropped the overlay from the captured frame.
     Timer {
         id: captureDefer
@@ -221,7 +221,7 @@ Scope {
             implicitHeight: root.optionsOpen ? Math.max(190, optMenu.height + 8 + tbPill.height + tbPill.anchors.bottomMargin + 12) : 190
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
-            // BUG-175: input mask follows the visible pill/menu only, and the timer takes no keyboard focus.
+            // input mask follows the visible pill/menu only, and the timer takes no keyboard focus.
             mask: Region {
                 Region { x: root.countdown > 0 ? countdownPill.x : 0; y: root.countdown > 0 ? countdownPill.y : 0; width: root.countdown > 0 ? countdownPill.width : 0; height: root.countdown > 0 ? countdownPill.height : 0 }
                 Region { x: root.toolbarOpen ? tbPill.x : 0; y: root.toolbarOpen ? tbPill.y : 0; width: root.toolbarOpen ? tbPill.width : 0; height: root.toolbarOpen ? tbPill.height : 0 }
@@ -579,7 +579,7 @@ Scope {
                                         Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar 'Markup Saved' \"$1\"", "sh", outPath]);
                                         root.closeMarkup();
                                     };
-                                    // BUG-176: render at the source image size, not the stage's fitted size (a 4K shot
+                                    // render at the source image size, not the stage's fitted size (a 4K shot
                                     // was saved downscaled ~4x). Target size is known from the header probe.
                                     if (root.markupSrcW > 0 && root.markupSrcH > 0)
                                         mkShot.grabToImage(onGrabbed, Qt.size(root.markupSrcW, root.markupSrcH));

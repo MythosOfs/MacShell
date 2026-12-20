@@ -642,7 +642,7 @@ Item {
                                     else barCtx.requestSpotPreview("");
                                 }
                                 property int keep: 1                         // last non-empty row count, so the panel shrinks while it fades out
-                                // PERF-108: keyed ListModel diff keeps delegates (and loaded async Image textures) alive
+                                // keyed ListModel diff keeps delegates (and loaded async Image textures) alive
                                 // across keystrokes, async provider landings and AI stream tokens instead of rebuilding every row.
                                 ListModel { id: resModel }
                                 function resRowKey(it) {
@@ -1055,7 +1055,7 @@ Item {
                                             }
                                             onReleased: mouse => {
                                                 if (!dragged) return;
-                                                // BUG-151: map into spot's local coords so uiS scaling and transformOrigin are handled accurately.
+                                                // map into spot's local coords so uiS scaling and transformOrigin are handled accurately.
                                                 var s = mapToItem(spot, mouse.x, mouse.y);
                                                 // outside Spotlight = on the desktop → open it; inside → it flies back
                                                 var out = s.x < 0 || s.x > spot.width || s.y < 0 || s.y > spot.height;

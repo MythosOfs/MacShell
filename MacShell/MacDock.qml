@@ -39,7 +39,7 @@ Scope {
     // shared helpers from shell.qml (window geometry poller, wallpaper lookup)
     property var hub: null
     // Glass / launch chatter behind an env gate: one console.log per glass state change, wallpaper probe or resize used to
-    // spam the journal on every start (BUG-034). MACSHELL_DOCK_LOG=1 brings the lines back when debugging.
+    // spam the journal on every start. MACSHELL_DOCK_LOG=1 brings the lines back when debugging.
     readonly property bool dockLog: Quickshell.env("MACSHELL_DOCK_LOG") === "1"
     function dlog(a, b, c, d) { if (root.dockLog) console.log(a, b, c, d); }
     function marginTopOf(w) { var m = w ? w.margins : null; return m ? Number(m.top || 0) : 0; }
@@ -789,7 +789,7 @@ Scope {
         return e;
     }
 
-    // PERF-010: the DesktopEntries lookup per appId is the expensive part of a rebuild (it runs once per toplevel and again
+    // the DesktopEntries lookup per appId is the expensive part of a rebuild (it runs once per toplevel and again
     // per window cell). The answer only changes when the application database reloads, which drops the cache.
     // (A Map, not an object: writing to `cache[key]` is a deny-by-default pattern in the QML isolation audit.)
     property var keyCache: new Map()
@@ -806,7 +806,7 @@ Scope {
     // stable ids so a window's preview cell isn't rebuilt on every refresh
     property var winIdList: []
     property int winIdNext: 1
-    // PERF-010: index maps built once per rebuild (see rebuild()), so a Dock with 40 windows does not run 40 linear scans over
+    // index maps built once per rebuild (see rebuild()), so a Dock with 40 windows does not run 40 linear scans over
     // the window list (and 40 more for the minimize test) on every rebuild. Without a rebuild (`rebuildIds === null`) the plain
     // scans below still answer, so every other caller keeps working.
     property var rebuildIds: null        // Map: toplevel → stable cell id (valid during rebuild only)
@@ -906,7 +906,7 @@ Scope {
             }
         }
     }
-    // E2E-BUG-001: inotifywait used to survive `qs` as an orphan (two of them per shell restart, leaking their inotify watches).
+    // inotifywait used to survive `qs` as an orphan (two of them per shell restart, leaking their inotify watches).
     // Run it through `setpriv --pdeathsig TERM` exactly like Desktop.qml / ScreenshotSearch.qml, so the kernel ends it the
     // moment the shell dies; `exec` keeps inotifywait the direct child, so signal(15) below still reaches it.
     readonly property string trashWatchScript: [
@@ -997,7 +997,7 @@ Scope {
     }
 
     // a window on the hidden minimize workspace (the shell's own record first: it is set before Hyprland moves the window)
-    // PERF-010: the minimize test itself, split out so one pass over Hyprland.toplevels can answer it for every window
+    // the minimize test itself, split out so one pass over Hyprland.toplevels can answer it for every window
     function hyprMinimized(h) {
         var o = h.lastIpcObject || {};
         if (hub && hub.hasMinimizedRecord && hub.hasMinimizedRecord(o.address || h.address)) return true;
@@ -1076,7 +1076,7 @@ Scope {
             if (!ok) {
                 var id = rid;
                 root.dlog("[macdock] launching", id, "via gtk-launch (desktop entry unavailable)");
-                // The last resort used to be `exec "$1"`, which ran the app id as a command (BUG-032). gio launch takes a
+                // The last resort used to be `exec "$1"`, which ran the app id as a command. gio launch takes a
                 // real .desktop path, so look the id up in the XDG application dirs instead of executing anything blindly.
                 Quickshell.execDetached(["sh", "-c",
                     'gtk-launch "$1" 2>/dev/null || gtk-launch "$1.desktop" 2>/dev/null || { '
@@ -1179,7 +1179,7 @@ Scope {
         }
         if (item.special === "trash") {
             m.push({ kind: "item", label: I18n.tr("Open"), run: function () { activate(item, false); } });
-            // BUG-031: the Trash state is NOT frozen into the menu model — the row asks root.trashFull live, so "Empty Trash"
+            // the Trash state is NOT frozen into the menu model — the row asks root.trashFull live, so "Empty Trash"
             // greys out and comes back while the menu stays open (see the delegate's `off` binding).
             m.push({ kind: "item", label: I18n.tr("Empty Trash"), confirm: true, liveTrash: true, run: function () { root.emptyTrash(); } });
             m.push({ kind: "sep" });
@@ -1317,7 +1317,7 @@ Scope {
         // window previews: one cell per open window, in their own section next to the Trash. With "Minimize windows into
         // application icon" off, a minimized window always keeps its tile there (even with previews off)
         var winItems = [], liveWins = [];
-        // PERF-010: index maps for this rebuild. Before, every window ran its own linear scan for its cell id, its age and the
+        // index maps for this rebuild. Before, every window ran its own linear scan for its cell id, its age and the
         // minimize flag (three O(N) scans each, so O(N²) per rebuild — 40 windows meant ~4 800 comparisons spread over 3–4 rebuilds
         // per window open).
         var idsM = new Map(), bornM = new Map();
@@ -1499,7 +1499,7 @@ Scope {
 
     // floating windows count only where they reach into a shown Dock's zone (trashProbes holds each screen's Dock surface).
     // A dead probe left over from a vanished screen is dropped here instead of throwing: a throw kept busyMonitors frozen
-    // forever, so Docks stayed open over windows on some monitors (Item 525).
+    // forever, so Docks stayed open over windows on some monitors.
     function computeBusy(clients) {
         var z = DockLogic.collectDockZones(trashProbes);
         if (z.dead.length > 0) trashProbes = DockLogic.dropProbes(trashProbes, null);
@@ -1591,7 +1591,7 @@ Scope {
     // 120 ms after the last event: ask Hyprland for a fresh monitor/window snapshot over Quickshell's IPC socket (no process),
     // read it once the answer is in (a round trip takes ~1 ms; 40 ms leaves room on a busy desktop)
     Timer { id: busyDebounce; interval: 120; onTriggered: {
-        // PERF-010: one shared geometry refresh when the shell offers one (it already owns the IPC round trip); otherwise the
+        // one shared geometry refresh when the shell offers one (it already owns the IPC round trip); otherwise the
         // two Quickshell refreshes as before.
         if (root.hub && typeof root.hub.refreshGeo === "function") { try { root.hub.refreshGeo(); } catch (err) { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err2) { } } }
         else { try { Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { } }
@@ -1757,7 +1757,7 @@ Scope {
                 else { tuckShrinkT.stop(); tuckedSmall = false; }
             }
             Timer { id: tuckShrinkT; interval: 350; onTriggered: if (win.tuckedCollapsed) win.tuckedSmall = true }
-            // E2E-BUG-002: the surface grows for the popup (menu / folder stack). Closing it must NOT resize the layer
+            // the surface grows for the popup (menu / folder stack). Closing it must NOT resize the layer
             // surface under a standing pointer: Hyprland re-picks the pointer only on the next real motion, so the resize
             // killed the icon hover (and its label) although the pointer never moved. The popup room therefore stays open
             // until the pointer has really left the Dock.
@@ -1777,7 +1777,7 @@ Scope {
 
             WlrLayershell.namespace: "macdock"
             WlrLayershell.layer: WlrLayer.Top
-            // E2E-BUG-002: the Dock only takes the keyboard while one of its popups is open — otherwise it stays
+            // the Dock only takes the keyboard while one of its popups is open — otherwise it stays
             // WlrKeyboardFocus.None and never steals typing from a window. With a popup open the surface gets the keys, so
             // Escape (and the rest of ui's key handling) reaches it.
             WlrLayershell.keyboardFocus: (ui.menuOpen || ui.stackOpen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
@@ -1927,7 +1927,7 @@ Scope {
                 id: ui
                 anchors.fill: parent
 
-                // E2E-BUG-002: the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
+                // the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
                 // handler at all. The surface takes focus only while a popup is open (see WlrLayershell.keyboardFocus above),
                 // and this item holds the active focus then, so Escape closes the menu / the folder stack like it does on macOS.
                 focus: ui.menuOpen || ui.stackOpen
@@ -2007,7 +2007,7 @@ Scope {
                     genieRectsTimer.restart();
                 }
                 // By identity: on hotplug the screen (win.modelData) is already null here, and a name lookup threw and left
-                // this probe behind as a dead entry (Item 525).
+                // this probe behind as a dead entry.
                 Component.onDestruction: root.trashProbes = DockLogic.dropProbes(root.trashProbes, ui)
 
                 // Optional genie minimize (see contrib/genie): where each app icon sits on screen (global logical px), so the
@@ -2220,7 +2220,7 @@ Scope {
                     var mon = Hyprland.monitorFor(win.modelData);
                     var ws = (mon && mon.activeWorkspace) ? String(mon.activeWorkspace.name) : "";
                     var p = realPos(), sel = wsel();
-                    // BUG-030: a workspace name with a quote (or backslash) used to break / inject the Lua eval
+                    // a workspace name with a quote (or backslash) used to break / inject the Lua eval
                     if (ws) Hyprland.dispatch('hl.dsp.window.move({ workspace = ' + JSON.stringify(ws) + ', follow = false, ' + sel + ' })');
                     Hyprland.dispatch('hl.dsp.window.fullscreen_state({ internal = 0, client = 0, ' + sel + ' })');
                     Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
@@ -2369,7 +2369,7 @@ Scope {
                     dragDelta = 0;
                 }
                 function cancelTear() {
-                    // BUG-008: a cancelled tear-off must undo the `no_anim=1` the hand-off set, exactly like finishFollow(),
+                    // a cancelled tear-off must undo the `no_anim=1` the hand-off set, exactly like finishFollow(),
                     // or the window keeps its animations switched off for the rest of its life.
                     if (tearAddr && following) Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "0", ' + wsel() + ' })');
                     tearing = false;
@@ -2659,7 +2659,7 @@ Scope {
                         // off unless MACSHELL_BURST=1 is set in the environment: the extra rebuilds / frames right after a layout change are experimental
                         function burst() { if (Quickshell.env("MACSHELL_BURST") !== "1") return; settleN = 0; glassSettle.restart(); }
                         function wrepItem(i) { return wrep ? wrep.itemAt(i) : null; }
-                        // PERF-021: Real-time glass off — one fresh frame for every captured window that sits near the Dock, driven by
+                        // Real-time glass off — one fresh frame for every captured window that sits near the Dock, driven by
                         // the compositor's own change events (no idle 15 Hz polling).
                         function snapNear() {
                             if (root.glassRT) return;
@@ -2914,7 +2914,7 @@ Scope {
                                 property real shadowAmt: 0
                                 property real rimTint: 0
                                 property real ringW: 0
-                                // E2E-BUG-005: dockglass.frag declares `vec4 edgeTint` (the wallpaper's dominant colour + how strongly
+                                // dockglass.frag declares `vec4 edgeTint` (the wallpaper's dominant colour + how strongly
                                 // the edge light leans toward it). Without the matching property the uniform stayed 0, so every start
                                 // logged "ShaderEffect: 'edgeTint' does not have a matching property" and the edge tint was dead.
                                 property vector4d edgeTint: Qt.vector4d(dg.edgeCol.r, dg.edgeCol.g, dg.edgeCol.b, root.glassRim * 0.35)
@@ -3111,7 +3111,7 @@ Scope {
                                     return 1 + (root.effMag - 1) * f * ui.strength;
                                 }
 
-                                // PERF-003: every icon cell owns about five offscreen buffers (the tile mask layer, the tinted fill
+                                // every icon cell owns about five offscreen buffers (the tile mask layer, the tinted fill
                                 // layer, two MultiEffects and their texture sources). Their size used to follow `img.width`, i.e.
                                 // cell.s — so every pointer-move frame re-allocated the buffers of every magnified icon. They are
                                 // now allocated ONCE at the largest size the icon can reach (fully magnified) and the magnification
@@ -3175,7 +3175,7 @@ Scope {
                                     maskThresholdMin: 0.5
                                     maskSpreadAtMin: 1.0
                                         source: img
-                                        // PERF-003: fixed render size + scale transform instead of a size that follows the
+                                        // fixed render size + scale transform instead of a size that follows the
                                         // magnification (renders at the sharpest size the icon ever needs)
                                         width: cell.fboBase
                                         height: cell.fboBase

@@ -27,7 +27,7 @@ function parseKdeConnectDevices(text) {
     return out;
 }
 
-// Minimal RFC 4180 CSV reader: quoted fields keep commas, quotes ("") and newlines (BUG-166).
+// Minimal RFC 4180 CSV reader: quoted fields keep commas, quotes ("") and newlines.
 function parseCsv(text) {
     var rows = [], row = [], field = "", inQuote = false, s = String(text || "");
     for (var i = 0; i < s.length; i++) {
@@ -99,7 +99,7 @@ function parseSnapperList(text, rootPrefix) {
         out.reverse();
         return out;
     }
-    // Default snapper table is pipe-delimited; locate Date/Description from its header (BUG-166: old p[6] was
+    // Default snapper table is pipe-delimited; locate Date/Description from its header (old p[6] was
     // "Cleanup" on newer snapper versions).
     var lines = raw.split("\n"), hdr = null, colDate = 3, colDesc = 5, colNum = 0;
     for (var li = 0; li < lines.length; li++) {
@@ -195,7 +195,7 @@ function relativeSubPath(home, subvol) {
     return h.substring(h.lastIndexOf("/") + 1);
 }
 
-// Parse the tagged output of EcosystemApps' Time Machine probe (BUG-110). Snapper errors (e.g. missing ALLOW_USERS
+// Parse the tagged output of EcosystemApps' Time Machine probe. Snapper errors (e.g. missing ALLOW_USERS
 // permission) are carried back instead of being discarded; the selected config decides the snapshot sub-path:
 // the "home" config snapshots the @home subvolume, so files live at snapshot/<basename HOME>, not home/<user>.
 function parseTimeMachineOutput(text, home) {

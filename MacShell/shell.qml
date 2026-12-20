@@ -44,7 +44,7 @@ ShellRoot {
 
         property var monData: []
         property var glassClients: []
-        // PERF-119: what the window decor reads. Every geometry change lands here too; a title / focus change alone only
+        // what the window decor reads. Every geometry change lands here too; a title / focus change alone only
         // replaces this list, so the bar, dock and pools bound to glassClients are not re-evaluated per retitle.
         property var decorClients: []
         onGlassClientsChanged: decorClients = glassClients
@@ -619,7 +619,7 @@ ShellRoot {
                 sharedHub.geoSettle(); tlDebounce.restart();
             }
         }
-        // Focus bookkeeping half of the raw-event hub (BUG-019): called by the single dispatch above; kept as a method
+        // Focus bookkeeping half of the raw-event hub: called by the single dispatch above; kept as a method
         // with the wave-2 test's name/signature so the behavioural test can still exercise it on its own.
         function onRawEvent(event) {
             var en = event.name;
@@ -862,7 +862,7 @@ ShellRoot {
                         if (val !== "" && m[key] === undefined) m[key] = val;
                     }
                     // Only a real map change resets the retry budget: a steady non-empty map whose keys still leave
-                    // wallpaperPath empty must not keep the 15 s full probe alive forever (#47).
+                    // wallpaperPath empty must not keep the 15 s full probe alive forever.
                     if (JSON.stringify(m) !== JSON.stringify(sharedHub.wallpaperMap)) {
                         sharedHub.wpAttempts = 0;
                         sharedHub.wallpaperMap = m;

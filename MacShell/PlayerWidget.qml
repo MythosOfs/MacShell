@@ -52,7 +52,7 @@ Item {
     property real livePos: position
     property real liveAt: Date.now()
     onPositionChanged: { livePos = position; liveAt = Date.now(); }
-    // PERF-117 & PERF-023: only run the 40 ms karaoke tick when synced lyrics are actually shown, playing, and unoccluded.
+    // only run the 40 ms karaoke tick when synced lyrics are actually shown, playing, and unoccluded.
     readonly property bool lyricsTickActive: w.visible && w.playing && w.lyricsView && w.lyricsSynced && w.lyrics.length > 0 && !w.occluded && !w.preview
     Timer {
         id: lyricsTick
@@ -426,7 +426,7 @@ Item {
             layer.effect: MultiEffect { blurEnabled: true; blurMax: 32; blur: Math.min(1, (1 - lyr.opacity) * 0.9) }
 
             // feathered top and bottom edge: the lines melt away smoothly instead of being cut off
-            // PERF-117: allocate the mask and list layers only while lyrics are visible and non-empty.
+            // allocate the mask and list layers only while lyrics are visible and non-empty.
             readonly property bool listMaskOn: lyr.visible && w.lyrics.length > 0
             Rectangle {
                 id: lyrMask
@@ -473,7 +473,7 @@ Item {
                                                     : (lineStart + Math.max(2.8, words.length * 0.45))
                     readonly property real lineDur: Math.max(0.6, lineEnd - lineStart)
 
-                    // PERF-117: opacity-only dimming at rest (0 persistent blur FBOs); blur only during the 420 ms transition.
+                    // opacity-only dimming at rest (0 persistent blur FBOs); blur only during the 420 ms transition.
                     property real bl: 0
                     SequentialAnimation {
                         id: transBlurAnim

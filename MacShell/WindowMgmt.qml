@@ -132,7 +132,7 @@ Scope {
         if (stageManager || Object.keys(stageParkedOrigin).length > 0) restoreAllStaged();
     }
 
-    // PERF-008: delegate geometry refreshes to hub.refreshGeo() (16 ms throttled) when available.
+    // delegate geometry refreshes to hub.refreshGeo() (16 ms throttled) when available.
     function refreshGeo(monitors) {
         if (hub && hub.refreshGeo) { hub.refreshGeo(!!monitors); return; }
         try {
@@ -141,7 +141,7 @@ Scope {
         } catch (err) { }
     }
 
-    // BUG-011 / BUG-119: fetch a fresh monitors+clients snapshot in one hyprctl batch before
+    // fetch a fresh monitors+clients snapshot in one hyprctl batch before
     // recording preTileRects, arranging pairs, revealing desktop, or recovering orphaned peek windows.
     property var pendingGeoCbs: []
     property int freshGeoGen: 0
@@ -508,7 +508,7 @@ Scope {
     property real revealedAt: 0
     property int revealGen: 0
 
-    // BUG-119: if the shell died while Show Desktop was active, move stranded clients back off special:desktop-peek.
+    // if the shell died while Show Desktop was active, move stranded clients back off special:desktop-peek.
     function recoverDesktopPeek() {
         withFreshGeo(function (ms, cs) {
             if (root.desktopRevealed) return;
@@ -802,7 +802,7 @@ Scope {
         }
     }
 
-    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug (BUG-041).
+    // React to Hyprland events for Stage Manager + Desktop Reveal auto-restore + preTile cleanup + hot-unplug.
     // Attach to shell.qml's pre-filtered hub so screencast/screencastv2 events never wake WindowMgmt;
     // keep a standalone fallback with the same front-door filter when hub is null.
     function handleHyprEvent(en, data) {

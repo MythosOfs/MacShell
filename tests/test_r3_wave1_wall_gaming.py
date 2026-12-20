@@ -45,7 +45,20 @@ exit 0
 """
 FAKE_FFMPEG = """#!/bin/sh
 for a; do last="$a"; done
-case "$*" in *a.mp4*) /bin/sleep 1 ;; esac
+# the optimized copy (last arg ends in .mp4) of a.mp4 blocks on a gate file instead of a blind sleep, so the
+# interleaving of two setwall calls is deterministic; the 10 s cap keeps a broken test from hanging
+case "$last" in
+    *.mp4)
+        case "$*" in
+            *a.mp4*)
+                : > "$FAKE_LOG_DIR/a-started"
+                i=0
+                while [ ! -e "$FAKE_LOG_DIR/release-a" ] && [ "$i" -lt 200 ]; do /bin/sleep 0.05; i=$((i + 1)); done
+                : > "$FAKE_LOG_DIR/a-done"
+                ;;
+        esac
+        ;;
+esac
 echo data > "$last"
 """
 FAKE_FFPROBE = "#!/bin/sh\necho video\n"
@@ -85,8 +98,8 @@ class Env(unittest.TestCase):
         self.procs = []
         for name, body in (("mpvpaper", FAKE_MPVPAPER), ("socat", FAKE_SOCAT), ("sleep", FAKE_SLEEP),
                            ("hyprctl", FAKE_HYPRCTL), ("ffmpeg", FAKE_FFMPEG), ("ffprobe", FAKE_FFPROBE),
-                           ("awww", FAKE_AWWW), ("powerprofilesctl", FAKE_NOOP), ("nice", "#!/bin/sh\nexec \"$@\"\n"),
-                           ("ionice", "#!/bin/sh\nshift 2\nexec \"$@\"\n")):
+                           ("awww", FAKE_AWWW), ("powerprofilesctl", FAKE_NOOP), ("nice", "#!/bin/sh\nshift 2\nexec \"$@\"\n"),
+                           ("ionice", "#!/bin/sh\nshift\nexec \"$@\"\n")):
             self.fake(name, body)
         self.env = {
             "PATH": f"{self.bin}:/usr/bin:/bin",
@@ -398,6 +411,16 @@ class SupervisorTests(Env):
         self.assertEqual((self.run_dir / "macshell-mpv-DP-1.sup.pid").read_text().strip(), "12345")
         self.assertNotIn("DP-1", self.log("mpvpaper.log"), "A's late supervisor must not spawn a player")
 
+    def lock_busy(self):
+        return subprocess.run(["flock", "-n", str(self.run_dir / "macshell-setwall.lock"), "true"],
+                              capture_output=True).returncode != 0
+
+    def waits_on_lock(self, pid):
+        try:
+            return os.readlink(f"/proc/{pid}/fd/9") == str(self.run_dir / "macshell-setwall.lock") and self.lock_busy()
+        except OSError:
+            return False
+
     def test_supervisor_registration_waits_for_lock_then_rechecks_state(self):
         b = self.start_player(own=True)
         state = self.home / "wallpaper-video"
@@ -406,13 +429,14 @@ class SupervisorTests(Env):
                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   start_new_session=True)
         self.procs.append(holder)
-        time.sleep(0.5)
+        self.assertTrue(wait_for(self.lock_busy, 5), "the flock holder never took the setwall lock")
         p = subprocess.Popen(["sh", str(SUPERVISOR), "/v/a.mp4", "/v/play.mp4", str(state), "opts",
                               str(self.cache / "wallsup.pid"), str(self.run_dir), str(self.logs / "sup.log"), "DP-1"],
                              env=self.env, start_new_session=True, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         self.procs.append(p)
-        time.sleep(0.7)
+        self.assertTrue(wait_for(lambda: self.waits_on_lock(p.pid), 10),
+                        "supervisor never blocked on the setwall lock")
         self.assertIsNone(p.poll(), "supervisor must wait for the setwall lock")
         self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
         state.write_text("/v/b.mp4\n")  # B was picked while A's supervisor waited
@@ -505,6 +529,8 @@ class SetwallTests(Env):
         a = subprocess.run(["sh", str(SETWALL), str(self.home / "a.mp4")], env=env, capture_output=True, text=True,
                            timeout=30)
         self.assertEqual(a.returncode, 0, a.stderr)
+        self.assertTrue(wait_for(lambda: (self.logs / "a-started").exists(), 10),
+                        "A's slow build never reached the gate")
         b = subprocess.run(["sh", str(SETWALL), str(self.home / "b.mp4")], env=env, capture_output=True, text=True,
                            timeout=30)
         self.assertEqual(b.returncode, 0, b.stderr)
@@ -516,7 +542,10 @@ class SetwallTests(Env):
             return log.count("\n") >= 1 and (self.cache / "wallsup.pid").exists()
 
         self.assertTrue(wait_for(b_running, 20), "B's supervisor never started")
-        time.sleep(2.5)  # long enough for A's slow background job to finish
+        # B's SETWALL call is done: let A's background job finish; after a-done it can no longer spawn a player,
+        # because it must re-check the state (already B's) before start_video
+        (self.logs / "release-a").write_text("1\n")
+        self.assertTrue(wait_for(lambda: (self.logs / "a-done").exists(), 10), "A's slow build never finished")
         play = (self.home / ".config" / "macshell" / "wallpaper-video-play").read_text().strip()
         self.assertTrue(play.endswith(".mp4"))
         g = int((self.cache / "wallsup.pid").read_text())

@@ -64,7 +64,7 @@ Scope {
         clearFqArm();
         closeForceQuit();
         // Pause every glass / preview capture first (hold now, kill after 150 ms) so no capture frame is in flight when the
-        // target toplevel vanishes (Force Quit Crash, Item 543).
+        // target toplevel vanishes (Force Quit Crash).
         if (root.hub && root.hub.closeQuietly) root.hub.closeQuietly(sendKill); else sendKill();
     }
 
@@ -149,7 +149,7 @@ Scope {
             actKillProc.running = true;
         };
         actArmedPid = 0; actArmedName = "";
-        // Same capture pause as the Force Quit dialog (Item 543).
+        // Same capture pause as the Force Quit dialog.
         if (root.hub && root.hub.closeQuietly) root.hub.closeQuietly(sendKill); else sendKill();
     }
     function actCycleTab(dir) {

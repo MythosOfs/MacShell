@@ -29,7 +29,7 @@ Scope {
     // ───────────── state ─────────────
     property bool editing: false
     property bool ready: false
-    // BUG-034: gate diagnostic console.log output behind MACSHELL_DEBUG=1 to avoid journal spam.
+    // gate diagnostic console.log output behind MACSHELL_DEBUG=1 to avoid journal spam.
     readonly property bool debugLog: Quickshell.env("MACSHELL_DEBUG") === "1"
 
     // saved settings
@@ -226,7 +226,7 @@ Scope {
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
             var scr = String(m.wscreen || "").trim();
-            // BUG-118: skip widgets assigned to an absent monitor so their saved layout survives until reconnect.
+            // skip widgets assigned to an absent monitor so their saved layout survives until reconnect.
             if (scr !== "" && !present[scr]) continue;
             old.push({ id: m.wid, x: m.wx, y: m.wy, size: m.wsize, screen: m.wscreen });
             wmodel.setProperty(i, "wx", -100000);
@@ -242,7 +242,7 @@ Scope {
         }
     }
     readonly property string primaryScreenName: Quickshell.screens.length > 0 ? Quickshell.screens[0].name : ""
-    // BUG-118: normalize widgets on newly connected or resized screens without clobbering absent ones.
+    // normalize widgets on newly connected or resized screens without clobbering absent ones.
     readonly property string screensSig: {
         var scs = Quickshell.screens, out = [];
         for (var i = 0; i < scs.length; i++) out.push(scs[i].name + ":" + scs[i].width + "x" + scs[i].height);
@@ -466,7 +466,7 @@ Scope {
                 var t = w ? (w.type || w.wtype) : "";
                 if (!t || !Object.prototype.hasOwnProperty.call(root.typeNames, t)) continue;
                 // a legacy empty screen follows whatever Quickshell.screens[0] is at runtime; pin it to the concrete
-                // monitor once so removing the primary does not silently migrate the widget with stale coordinates (#26)
+                // monitor once so removing the primary does not silently migrate the widget with stale coordinates
                 var scr = typeof w.screen === "string" ? w.screen : "";
                 if (scr === "" && primaryScreenName !== "") { scr = primaryScreenName; legacyScreenMigrated = true; }
                 wmodel.append({ wid: String(w.id || ("w" + i)), wtype: t,
@@ -513,7 +513,7 @@ Scope {
         }
         return best;
     }
-    // PERF-023: gate MPRIS position polling on active playback AND at least one visible, unoccluded Player widget.
+    // gate MPRIS position polling on active playback AND at least one visible, unoccluded Player widget.
     function anyVisiblePlayerWidget(requireWide) {
         var revision = rev;
         var scs = Quickshell.screens;
@@ -583,7 +583,7 @@ Scope {
     property bool lrcPending: false
     function fetchLyrics() {
         if (!lyricsWanted || !player || player.trackTitle === "") return;
-        if (lrcProc.running) { lrcPending = true; return; }   // BUG-153: re-trigger from lrcProc.onExited once done
+        if (lrcProc.running) { lrcPending = true; return; }   // re-trigger from lrcProc.onExited once done
         lrcPending = false;
         lyricsReqKey = trackKey;
         lrcTitle = player.trackTitle; lrcArtist = player.trackArtist; lrcAlbum = player.trackAlbum;
@@ -744,7 +744,7 @@ Scope {
     }
     function refresh() {
         if (!ready || !wxNeeded) return;
-        // BUG-154: remember a refresh requested while a weather lookup is in flight and re-run on exit.
+        // remember a refresh requested while a weather lookup is in flight and re-run on exit.
         if (locProc.running || geoProc.running || wxProc.running) { wxRefreshPending = true; return; }
         wxRefreshPending = false;
         if (locMode === "city" && cityName.trim() !== "") { geoProc.running = true; }

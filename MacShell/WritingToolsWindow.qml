@@ -4,7 +4,7 @@ import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 
-// Lazy-loaded PanelWindow for WritingTools.qml (AI3-PERF-007: keeps PanelWindow out of eager parse
+// Lazy-loaded PanelWindow for WritingTools.qml (keeps PanelWindow out of eager parse
 // so WritingTools.qml can load cleanly under headless `qs -p` offscreen).
 PanelWindow {
     id: wtWin
@@ -209,7 +209,7 @@ PanelWindow {
                             Keys.onReturnPressed: if (wtWin.wt) root.startRewrite()
                             Keys.onEnterPressed: if (wtWin.wt) root.startRewrite()
                             // instrField lives in the lazy-loaded window and is not visible to root
-                            // functions (BUG-167): focus from inside this scope when asked.
+                            // functions: focus from inside this scope when asked.
                             Connections {
                                 target: wtWin.wt
                                 function onInstrFocusRequestChanged() {

@@ -182,7 +182,7 @@ Scope {
                 var inset = !decorated || (ay - barH) < top;   // no room above the window: lay the bar over its first 28 px
                 var entry = { c: c, addr: cAddr, m: m, inset: inset, z: z, floating: !!c.floating,
                               x: ax, y: inset ? ay : ay - barH, w: c.size[0], h: c.size[1] + (inset ? 0 : barH) };
-                // BUG-170: every mapped floating window (including small dialogs and excluded classes) occludes lower bars.
+                // every mapped floating window (including small dialogs and excluded classes) occludes lower bars.
                 if (entry.floating) occluders.push(entry);
                 if (decorated) cand.push(entry);
             }
@@ -196,7 +196,7 @@ Scope {
                     // does b (with its own bar if decorated) cover the part of a that shows the titlebar?
                     var oyTitle = Math.min(a.y + barH, b.y + b.h) - Math.max(a.y, b.y);
                     if (oyTitle > 2) hidden = true;
-                    // BUG-171: hide the Top-layer outline when a higher-z floating window overlaps the body.
+                    // hide the Top-layer outline when a higher-z floating window overlaps the body.
                     var oyBody = Math.min(a.y + a.h, b.y + b.h) - Math.max(a.y, b.y);
                     if (oyBody > 2) bodyOccluded = true;
                     if (hidden && bodyOccluded) break;
@@ -217,7 +217,7 @@ Scope {
                     Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "no_anim", value = "1", ' + sel(addr) + ' })');
                 }
             }
-            // BUG-173: restore Hyprland props for windows that dropped out of candidates.
+            // restore Hyprland props for windows that dropped out of candidates.
             for (var oldAddr in nextApplied) {
                 if (!map[oldAddr]) {
                     if (liveSet[oldAddr]) restoreAddrProps(oldAddr);
@@ -452,7 +452,7 @@ Scope {
                             if (root.hub && root.hub.wm && root.hub.wm.cancelDragSnap) root.hub.wm.cancelDragSnap();
                             root.recompute();
                         }
-                        // BUG-172: cross-monitor drags destroy the grabbing delegate without emitting canceled.
+                        // cross-monitor drags destroy the grabbing delegate without emitting canceled.
                         Component.onDestruction: {
                             var activeAddr = dragAddrLocal !== "" ? dragAddrLocal : (deco.m ? deco.m.addr : "");
                             if (activeAddr !== "" && root.dragAddr === activeAddr) {

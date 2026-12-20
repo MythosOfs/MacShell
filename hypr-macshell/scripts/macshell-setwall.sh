@@ -83,7 +83,7 @@ glass_for() {
     printf '%s' "$g"
 }
 
-# width of the widest monitor in physical pixels (#27: no /scale — a fractional scale must not shrink the copy),
+# width of the widest monitor in physical pixels (no /scale — a fractional scale must not shrink the copy),
 # accounting for a rotated output where the visible width is the mode height
 target_width() {
     w=$(hyprctl -j monitors 2>/dev/null | jq '[.[] | (if (.transform % 2) == 1 then .height else .width end)] | max | floor' 2>/dev/null)
@@ -150,7 +150,7 @@ stop_video() {
     [ -n "$g" ] || return 0
     # mpvpaper can ignore SIGTERM (and a Game Mode SIGSTOP blocks it): wake it, ask, then force it — but only the
     # players of OUR supervisor group. `pkill -x mpvpaper` also killed mpvpaper instances the user started
-    # themselves (BUG-216).
+    # themselves.
     for p in $(pgrep -g "$g" -x mpvpaper 2>/dev/null); do
         kill -CONT "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null
     done
@@ -169,7 +169,7 @@ here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd)
 start_video() {
     src="$1"; play="$2"
     stop_video
-    # a late call for an older video must never start (and later kill) the supervisor of the newer pick (R3-BUG-005)
+    # a late call for an older video must never start (and later kill) the supervisor of the newer pick
     [ "$(cat "$state" 2>/dev/null)" = "$src" ] || return 0
     printf '%s\n' "$play" > "$HOME/.config/macshell/wallpaper-video-play"     # the optimized copy (MacLock plays this one)
     # one supervised mpvpaper per monitor, each with an IPC socket: MacShell pauses a monitor's video while windows
@@ -189,7 +189,7 @@ start_video() {
         9>&- >/dev/null 2>&1 </dev/null &
 }
 
-# serialize the check -> stop_video -> start_video section of concurrent setwall calls (R3-BUG-005). Takes the lock on
+# serialize the check -> stop_video -> start_video section of concurrent setwall calls. Takes the lock on
 # fd 9 of the calling subshell; start_video closes fd 9 for the supervisor, so the lock never outlives the section.
 wall_lock() {
     command -v flock >/dev/null 2>&1 || return 0
