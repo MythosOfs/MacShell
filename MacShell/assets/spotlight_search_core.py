@@ -49,27 +49,31 @@ _VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "functions": None}
 _VEC_ACCEL_LOCK = threading.Lock()
 
 
-def _vec_accel_candidates() -> list[str]:
-    paths: list[str] = []
-    override = (os.environ.get("MACSHELL_VEC_ACCEL_LIB") or "").strip()
-    if override:
-        paths.append(os.path.expanduser(override))
-    paths.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"))
-    paths.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_dot.so"))
-    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-    data_dir = os.path.join(data_home, "macshell", "lib")
-    paths.append(os.path.join(data_dir, "libvec_accel.so"))
-    paths.append(os.path.join(data_dir, "libvec_dot.so"))
-    here = os.path.dirname(os.path.abspath(__file__))
-    paths.append(os.path.join(here, "libvec_accel.so"))
-    paths.append(os.path.join(here, "libvec_dot.so"))
-    out: list[str] = []
-    seen: set[str] = set()
-    for path in paths:
-        if path and path not in seen:
-            seen.add(path)
-            out.append(path)
-    return out
+_AI_CORE = None
+
+
+def _ai_core():
+    global _AI_CORE
+    if _AI_CORE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_core.py")
+        existing = sys.modules.get("macshell_ai_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _AI_CORE = existing
+        else:
+            spec = importlib.util.spec_from_file_location("macshell_ai_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("ai_core.py not found next to spotlight_search_core.py")
+            mod = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_ai_core"] = mod
+            _AI_CORE = mod
+    return _AI_CORE
 
 
 def _vec_accel_reset() -> None:
@@ -78,7 +82,8 @@ def _vec_accel_reset() -> None:
 
 
 def _vec_accel():
-    override = (os.environ.get("MACSHELL_VEC_ACCEL_LIB") or "").strip()
+    ai = _ai_core()
+    override = ai.vec_accel_env()
     cache = _VEC_ACCEL
     if cache["loaded"] and cache["key"] == override:
         return cache["functions"]
@@ -87,7 +92,7 @@ def _vec_accel():
             return cache["functions"]
         functions = None
         lib = None
-        for path in _vec_accel_candidates():
+        for path in ai.vec_accel_candidates():
             if not os.path.isfile(path):
                 continue
             try:

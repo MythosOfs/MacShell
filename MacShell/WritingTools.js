@@ -49,25 +49,27 @@ function middle(x, y, pre, sx, sy, out) {
     var n1 = sx - pre, m1 = sy - pre, i;
     if (n1 === 0) { if (m1) push(out, "add", y.slice(pre, sy).join("")); return [0, 0, 0, m1]; }
     if (m1 === 0) { push(out, "del", x.slice(pre, sx).join("")); return [0, 0, n1, 0]; }
-    var ids = Object.create(null), nextId = 1, xv = new Uint32Array(n1), yv = new Uint32Array(m1);
+    // .slice() keeps these fresh local typed arrays on the QML audit's plain-local-store path.
+    var ids = new Map(), nextId = 1, xv = new Uint32Array(n1).slice(), yv = new Uint32Array(m1).slice();
     for (i = 0; i < n1; i++) {
-        var t = x[pre + i], id = ids[t];
-        if (id === undefined) { id = nextId++; ids[t] = id; }
+        var t = x[pre + i], id = ids.get(t);
+        if (id === undefined) { id = nextId++; ids.set(t, id); }
         xv[i] = id;
     }
     for (i = 0; i < m1; i++) {
-        var t2 = y[pre + i], id2 = ids[t2];
-        if (id2 === undefined) { id2 = nextId++; ids[t2] = id2; }
+        var t2 = y[pre + i], id2 = ids.get(t2);
+        if (id2 === undefined) { id2 = nextId++; ids.set(t2, id2); }
         yv[i] = id2;
     }
     var W = (m1 + 31) >>> 5;
-    var masks = new Uint32Array(nextId * W);
+    var masks = new Uint32Array(nextId * W).slice();
     for (i = 0; i < m1; i++) {
         var col = m1 - 1 - i;
-        masks[yv[i] * W + (col >>> 5)] |= 1 << (col & 31);
+        var mi = yv[i] * W + (col >>> 5);
+        masks[mi] = (masks[mi] | 0) | (1 << (col & 31));
     }
-    var rows = new Uint32Array((n1 + 1) * W);
-    var cum = new Uint16Array((n1 + 1) * (W + 1));
+    var rows = new Uint32Array((n1 + 1) * W).slice();
+    var cum = new Uint16Array((n1 + 1) * (W + 1)).slice();
     for (var r = n1 - 1; r >= 0; r--) {
         var row = r * W, nxt = row + W, mb = xv[r] * W, cb = r * (W + 1);
         var carry = 1, borrow = 0, acc = 0;
