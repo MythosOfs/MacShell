@@ -963,37 +963,9 @@ def frames_rms(samples: Any, frame_samples: int) -> list[float]:
         return []
     accel = _frames_rms_accel()
     if accel is not None and sys.byteorder == "little":
-        raw, c = accel
-        try:
-            keep = None
-            if isinstance(samples, memoryview):
-                mv = samples
-            else:
-                try:
-                    mv = memoryview(samples)
-                except TypeError:
-                    arr = _lazy("array").array("h", samples)
-                    mv = memoryview(arr)
-                    keep = arr
-            if mv.format != "h":
-                mv = mv.cast("h")
-            if mv.c_contiguous:
-                bv = mv.cast("B")
-                if bv.readonly:
-                    payload = bv.tobytes()
-                    ptr = c.cast(c.c_char_p(payload), c.c_void_p).value
-                    keep = payload
-                else:
-                    anchor = c.c_char.from_buffer(bv)
-                    ptr = c.addressof(anchor)
-                    keep = anchor
-                n_frames = n_samples // frame_samples
-                dst = (c.c_float * n_frames)()
-                count = int(raw(ptr, n_samples, frame_samples, c.cast(dst, c.c_void_p)))
-                if count == n_frames:
-                    return list(dst)
-        except (OSError, TypeError, ValueError):
-            pass
+        fast = _frames_rms_accelerated(accel, samples, n_samples, frame_samples)
+        if fast is not None:
+            return fast
     math = _lazy("math")
     sumprod = getattr(math, "sumprod", None)     # CPython >= 3.12: C-level dot product, no per-sample bytecode
     inv = 1.0 / frame_samples
@@ -1027,7 +999,8 @@ def pcm_frame_rms(pcm_bytes: bytes, frame_samples: int = 480) -> list[float]:
 def _adaptive_vad_threshold(rms_list: list[float], base: float = STREAM_VAD_RMS_THRESHOLD) -> float:
     if not rms_list:
         return base
-    ordered = sorted(rms_list)
+    n = len(rms_list)
+    ordered = sorted(rms_list[0:n:max(1, n // 64)])
     p20 = ordered[int(len(ordered) * 0.20)]
     p85 = ordered[int(len(ordered) * 0.85)]
     if p85 <= 120.0:
@@ -1297,6 +1270,88 @@ def _native_ctypes(lib_path: str):
 
 _S16LE_ACCEL: list[Any] = []      # [callable | None] one-shot feature detection cache
 _FRAMES_RMS_ACCEL: list[Any] = []  # [(raw fn, ctypes) | None] feature detection cache
+_BUFFER_PROTOCOL: list[Any] = []   # [(Py_buffer type, acquire, release) | None] one-shot probe
+
+
+def _buffer_protocol(c: Any) -> Any:
+    """`PyObject_GetBuffer` bridge, probed once: it exposes the address of a read-only buffer without copying."""
+    if _BUFFER_PROTOCOL:
+        return _BUFFER_PROTOCOL[0]
+    proto = None
+    try:
+        class _PyBuffer(c.Structure):
+            _fields_ = [
+                ("buf", c.c_void_p), ("obj", c.c_void_p), ("len", c.c_ssize_t),
+                ("itemsize", c.c_ssize_t), ("readonly", c.c_int), ("ndim", c.c_int),
+                ("format", c.c_char_p), ("shape", c.c_void_p), ("strides", c.c_void_p),
+                ("suboffsets", c.c_void_p), ("internal", c.c_void_p),
+            ]
+        acquire = c.pythonapi.PyObject_GetBuffer
+        acquire.argtypes = [c.py_object, c.POINTER(_PyBuffer), c.c_int]
+        acquire.restype = c.c_int
+        release = c.pythonapi.PyBuffer_Release
+        release.argtypes = [c.POINTER(_PyBuffer)]
+        release.restype = None
+        proto = (_PyBuffer, acquire, release)
+    except (AttributeError, OSError, TypeError, ValueError):
+        proto = None
+    _BUFFER_PROTOCOL.append(proto)
+    return proto
+
+
+def _frames_rms_accelerated(accel: Any, samples: Any, n_samples: int, frame_samples: int) -> list[float] | None:
+    """SIMD frame RMS over the sample buffer without copying it; None when no safe pointer path exists."""
+    raw, c = accel
+    keep = None
+    view = None
+    proto = None
+    try:
+        if isinstance(samples, memoryview):
+            mv = samples
+        else:
+            try:
+                mv = memoryview(samples)
+            except TypeError:
+                arr = _lazy("array").array("h", samples)
+                mv = memoryview(arr)
+                keep = arr
+        if mv.format != "h":
+            mv = mv.cast("h")
+        n_samples = len(mv)
+        if not mv.c_contiguous:
+            return None
+        bv = mv.cast("B")
+        if bv.readonly:
+            proto = _buffer_protocol(c)
+            if proto is not None:
+                candidate = proto[0]()
+                acquired = False
+                try:
+                    acquired = proto[1](bv, c.byref(candidate), 0) == 0
+                except BufferError:
+                    acquired = False
+                if acquired:
+                    view = candidate
+                    ptr = c.c_void_p(view.buf)
+            if view is None:
+                payload = bv.tobytes()
+                ptr = c.cast(c.c_char_p(payload), c.c_void_p).value
+                keep = payload
+        else:
+            anchor = c.c_char.from_buffer(bv)
+            ptr = c.addressof(anchor)
+            keep = anchor
+        n_frames = n_samples // frame_samples
+        dst = (c.c_float * n_frames)()
+        count = int(raw(ptr, n_samples, frame_samples, c.cast(dst, c.c_void_p)))
+        if count == n_frames:
+            return list(dst)
+        return None
+    except (OSError, TypeError, ValueError, BufferError):
+        return None
+    finally:
+        if view is not None and proto is not None:
+            proto[2](c.byref(view))
 
 
 def _s16le_to_f32_accel() -> Any:
@@ -3437,7 +3492,7 @@ class _LineReader:
                 pass
 
 
-    def read_exact(self, sock: Any, n: int, read_timeout: float | None = None) -> bytes:
+    def read_exact(self, sock: Any, n: int, read_timeout: float | None = None) -> bytearray:
         if not isinstance(n, int) or isinstance(n, bool) or n < 0:
             raise ValueError("invalid byte count")
         timeout = self.read_timeout if read_timeout is None else read_timeout
@@ -3446,14 +3501,16 @@ class _LineReader:
             orig_timeout = sock.gettimeout()
         except (AttributeError, OSError):
             orig_timeout = None
+        out = bytearray(n)
+        off = 0
         try:
-            out = bytearray()
             if self._buf and n > 0:
                 take = min(n, len(self._buf))
-                out.extend(self._buf[:take])
+                out[:take] = self._buf[:take]
                 del self._buf[:take]
-                n -= take
-            while n > 0:
+                off = take
+            view = memoryview(out)
+            while off < n:
                 if deadline is not None:
                     left = deadline - time.monotonic()
                     if left <= 0:
@@ -3464,12 +3521,11 @@ class _LineReader:
                         sock.settimeout(left)
                     except (AttributeError, OSError):
                         pass
-                part = sock.recv(min(65536, n))
-                if not part:
+                got = sock.recv_into(view[off:], n - off)
+                if not got:
                     raise EOFError("unexpected EOF while reading binary payload")
-                out.extend(part)
-                n -= len(part)
-            return bytes(out)
+                off += got
+            return out
         finally:
             try:
                 sock.settimeout(orig_timeout)
@@ -3523,9 +3579,27 @@ def _await_idle(resp: dict[str, Any] | None, timeout: float = 300.0) -> dict[str
     return resp
 
 
+_SPAWNED_DAEMONS: list = []
+_SPAWNED_DAEMONS_LOCK = _threading().Lock()
+
+
+def _reap_spawned_daemons() -> None:
+    """poll() the daemon handles we spawned: a finished Popen otherwise stays a zombie for our lifetime."""
+    with _SPAWNED_DAEMONS_LOCK:
+        alive = []
+        for proc in _SPAWNED_DAEMONS:
+            try:
+                if proc.poll() is None:
+                    alive.append(proc)
+            except OSError:
+                pass
+        _SPAWNED_DAEMONS[:] = alive
+
+
 def _spawn_daemon() -> bool:
+    _reap_spawned_daemons()
     try:
-        _subprocess().Popen(
+        proc = _subprocess().Popen(
             [sys.executable, "-S", "-I", "-B", str(_Path(__file__).resolve()), "serve"],
             stdout=_subprocess().DEVNULL,
             stderr=_subprocess().DEVNULL,
@@ -3535,6 +3609,8 @@ def _spawn_daemon() -> bool:
         )
     except OSError:
         return False
+    with _SPAWNED_DAEMONS_LOCK:
+        _SPAWNED_DAEMONS.append(proc)
     deadline = time.monotonic() + 4.0
     delay = 0.005
     while time.monotonic() < deadline:
