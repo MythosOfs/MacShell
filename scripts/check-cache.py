@@ -1223,24 +1223,33 @@ def _rel_in_repo(abs_path: str, repo_real: str) -> str | None:
 def _is_qt_qml_disk_cache_path(abs_path: str) -> bool:
     """Return True for Qt's derived QML disk compilation cache.
 
-    Qt scans/rewrites ~/.cache/QtProject/.../qmlcache (qmlc/jsc artifacts) with
-    fresh temp-QML paths on every uncached Qt invocation. Those artifacts are
-    compiler outputs derived from tracked repo sources, not independent inputs;
-    tracking their directory listing makes every warm no-op regenerate then
-    invalidate itself. Repository source changes remain covered by repo_files
-    and tree_roots.
+    Only paths strictly inside <cache_root>/QtProject/ with an exact "qmlcache"
+    path component are ignored, where <cache_root> is realpath(XDG_CACHE_HOME)
+    when set to an absolute path, else realpath($HOME/.cache). The candidate is
+    realpath-resolved first, so symlinks out of the cache (e.g. qmlcache -> /etc)
+    or traversal segments never match. Qt writes fresh qmlc/jsc artifacts here
+    for every uncached Qt invocation; they are compiler outputs derived from
+    tracked repo sources, not independent inputs.
     """
     if not abs_path or not abs_path.startswith("/"):
         return False
-    parts = abs_path.split(os.sep)
+    xdg_cache = os.environ.get("XDG_CACHE_HOME") or ""
+    if xdg_cache and os.path.isabs(xdg_cache):
+        cache_root = os.path.realpath(xdg_cache)
+    else:
+        home = os.environ.get("HOME") or ""
+        if not home:
+            return False
+        cache_root = os.path.realpath(os.path.join(home, ".cache"))
+    qt_root = os.path.realpath(os.path.join(cache_root, "QtProject"))
+    candidate = os.path.realpath(os.path.abspath(abs_path))
     try:
-        qidx = next(i for i, p in enumerate(parts) if p.lower() == "qtproject")
-    except StopIteration:
+        rel = os.path.relpath(candidate, qt_root)
+    except ValueError:
         return False
-    tail = [p.lower() for p in parts[qidx + 1:] if p]
-    if any(p == "qmlcache" or p.endswith("qmlcache") for p in tail):
-        return True
-    return bool(tail) and tail[-1].endswith((".qmlc", ".jsc"))
+    if rel in (".", "..") or rel.startswith(".." + os.sep) or os.path.isabs(rel):
+        return False
+    return "qmlcache" in [part for part in rel.split(os.sep) if part]
 
 
 def _is_ignored_external(abs_path: str, tmp_prefixes: tuple[str, ...], cache_prefix: str) -> bool:
@@ -1901,11 +1910,6 @@ def finalize_dependencies(
         if not p:
             return
         abs_p = os.path.abspath(p)
-        if _is_ignored_stat_path(abs_p, cache_prefix, stat_ignore_extras):
-            return
-        real_p = os.path.realpath(abs_p)
-        if _is_ignored_stat_path(real_p, cache_prefix, stat_ignore_extras):
-            return
         check_exec = bool(isinstance(sig_at_call, dict) and "exec" in sig_at_call)
         rel = _rel_in_repo(abs_p, repo_real)
         if rel is not None:
@@ -1913,6 +1917,11 @@ def finalize_dependencies(
             if _is_pyc_missing(rel, full):
                 return
             repo_stat_deps[rel] = stat_dep_sig(full, check_exec=check_exec, memo=stat_dep_memo)
+            return
+        real_p = os.path.realpath(abs_p)
+        if _is_ignored_stat_path(abs_p, cache_prefix, stat_ignore_extras):
+            return
+        if _is_ignored_stat_path(real_p, cache_prefix, stat_ignore_extras):
             return
         in_active_path = _is_under_active_path(abs_p) or _is_under_active_path(real_p)
         # Ignore ephemeral per-job TMPDIR (and exact non-system parent dir) so warm check.sh hits 100%,

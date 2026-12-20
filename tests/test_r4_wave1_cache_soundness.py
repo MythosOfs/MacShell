@@ -1205,33 +1205,61 @@ class DeptraceParserHookTests(unittest.TestCase):
         """R6-Wave 9A anti-regression: Qt's qmlcache dir is a derived output, not an input.
 
         Every uncached Qt invocation compiles a fresh temp QML path into
-        ~/.cache/QtProject/.../qmlcache (new qmlc/jsc files), which previously
-        invalidated all 20-23 Qt-touching warm no-op jobs forever. The cache must
-        ignore that derived directory while still tracking real repo/source inputs
-        and unrelated external dependencies.
+        <cache_root>/QtProject/.../qmlcache (new qmlc/jsc files), which previously
+        invalidated all 20-23 Qt-touching warm no-op jobs forever. The ignore must
+        be strictly anchored to the real cache root and an exact qmlcache component;
+        repo-internal paths and unrelated/symlinked/traversal paths remain tracked.
         """
         cc = _load_cache_module()
-        # Helper-level positives/negatives, including unrelated QtProject and sibling cache paths.
-        self.assertTrue(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/QtProject/Qml Runtime/qmlcache"))
-        self.assertTrue(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc"))
-        self.assertTrue(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/QtProject/Other Runtime/qmlcache/abc.jsc"))
-        self.assertFalse(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/QtProject/Qml Runtime/imports/App.qml"))
-        self.assertFalse(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/QtProject/qmlsettings.conf"))
-        self.assertFalse(cc._is_qt_qml_disk_cache_path(
-            "/home/u/.cache/other/abc.qmlc"))
-        self.assertTrue(cc._is_ignored_external(
-            "/home/u/.cache/QtProject/Qml Runtime/qmlcache", ("/tmp",), "/home/u/.cache/macshell-check"))
-        self.assertFalse(cc._is_ignored_external(
-            "/home/u/.cache/other/data.txt", ("/tmp",), "/home/u/.cache/macshell-check"))
-        self.assertTrue(cc._is_ignored_stat_path(
-            "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc", "/home/u/.cache/macshell-check"))
-        self.assertFalse(cc._is_ignored_stat_path(
-            "/home/u/.cache/other/data.txt", "/home/u/.cache/macshell-check"))
+
+        with mock.patch.dict(os.environ, {"HOME": "/home/u"}):
+            os.environ.pop("XDG_CACHE_HOME", None)
+            self.assertTrue(cc._is_qt_qml_disk_cache_path(
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc"))
+            self.assertTrue(cc._is_qt_qml_disk_cache_path(
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache"))
+            for bad in (
+                "/home/u/src/QtProject/macshell/x.jsc",
+                "/home/u/src/qtproject/app/myqmlcache",
+                "/usr/lib/qt6/QtProject/data/foo.jsc",
+                "/home/u/QtProject/repo/Foo.qmlc",
+                "/home/u/.cache/QtProject/Qml Runtime/myqmlcache/foo.qmlc",
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache-extra/foo.qmlc",
+                "/home/u/.cache/macshell/foo.qmlc",
+                "/home/u/.cache/QtProject/qmlsettings.conf",
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache/../../../../../etc/passwd",
+            ):
+                self.assertFalse(cc._is_qt_qml_disk_cache_path(bad), bad)
+            self.assertTrue(cc._is_ignored_external(
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache", ("/tmp",), "/home/u/.cache/macshell-check"))
+            self.assertTrue(cc._is_ignored_stat_path(
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc", "/home/u/.cache/macshell-check"))
+            self.assertFalse(cc._is_ignored_external(
+                "/home/u/.cache/other/data.txt", ("/tmp",), "/home/u/.cache/macshell-check"))
+            self.assertFalse(cc._is_ignored_stat_path(
+                "/home/u/.cache/other/data.txt", "/home/u/.cache/macshell-check"))
+
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": "/xdg/cache", "HOME": "/home/u"}):
+            self.assertTrue(cc._is_qt_qml_disk_cache_path(
+                "/xdg/cache/QtProject/Qml Runtime/qmlcache/abc.jsc"))
+            self.assertTrue(cc._is_qt_qml_disk_cache_path(
+                "/xdg/cache/QtProject/Qml Runtime/qmlcache"))
+            self.assertFalse(cc._is_qt_qml_disk_cache_path(
+                "/home/u/.cache/QtProject/Qml Runtime/qmlcache/abc.qmlc"))
+
+        # A real symlink named qmlcache pointing outside the cache root must NOT be ignored.
+        with tempfile.TemporaryDirectory() as td:
+            base = Path(td)
+            qtdir = base / "home" / ".cache" / "QtProject" / "Qml Runtime"
+            qtdir.mkdir(parents=True)
+            outside = base / "outside"
+            outside.mkdir()
+            link = qtdir / "qmlcache"
+            os.symlink(outside, link)
+            with mock.patch.dict(os.environ, {"HOME": str(base / "home")}):
+                os.environ.pop("XDG_CACHE_HOME", None)
+                self.assertFalse(cc._is_qt_qml_disk_cache_path(str(link)))
+                self.assertFalse(cc._is_qt_qml_disk_cache_path(str(link / "foo.qmlc")))
 
         # Integration: build a real manifest from finalize_dependencies in a fake repo.
         # Use /var/tmp so the fixture is outside the /tmp volatile prefix and exercises
@@ -1261,7 +1289,12 @@ class DeptraceParserHookTests(unittest.TestCase):
                 "errors": [],
                 "force_dot": False,
             }
-            with mock.patch.dict(os.environ, {"TMPDIR": str(jobtmp), "MACSHELL_CACHE_DIR": str(base / "cache")}):
+            with mock.patch.dict(os.environ, {
+                "HOME": str(base / "home"),
+                "TMPDIR": str(jobtmp),
+                "MACSHELL_CACHE_DIR": str(base / "cache"),
+            }):
+                os.environ.pop("XDG_CACHE_HOME", None)
                 deps = cc.finalize_dependencies(repo, set(), set(), [], deptrace_trace=trace)
             self.assertNotIn(str(qcache), deps.get("external_dirs") or {})
             self.assertNotIn(str(qfile), deps.get("external_files") or {})
@@ -1270,6 +1303,28 @@ class DeptraceParserHookTests(unittest.TestCase):
             self.assertIn(str(other_dir), deps.get("external_dirs") or {})
             self.assertIn(str(other_file), deps.get("external_files") or {})
             self.assertIn(str(other_file), deps.get("external_stat_deps") or {})
+
+            # Repo-internal paths are checked via _rel_in_repo before external ignores:
+            # a repo that itself sits under .../QtProject/.../qmlcache must still be tracked.
+            repo_inside = base / "home" / ".cache" / "QtProject" / "Qml Runtime" / "qmlcache" / "repo"
+            inside_dir = repo_inside / "MacShell"
+            inside_dir.mkdir(parents=True)
+            inside_file = inside_dir / "Foo.qml"
+            inside_file.write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {
+                "HOME": str(base / "home"),
+                "TMPDIR": str(jobtmp),
+                "MACSHELL_CACHE_DIR": str(base / "cache"),
+            }):
+                os.environ.pop("XDG_CACHE_HOME", None)
+                deps_inside = cc.finalize_dependencies(
+                    repo_inside, {str(inside_file)}, {str(inside_dir)}, [],
+                    raw_stat_deps={str(inside_file): cc.stat_dep_sig(inside_file)},
+                )
+            self.assertEqual(deps_inside.get("repo_files"), {"MacShell/Foo.qml": deps_inside["repo_files"].get("MacShell/Foo.qml")})
+            self.assertIn("MacShell", deps_inside.get("repo_dirs") or {})
+            self.assertIn("MacShell/Foo.qml", deps_inside.get("repo_stat_deps") or {})
+            self.assertIsNotNone(deps_inside["repo_files"].get("MacShell/Foo.qml"))
 
             job_id = "py-test_qtcache.py"
             cmd = ["unittest", "discover", "-s", "tests", "-p", "test_qtcache.py", "-v"]
