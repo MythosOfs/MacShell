@@ -283,11 +283,52 @@ class PersistentBinaryWorkerTests(unittest.TestCase):
             raise TimeoutError("slow request")
 
         with mock.patch.object(client, "_exchange", side_effect=slow):
-            with self.assertRaises(TimeoutError):
-                client._persistent_exchange({"cmd": "ping"}, 30.0, None)
+            self.assertIsNone(client._persistent_exchange({"cmd": "ping"}, 30.0, None))
         self.assertEqual(len(attempts), 1, "timeout was retried as a fresh Q4 request")
         self.assertTrue(fake.closed)
         self.assertIsNone(client._sock)
+
+    def test_shutdown_kills_proc_after_timeout(self):
+        client = lt.SttWorkerClient(socket_path=self.sock_path)
+
+        class _FakeSock:
+            closed = False
+
+            def close(self):
+                self.closed = True
+
+        class _FakeProc:
+            def __init__(self):
+                self.killed = False
+                self.wait_calls = []
+
+            def wait(self, timeout=None):
+                self.wait_calls.append(timeout)
+                if len(self.wait_calls) == 1:
+                    raise subprocess.TimeoutExpired("worker", timeout)
+                return 0
+
+            def kill(self):
+                self.killed = True
+
+        fake_sock = _FakeSock()
+        fake_proc = _FakeProc()
+        client._sock = fake_sock
+        client._proc = fake_proc
+        attempts = []
+
+        def slow(*_a, **_k):
+            attempts.append(1)
+            raise TimeoutError("slow shutdown")
+
+        with mock.patch.object(client, "_exchange", side_effect=slow):
+            self.assertIsNone(client.shutdown(timeout=3.0))
+        self.assertEqual(len(attempts), 1, "timed-out shutdown was retried")
+        self.assertTrue(fake_sock.closed)
+        self.assertTrue(fake_proc.killed)
+        self.assertEqual(fake_proc.wait_calls, [3.0, 2.0])
+        self.assertIsNone(client._sock)
+        self.assertIsNone(client._proc)
 
     def test_pcm_b64_compatibility_and_cap(self):
         pcm = b"\x01\x02\x03\x04" * 16

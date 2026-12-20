@@ -2271,7 +2271,7 @@ class SttWorkerClient:
                 return self._exchange(self._sock, payload, timeout, raw)
             except TimeoutError:
                 self._close_sock()
-                raise
+                return None
             except OSError:
                 self._close_sock()
                 if attempt:
