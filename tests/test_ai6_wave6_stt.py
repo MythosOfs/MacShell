@@ -425,18 +425,18 @@ class VadIncrementalCacheTests(unittest.TestCase):
                 st._advance_cursor(advance)
                 self.assertEqual(st._vad_rms, lt.pcm_frame_rms(bytes(st._vad_buf), FRAME_SAMPLES))
 
-    def test_thirty_seconds_of_vad_polling_is_o_of_t(self):
+    def test_sixty_seconds_of_vad_polling_is_o_of_t(self):
         with tempfile.TemporaryDirectory() as td:
             wav = _RecordingWav(os.path.join(td, "rec.wav"))
             st = self._streamer(td, wav)
-            blocks = [_sine_pcm(0.5)] * 60
+            blocks = [_sine_pcm(0.5)] * 120        # 60 s: the O(T²) rescan grows quadratically, the poll loop linearly
             t0 = time.monotonic()
             for block in blocks:
                 wav.append(block)
                 st._drain_ready_chunks()
             incremental = time.monotonic() - t0
             t0 = time.monotonic()
-            for i in range(1, 61):
+            for i in range(1, len(blocks) + 1):
                 lt.pcm_frame_rms(bytes(blocks[0]) * i, FRAME_SAMPLES)   # the old O(T²) pattern
             rescan = time.monotonic() - t0
             self.assertLess(incremental * 4.0, rescan,
