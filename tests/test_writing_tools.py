@@ -36,7 +36,7 @@ class H(BaseHTTPRequestHandler):
         body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
         if self.headers.get("Authorization") != "Bearer " + key:
             return self.reply(401, {})
-        if os.environ.get("FAKE_WRITING_BODY"):
+        if os.environ.get("FAKE_WRITING_BODY") and body.get("max_tokens") != 1:
             open(os.environ["FAKE_WRITING_BODY"], "w").write(json.dumps(body))
         if not body.get("stream"):
             return self.reply(200, {"choices": [{"message": {"content": REPLY}}]})
