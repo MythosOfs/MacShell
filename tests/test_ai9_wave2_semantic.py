@@ -455,8 +455,13 @@ class SlowlorisPartialDeadline(unittest.TestCase):
         proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(SEM), "serve"], env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                 stderr=subprocess.DEVNULL)
-        self.addCleanup(lambda: proc.poll() is None and proc.kill())
-        path = os.path.join(env["XDG_CACHE_HOME"], "macbar", "run", "semantic-search.sock")
+        def reap():
+            if proc.poll() is None:
+                proc.kill()
+            proc.wait()
+
+        self.addCleanup(reap)
+        path = _socket_path_for(env)
         deadline = time.monotonic() + 10.0
         while time.monotonic() < deadline and not os.path.lexists(path):
             time.sleep(0.02)
@@ -544,10 +549,13 @@ class PreDigestSchemaMigration(unittest.TestCase):
                 db_path = core.search_db_path()
                 self.assertIn("digest", self._columns(db_path))
 
-                with sqlite3.connect(str(db_path)) as db:      # the schema a pre-digest release wrote
-                    db.execute("ALTER TABLE docs DROP COLUMN digest")
-                    db.execute("DELETE FROM meta WHERE k='docs'")
-                    db.commit()
+                db = sqlite3.connect(str(db_path))             # the schema a pre-digest release wrote
+                try:
+                    with db:
+                        db.execute("ALTER TABLE docs DROP COLUMN digest")
+                        db.execute("DELETE FROM meta WHERE k='docs'")
+                finally:
+                    db.close()
                 self.assertNotIn("digest", self._columns(db_path))
                 inode_before = os.lstat(db_path).st_ino
 
@@ -703,10 +711,13 @@ class DaemonEarlyFailureCleanup(unittest.TestCase):
         core = _load_sem("ai9w2_early")._get_core()
         with tempfile.TemporaryDirectory(prefix="ai9w2-early-") as td:
             t = pathlib.Path(td)
-            sock = str(t / "early.sock")
-            env = _base_env(t, MACSHELL_SEMANTIC_DAEMON_SOCKET=sock)
+            env = _base_env(t)
+            env.pop("MACSHELL_SEMANTIC_DAEMON_SOCKET", None)
             before = len(os.listdir("/proc/self/fd"))
             with mock.patch.dict(os.environ, env, clear=False):
+                os.environ.pop("MACSHELL_SEMANTIC_DAEMON_SOCKET", None)
+                sock = core._daemon_socket_path()     # short enough for sun_path under any TMPDIR
+                os.makedirs(os.path.dirname(sock), mode=0o700, exist_ok=True)
                 with mock.patch.object(core, "_daemon_idle", side_effect=RuntimeError("boom")):
                     with self.assertRaises(RuntimeError):
                         core._serve_bound(sock, select, signal, socket)
