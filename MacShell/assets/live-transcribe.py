@@ -88,8 +88,7 @@ def _env_or(name: str, default: str) -> str:
 
 
 def _model_path(key: str) -> str:
-    root = os.environ.get("MACSHELL_MODELS_DIR") or os.path.join(_home(), "models")
-    return os.path.join(root, DEFAULT_MODELS[key])
+    return os.path.join(_home(), "models", DEFAULT_MODELS[key])
 
 
 _SETTINGS = None
@@ -281,13 +280,21 @@ def __getattr__(name):
 if __name__ == "__main__":
     _cmd = sys.argv[1] if len(sys.argv) > 1 else ""
     if _cmd in ("status", "stop") and not os.path.exists(_socket_path()):
-        if _cmd == "status":
-            _print_idle_status()
-            raise SystemExit(0)
-        print('{"ok": false, "error": "not recording"}')
+        try:
+            if _cmd == "status":
+                _print_idle_status()
+                sys.stdout.flush()
+                raise SystemExit(0)
+            print('{"ok": false, "error": "not recording"}')
+            sys.stdout.flush()
+        except BrokenPipeError:
+            raise SystemExit(_broken_pipe_exit())
         raise SystemExit(1)
     if _cmd == "client":
-        raise SystemExit(_client())
+        try:
+            raise SystemExit(_client())
+        except BrokenPipeError:
+            raise SystemExit(_broken_pipe_exit())
     _load_core()
     try:
         _rc = main(sys.argv[1:])

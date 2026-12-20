@@ -198,6 +198,16 @@ class IdleStatusParityTest(unittest.TestCase):
                     self.assertEqual(fast.returncode, slow.returncode, fast.stderr)
                     self.assertEqual(fast.stdout, slow.stdout)
 
+    def test_idle_status_ignores_models_dir_like_core(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _env(tmp)
+            env["MACSHELL_MODELS_DIR"] = os.path.join(tmp, "custom-models")
+            fast = _launcher("live-transcribe.py", "status", env=env)
+            slow = _core_main("live_transcribe_core.py", "status", "command", env)
+            self.assertEqual(fast.returncode, slow.returncode, fast.stderr)
+            self.assertEqual(fast.stdout, slow.stdout)
+            self.assertNotIn(env["MACSHELL_MODELS_DIR"], json.loads(fast.stdout)["model"])
+
 
 class RunningDaemonDelegationTest(unittest.TestCase):
     """A live socket means the launcher hands over to the core and answers like the core."""
@@ -291,6 +301,93 @@ class ScreenshotCliTest(unittest.TestCase):
                     slow = _core_cli([flag], doc, env)
                     self.assertEqual(fast.returncode, 0, fast.stderr)
                     self.assertEqual(fast.stdout, slow.stdout)
+
+    def test_dash_tokens_with_h_are_not_help(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _env(tmp)
+            for argv in (("index", "-xh"), ("index", "-hello"), ("index", "-shot.png")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 2, fast.stderr)
+                    self.assertEqual(fast.returncode, slow.returncode)
+                    self.assertEqual(fast.stdout, b"")
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+            for argv in (("index", "--hel"), ("index", "--h")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 0, fast.stderr)
+                    self.assertIn(b"usage: screenshot-search.py index", fast.stdout)
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+
+    def test_index_folder_rejects_missing_or_option_values(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _env(tmp)
+            for argv in (("index", "--folder"), ("index", "--folder", "--help"),
+                         ("index", "--folder", "--"), ("index", "--folder", "-x"),
+                         ("index", "--folder", "--rename-since-ms")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 2, fast.stderr)
+                    self.assertEqual(fast.stdout, b"")
+                    self.assertEqual(fast.returncode, slow.returncode)
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+                    self.assertIn(b"argument --folder: expected one argument", fast.stderr)
+
+    def test_negative_and_space_positionals_parse_like_argparse(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _env(tmp)
+            shot = os.path.join(tmp, "shot.png")
+            pathlib.Path(shot).write_bytes(b"png")
+            for argv in (("tag", shot, "region", "DP-1", "-100", "200"),
+                         ("tag", shot, "geom", "-100,200 300x400"),
+                         ("tag", shot, "region", "-5", "200"),
+                         ("search", "-5")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 0, fast.stderr)
+                    self.assertEqual(fast.returncode, slow.returncode)
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+
+    def test_tag_launcher_delegates_options_and_double_dash(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            env = _env(tmp)
+            for argv in (("tag", "shot.png", "screen", "-h"), ("tag", "shot.png", "screen", "--help")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 0, fast.stderr)
+                    self.assertIn(b"usage: screenshot-search.py tag", fast.stdout)
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+            for argv in (("tag", "shot.png", "screen", "--bogus"), ("tag", "shot.png", "screen", "-xh")):
+                with self.subTest(argv=argv):
+                    fast = _launcher("screenshot-search.py", *argv, env=env)
+                    slow = _core_cli(list(argv), "", env)
+                    self.assertEqual(fast.returncode, 2, fast.stderr)
+                    self.assertEqual(fast.returncode, slow.returncode)
+                    self.assertEqual(fast.stdout, slow.stdout)
+                    self.assertEqual(fast.stderr, slow.stderr)
+            fast_shot = os.path.join(tmp, "fast.png")
+            slow_shot = os.path.join(tmp, "slow.png")
+            pathlib.Path(fast_shot).write_bytes(b"png")
+            pathlib.Path(slow_shot).write_bytes(b"png")
+            fast = _launcher("screenshot-search.py", "tag", fast_shot, "window", "--", "help", env=env)
+            slow = _core_cli(["tag", slow_shot, "window", "--", "help"], "", env)
+            self.assertEqual(fast.returncode, 0, fast.stderr)
+            self.assertEqual(fast.returncode, slow.returncode)
+            self.assertEqual(fast.stdout, slow.stdout)
+            self.assertEqual(fast.stderr, slow.stderr)
+            for path in (fast_shot, slow_shot):
+                with self.assertRaises(OSError):
+                    os.getxattr(path, "user.macshell.window_title")
 
 
 class ColdStartBudgetTest(unittest.TestCase):

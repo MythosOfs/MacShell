@@ -90,27 +90,42 @@ def _hyprctl(command):
         return None
     posix.close(out_w)
     deadline = time.monotonic() + 2.0
-    chunks, timed_out = [], False
+    chunks, completed, status = [], False, None
     try:
         while True:
             remaining = deadline - time.monotonic()
-            if remaining <= 0 or not select.select([out_r], [], [], remaining)[0]:
-                timed_out = True
+            if remaining <= 0:
                 break
-            chunk = posix.read(out_r, 65536)
+            try:
+                ready = select.select([out_r], [], [], remaining)[0]
+            except OSError:
+                break
+            if not ready:
+                break
+            try:
+                chunk = posix.read(out_r, 65536)
+            except OSError:
+                break
             if not chunk:
+                completed = True
                 break
             chunks.append(chunk)
     finally:
         posix.close(out_r)
-        if timed_out:
+        if not completed:
             try:
                 posix.kill(pid, 9)
             except OSError:
                 pass
-        status = posix.waitpid(pid, 0)[1]
+        while status is None:
+            try:
+                status = posix.waitpid(pid, 0)[1]
+            except InterruptedError:
+                continue
+            except OSError:
+                break
     text = b"".join(chunks).strip()
-    if timed_out or not text or posix.waitstatus_to_exitcode(status) != 0:
+    if not completed or status is None or not text or posix.waitstatus_to_exitcode(status) != 0:
         return None
     try:
         return __import__("json").loads(text)
@@ -211,9 +226,24 @@ def _tag_arguments():
     tokens = sys.argv[2:]
     if tokens and tokens[0] == "--":
         tokens = tokens[1:]
-    if not 2 <= len(tokens) <= 5 or tokens[0].startswith("-") or tokens[1] not in _MODES:
+    if not 2 <= len(tokens) <= 5 or tokens[1] not in _MODES:
         return None
+    for token in tokens:
+        if token == "--" or not _positional_token(token):
+            return None
     return tokens + [""] * (5 - len(tokens))
+
+
+def _positional_token(token) -> bool:
+    """argparse's _parse_optional() is None: not an option token (negative numbers/spaces count)."""
+    if not token or token[0] != "-" or len(token) == 1:
+        return True
+    if " " in token:
+        return True
+    if len(token) > 1 and token[1:].isdigit():
+        return True
+    whole, dot, frac = token[1:].partition(".")
+    return bool(dot) and "." not in frac and (not whole or whole.isdigit()) and frac.isdigit()
 
 
 def _fast_path():

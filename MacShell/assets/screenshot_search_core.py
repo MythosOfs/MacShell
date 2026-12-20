@@ -3650,11 +3650,19 @@ _CLI_TAG_POSITIONALS = ("path", "{screen,window,region,geom}", "[arg1]", "[arg2]
 
 
 def _cli_width() -> int:
-    """argparse's HelpFormatter width: the terminal (or COLUMNS) minus two columns."""
+    """argparse's HelpFormatter width: COLUMNS or the stdout terminal minus two columns."""
     try:
-        return max(int(os.environ["COLUMNS"]) - 2, 11)
+        columns = int(os.environ["COLUMNS"])
     except (KeyError, ValueError):
-        return 78
+        columns = 0
+    if columns <= 0:
+        try:
+            columns = os.get_terminal_size(sys.__stdout__.fileno()).columns
+        except (AttributeError, ValueError, OSError):
+            columns = 80
+        if not columns:
+            columns = 80
+    return columns - 2
 
 
 def _cli_wrap(parts, indent, first_prefix=None) -> list:
@@ -3773,6 +3781,34 @@ def _cli_match_long(name, allowed):
     return hits[0] if len(hits) == 1 else None
 
 
+_CLI_NEGATIVE_NUMBER = None
+
+
+def _cli_negative_number(token) -> bool:
+    global _CLI_NEGATIVE_NUMBER
+    if _CLI_NEGATIVE_NUMBER is None:
+        import re
+        _CLI_NEGATIVE_NUMBER = re.compile(r"^-\d+$|^-\d*\.\d+$")
+    return bool(_CLI_NEGATIVE_NUMBER.match(token))
+
+
+def _cli_option_like(token) -> bool:
+    """argparse's _parse_optional() is not None: an option token, never a positional."""
+    if not token or token[0] != "-" or len(token) == 1:
+        return False
+    return not (_cli_negative_number(token) or " " in token)
+
+
+def _cli_help_match(token):
+    """(sep, inline) when token is -h/--help or an argparse long-option abbreviation of --help."""
+    name, sep, inline = token.partition("=")
+    if name.startswith("--"):
+        match = _cli_match_long(name, ("--help",))
+    else:
+        match = "--help" if name == "-h" else None
+    return (sep, inline) if match == "--help" else None
+
+
 def _cli_parse_index(prog, raw):
     """`index [--folder FOLDER] [--rename-since-ms N]`: values plus everything argparse leaves over."""
     values = {"action": "index", "folder": "", "rename_since_ms": 0}
@@ -3784,12 +3820,16 @@ def _cli_parse_index(prog, raw):
         if not end_of_options and token == "--":
             end_of_options = True
             continue
-        if end_of_options or len(token) <= 1 or token[0] != "-":
+        if end_of_options or not _cli_option_like(token):
             extras.append(token)
             continue
         name, sep, inline = token.partition("=")
-        match = _cli_match_long(name, ("--help", "--folder", "--rename-since-ms")) if name.startswith("--") else (
-            "--help" if "h" in token[1:] else None)
+        if name.startswith("--"):
+            match = _cli_match_long(name, ("--help", "--folder", "--rename-since-ms"))
+        elif name == "-h":
+            match = "--help"
+        else:
+            match = None
         if match == "--help":
             if sep:
                 return _cli_error(prog + " index", usage,
@@ -3801,7 +3841,7 @@ def _cli_parse_index(prog, raw):
             continue
         if sep:
             value = inline
-        elif index < len(raw):
+        elif index < len(raw) and raw[index] != "--" and not _cli_option_like(raw[index]):
             value = raw[index]
             index += 1
         else:
@@ -3830,11 +3870,10 @@ def _cli_parse(prog, raw, description):
         if not end_of_options and token == "--":
             end_of_options = True
             continue
-        if not end_of_options and len(token) > 1 and token[0] == "-":
-            name, sep, inline = token.partition("=")
-            match = _cli_match_long(name, ("--help",)) if name.startswith("--") else (
-                "--help" if "h" in token[1:] else None)
-            if match == "--help":
+        if not end_of_options and _cli_option_like(token):
+            help_match = _cli_help_match(token)
+            if help_match is not None:
+                sep, inline = help_match
                 if sep:
                     return _cli_error(prog, main_usage,
                                       "argument -h/--help: ignored explicit argument '%s'" % inline)
@@ -3867,11 +3906,10 @@ def _cli_parse(prog, raw, description):
         if not end_of_options and token == "--":
             end_of_options = True
             continue
-        if not end_of_options and len(token) > 1 and token[0] == "-":
-            name, sep, inline = token.partition("=")
-            match = _cli_match_long(name, ("--help",)) if name.startswith("--") else (
-                "--help" if "h" in token[1:] else None)
-            if match == "--help":
+        if not end_of_options and _cli_option_like(token):
+            help_match = _cli_help_match(token)
+            if help_match is not None:
+                sep, inline = help_match
                 if sep:
                     return _cli_error(prog + " " + action, usage,
                                       "argument -h/--help: ignored explicit argument '%s'" % inline)
