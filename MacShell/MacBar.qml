@@ -4199,6 +4199,7 @@ Scope {
     function lookupWord(w) {
         var clean = String(w || "").trim().toLowerCase();
         if (/[\/\\?#]/.test(clean)) return;
+        if (clean === "." || clean === "..") return;
         if (clean === dictQuery && (dictPending || clean === dictDoneWord)) return;
         dictQuery = clean;
         dictUrlWord = encodeURIComponent(clean);

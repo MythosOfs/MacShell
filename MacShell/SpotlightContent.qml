@@ -370,6 +370,7 @@ Scope {
         sc.providerPendingQuery = "";
         sc.semActiveReqId = ++sc.semReqSeq;
         sc.semPendingQuery = "";
+        sc.semQuery = "";
         clientIdleTimer.restart();
     }
     Timer {

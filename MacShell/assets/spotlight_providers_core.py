@@ -1577,24 +1577,42 @@ def _content_remove_subtree(state: dict, d: str) -> None:
             _content_remove_idx(state, idx)
 
 
+def _content_dir_in_scope(d: str, dirs: tuple[str, ...]) -> bool:
+    nd = os.path.normpath(d)
+    for root in dirs:
+        nr = os.path.normpath(root)
+        if nd == nr or nd.startswith(nr + os.sep):
+            return True
+    return False
+
+
 def _apply_content_delta(state: dict, dirty_dirs: list[str]) -> bool:
     path_to_idx = state["path_to_idx"]
     files = state["files"]
     cache_dir = _snapshot_cache_dir()
     cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
+    valid: list[tuple[str, os.stat_result]] = []
     for d in dirty_dirs:
         try:
             dst = os.stat(d)
         except OSError:
-            _content_remove_subtree(state, d)
+            if _content_dir_in_scope(d, state["key"]):
+                _content_remove_subtree(state, d)
             state["dir_mtimes"].pop(d, None)
+            continue
+        if not _content_dir_in_scope(d, state["key"]):
+            state["dir_mtimes"][d] = int(dst.st_mtime_ns)
             continue
         if not stat.S_ISDIR(dst.st_mode):
             _content_remove_subtree(state, d)
             state["dir_mtimes"].pop(d, None)
             continue
+        valid.append((d, dst))
+    plans: list[tuple[str, int, list[str], list[str]]] = []
+    for d, dst in valid:
         existing = [p for p in path_to_idx if os.path.dirname(p) == d]
         seen: set[str] = set()
+        upserts: list[str] = []
         try:
             with os.scandir(d) as it:
                 for entry in it:
@@ -1625,46 +1643,69 @@ def _apply_content_delta(state: dict, dirty_dirs: list[str]) -> bool:
                         old_entry = files[old_idx]
                         if old_entry is not None and old_entry[4] == mns and old_entry[5] == sz:
                             continue
-                    if not _content_upsert_path(state, path):
-                        return False
+                    upserts.append(path)
         except OSError:
             _content_remove_subtree(state, d)
             state["dir_mtimes"].pop(d, None)
             continue
-        for p in existing:
-            if p not in seen:
-                idx = path_to_idx.get(p)
-                if idx is not None:
-                    _content_remove_idx(state, idx)
-        state["dir_mtimes"][d] = int(dst.st_mtime_ns)
+        plans.append((d, int(dst.st_mtime_ns), [p for p in existing if p not in seen], upserts))
+    for _d, _mt, stale, _upserts in plans:
+        for p in stale:
+            idx = path_to_idx.get(p)
+            if idx is not None:
+                _content_remove_idx(state, idx)
+    for d, mt, _stale, upserts in plans:
+        for path in upserts:
+            if not _content_upsert_path(state, path):
+                return False
+        state["dir_mtimes"][d] = mt
     return True
 
 
 def _verify_snapshot_files_paths(state: dict, paths: list[str]) -> None:
+    with _CONTENT_IDX_LOCK:
+        path_to_idx = state["path_to_idx"]
+        files = state["files"]
+        work: list[tuple[str, int, int]] = []
+        for path in paths:
+            idx = path_to_idx.get(path)
+            if idx is None:
+                continue
+            entry = files[idx]
+            if entry is None:
+                continue
+            work.append((path, entry[4], entry[5]))
     lstat = os.lstat
-    stale: dict[int, str] = {}
-    path_to_idx = state["path_to_idx"]
-    files = state["files"]
-    for path in paths:
-        idx = path_to_idx.get(path)
-        if idx is None:
-            continue
-        entry = files[idx]
-        if entry is None:
-            continue
-        _p, _name, _shown, _text, old_mt, old_sz, _cost = entry
+    stale: list[tuple[str, int, int]] = []
+    for path, old_mt, old_sz in work:
         try:
             st = lstat(path)
         except OSError:
-            stale[idx] = path
+            stale.append((path, old_mt, old_sz))
             continue
         if st.st_mtime_ns != old_mt or st.st_size != old_sz:
-            stale[idx] = path
-    for idx in stale:
-        _content_remove_idx(state, idx)
-    for path in set(stale.values()):
-        if not _content_upsert_path(state, path):
-            state["over_cap"] = True
+            stale.append((path, old_mt, old_sz))
+    if not stale:
+        return
+    with _CONTENT_IDX_LOCK:
+        path_to_idx = state["path_to_idx"]
+        files = state["files"]
+        stale_paths: set[str] = set()
+        for path, old_mt, old_sz in stale:
+            idx = path_to_idx.get(path)
+            if idx is None:
+                continue
+            entry = files[idx]
+            if entry is None:
+                continue
+            # Intervening inotify/verify updates win; only act on the exact version we stat'ed.
+            if entry[4] != old_mt or entry[5] != old_sz:
+                continue
+            _content_remove_idx(state, idx)
+            stale_paths.add(path)
+        for path in stale_paths:
+            if not _content_upsert_path(state, path):
+                state["over_cap"] = True
 
 
 def _start_verify_files_async(state: dict) -> None:
@@ -2176,82 +2217,88 @@ def _start_content_build(dirs: tuple[str, ...]) -> None:
 
 
 def _verify_snapshot_files(state: dict) -> None:
-    state.pop("unverified", None)
     gate = state.get("_verify_gate")
     if gate is not None:
         gate.set()
     ev = state.get("_verify_event")
     if ev is not None:
         ev.wait()
+    with _CONTENT_IDX_LOCK:
+        state.pop("unverified", None)
+        paths = [entry[0] for entry in state["files"] if entry is not None]
     lock = state.get("_verify_lock")
-    paths = [entry[0] for entry in state["files"] if entry is not None]
     if lock is not None:
         with lock:
             if not state.get("_verify_applied"):
                 _verify_snapshot_files_paths(state, paths)
-                state["_verify_applied"] = True
+                with _CONTENT_IDX_LOCK:
+                    state["_verify_applied"] = True
     else:
         _verify_snapshot_files_paths(state, paths)
-    state.pop("_verify_gate", None)
-    state.pop("_verify_event", None)
-    state.pop("_verify_lock", None)
-    state.pop("_verify_applied", None)
+    with _CONTENT_IDX_LOCK:
+        state.pop("_verify_gate", None)
+        state.pop("_verify_event", None)
+        state.pop("_verify_lock", None)
+        state.pop("_verify_applied", None)
 
 
 def _query_content_index(state: dict, query: str) -> list[dict] | None:
     """Indexed content hits, or None when the index is over its caps and rg must answer."""
-    if "unverified" in state:
+    with _CONTENT_IDX_LOCK:
+        needs_verify = "unverified" in state
+    if needs_verify:
         _verify_snapshot_files(state)
-    if state["over_cap"]:
-        return None
-    ql = query.lower()
-    trigrams = state["trigrams"]
-    lists = []
-    seen_tg: set[str] = set()
-    for i in range(len(ql) - 2):
-        tg = ql[i:i + 3]
-        if tg in seen_tg:
-            continue
-        seen_tg.add(tg)
-        bucket = trigrams.get(tg)
-        if not bucket:
+    with _CONTENT_IDX_LOCK:
+        if state["over_cap"]:
+            return None
+        ql = query.lower()
+        trigrams = state["trigrams"]
+        lists = []
+        seen_tg: set[str] = set()
+        for i in range(len(ql) - 2):
+            tg = ql[i:i + 3]
+            if tg in seen_tg:
+                continue
+            seen_tg.add(tg)
+            bucket = trigrams.get(tg)
+            if not bucket:
+                return []
+            lists.append(bucket)
+        if not lists:
             return []
-        lists.append(bucket)
-    if not lists:
-        return []
-    cand = _intersect_sorted_arrays(lists)
-    if not cand:
-        return []
-    files = state["files"]
-    hits: list[dict] = []
-    for idx in cand:
-        entry = files[idx]
-        if entry is None:
-            continue
-        path, name, shown, raw_text, mt, _sz, _cost = entry
-        # Bodies are stored raw only; windowed lowering avoids a 512 KiB copy.
-        pos = _find_lowercase_pos(raw_text, ql)
-        if pos < 0:
-            continue
-        ls = raw_text.rfind("\n", 0, pos) + 1
-        le = raw_text.find("\n", pos)
-        if le < 0:
-            le = len(raw_text)
-        line_text = raw_text[ls:le].strip()
-        if ql not in line_text.lower():
-            for ln in raw_text.splitlines():
-                if ql in ln.lower():
-                    line_text = ln.strip()
-                    break
-        sc = 50 + (10 if match_score(query, name) else 0)
-        hits.append((-sc, -mt, {"kind": "content", "title": name,
-                                "sub": line_text[:120] + " · " + shown,
-                                "score": sc, "action": {"type": "path", "path": path}}))
-    if not hits:
-        return []
-    # Rank before capping so a strong/new hit behind low-index candidates wins.
-    hits.sort(key=lambda h: (h[0], h[1]))
-    return [h[2] for h in hits[:40]]
+        cand = _intersect_sorted_arrays(lists)
+        if not cand:
+            return []
+        files = state["files"]
+        hits: list[dict] = []
+        for idx in cand:
+            entry = files[idx]
+            if entry is None:
+                continue
+            path, name, shown, raw_text, mt, _sz, _cost = entry
+            # Bodies are stored raw only; windowed lowering avoids a 512 KiB copy.
+            pos = _find_lowercase_pos(raw_text, ql)
+            if pos < 0:
+                continue
+            ls = raw_text.rfind("\n", 0, pos) + 1
+            le = raw_text.find("\n", pos)
+            if le < 0:
+                le = len(raw_text)
+            line_text = raw_text[ls:le].strip()
+            if ql not in line_text.lower():
+                for ln in raw_text.splitlines():
+                    if ql in ln.lower():
+                        line_text = ln.strip()
+                        break
+            sc = 50 + (10 if match_score(query, name) else 0)
+            hits.append((-sc, -mt, {"kind": "content", "title": name,
+                                    "sub": line_text[:120] + " · " + shown,
+                                    "score": sc, "action": {"type": "path", "path": path}}))
+        if not hits:
+            return []
+        # Rank before capping so a strong/new hit behind low-index candidates wins.
+        hits.sort(key=lambda h: (h[0], h[1]))
+        return [h[2] for h in hits[:40]]
 
 
 def _try_indexed_content(query: str) -> list[dict] | None:
@@ -2263,6 +2310,7 @@ def _try_indexed_content(query: str) -> list[dict] | None:
         return []
     key = tuple(dirs)
     need_sync_rebuild = False
+    search_state = None
     with _CONTENT_IDX_LOCK:
         state = _CONTENT_IDX["state"]
         if state is None or state["key"] != key:
@@ -2289,7 +2337,9 @@ def _try_indexed_content(query: str) -> list[dict] | None:
             need_sync_rebuild = True
             active = len(state["path_to_idx"])
         else:
-            return _query_content_index(state, q)
+            search_state = state
+    if search_state is not None:
+        return _query_content_index(search_state, q)
     if state is None:
         _start_content_build(key)
         return None
@@ -2299,8 +2349,7 @@ def _try_indexed_content(query: str) -> list[dict] | None:
             _install_content_state(key, new_state)
             if new_state["over_cap"]:
                 return None
-            with _CONTENT_IDX_LOCK:
-                return _query_content_index(new_state, q)
+            return _query_content_index(new_state, q)
         _start_content_build(key)
     return None
 
@@ -2798,12 +2847,23 @@ def client_loop(*, already_ready: bool = False) -> int:
                     decoded.append(("bad_request", None))
                     continue
                 decoded.append(("request", req))
-            last_search = -1
+            superseded_searches: set[int] = set()
+            prev_search = -1
+            prev_root = None
             for i, (kind, req) in enumerate(decoded):
                 if kind == "request" and isinstance(req, dict):
                     op_val = req.get("op") or req.get("cmd")
-                    if isinstance(op_val, str) and op_val.strip().lower() == "search":
-                        last_search = i
+                    op_low = op_val.strip().lower() if isinstance(op_val, str) else ""
+                    if op_low == "search":
+                        raw_root = req.get("root")
+                        root_key = os.path.normpath(os.path.expanduser(str(raw_root))) if raw_root else ""
+                        if prev_search >= 0 and root_key == prev_root:
+                            superseded_searches.add(prev_search)
+                        prev_search = i
+                        prev_root = root_key
+                        continue
+                prev_search = -1
+                prev_root = None
             for i, (kind, req) in enumerate(decoded):
                 if kind == "too_large":
                     emit({"ok": False, "error": "request too large"})
@@ -2818,7 +2878,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     op_low = op.strip().lower()
                 else:
                     op_low = ""
-                if op_low == "search" and i != last_search:
+                if op_low == "search" and i in superseded_searches:
                     continue
                 if op_low == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})

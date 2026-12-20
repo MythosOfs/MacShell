@@ -405,11 +405,13 @@ INDEX_MAX_RAM_BYTES = 64 * 1024 * 1024
 INDEX_MAX_ROOTS = 4
 INOTIFY_FALLBACK_INTERVAL = 2.0
 INOTIFY_FALLBACK_MIN_FILES = 64
+INDEX_BUILD_WAIT = 1.0
 
 _INDEX_ENABLED = False
-_INDEX_LOCK = None
+_INDEX_LOCK = threading.Lock()
 _ROOT_INDEXES: dict[str, dict] = {}
 _INDEX_BUILDING: set[str] = set()
+_INDEX_BUILD_EVENTS: dict[str, threading.Event] = {}
 _INDEX_STOP = False
 
 
@@ -903,25 +905,42 @@ def _remove_search_subtree(idx: dict, d: str) -> None:
         _root_remove_entry(idx, p)
 
 
+def _search_dir_in_scope(d: str, scan_roots: list[str]) -> bool:
+    nd = os.path.normpath(d)
+    for root in scan_roots:
+        nr = os.path.normpath(root)
+        if nd == nr or nd.startswith(nr + os.sep):
+            return True
+    return False
+
+
 def _apply_search_delta(idx: dict, dirty_dirs: list[str]) -> bool:
     entry_by_path = idx["entry_by_path"]
     entries = idx["entries"]
     cache_dir = _snapshot_cache_dir()
     cache_abs = os.path.abspath(cache_dir) if cache_dir else ""
+    valid: list[tuple[str, os.stat_result]] = []
     for d in dirty_dirs:
         try:
             dst = os.stat(d)
         except OSError:
-            _remove_search_subtree(idx, d)
+            if _search_dir_in_scope(d, idx["scan_roots"]):
+                _remove_search_subtree(idx, d)
             idx["dir_mtimes"].pop(d, None)
+            continue
+        if not _search_dir_in_scope(d, idx["scan_roots"]):
+            idx["dir_mtimes"][d] = int(dst.st_mtime_ns)
             continue
         if not stat.S_ISDIR(dst.st_mode):
             _remove_search_subtree(idx, d)
             idx["dir_mtimes"].pop(d, None)
             continue
+        valid.append((d, dst))
+    plans: list[tuple[str, int, list[str], list[str]]] = []
+    for d, dst in valid:
         existing = [p for p in entry_by_path if os.path.dirname(p) == d]
         seen: set[str] = set()
-        ok = True
+        upserts: list[str] = []
         try:
             with os.scandir(d) as it:
                 for entry in it:
@@ -950,30 +969,34 @@ def _apply_search_delta(idx: dict, dirty_dirs: list[str]) -> bool:
                     path = entry.path
                     seen.add(path)
                     old_e = entry_by_path.get(path)
-                    if is_dir_real and old_e is None:
-                        ok = False
-                        break
+                    old_rec = entries[old_e] if old_e is not None else None
+                    if is_dir_real:
+                        if old_rec is None or not old_rec[1]:
+                            return False
+                        continue
                     try:
                         st2 = entry.stat(follow_symlinks=False)
                         sz, mns = int(st2.st_size), int(st2.st_mtime_ns)
                     except OSError:
                         sz, mns = 0, 0
-                    old_rec = entries[old_e] if old_e is not None else None
-                    if old_rec is not None and old_rec[2] == sz and old_rec[4] == mns:
-                        continue
-                    if not _root_upsert_path(idx, path):
-                        ok = False
-                        break
+                    if old_rec is not None and (old_rec[1] or old_rec[2] != sz or old_rec[4] != mns):
+                        upserts.append(path)
+                    elif old_rec is None:
+                        upserts.append(path)
         except OSError:
             _remove_search_subtree(idx, d)
             idx["dir_mtimes"].pop(d, None)
             continue
-        if not ok:
-            return False
-        for p in existing:
-            if p not in seen:
+        plans.append((d, int(dst.st_mtime_ns), [p for p in existing if p not in seen], upserts))
+    for _d, _mt, stale, _upserts in plans:
+        for p in stale:
+            if p in entry_by_path:
                 _root_remove_entry(idx, p)
-        idx["dir_mtimes"][d] = int(dst.st_mtime_ns)
+    for d, mt, _stale, upserts in plans:
+        for path in upserts:
+            if not _root_upsert_path(idx, path):
+                return False
+        idx["dir_mtimes"][d] = mt
     return True
 
 
@@ -1466,14 +1489,16 @@ def _sync_root_inotify(idx: dict) -> bool:
     return True
 
 
-def _start_index_build(root: str) -> None:
+def _start_index_build(root: str) -> threading.Event | None:
     if _INDEX_STOP or _INDEX_LOCK is None:
-        return
-    import threading
+        return None
     with _INDEX_LOCK:
+        existing_ev = _INDEX_BUILD_EVENTS.get(root)
         if root in _INDEX_BUILDING:
-            return
+            return existing_ev
+        ev = threading.Event()
         _INDEX_BUILDING.add(root)
+        _INDEX_BUILD_EVENTS[root] = ev
 
     def _run() -> None:
         try:
@@ -1494,10 +1519,15 @@ def _start_index_build(root: str) -> None:
             for old in old_evicted:
                 _close_root_inotify(old)
         finally:
+            done_ev = None
             with _INDEX_LOCK:
                 _INDEX_BUILDING.discard(root)
+                done_ev = _INDEX_BUILD_EVENTS.pop(root, None)
+            if done_ev is not None:
+                done_ev.set()
 
     threading.Thread(target=_run, name="spotlight-index", daemon=True).start()
+    return ev
 
 
 def _find_lowercase_in_windows(raw_text: str, ql: str) -> int:
@@ -1657,27 +1687,47 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
 
 
 def _verify_snapshot_text_paths(idx: dict, paths: list[str]) -> None:
-    text_files = idx["text_files"]
-    text_by_path = idx["text_by_path"]
+    with _INDEX_LOCK:
+        text_files = idx["text_files"]
+        text_by_path = idx["text_by_path"]
+        work: list[tuple[str, int, int]] = []
+        for path in paths:
+            tidx = text_by_path.get(path)
+            if tidx is None:
+                continue
+            item = text_files[tidx]
+            if item is None:
+                continue
+            work.append((path, item[1], item[3]))
     lstat = os.lstat
-    stale: list[str] = []
-    for path in paths:
-        tidx = text_by_path.get(path)
-        if tidx is None:
-            continue
-        item = text_files[tidx]
+    stale: list[tuple[str, int, int]] = []
+    for path, old_sz, old_mns in work:
         try:
             st = lstat(path)
         except OSError:
-            stale.append(path)
+            stale.append((path, old_sz, old_mns))
             continue
-        if st.st_mtime_ns != item[3] or st.st_size != item[1]:
-            stale.append(path)
-    for path in stale:
-        if not _root_upsert_path(idx, path):
-            # Over the caps: drop the stale row and let rg serve content (_search_indexed).
-            _root_remove_text(idx, path)
-            idx["over_text_cap"] = True
+        if st.st_mtime_ns != old_mns or st.st_size != old_sz:
+            stale.append((path, old_sz, old_mns))
+    if not stale:
+        return
+    with _INDEX_LOCK:
+        text_files = idx["text_files"]
+        text_by_path = idx["text_by_path"]
+        for path, old_sz, old_mns in stale:
+            tidx = text_by_path.get(path)
+            if tidx is None:
+                continue
+            item = text_files[tidx]
+            if item is None:
+                continue
+            # Intervening inotify/verify updates win; only act on the exact version we stat'ed.
+            if item[1] != old_sz or item[3] != old_mns:
+                continue
+            if not _root_upsert_path(idx, path):
+                # Over the caps: drop the stale row and let rg serve content (_search_indexed).
+                _root_remove_text(idx, path)
+                idx["over_text_cap"] = True
 
 
 def _verify_snapshot_text(idx: dict) -> None:
@@ -1703,70 +1753,76 @@ def _verify_snapshot_text(idx: dict) -> None:
 
 
 def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
-    if "unverified_text" in idx:
+    with _INDEX_LOCK:
+        needs_verify = "unverified_text" in idx
+    if needs_verify:
         _verify_snapshot_text(idx)
     cap = limit * 2
     if cap <= 0:
         return []
     results: list[dict] = []
     seen: set[str] = set()
-    # Bounded top-``cap`` heap over the full entry scan. No early break: a
-    # prefix/newest hit behind entry #200 must still win over a weak match at #1.
-    # Store slim tuples; only build result dicts for the final winners.
-    idx_entries = idx["entries"]
-    items: list = idx_entries
-    if len(ql) >= 3 and "entry_trigrams" in idx:
-        items = _basename_trigram_entries(_entry_trigram_index(idx), idx_entries, ql)
-    heappush = heapq.heappush
-    heapreplace = heapq.heapreplace
-    top: list[tuple[int, float, int, str, bool, int]] = []
-    seq = 0
-    full = False
-    min_sc = 0
-    min_mt = 0.0
-    for item in items:
-        if item is None:
-            continue
-        # basename_low is precomputed at index time (no rsplit/lower per keystroke).
-        name_low = item[5]
-        if ql not in name_low:
-            continue
-        if name_low.startswith(ql):
-            sc = 100 if item[1] else 95
-        else:
-            sc = 80 if item[1] else 75
-        mt = item[3]
-        if full:
-            if sc < min_sc or (sc == min_sc and mt < min_mt):
+    rg_roots: list[str] | None = None
+    with _INDEX_LOCK:
+        # Bounded top-``cap`` heap over the full entry scan. No early break: a
+        # prefix/newest hit behind entry #200 must still win over a weak match at #1.
+        # Store slim tuples; only build result dicts for the final winners.
+        idx_entries = idx["entries"]
+        items: list = idx_entries
+        if len(ql) >= 3 and "entry_trigrams" in idx:
+            items = _basename_trigram_entries(_entry_trigram_index(idx), idx_entries, ql)
+        heappush = heapq.heappush
+        heapreplace = heapq.heapreplace
+        top: list[tuple[int, float, int, str, bool, int]] = []
+        seq = 0
+        full = False
+        min_sc = 0
+        min_mt = 0.0
+        for item in items:
+            if item is None:
                 continue
-            heapreplace(top, (sc, mt, seq, item[0], item[1], item[2]))
-            seq += 1
-            head = top[0]
-            min_sc = head[0]
-            min_mt = head[1]
-        else:
-            heappush(top, (sc, mt, seq, item[0], item[1], item[2]))
-            seq += 1
-            if len(top) >= cap:
-                full = True
+            # basename_low is precomputed at index time (no rsplit/lower per keystroke).
+            name_low = item[5]
+            if ql not in name_low:
+                continue
+            if name_low.startswith(ql):
+                sc = 100 if item[1] else 95
+            else:
+                sc = 80 if item[1] else 75
+            mt = item[3]
+            if full:
+                if sc < min_sc or (sc == min_sc and mt < min_mt):
+                    continue
+                heapreplace(top, (sc, mt, seq, item[0], item[1], item[2]))
+                seq += 1
                 head = top[0]
                 min_sc = head[0]
                 min_mt = head[1]
-    for sc, mt, _seq, path_str, is_dir, sz in top:
-        seen.add(path_str)
-        results.append({
-            "path": path_str,
-            "isDir": is_dir,
-            "snippet": "",
-            "size": sz,
-            "mtime": mt,
-            "score": sc,
-        })
-    if len(q) >= 3 and len(results) < limit:
-        if not idx["over_text_cap"]:
-            _query_trigram_text(idx, ql, results, seen, cap)
-        else:
-            _collect_rg_hits(q, idx["scan_roots"], limit, cap, results, seen)
+            else:
+                heappush(top, (sc, mt, seq, item[0], item[1], item[2]))
+                seq += 1
+                if len(top) >= cap:
+                    full = True
+                    head = top[0]
+                    min_sc = head[0]
+                    min_mt = head[1]
+        for sc, mt, _seq, path_str, is_dir, sz in top:
+            seen.add(path_str)
+            results.append({
+                "path": path_str,
+                "isDir": is_dir,
+                "snippet": "",
+                "size": sz,
+                "mtime": mt,
+                "score": sc,
+            })
+        if len(q) >= 3 and len(results) < limit:
+            if not idx["over_text_cap"]:
+                _query_trigram_text(idx, ql, results, seen, cap)
+            else:
+                rg_roots = list(idx["scan_roots"])
+    if rg_roots is not None and len(results) < limit:
+        _collect_rg_hits(q, rg_roots, limit, cap, results, seen)
     results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
     return results[:limit]
 
@@ -1783,6 +1839,8 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     if _INDEX_ENABLED and _INDEX_LOCK is not None:
         need_sync_rebuild = False
         active_entries = 0
+        idx = None
+        search_idx = None
         with _INDEX_LOCK:
             idx = _ROOT_INDEXES.get(root)
             if idx is not None:
@@ -1803,13 +1861,30 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
                     need_sync_rebuild = True
                     active_entries = len(idx["entry_by_path"])
                 else:
-                    return _search_indexed(idx, q, ql, limit)
+                    search_idx = idx
+        if search_idx is not None:
+            return _search_indexed(search_idx, q, ql, limit)
+
+        def _wait_build(ev: threading.Event | None) -> dict | None:
+            if ev is None or not ev.wait(INDEX_BUILD_WAIT):
+                return None
+            with _INDEX_LOCK:
+                ready = _ROOT_INDEXES.get(root)
+            if ready is not None and not ready["over_entry_cap"]:
+                return ready
+            return None
+
         if idx is None:
             with _INDEX_LOCK:
-                was_building = root in _INDEX_BUILDING
-            _start_index_build(root)
-            if was_building:
-                return []
+                ready = _ROOT_INDEXES.get(root)
+            if ready is not None:
+                if not ready["over_entry_cap"]:
+                    return _search_indexed(ready, q, ql, limit)
+            else:
+                build_ev = _start_index_build(root)
+                ready = _wait_build(build_ev)
+                if ready is not None:
+                    return _search_indexed(ready, q, ql, limit)
         elif need_sync_rebuild:
             if active_entries <= 2000:
                 new_idx = _build_root_index(root)
@@ -1820,14 +1895,12 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
                 if old_idx is not None and old_idx is not new_idx:
                     _close_root_inotify(old_idx)
                 if not new_idx["over_entry_cap"]:
-                    with _INDEX_LOCK:
-                        return _search_indexed(new_idx, q, ql, limit)
+                    return _search_indexed(new_idx, q, ql, limit)
             else:
-                with _INDEX_LOCK:
-                    was_building = root in _INDEX_BUILDING
-                _start_index_build(root)
-                if was_building:
-                    return []
+                build_ev = _start_index_build(root)
+                ready = _wait_build(build_ev)
+                if ready is not None:
+                    return _search_indexed(ready, q, ql, limit)
 
     results: list[dict] = []
     seen: set[str] = set()
@@ -2083,12 +2156,22 @@ def client_loop(*, already_ready: bool = False) -> int:
                     decoded.append(("invalid_request", None))
                     continue
                 decoded.append(("request", req))
-            last_search = -1
+            superseded_searches: set[int] = set()
+            prev_search = -1
+            prev_root = None
             for i, (kind, req) in enumerate(decoded):
                 if kind == "request" and isinstance(req, dict):
                     op = str(req.get("op") or req.get("cmd") or "").strip().lower()
                     if op == "search":
-                        last_search = i
+                        root_s = str(req.get("root") or "") or os.path.expanduser("~")
+                        root_key = os.path.normpath(os.path.expanduser(root_s))
+                        if prev_search >= 0 and root_key == prev_root:
+                            superseded_searches.add(prev_search)
+                        prev_search = i
+                        prev_root = root_key
+                        continue
+                prev_search = -1
+                prev_root = None
             for i, (kind, req) in enumerate(decoded):
                 if kind == "too_large":
                     if not write_line(dumps({"id": None, "ok": False, "error": "request too large"}) + "\n"):
@@ -2104,7 +2187,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     continue
                 assert isinstance(req, dict)
                 op = str(req.get("op") or req.get("cmd") or "").strip().lower()
-                if op == "search" and i != last_search:
+                if op == "search" and i in superseded_searches:
                     continue
                 try:
                     resp, should_stop = _handle_client_request(req)

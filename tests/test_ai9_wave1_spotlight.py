@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import pathlib
+import shutil
 import signal
 import socket
 import sqlite3
@@ -230,6 +231,283 @@ class SearchSnapshotV4Tests(unittest.TestCase):
         async_state["_verify_gate"].set()
         self.assertTrue(second._query_content_index(async_state, "ASYNC_TOKEN_0007"))
         second._close_content_inotify(async_state)
+
+
+    def test_search_waits_for_inflight_build_instead_of_returning_empty(self):
+        doc = self.docs / "cold.md"
+        doc.write_text("cold wait marker\n", encoding="utf-8")
+        root_s = str(self.root.resolve())
+        ss = self.ss
+        ss._INDEX_ENABLED = True
+        ss._INDEX_LOCK = threading.Lock()
+        self.addCleanup(setattr, ss, "_INDEX_ENABLED", False)
+        orig_build = ss._build_root_index
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_build(root):
+            calls.append(root)
+            started.set()
+            release.wait(5.0)
+            return orig_build(root)
+
+        hits = []
+        errors = []
+
+        def worker():
+            try:
+                hits.extend(ss.search_files("cold", root_s, 5))
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(ss, "_build_root_index", side_effect=slow_build):
+            ev = ss._start_index_build(root_s)
+            self.assertIsNotNone(ev)
+            self.assertTrue(started.wait(1.0))
+            t = threading.Thread(target=worker)
+            t.start()
+            time.sleep(0.12)
+            self.assertTrue(t.is_alive(), "search returned empty instead of waiting for the build")
+            release.set()
+            t.join(3.0)
+        self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(calls, [root_s])
+        self.assertTrue(any(h["path"] == str(doc.resolve()) for h in hits), hits)
+
+    def test_search_falls_back_after_build_budget_without_second_crawl(self):
+        doc = self.docs / "budget.md"
+        doc.write_text("budget fallback marker\n", encoding="utf-8")
+        root_s = str(self.root.resolve())
+        ss = self.ss
+        ss._INDEX_ENABLED = True
+        ss._INDEX_LOCK = threading.Lock()
+        ss.INDEX_BUILD_WAIT = 0.05
+        self.addCleanup(setattr, ss, "_INDEX_ENABLED", False)
+        orig_build = ss._build_root_index
+        started = threading.Event()
+        release = threading.Event()
+        calls = []
+
+        def slow_build(root):
+            calls.append(root)
+            started.set()
+            release.wait(5.0)
+            return orig_build(root)
+
+        with mock.patch.object(ss, "_build_root_index", side_effect=slow_build):
+            ev = ss._start_index_build(root_s)
+            self.assertIsNotNone(ev)
+            self.assertTrue(started.wait(1.0))
+            t0 = time.monotonic()
+            hits = ss.search_files("budget", root_s, 5)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 1.0)
+            self.assertTrue(any(h["path"] == str(doc.resolve()) for h in hits), hits)
+            self.assertEqual(calls, [root_s])
+            release.set()
+            self.assertTrue(ev.wait(3.0))
+
+    def test_v4_root_mtime_scope_skips_root_scan(self):
+        doc = self.docs / "keep.md"
+        doc.write_text("keep body\n", encoding="utf-8")
+        root_s = str(self.root.resolve())
+        scan_roots = self.ss._scan_roots_for(root_s)
+        self.assertNotEqual(scan_roots, [root_s])
+        idx = self.ss._build_root_index(root_s)
+        self.ss._close_root_inotify(idx)
+        top = self.root / "top_note.md"
+        top.write_text("outside scan roots\n", encoding="utf-8")
+        _touch_dir(self.root, 3_000_000_000)
+        warm = self.ss._load_search_snapshot(root_s, scan_roots)
+        self.assertIsNotNone(warm)
+        if warm is not None:
+            self.addCleanup(self.ss._close_root_inotify, warm)
+        self.assertNotIn(str(top), warm["entry_by_path"])
+        self.assertIn(str(doc), warm["entry_by_path"])
+        self.assertEqual(warm["dir_mtimes"][root_s], os.stat(self.root).st_mtime_ns)
+
+    def test_v4_dir_replaced_by_file_keeps_new_entry(self):
+        old_dir = self.docs / "report.md"
+        old_dir.mkdir()
+        (old_dir / "child.md").write_text("stale child body\n", encoding="utf-8")
+        root_s = str(self.root.resolve())
+        scan_roots = self.ss._scan_roots_for(root_s)
+        idx = self.ss._build_root_index(root_s)
+        self.ss._close_root_inotify(idx)
+        shutil.rmtree(old_dir)
+        replacement = self.docs / "report.md"
+        replacement.write_text("fresh replacement body\n", encoding="utf-8")
+        future = time.time_ns() + 5_000_000_000
+        os.utime(replacement, ns=(future, future))
+        _touch_dir(self.docs, 4_000_000_000)
+        warm = self.ss._load_search_snapshot(root_s, scan_roots)
+        self.assertIsNotNone(warm)
+        if warm is not None:
+            self.addCleanup(self.ss._close_root_inotify, warm)
+        path_s = str(replacement)
+        self.assertIn(path_s, warm["entry_by_path"])
+        eidx = warm["entry_by_path"][path_s]
+        self.assertFalse(warm["entries"][eidx][1])
+        self.assertTrue(self.ss._search_indexed(warm, "fresh replacement", "fresh replacement", 5))
+
+    def test_content_v4_dir_replaced_by_file_keeps_new_entry(self):
+        sp = _load(f"sp_ai9w1_{self._testMethodName}", PROVIDERS_CORE)
+        self.addCleanup(sp._close_caches)
+        old_dir = self.docs / "report.md"
+        old_dir.mkdir()
+        (old_dir / "child.md").write_text("stale content body\n", encoding="utf-8")
+        dirs = (str(self.docs.resolve()),)
+        state = sp._build_content_index(dirs)
+        sp._close_content_inotify(state)
+        shutil.rmtree(old_dir)
+        replacement = self.docs / "report.md"
+        replacement.write_text("fresh content replacement\n", encoding="utf-8")
+        future = time.time_ns() + 6_000_000_000
+        os.utime(replacement, ns=(future, future))
+        _touch_dir(self.docs, 5_000_000_000)
+        warm = sp._load_content_snapshot(dirs)
+        self.assertIsNotNone(warm)
+        if warm is not None:
+            self.addCleanup(sp._close_content_inotify, warm)
+        path_s = str(replacement)
+        self.assertIn(path_s, warm["path_to_idx"])
+        self.assertTrue(sp._query_content_index(warm, "fresh content replacement"))
+
+    def test_content_delta_ignores_dirs_outside_scope(self):
+        sp = _load(f"sp_ai9w1_{self._testMethodName}", PROVIDERS_CORE)
+        self.addCleanup(sp._close_caches)
+        inside = self.docs / "inside.md"
+        inside.write_text("inside body\n", encoding="utf-8")
+        dirs = (str(self.docs.resolve()),)
+        state = sp._build_content_index(dirs)
+        sp._close_content_inotify(state)
+        root_s = str(self.root)
+        state["dir_mtimes"][root_s] = os.stat(self.root).st_mtime_ns - 1_000_000_000
+        outside = self.root / "outside.md"
+        outside.write_text("outside marker body\n", encoding="utf-8")
+        _touch_dir(self.root, 7_000_000_000)
+        self.assertTrue(sp._apply_content_delta(state, [root_s]))
+        self.assertNotIn(str(outside), state["path_to_idx"])
+        self.assertIn(str(inside), state["path_to_idx"])
+        self.assertEqual(state["dir_mtimes"][root_s], os.stat(self.root).st_mtime_ns)
+
+    def test_verify_text_rechecks_against_intervening_update(self):
+        doc = self.docs / "race.md"
+        doc.write_text("needle original body\n", encoding="utf-8")
+        root_s = str(self.root.resolve())
+        scan_roots = self.ss._scan_roots_for(root_s)
+        idx = self.ss._build_root_index(root_s)
+        self.ss._close_root_inotify(idx)
+        dir_st = os.stat(self.docs)
+        doc.write_text("needle stale on disk body\n", encoding="utf-8")
+        os.utime(self.docs, ns=(dir_st.st_atime_ns, dir_st.st_mtime_ns))
+        with mock.patch.object(self.ss, "_start_verify_text_async", lambda warm_idx: None):
+            warm = self.ss._load_search_snapshot(root_s, scan_roots)
+        self.assertIsNotNone(warm)
+        self.addCleanup(self.ss._close_root_inotify, warm)
+        self.assertIn("unverified_text", warm)
+        path_s = str(doc)
+        started = threading.Event()
+        release = threading.Event()
+        orig_lstat = os.lstat
+        orig_upsert = self.ss._root_upsert_path
+        upsert_calls = []
+        errors = []
+
+        def blocked_lstat(path, *args, **kwargs):
+            if path == path_s and not started.is_set():
+                started.set()
+                release.wait(5.0)
+            return orig_lstat(path, *args, **kwargs)
+
+        def counting_upsert(warm_idx, p):
+            upsert_calls.append(p)
+            return orig_upsert(warm_idx, p)
+
+        def verify():
+            try:
+                self.ss._verify_snapshot_text_paths(warm, list(warm["unverified_text"]))
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(self.ss.os, "lstat", side_effect=blocked_lstat), \
+             mock.patch.object(self.ss, "_root_upsert_path", side_effect=counting_upsert):
+            t = threading.Thread(target=verify)
+            t.start()
+            self.assertTrue(started.wait(1.0), "verify did not leave stat I/O outside the lock")
+            doc.write_text("needle concurrent update body\n", encoding="utf-8")
+            future = time.time_ns() + 8_000_000_000
+            os.utime(doc, ns=(future, future))
+            with self.ss._INDEX_LOCK:
+                self.assertTrue(self.ss._root_upsert_path(warm, path_s))
+            release.set()
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(upsert_calls, [path_s])
+        tidx = warm["text_by_path"][path_s]
+        self.assertIn("concurrent update", warm["text_files"][tidx][4])
+
+    def test_verify_files_rechecks_against_intervening_update(self):
+        sp = _load(f"sp_ai9w1_{self._testMethodName}", PROVIDERS_CORE)
+        self.addCleanup(sp._close_caches)
+        doc = self.docs / "race.md"
+        doc.write_text("body original note\n", encoding="utf-8")
+        dirs = (str(self.docs.resolve()),)
+        state = sp._build_content_index(dirs)
+        sp._close_content_inotify(state)
+        dir_st = os.stat(self.docs)
+        doc.write_text("body stale on disk note\n", encoding="utf-8")
+        os.utime(self.docs, ns=(dir_st.st_atime_ns, dir_st.st_mtime_ns))
+        with mock.patch.object(sp, "_start_verify_files_async", lambda warm_state: None):
+            warm = sp._load_content_snapshot(dirs)
+        self.assertIsNotNone(warm)
+        self.addCleanup(sp._close_content_inotify, warm)
+        self.assertIn("unverified", warm)
+        path_s = str(doc)
+        paths = [entry[0] for entry in warm["files"] if entry is not None]
+        started = threading.Event()
+        release = threading.Event()
+        orig_lstat = os.lstat
+        orig_upsert = sp._content_upsert_path
+        upsert_calls = []
+        errors = []
+
+        def blocked_lstat(path, *args, **kwargs):
+            if path == path_s and not started.is_set():
+                started.set()
+                release.wait(5.0)
+            return orig_lstat(path, *args, **kwargs)
+
+        def counting_upsert(warm_state, p):
+            upsert_calls.append(p)
+            return orig_upsert(warm_state, p)
+
+        def verify():
+            try:
+                sp._verify_snapshot_files_paths(warm, paths)
+            except Exception as exc:
+                errors.append(exc)
+
+        with mock.patch.object(sp.os, "lstat", side_effect=blocked_lstat), \
+             mock.patch.object(sp, "_content_upsert_path", side_effect=counting_upsert):
+            t = threading.Thread(target=verify)
+            t.start()
+            self.assertTrue(started.wait(1.0), "verify did not leave stat I/O outside the lock")
+            doc.write_text("body concurrent update note\n", encoding="utf-8")
+            future = time.time_ns() + 9_000_000_000
+            os.utime(doc, ns=(future, future))
+            with sp._CONTENT_IDX_LOCK:
+                self.assertTrue(sp._content_upsert_path(warm, path_s))
+            release.set()
+            t.join(2.0)
+            self.assertFalse(t.is_alive())
+        self.assertEqual(errors, [])
+        self.assertEqual(upsert_calls, [path_s])
+        idx = warm["path_to_idx"][path_s]
+        self.assertIn("concurrent update", warm["files"][idx][3])
 
 
 class HistoryRamCacheTests(unittest.TestCase):
@@ -462,6 +740,99 @@ finally:
         replies = [m for m in lines if m.get("id") is not None]
         self.assertEqual([m["id"] for m in replies], [2])
 
+    def test_search_coalescing_only_consecutive_same_root(self):
+        env = self._daemon_env(HOME=str(self.base / "home"), XDG_CACHE_HOME=str(self.base / "cache"),
+                               MACSHELL_SPOTLIGHT_CLIENT_IDLE="0.4")
+        r1 = self.base / "r1"
+        r2 = self.base / "r2"
+        r1.mkdir()
+        r2.mkdir()
+        preview = self.base / "preview.txt"
+        preview.write_text("preview content\n", encoding="utf-8")
+
+        def run_batch(reqs):
+            data = "".join(json.dumps(req) + "\n" for req in reqs).encode("utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-S", "-I", "-B", str(SEARCH_PY), "client"],
+                input=data, env=env, capture_output=True, timeout=5,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            parsed = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+            return [m["id"] for m in parsed if m.get("id") is not None]
+
+        self.assertEqual(run_batch([
+            {"id": 1, "op": "search", "query": "a", "root": str(r1)},
+            {"id": 2, "op": "search", "query": "b", "root": str(r1)},
+            {"id": 3, "op": "ping"},
+            {"id": 4, "op": "search", "query": "c", "root": str(r1)},
+        ]), [2, 3, 4])
+        self.assertEqual(run_batch([
+            {"id": 1, "op": "search", "query": "a", "root": str(r1)},
+            {"id": 2, "op": "search", "query": "b", "root": str(r2)},
+            {"id": 3, "op": "search", "query": "c", "root": str(r2)},
+        ]), [1, 3])
+        self.assertEqual(run_batch([
+            {"id": 1, "op": "search", "query": "a", "root": str(r1)},
+            {"id": 2, "op": "preview", "path": str(preview)},
+            {"id": 3, "op": "search", "query": "c", "root": str(r1)},
+        ]), [1, 2, 3])
+        self.assertEqual(run_batch([
+            {"id": 1, "op": "search", "query": "a", "root": str(r1)},
+            {"id": 2, "op": "stop"},
+            {"id": 3, "op": "search", "query": "c", "root": str(r1)},
+        ]), [1, 2])
+
+    def test_provider_coalescing_only_consecutive_same_root(self):
+        script = r"""
+import importlib.util, json, os, sys
+spec = importlib.util.spec_from_file_location("sp_coal2", sys.argv[1])
+mod = importlib.util.module_from_spec(spec)
+sys.dont_write_bytecode = True
+spec.loader.exec_module(mod)
+sent = []
+class FakeSock:
+    def settimeout(self, t): pass
+    def sendall(self, data):
+        sent.append(json.loads(data))
+    def recv(self, n):
+        return b'{"ok":true,"result":[{"kind":"bookmark","title":"hit","sub":"x","score":1,"action":{"type":"url","url":"https://e.test"}}]}\n'
+    def close(self): pass
+mod._daemon_connect = lambda timeout=30.0: FakeSock()
+try:
+    mod.client_loop()
+finally:
+    sys.stderr.write(str(len(sent)))
+"""
+        env = self._daemon_env(HOME=str(self.base / "home"), XDG_CACHE_HOME=str(self.base / "cache"),
+                               MACSHELL_SPOTLIGHT_CLIENT_IDLE="0.4")
+
+        def run_batch(reqs):
+            data = "".join(json.dumps(req) + "\n" for req in reqs).encode("utf-8")
+            proc = subprocess.run(
+                [sys.executable, "-S", "-I", "-B", "-c", script, str(PROVIDERS_CORE)],
+                input=data, env=env, capture_output=True, timeout=5,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
+            parsed = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
+            replies = [m["id"] for m in parsed if m.get("id") is not None]
+            return replies, int(proc.stderr.decode())
+
+        replies, calls = run_batch([
+            {"id": 1, "op": "search", "query": "a"},
+            {"id": 2, "op": "search", "query": "b"},
+            {"id": 3, "op": "ping"},
+            {"id": 4, "op": "search", "query": "c"},
+        ])
+        self.assertEqual(replies, [2, 3, 4])
+        self.assertEqual(calls, 2)
+        replies, calls = run_batch([
+            {"id": 1, "op": "search", "query": "a", "root": "/tmp/a"},
+            {"id": 2, "op": "search", "query": "b", "root": "/tmp/b"},
+            {"id": 3, "op": "search", "query": "c", "root": "/tmp/b"},
+        ])
+        self.assertEqual(replies, [1, 3])
+        self.assertEqual(calls, 2)
+
     def test_lock_no_follow_and_zombie_reaping(self):
         src = PROVIDERS_CORE.read_text(encoding="utf-8")
         self.assertIn('os.open(path + ".lock", os.O_CREAT | os.O_RDWR | os.O_NOFOLLOW, 0o600)', src)
@@ -517,6 +888,7 @@ class QmlWiringSecurityTests(unittest.TestCase):
         self.assertRegex(bar, r"id:\s*spPreviewWatchdog[\s\S]*?interval:\s*4000[\s\S]*?running:\s*fileSearchProc\.running\s*&&\s*root\.spPreviewInFlight")
         lookup = _qml_function(bar, "lookupWord")
         self.assertIn(r"if (/[\/\\?#]/.test(clean)) return;", lookup)
+        self.assertIn('if (clean === "." || clean === "..") return;', lookup)
         self.assertIn("encodeURIComponent(clean)", lookup)
         dict_block = bar[bar.index("id: dictProc"):bar.index("Timer {\n        id: dictDebounce")]
         self.assertIn("curl -g -fsS", dict_block)
@@ -530,6 +902,7 @@ class QmlWiringSecurityTests(unittest.TestCase):
         self.assertIn("clientIdleTimer.restart()", close)
         self.assertIn("++sc.providerReqSeq", close)
         self.assertIn("++sc.semReqSeq", close)
+        self.assertIn('sc.semQuery = ""', close)
         self.assertRegex(spot, r"id:\s*clientIdleTimer\s*\n\s*interval:\s*30000")
         idle = spot[spot.index("id: clientIdleTimer"):spot.index("id: semDebounce")]
         self.assertIn("providerProc.running = false", idle)
