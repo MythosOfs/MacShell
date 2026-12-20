@@ -57,6 +57,13 @@ def _base_env(t: pathlib.Path, **extra) -> dict:
     return env
 
 
+def _socket_path_for(env):
+    """The socket path the daemon will bind for this environment (long-path fallback included)."""
+    core = _load_sem("ai9w2_sockpath")
+    with mock.patch.dict(os.environ, env, clear=False):
+        return core._daemon_socket_path()
+
+
 def _docs(n: int, body: str = "routine archive entry alpha beta gamma") -> list[dict]:
     return [{"id": f"file:/bench/{i}.md", "kind": "file", "title": f"note_{i}.md",
              "text": f"{body} {i} " + "x" * 96, "path": f"/bench/{i}.md", "mtime": float(i)}
@@ -244,45 +251,98 @@ class XerjNegativeTtl(unittest.TestCase):
 
 
 class EmbedSearchSteadyState(unittest.TestCase):
+    KEY = "steady-key"
+
+    def _snapshot(self, n=1500, hot=400):
+        snapshot = {}
+        for i in range(n):
+            ident = f"file:/steady/{i}.md"
+            snapshot[ident] = {"id": ident, "kind": "file", "title": f"s{i}.md", "text": f"body {i}",
+                               "path": f"/steady/{i}.md", "mtime": 10000.0 - i if i < hot else 0.0,
+                               "digest": f"dg{i}"}
+        return snapshot
+
+    def _run(self, core, snapshot, known_ids, batches, scheduled):
+        packed = types.SimpleNamespace(row_of={ident: i for i, ident in enumerate(known_ids)},
+                                       _lock=threading.RLock())
+        state = {"key": self.KEY, "vectors": {}, "queries": {},
+                 "digests": {ident: snapshot[ident]["digest"] for ident in known_ids},
+                 "packed": packed, "reconciled": {}, "lock": threading.RLock()}
+
+        def fake_embed(url, texts, timeout=30.0):
+            batches.append(len(texts))
+            return [[1.0, 0.0] for _ in texts]
+
+        with mock.patch.object(core, "load_snapshot", return_value=snapshot), \
+                mock.patch.object(core, "_snapshot_stamp", return_value="steady-stamp"), \
+                mock.patch.object(core, "_packed_vectors", return_value=packed), \
+                mock.patch.object(core, "_embed_post", side_effect=fake_embed), \
+                mock.patch.object(core, "_query_vector", return_value=[1.0, 0.0]), \
+                mock.patch.object(core, "_hybrid_search_packed", return_value=[{"id": "hit"}]), \
+                mock.patch.object(core, "_schedule_background_embed", side_effect=scheduled), \
+                mock.patch.object(core, "_VECTORS", state):
+            started = time.perf_counter()
+            hits = core._embed_search("query", 8, "http://127.0.0.1:9/v1/embeddings", self.KEY)
+            elapsed_ms = (time.perf_counter() - started) * 1000.0
+        return hits, elapsed_ms
+
     def test_1500_doc_snapshot_with_400_known_does_zero_sync_batch_embeds(self):
         with tempfile.TemporaryDirectory(prefix="ai9w2-steady-") as td:
             with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
-                sem = _load_sem("ai9w2_steady")
-                core = sem._get_core()
-                snapshot = {}
-                for i in range(1500):
-                    ident = f"file:/steady/{i}.md"
-                    snapshot[ident] = {"id": ident, "kind": "file", "title": f"s{i}.md", "text": f"body {i}",
-                                       "path": f"/steady/{i}.md", "mtime": 0.0, "digest": f"dg{i}"}
-                known_ids = list(snapshot)[:400]
-                packed = types.SimpleNamespace(row_of={ident: i for i, ident in enumerate(known_ids)},
-                                               _lock=threading.RLock())
-                state = {"key": "steady-key", "vectors": {}, "queries": {},
-                         "digests": {ident: snapshot[ident]["digest"] for ident in known_ids},
-                         "packed": packed, "reconciled": {}, "lock": threading.RLock()}
+                core = _load_sem("ai9w2_steady")._get_core()
+                snapshot = self._snapshot()
+                known_ids = list(snapshot)[400:]          # the ranked cap (hot docs) has no vectors yet
+                scheduled_calls = []
                 batches = []
 
-                def fake_embed(url, texts, timeout=30.0):
-                    batches.append(len(texts))
-                    return [[1.0, 0.0] for _ in texts]
+                def scheduled():
+                    scheduled_calls.append(1)
+                    return True
 
-                with mock.patch.object(core, "load_snapshot", return_value=snapshot), \
-                        mock.patch.object(core, "_snapshot_stamp", return_value="steady-stamp"), \
-                        mock.patch.object(core, "_packed_vectors", return_value=packed), \
-                        mock.patch.object(core, "_row_ids_snapshot", return_value=frozenset(known_ids)), \
-                        mock.patch.object(core, "_embed_post", side_effect=fake_embed), \
-                        mock.patch.object(core, "_query_vector", return_value=[1.0, 0.0]), \
-                        mock.patch.object(core, "_hybrid_search_packed", return_value=[{"id": "hit"}]), \
-                        mock.patch.object(core, "_schedule_background_embed", return_value=True) as scheduled, \
-                        mock.patch.object(core, "_VECTORS", state):
-                    started = time.perf_counter()
-                    hits = core._embed_search("query", 8, "http://127.0.0.1:9/v1/embeddings", "steady-key")
-                    elapsed_ms = (time.perf_counter() - started) * 1000.0
+                hits, elapsed_ms = self._run(core, snapshot, known_ids, batches, scheduled)
                 self.assertEqual(hits, [{"id": "hit"}], "steady state answers hybrid RRF immediately")
-                self.assertEqual([n for n in batches if n > 1], [],
-                                 f"the query path embedded synchronously: {batches}")
-                scheduled.assert_called_once()
+                self.assertEqual(batches, [], "the query path must not embed synchronously")
+                self.assertEqual(scheduled_calls, [1], "the missing cap documents must be backfilled in the background")
                 self.assertLess(elapsed_ms, 50.0)
+
+    def test_known_cap_schedules_no_backfill_thread_at_all(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-steady2-") as td:
+            with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
+                core = _load_sem("ai9w2_steady2")._get_core()
+                core._STATE["bg"] = None
+                snapshot = self._snapshot()
+                scheduled_calls = []
+                threads_before = threading.active_count()
+
+                def scheduled():
+                    scheduled_calls.append(1)
+                    return True
+
+                hits, elapsed_ms = self._run(core, snapshot, list(snapshot), [], scheduled)
+                self.assertEqual(hits, [{"id": "hit"}])
+                self.assertEqual(scheduled_calls, [],
+                                 "every document already has a vector: the query must not start a backfill")
+                self.assertIsNone(core._STATE["bg"])
+                self.assertEqual(threading.active_count(), threads_before)
+                self.assertLess(elapsed_ms, 50.0)
+
+    def test_cap_covered_snapshot_needs_no_backfill_even_with_more_docs(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-steady3-") as td:
+            with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
+                core = _load_sem("ai9w2_steady3")._get_core()
+                snapshot = self._snapshot()
+                scheduled_calls = []
+
+                def scheduled():
+                    scheduled_calls.append(1)
+                    return True
+
+                # all documents of the ranked cap (the 400 hottest) plus arbitrary others are embedded
+                known_ids = [ident for i, ident in enumerate(snapshot) if i < core._max_docs()]
+                hits, _elapsed = self._run(core, snapshot, known_ids, [], scheduled)
+                self.assertEqual(hits, [{"id": "hit"}])
+                self.assertEqual(scheduled_calls, [],
+                                 "a fully embedded cap set must not spawn a backfill thread")
 
 
 class DaemonSignalAndLockHygiene(unittest.TestCase):
@@ -299,13 +359,18 @@ class DaemonSignalAndLockHygiene(unittest.TestCase):
 
     def test_sigterm_shuts_a_live_daemon_down_without_deadlock(self):
         with tempfile.TemporaryDirectory(prefix="ai9w2-daemon-") as td:
+            # a deep cache path, as under a long Orca TMPDIR: the socket must still bind (sun_path reserve)
+            long_cache = pathlib.Path(td) / ("cache_" + "c" * 70) / ("nested_" + "n" * 30)
             env = dict(os.environ)
-            env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="5"))
+            env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="5",
+                                 XDG_CACHE_HOME=str(long_cache)))
             proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(SEM), "serve"], env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
             self.addCleanup(lambda: proc.poll() is None and proc.kill())
-            sock_path = os.path.join(env["XDG_CACHE_HOME"], "macbar", "run", "semantic-search.sock")
+            sock_path = _socket_path_for(env)
+            self.assertGreater(len(os.path.join(env["XDG_CACHE_HOME"], "macbar", "run",
+                                                "semantic-search.sock").encode()), 107)
             deadline = time.monotonic() + 10.0
             while time.monotonic() < deadline and not os.path.lexists(sock_path):
                 time.sleep(0.02)
@@ -378,6 +443,275 @@ class DaemonSignalAndLockHygiene(unittest.TestCase):
                 core._open_lock_file(str(link))
             self.assertEqual(victim.read_text(encoding="utf-8"), "do not follow")
             self.assertIn("O_NOFOLLOW", inspect.getsource(core._open_lock_file))
+
+
+class SlowlorisPartialDeadline(unittest.TestCase):
+    PARTIAL = 0.4
+
+    def _spawn(self, td):
+        env = dict(os.environ)
+        env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="20",
+                             MACSHELL_SEMANTIC_PARTIAL_TIMEOUT=str(self.PARTIAL)))
+        proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(SEM), "serve"], env=env,
+                                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                stderr=subprocess.DEVNULL)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        path = os.path.join(env["XDG_CACHE_HOME"], "macbar", "run", "semantic-search.sock")
+        deadline = time.monotonic() + 10.0
+        while time.monotonic() < deadline and not os.path.lexists(path):
+            time.sleep(0.02)
+        self.assertTrue(os.path.lexists(path), "daemon socket never appeared")
+        return proc, path
+
+    def _connect(self, path):
+        deadline = time.monotonic() + 5.0
+        while time.monotonic() < deadline:
+            conn = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+            try:
+                conn.settimeout(2.0)
+                conn.connect(path)
+                return conn
+            except OSError:
+                conn.close()
+                time.sleep(0.05)
+        self.fail("daemon never accepted a connection")
+
+    def test_trickled_bytes_cannot_extend_the_partial_line_deadline(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-slow-") as td:
+            _proc, path = self._spawn(td)
+            conn = self._connect(path)
+            self.addCleanup(conn.close)
+            conn.sendall(b'{"op":"pi')
+            conn.setblocking(False)
+            started = time.monotonic()
+            closed_at = None
+            trickled = 0
+            try:
+                while time.monotonic() - started < 3.0:
+                    try:
+                        conn.send(b" ")
+                        trickled += 1
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        closed_at = time.monotonic() - started
+                        break
+                    try:
+                        if conn.recv(64) == b"":
+                            closed_at = time.monotonic() - started
+                            break
+                    except BlockingIOError:
+                        pass
+                    except OSError:
+                        closed_at = time.monotonic() - started
+                        break
+                    time.sleep(0.03)
+            finally:
+                conn.setblocking(True)
+            self.assertIsNotNone(closed_at, "a trickled partial line survived far past the deadline")
+            self.assertGreater(trickled, 10, "the connection was cut before any trickling happened")
+            self.assertLess(closed_at, self.PARTIAL + 0.9,
+                            f"partial line was accepted for {closed_at:.2f} s (deadline {self.PARTIAL} s)")
+            self.assertGreaterEqual(closed_at, self.PARTIAL * 0.7,
+                                    "the deadline must not fire on the very first bytes of a request")
+
+    def test_a_line_fragmented_within_the_deadline_is_still_served(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-slow-ok-") as td:
+            _proc, path = self._spawn(td)
+            conn = self._connect(path)
+            self.addCleanup(conn.close)
+            conn.settimeout(5.0)
+            for part in (b'{"op"', b':"pi', b'ng"}\n'):
+                conn.sendall(part)
+                time.sleep(self.PARTIAL / 4.0)
+            self.assertIn(b'"ok":true', conn.recv(4096))
+
+
+class PreDigestSchemaMigration(unittest.TestCase):
+    def _columns(self, db_path):
+        db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+        try:
+            return {row[1] for row in db.execute("PRAGMA table_info(docs)")}
+        finally:
+            db.close()
+
+    def test_pre_digest_schema_is_migrated_once_by_an_atomic_rebuild(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-mig-") as td:
+            with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
+                core = _load_sem("ai9w2_mig")._get_core()
+                docs = _docs(20)
+                core.materialize(docs, force=True)
+                db_path = core.search_db_path()
+                self.assertIn("digest", self._columns(db_path))
+
+                with sqlite3.connect(str(db_path)) as db:      # the schema a pre-digest release wrote
+                    db.execute("ALTER TABLE docs DROP COLUMN digest")
+                    db.execute("DELETE FROM meta WHERE k='docs'")
+                    db.commit()
+                self.assertNotIn("digest", self._columns(db_path))
+                inode_before = os.lstat(db_path).st_ino
+
+                core._write_search_db(docs)
+                self.assertIn("digest", self._columns(db_path), "the migration must add the digest column")
+                self.assertNotEqual(os.lstat(db_path).st_ino, inode_before,
+                                    "a schema mismatch must rebuild the whole db atomically")
+                db = sqlite3.connect(f"file:{db_path}?mode=ro", uri=True)
+                try:
+                    rows = dict(db.execute("SELECT id, digest FROM docs"))
+                finally:
+                    db.close()
+                self.assertEqual(len(rows), len(docs))
+                self.assertTrue(all(rows.values()), "every migrated row must carry a digest")
+                self.assertEqual(rows["file:/bench/7.md"], core._digest(core._doc_content(docs[7])))
+                self.assertEqual(len(core.fallback_search("alpha beta", 5)), 5,
+                                 "the migrated db must still answer FTS queries")
+
+                inode_migrated = os.lstat(db_path).st_ino
+                core._write_search_db(docs)
+                self.assertEqual(os.lstat(db_path).st_ino, inode_migrated,
+                                 "after the migration the db is updated incrementally, never rebuilt")
+
+
+class Int8SidecarInvalidation(unittest.TestCase):
+    def test_a_foreign_wal_write_invalidates_the_sidecar(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-wal-") as td:
+            with mock.patch.dict(os.environ, _base_env(pathlib.Path(td)), clear=False):
+                core = _load_sem("ai9w2_wal")._get_core()
+                key = "wal-model"
+
+                def vec(*values):
+                    return array.array("f", values).tobytes()
+
+                core._store_vectors(key, [(f"id{i}", f"dg{i}", vec(float(i), 1.0)) for i in range(3)])
+                _digests, packed = core._load_packed_from_db(key)
+                self.assertEqual(packed.n, 3)
+                self.assertTrue(core._i8_sidecar_path().is_file(), "the cold load must write the sidecar")
+                self.assertIsNotNone(core._load_i8_sidecar(key))
+
+                writer = sqlite3.connect(str(core._embed_cache_path()))
+                self.addCleanup(writer.close)
+                writer.execute("PRAGMA journal_mode=WAL")
+                writer.execute("INSERT OR REPLACE INTO embeddings(id, model, digest, vec) VALUES (?,?,?,?)",
+                               ("id9", key, "dg9", vec(9.0, 1.0)))
+                writer.commit()
+
+                self.assertIsNone(core._load_i8_sidecar(key),
+                                  "a row written through the WAL must invalidate the pre-quantized sidecar")
+                digests, packed = core._load_packed_from_db(key)
+                self.assertEqual(packed.n, 4, "the cold load must fall back to the sqlite rows")
+                self.assertEqual(digests["id9"], "dg9")
+                self.assertIsNotNone(core._load_i8_sidecar(key), "the sidecar is rewritten for the new db state")
+
+
+class DocsMirrorSwitch(unittest.TestCase):
+    def _reset(self, core):
+        core._MIRROR.update(key=None, ok=None, ts=0.0)
+
+    def test_explicit_switch_wins_over_every_probe(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-mirror-") as td:
+            t = pathlib.Path(td)
+            with mock.patch.dict(os.environ, _base_env(t), clear=False):
+                core = _load_sem("ai9w2_mirror")._get_core()
+                self._reset(core)
+                with mock.patch.object(core, "xerj_available", return_value=True):
+                    self.assertFalse(core._docs_mirror_enabled(),
+                                     "MACSHELL_SEMANTIC_DOCS_MIRROR=0 must not be overridden by a reachable xerj")
+                for raw in ("1", "true", "on"):
+                    self._reset(core)
+                    with mock.patch.dict(os.environ, {"MACSHELL_SEMANTIC_DOCS_MIRROR": raw}), \
+                            mock.patch.object(core, "xerj_available", return_value=False):
+                        self.assertTrue(core._docs_mirror_enabled())
+                self._reset(core)
+                os.environ.pop("MACSHELL_SEMANTIC_DOCS_MIRROR", None)
+                with mock.patch.object(core, "xerj_available", return_value=False):
+                    self.assertFalse(core._docs_mirror_enabled(), "no xerj, no state.json: nobody reads it")
+                self._reset(core)
+                with mock.patch.object(core, "xerj_available", return_value=True):
+                    self.assertTrue(core._docs_mirror_enabled())
+
+    def test_materialize_keeps_its_contract_and_counts_from_the_db(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-mirror-mat-") as td:
+            t = pathlib.Path(td)
+            with mock.patch.dict(os.environ, _base_env(t), clear=False):
+                core = _load_sem("ai9w2_mirror_mat")._get_core()
+                docs = _docs(4)
+                first = core.materialize(docs)
+                self.assertEqual(first["changed"], 4)
+                self.assertEqual(list(core.docs_dir().glob("*.txt")), [],
+                                 "an explicit MACSHELL_SEMANTIC_DOCS_MIRROR=0 keeps the loose files off disk")
+                self.assertFalse(core.state_path().is_file())
+                self.assertTrue(core.search_db_path().is_file())
+                second = core.materialize(docs)
+                self.assertEqual(second["changed"], 0, "the digests must come from snapshot.db, not state.json")
+
+            with mock.patch.dict(os.environ, _base_env(t, MACSHELL_SEMANTIC_DOCS_MIRROR="1"), clear=False):
+                core = _load_sem("ai9w2_mirror_mat1")._get_core()
+                self.assertEqual(core.materialize(docs)["changed"], 4)
+                self.assertEqual(len(list(core.docs_dir().glob("*.txt"))), 4)
+                self.assertTrue(core.state_path().is_file())
+
+    def test_default_materialize_still_mirrors_without_xerj(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-mirror-off-") as td:
+            t = pathlib.Path(td)
+            with mock.patch.dict(os.environ, _base_env(t), clear=False):
+                os.environ.pop("MACSHELL_SEMANTIC_DOCS_MIRROR", None)
+                core = _load_sem("ai9w2_mirror_def")._get_core()
+                with mock.patch.object(core, "xerj_available", return_value=False):
+                    self.assertEqual(core.materialize(_docs(3))["changed"], 3)
+                self.assertEqual(len(list(core.docs_dir().glob("*.txt"))), 3,
+                                 "materialize() writes the mirror by default; only index() skips it")
+                for path in list(core.docs_dir().glob("*.txt")) + [core.state_path()]:
+                    path.unlink(missing_ok=True)
+                core._MIRROR.update(key=None, ok=None, ts=0.0)
+                with mock.patch.object(core, "collect_documents", return_value=_docs(4)), \
+                        mock.patch.object(core, "xerj_available", return_value=False), \
+                        mock.patch.object(core, "run_autoindex", side_effect=AssertionError("xerj is down")), \
+                        mock.patch.object(core, "materialize", wraps=core.materialize) as mat:
+                    result = core.index()
+                self.assertEqual(result["xerj"], "offline")
+                self.assertIs(mat.call_args.kwargs.get("mirror"), False,
+                              "index() must pass the reachability decision to materialize()")
+                self.assertEqual(list(core.docs_dir().glob("*.txt")), [])
+
+
+class DaemonSocketPathReserve(unittest.TestCase):
+    def test_a_long_cache_path_still_leaves_room_for_the_pid_suffix(self):
+        core = _load_sem("ai9w2_sun")._get_core()
+        with tempfile.TemporaryDirectory(prefix="ai9w2-sun-") as td:
+            long_cache = str(pathlib.Path(td) / ("p" * 70) / ("q" * 40))
+            with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": long_cache}, clear=False):
+                os.environ.pop("MACSHELL_SEMANTIC_DAEMON_SOCKET", None)
+                path = core._daemon_socket_path()
+                self.assertLessEqual(len(path.encode()), 100)
+                self.assertLessEqual(len(f"{path}.{os.getpid()}.tmp".encode()), 100,
+                                     "the atomic bind path must stay inside the daemon's sun_path budget")
+                self.assertTrue(path.startswith("/tmp/macshell-"), path)
+
+    def test_serve_bound_accepts_the_reserved_path(self):
+        core = _load_sem("ai9w2_sun2")._get_core()
+        self.assertIn("len(tmp_path.encode(\"utf-8\")) > 100", inspect.getsource(core._serve_bound))
+        path_src = inspect.getsource(core._daemon_socket_path)
+        self.assertIn("_SOCKET_TMP_RESERVE", path_src)
+        self.assertIn("> _SOCKET_PATH_MAX", path_src,
+                      "the fallback must plan the .<pid>.tmp reserve, not just the socket path")
+
+
+class DaemonEarlyFailureCleanup(unittest.TestCase):
+    def test_setup_exception_does_not_raise_unbound_local_and_leaves_no_fds(self):
+        import select
+        import signal
+        core = _load_sem("ai9w2_early")._get_core()
+        with tempfile.TemporaryDirectory(prefix="ai9w2-early-") as td:
+            t = pathlib.Path(td)
+            sock = str(t / "early.sock")
+            env = _base_env(t, MACSHELL_SEMANTIC_DAEMON_SOCKET=sock)
+            before = len(os.listdir("/proc/self/fd"))
+            with mock.patch.dict(os.environ, env, clear=False):
+                with mock.patch.object(core, "_daemon_idle", side_effect=RuntimeError("boom")):
+                    with self.assertRaises(RuntimeError):
+                        core._serve_bound(sock, select, signal, socket)
+            self.assertFalse(os.path.lexists(sock), "the socket of a failed serve() must be removed")
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before, "the wake pipe must be closed on failure")
 
 
 if __name__ == "__main__":

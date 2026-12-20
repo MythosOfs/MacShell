@@ -574,14 +574,29 @@ def _read_state() -> dict:
 
 
 _MIRROR = {"key": None, "ok": None, "ts": 0.0}
+_MIRROR_OFF = ("0", "false", "off", "no", "none", "disable", "disabled")
+
+
+def _mirror_override():
+    """The strict MACSHELL_SEMANTIC_DOCS_MIRROR switch: None when unset, else the requested on/off state."""
+    raw = (os.environ.get("MACSHELL_SEMANTIC_DOCS_MIRROR") or "").strip().lower()
+    if not raw:
+        return None
+    return raw not in _MIRROR_OFF
 
 
 def _docs_mirror_enabled() -> bool:
-    """The loose docs_dir/*.txt mirror only exists for `xerj autoindex`; without xerj it is dead IO for the
-    whole corpus on every index pass, so it is materialised lazily (probe cached per cache root for 30 s)."""
+    """Does the on-disk docs_dir/*.txt mirror have a reader right now?
+
+    The explicit MACSHELL_SEMANTIC_DOCS_MIRROR switch always wins. Otherwise a installed or reachable xerj (or an
+    existing state.json) means yes; the probe is cached for 30 s per cache root. materialize() itself mirrors by
+    default (that is its documented contract), index() passes this answer to skip the loose files when nobody
+    reads them.
+    """
+    override = _mirror_override()
+    if override is not None:
+        return override
     if (os.environ.get("MACSHELL_XERJ_BIN") or "").strip():
-        return True
-    if (os.environ.get("MACSHELL_SEMANTIC_DOCS_MIRROR") or "").strip().lower() in ("1", "true", "on", "yes"):
         return True
     key = str(cache_root())
     now = time.monotonic()
@@ -605,10 +620,15 @@ def _stored_digests() -> dict[str, str]:
         return {}
 
 
-def materialize(docs: list[dict], force: bool = False) -> dict:
-    """Write changed documents only. Returns counts plus the file->id map for search result mapping."""
-    state = {} if force else _read_state()
-    mirror = _docs_mirror_enabled()
+def materialize(docs: list[dict], force: bool = False, mirror=None) -> dict:
+    """Write changed documents only. Returns counts plus the file->id map for search result mapping.
+
+    mirror=False keeps snapshot.json/snapshot.db up to date without writing the loose docs_dir/*.txt files.
+    """
+    if mirror is None:
+        override = _mirror_override()
+        mirror = True if override is None else override
+    state = {} if (force or not mirror) else _read_state()
     known = state if mirror else ({} if force else _stored_digests())
     out_dir = docs_dir() if mirror else None
     changed = 0
@@ -3333,12 +3353,15 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
             known = _row_ids_snapshot(packed)
         with _VECTORS["lock"]:
             _VECTORS["reconciled"][key] = reconcile_key
+    docs = _ranked_docs(snapshot, query)
     if known and len(snapshot) > max_docs:
         # steady state on a big corpus: the query path answers hybrid RRF from the vectors it already has and never
         # spends the request on up to 64 synchronous batch embeds; the backfill runs on the background embedder.
-        _schedule_background_embed()
+        # Ask for it only while a document of the ranked target set really has no vector yet: a fully embedded cap
+        # set must not spawn a thread (plus a write connection) on every single query.
+        if any(str(doc.get("id") or "") not in known for doc in docs):
+            _schedule_background_embed()
     elif len(known) < len(snapshot) or need_reconcile:
-        docs = _ranked_docs(snapshot, query)
         missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
         if missing and len(missing) <= _embed_sync_max():
             batch_size = _embed_batch_size()
@@ -3409,7 +3432,7 @@ def run_autoindex(url: str | None = None) -> str:
 
 def index(force: bool = False, url: str | None = None) -> dict:
     docs = collect_documents()
-    result = materialize(docs, force=force)
+    result = materialize(docs, force=force, mirror=_docs_mirror_enabled())
     result.pop("by_file", None)
     result.pop("by_id", None)
     if result["changed"] or force:
@@ -3435,6 +3458,10 @@ def status() -> dict:
 
 # ── persistent query daemon (AI-PERF-008) ───────────────────────────────────
 
+_SOCKET_PATH_MAX = 100                       # byte budget below sizeof(sun_path) (108, incl. the NUL)
+_SOCKET_TMP_RESERVE = len(".1234567.tmp")    # the atomic bind path is `<socket>.<pid>.tmp`
+
+
 def _daemon_socket_path() -> str:
     for key in ("MACSHELL_SEMANTIC_DAEMON_SOCKET", "MACSHELL_SEMANTIC_SEARCH_SOCKET",
                 "MACSHELL_SEMANTIC_SOCKET", "MACSHELL_SEARCH_DAEMON_SOCKET"):
@@ -3443,11 +3470,24 @@ def _daemon_socket_path() -> str:
             return os.path.abspath(value)
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
     path = os.path.join(cache, "macbar", "run", "semantic-search.sock")
-    if len(path.encode()) > 100:
+    # the reserve for ".<pid>.tmp" is planned here, otherwise a long TMPDIR passes this check and _serve_bound
+    # then refuses to bind its temporary socket: no daemon at all under a deep cache path.
+    if len(path.encode("utf-8")) + _SOCKET_TMP_RESERVE > _SOCKET_PATH_MAX:
         import hashlib
         fallback_dir = os.path.join("/tmp", f"macshell-{os.getuid()}")
         path = os.path.join(fallback_dir, f"{hashlib.sha1(path.encode()).hexdigest()[:10]}-sem.sock")
     return path
+
+
+def _partial_line_timeout() -> float:
+    """Deadline for one incomplete NDJSON request line: a Slowloris connection must not outlive it."""
+    raw = (os.environ.get("MACSHELL_SEMANTIC_PARTIAL_TIMEOUT") or "").strip()
+    if raw:
+        try:
+            return max(0.1, min(60.0, float(raw)))
+        except ValueError:
+            pass
+    return 5.0
 
 
 def _daemon_idle() -> float:
@@ -3729,7 +3769,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
     old_umask = os.umask(0o177)
     srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
     tmp_path = f"{path}.{os.getpid()}.tmp"
-    if len(tmp_path.encode("utf-8")) > 100:      # AF_UNIX sun_path guard
+    if len(tmp_path.encode("utf-8")) > 100:      # AF_UNIX sun_path guard, same budget as the socket fallback
         os.umask(old_umask)
         srv.close()
         return 1
@@ -3762,6 +3802,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         os.set_blocking(wake_w, False)
 
     sock_ino_fd = -1
+    old_wakeup_fd = -1                     # bound before the try: an early failure must not leak the wake pipe
     wake_lock = _lazy("threading").Lock()
     wake_closed = [False]
     stop = _lazy("threading").Event()
@@ -3801,14 +3842,13 @@ def _serve_bound(path: str, select, signal, socket) -> int:
 
         _STATE["daemon"] = True
         idle = _daemon_idle()
-        read_timeout = 5.0                      # 5.0 s monotonic deadline, but only while a partial line is pending
+        read_timeout = _partial_line_timeout()  # deadline for ONE incomplete line, never extended by trickling bytes
         conn_idle = None                        # between requests a client may hold the connection open indefinitely
 
         # A signal handler must never take a lock: the main loop can hold wake_lock when the signal arrives, and the
         # old stop.set()+wake() pair deadlocked there. The handler only flips a flag, set_wakeup_fd writes the wake
         # byte from the C handler, and the main loop checks signalled[0] right after select().
         signalled = [False]
-        old_wakeup_fd = [-1]
 
         def on_signal(_sig, _frame):
             signalled[0] = True
@@ -3816,9 +3856,9 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
         try:
-            old_wakeup_fd[0] = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+            old_wakeup_fd = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
         except (ValueError, OSError, AttributeError):
-            old_wakeup_fd[0] = -1
+            old_wakeup_fd = -1
 
         max_buffer = 4 * 1024 * 1024            # bounded daemon NDJSON buffer
 
@@ -3900,7 +3940,11 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     if start:
                         del buf[:start]
                         start = 0
-                    req_deadline = time.monotonic() + read_timeout if buf else 0.0
+                        # a new, still incomplete line starts now; the deadline is anchored at its first byte and
+                        # is never extended while further bytes of the same line trickle in.
+                        req_deadline = time.monotonic() + read_timeout if buf else 0.0
+                    elif buf and not req_deadline:
+                        req_deadline = time.monotonic() + read_timeout
             finally:
                 with active_lock:
                     active_conns.discard(conn)
@@ -3996,7 +4040,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             except (ValueError, OSError):
                 pass
         try:
-            signal.set_wakeup_fd(old_wakeup_fd[0])
+            signal.set_wakeup_fd(old_wakeup_fd)
         except (ValueError, OSError, AttributeError):
             pass
         try:
