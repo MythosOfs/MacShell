@@ -6,7 +6,7 @@
 var SUMMARY_MIN = 3;      // 3+ unread from one app earns a one-line summary above the stack
 var MAX_CHIPS = 3;
 
-// Module-scope regexes (AI7-Wave 7): compiled once, never rebuilt per notification / per keystroke.
+// Module-scope regexes: compiled once, never rebuilt per notification / per keystroke.
 // No /g or /y flags, so there is no shared lastIndex state that could leak between calls.
 var WS_SPLIT = /\s+/;
 var CHIP_QUOTE_LEAD = /^["'`]+/;

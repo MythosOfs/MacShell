@@ -29,6 +29,7 @@ HEALTH_POLL_SEC = 0.02
 MTP_DRAFT_MAX = 512 * 1024 ** 2
 MAX_SELECTION = 4000
 MAX_REQUEST_BYTES = 64 * 1024
+MAX_QUEUED_JOBS = 32
 _HOST = None
 
 
@@ -197,7 +198,7 @@ TOOLS = {
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
 }
 
-# Multi-slot shared GPU server (AI2-PERF-010): 3 concurrent KV slots when free VRAM >= 6 GiB, else 1 slot.
+# Multi-slot shared GPU server: 3 concurrent KV slots when free VRAM >= 6 GiB, else 1 slot.
 MULTISLOT_MIN_FREE_VRAM = 6 * 1024 ** 3
 MULTISLOT_COUNT = 3
 MULTISLOT_CTX = 12288
@@ -219,12 +220,12 @@ def _env_float(name: str, default: float, low: float, high: float) -> float:
 
 
 def shared_idle_high_vram() -> float:
-    """AI3-PERF-005: keep a shared GPU server warm up to 30 min when VRAM is plentiful."""
+    """keep a shared GPU server warm up to 30 min when VRAM is plentiful."""
     return _env_float("MACSHELL_SHELL_AI_SHARED_IDLE", SHARED_IDLE_HIGH_VRAM, 1.0, 86400.0)
 
 
 def vram_poll_interval() -> float:
-    """AI3-BUG-001: max select() sleep while a GPU model is loaded so VRAM pressure unloads promptly."""
+    """max select sleep while a GPU model is loaded so VRAM pressure unloads promptly."""
     return _env_float("MACSHELL_SHELL_AI_VRAM_POLL_S", VRAM_POLL_S, 0.05, 300.0)
 
 SLOT_CHAT = 0
@@ -341,7 +342,7 @@ def _clean_search_slot(raw: str, rx: dict, *, bare: bool) -> str:
 
 
 def server_fast_path(question: str) -> dict | None:
-    """AI2-PERF-002: <1 ms deterministic server fast-path for unambiguous list_reminders & search_files queries.
+    """<1 ms deterministic server fast-path for unambiguous list_reminders & search_files queries.
 
     Returns a validated {"tool": ..., "args": ...} dict, or None so the query goes through the router/chat LLM.
     """
@@ -779,7 +780,7 @@ def gpu_prefix() -> bool:
 
 
 def vision_timeout(text: str, max_tokens: int, gpu: bool) -> float:
-    """AI-BUG-007: HTTP timeout from the token count instead of one fixed value, capped at VISION_TIMEOUT.
+    """HTTP timeout from the token count instead of one fixed value, capped at VISION_TIMEOUT.
 
     Rates are pessimistic (CPU under load1 ~20 measured 1347 prompt tokens in 55 s p95)."""
     prompt = AI_RUNTIME.image_max_tokens() + len(text) // 3 + 64
@@ -831,7 +832,7 @@ HARVEST_TOTAL_TIMEOUT = 0.5
 
 
 def slot_for_role(role: str | None, num_slots: int = 1) -> int:
-    """AI2-PERF-010: fixed llama-server id_slot mapping when running multi-slot GPU."""
+    """fixed llama-server id_slot mapping when running multi-slot GPU."""
     if num_slots <= 1:
         return 0
     key = str(role or "").strip().lower()
@@ -886,7 +887,7 @@ def _realpath(path: str) -> str:
 
 
 def lease_shared_text(model: str, role: str = "") -> tuple[str, int, str] | None:
-    """AI-PERF-003 client: borrow the Shell AI daemon's GPU llama-server for `model` (Writing Tools, Notif AI).
+    """client: borrow the Shell AI daemon's GPU llama-server for `model` (Writing Tools, Notif AI).
 
     Returns (host, port, key), or None when the caller should run its own CPU server: no gpu-job, no VRAM
     headroom, Shell AI uses another model, or the daemon is unreachable. The Bearer key is only handed back
@@ -896,7 +897,7 @@ def lease_shared_text(model: str, role: str = "") -> tuple[str, int, str] | None
 
 
 def lease_shared_text_with_slot(model: str, role: str = "") -> tuple[str, int, str, int] | None:
-    """Same as lease_shared_text(), also returning the assigned llama-server id_slot (AI2-PERF-010)."""
+    """Same as lease_shared_text, also returning the assigned llama-server id_slot."""
     if not gpu_prefix():
         return None
     sock = os.path.join(_core.runtime_dir(), SHELL_AI_SOCK)
@@ -934,7 +935,7 @@ def drop_shared_lease() -> None:
 def build_llama_cmd(model: str, port: int, keyfile: Path,
                     server: str | None = None, draft: str | None = None,
                     slots: int | None = None) -> list[str]:
-    """Build the optimized llama-server command line (MTP draft pairing + AI2-PERF-010 multi-slot KV)."""
+    """Build the optimized llama-server command line (MTP draft pairing + multi-slot KV)."""
     mtp = _h("find_mtp_draft")(model) if draft is None else draft
     if slots is None:
         slots = resolve_gpu_slots(model, mtp, server=server)
@@ -1125,7 +1126,7 @@ def resolve_vision_mmproj(configured: str = "") -> str:
 def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
                      server: str | None = None, gpu: bool = False) -> list[str]:
     """llama-server for Qwen3VL with the mmproj projector: CPU-only by default (-ngl 0, 0 MB VRAM, no gpu-job);
-    gpu=True runs it under `gpu-job --shared` (AI-PERF-004), unloadable like the chat model."""
+    gpu=True runs it under `gpu-job --shared` , unloadable like the chat model."""
     if gpu:
         head = [*resolve_llama_prefix(server), "-m", model, "--mmproj", mmproj, "--host", "127.0.0.1",
                 "--port", str(port), "-np", "1", "--no-warmup", "-ngl", "99",
@@ -1149,7 +1150,7 @@ def _image_mime_from_b64(image_b64: str) -> str:
 
 def resize_image_jpeg(data: bytes, max_side: int = VISION_MAX_SIDE,
                       quality: int = VISION_JPEG_QUALITY) -> tuple[bytes, str]:
-    """AI2-PERF-009: downscale large PNG screenshots to <= max_side JPEG for smaller base64 and faster mmproj.
+    """downscale large PNG screenshots to <= max_side JPEG for smaller base64 and faster mmproj.
 
     Falls back to the original PNG bytes when ImageMagick is unavailable, input is not PNG, or resizing fails.
     """
@@ -1395,7 +1396,7 @@ def _open_secure_file(path, flags: int, mode: int = 0o600) -> int:
 
 
 def _port_owned_by_process_group(port: int, pid: int, host: str | None = "127.0.0.1") -> bool:
-    """Ownership proof scoped to loopback (AI7-Wave 1): the cached positive proof is keyed per (port, pid, host) and
+    """Ownership proof scoped to loopback: the cached positive proof is keyed per (port, pid, host) and
     re-proves a healthy lease in under 6 µs. A plain two-argument implementation stays supported."""
     try:
         return _core.port_owned_by_process_group(port, pid, host=host)
@@ -1433,7 +1434,7 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
 
 
 def stream_guard(sock, cancel, deadline: float):
-    """Delegate to the one shared `ai_core.stream_guard` (AI7-Wave 1): identical signature and semantics, one
+    """Delegate to the one shared `ai_core.stream_guard`: identical signature and semantics, one
     implementation. The former local copy blocked its watcher on `cancel.wait(remaining)` for the whole deadline, so
     every finished stream left a thread behind for up to 180 s."""
     return _core.stream_guard(sock, cancel, deadline)
@@ -1443,8 +1444,76 @@ def _sse_cap_error(acc: SSEAccumulator) -> tuple[int, dict]:
     return 413, acc.to_message_data()
 
 
+class _KeepAlive:
+    def __init__(self):
+        self._lock = _c("threading").Lock()
+        self._conn = None
+        self._target = None
+
+    def _drop_locked(self) -> None:
+        conn, self._conn, self._target = self._conn, None, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def drop(self) -> None:
+        with self._lock:
+            self._drop_locked()
+
+    def _acquire_locked(self, host: str, port: int, timeout: float):
+        target = (host, int(port))
+        if self._conn is not None and self._target != target:
+            self._drop_locked()
+        reused = self._conn is not None and self._conn.sock is not None
+        if self._conn is None:
+            self._conn = _http().HTTPConnection(host, int(port), timeout=timeout)
+            self._target = target
+        else:
+            self._conn.timeout = timeout
+            sock = self._conn.sock
+            if sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(timeout)
+                except OSError:
+                    pass
+        return self._conn, reused
+
+
+_DEFAULT_KA = _KeepAlive()
+
+
+def _response_drained(r) -> bool:
+    if getattr(r, "will_close", True):
+        return False
+    isclosed = getattr(r, "isclosed", None)
+    if not callable(isclosed):
+        return False
+    try:
+        if isclosed():
+            return True
+    except Exception:
+        return False
+    length = getattr(r, "length", None)
+    return length is not None and length <= 0
+
+
+def _chat_stream_call(host, port, body, key, timeout, on_delta, cancel, keepalive):
+    fn = http_chat_stream
+    if getattr(fn, "__module__", None) == __name__:
+        return fn(host, port, body, key, timeout, on_delta, cancel, keepalive=keepalive)
+    return fn(host, port, body, key, timeout, on_delta, cancel)
+
+
+def _chat_json_call(fn, host, port, body, key, timeout, cancel, keepalive):
+    if getattr(fn, "__module__", None) == __name__:
+        return fn(host, port, body, key, timeout, cancel=cancel, keepalive=keepalive)
+    return fn(host, port, body, key, timeout, cancel=cancel)
+
+
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
-                     on_delta, cancel=None) -> tuple[int, dict]:
+                     on_delta, cancel=None, keepalive=None) -> tuple[int, dict]:
     """POST /v1/chat/completions with stream=True; emits safe text deltas via on_delta and returns final message data.
 
     `timeout` is an overall deadline (monotonic), not a per-recv timeout: a slow-dripping server cannot stretch the
@@ -1453,123 +1522,192 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
     Status 499 means cancelled, 408 timed out, 413 oversized line.
     """
     req_body = {**body, "stream": True}
+    payload = _json().dumps(req_body, allow_nan=False)
     deadline = time.monotonic() + timeout
-    acc = SSEAccumulator()
-    with _c("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        conn.connect()
-        done = stream_guard(conn.sock, cancel, deadline)
-        line_buf = bytearray()
-        try:
-            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body, allow_nan=False), headers)
-            r = conn.getresponse()
-            if r.status != 200:
-                r.read(64 * 1024)
-                return r.status, {}
-            ctype = (r.getheader("Content-Type") or "").lower()
-            if "text/event-stream" not in ctype:
-                # Server ignored stream=True and returned plain JSON (e.g. non-streaming local endpoint / test mock)
-                data = r.read(256 * 1024)
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    ka = keepalive if keepalive is not None else _DEFAULT_KA
+    with ka._lock:
+        for attempt in range(2):
+            if cancel is not None and cancel.is_set():
+                ka._drop_locked()
+                return 499, {}
+            if time.monotonic() >= deadline:
+                ka._drop_locked()
+                return 408, {}
+            acc = SSEAccumulator()
+            saw_data = False
+            conn, reused = ka._acquire_locked(host, port, timeout)
+            done = None
+            try:
+                if conn.sock is None:
+                    conn.connect()
+                done = stream_guard(conn.sock, cancel, deadline)
+                conn.request("POST", "/v1/chat/completions", payload, headers)
+                r = conn.getresponse()
+                if r.status != 200:
+                    try:
+                        r.read(64 * 1024)
+                    except (OSError, ValueError, _http().HTTPException):
+                        pass
+                    ka._drop_locked()
+                    return r.status, {}
+                ctype = (r.getheader("Content-Type") or "").lower()
+                if "text/event-stream" not in ctype:
+                    data = r.read(256 * 1024)
+                    if cancel is not None and cancel.is_set():
+                        ka._drop_locked()
+                        return 499, {}
+                    if time.monotonic() >= deadline:
+                        ka._drop_locked()
+                        return 408, {}
+                    if not _response_drained(r):
+                        ka._drop_locked()
+                    try:
+                        return r.status, _json().loads(data or b"{}")
+                    except (ValueError, RecursionError):
+                        return r.status, {}
+                total_bytes = 0
+                finished = False
+                read_chunk = getattr(r, "read1", None) or r.read
+                line_buf = bytearray()
+                while not finished:
+                    if cancel is not None and cancel.is_set():
+                        ka._drop_locked()
+                        return 499, acc.to_message_data()
+                    if time.monotonic() > deadline:
+                        ka._drop_locked()
+                        return 408, acc.to_message_data()
+                    if total_bytes >= 512 * 1024:
+                        ka._drop_locked()
+                        return _sse_cap_error(acc)
+                    chunk = read_chunk(8192)
+                    if not chunk:
+                        if cancel is not None and cancel.is_set():
+                            ka._drop_locked()
+                            return 499, acc.to_message_data()
+                        if time.monotonic() >= deadline:
+                            ka._drop_locked()
+                            return 408, acc.to_message_data()
+                        if line_buf:
+                            if len(line_buf) > SSE_MAX_LINE:
+                                ka._drop_locked()
+                                return _sse_cap_error(acc)
+                            raw, line_buf = bytes(line_buf), bytearray()
+                            kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                            if kind == "data" and obj is not None:
+                                delta = acc.feed(obj)
+                                if delta:
+                                    saw_data = True
+                                    if on_delta is not None:
+                                        on_delta(delta)
+                        break
+                    total_bytes += len(chunk)
+                    line_buf.extend(chunk)
+                    pos = 0
+                    while True:
+                        nl = line_buf.find(b"\n", pos)
+                        if nl < 0:
+                            break
+                        if nl - pos > SSE_MAX_LINE:
+                            ka._drop_locked()
+                            return _sse_cap_error(acc)
+                        raw = bytes(line_buf[pos:nl + 1])
+                        pos = nl + 1
+                        kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                        if kind == "done":
+                            finished = True
+                            break
+                        if kind == "data" and obj is not None:
+                            delta = acc.feed(obj)
+                            if delta:
+                                saw_data = True
+                                if on_delta is not None:
+                                    on_delta(delta)
+                    if pos:
+                        del line_buf[:pos]
+                    if len(line_buf) > SSE_MAX_LINE:
+                        ka._drop_locked()
+                        return _sse_cap_error(acc)
+                if not _response_drained(r):
+                    ka._drop_locked()
+                return 200, acc.to_message_data()
+            except (OSError, ValueError, _http().HTTPException):
+                ka._drop_locked()
                 if cancel is not None and cancel.is_set():
-                    return 499, {}         # a blocking non-SSE read must not swallow a cancel
+                    return 499, acc.to_message_data()
+                if time.monotonic() >= deadline:
+                    return 408, acc.to_message_data()
+                if reused and not saw_data and attempt == 0:
+                    continue
+                raise
+            finally:
+                if done is not None:
+                    done.set()
+
+
+def http_chat_json(host: str, port: int, body: dict, key: str, timeout: float,
+                   cancel=None, keepalive=None) -> tuple[int, dict]:
+    """Lightweight non-streaming chat POST for ~10-token router answers, still cancel/deadline interruptible."""
+    req_body = {**body, "stream": False}
+    payload = _json().dumps(req_body, allow_nan=False)
+    deadline = time.monotonic() + timeout
+    headers = {"Content-Type": "application/json", "Accept": "application/json"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    ka = keepalive if keepalive is not None else _DEFAULT_KA
+    with ka._lock:
+        for attempt in range(2):
+            if cancel is not None and cancel.is_set():
+                ka._drop_locked()
+                return 499, {}
+            if time.monotonic() >= deadline:
+                ka._drop_locked()
+                return 408, {}
+            conn, reused = ka._acquire_locked(host, port, timeout)
+            done = None
+            try:
+                if conn.sock is None:
+                    conn.connect()
+                done = stream_guard(conn.sock, cancel, deadline)
+                conn.request("POST", "/v1/chat/completions", payload, headers)
+                r = conn.getresponse()
+                if r.status != 200:
+                    try:
+                        r.read(64 * 1024)
+                    except (OSError, ValueError, _http().HTTPException):
+                        pass
+                    ka._drop_locked()
+                    return r.status, {}
+                data = r.read(256 * 1024 + 1)
+                if len(data) > 256 * 1024:
+                    ka._drop_locked()
+                    return 413, {}
+                if cancel is not None and cancel.is_set():
+                    ka._drop_locked()
+                    return 499, {}
+                if time.monotonic() >= deadline:
+                    ka._drop_locked()
+                    return 408, {}
+                if not _response_drained(r):
+                    ka._drop_locked()
                 try:
                     return r.status, _json().loads(data or b"{}")
                 except (ValueError, RecursionError):
                     return r.status, {}
-            total_bytes = 0
-            finished = False
-            read_chunk = getattr(r, "read1", None) or r.read
-            while not finished:
+            except (OSError, ValueError, _http().HTTPException):
+                ka._drop_locked()
                 if cancel is not None and cancel.is_set():
-                    return 499, acc.to_message_data()
-                if time.monotonic() > deadline:
-                    return 408, acc.to_message_data()
-                if total_bytes >= 512 * 1024:
-                    return _sse_cap_error(acc)
-                chunk = read_chunk(8192)
-                if not chunk:
-                    if cancel is not None and cancel.is_set():  # guard shutdown can read as a clean EOF
-                        return 499, acc.to_message_data()
-                    if time.monotonic() >= deadline:
-                        return 408, acc.to_message_data()
-                    if line_buf:
-                        if len(line_buf) > SSE_MAX_LINE:
-                            return _sse_cap_error(acc)
-                        raw, line_buf = bytes(line_buf), bytearray()
-                        kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-                        if kind == "data" and obj is not None:
-                            delta = acc.feed(obj)
-                            if delta and on_delta is not None:
-                                on_delta(delta)
-                    break
-                total_bytes += len(chunk)
-                line_buf.extend(chunk)
-                pos = 0                            # integer cursor: one delete per chunk, not per line
-                while True:
-                    nl = line_buf.find(b"\n", pos)
-                    if nl < 0:
-                        break
-                    if nl - pos > SSE_MAX_LINE:
-                        return _sse_cap_error(acc)
-                    raw = bytes(line_buf[pos:nl + 1])
-                    pos = nl + 1
-                    kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-                    if kind == "done":
-                        finished = True
-                        break
-                    if kind == "data" and obj is not None:
-                        delta = acc.feed(obj)
-                        if delta and on_delta is not None:
-                            on_delta(delta)
-                if pos:
-                    del line_buf[:pos]
-                if len(line_buf) > SSE_MAX_LINE:
-                    return _sse_cap_error(acc)
-        except (OSError, ValueError, _http().HTTPException):
-            if cancel is not None and cancel.is_set():
-                return 499, acc.to_message_data()
-            if time.monotonic() >= deadline:
-                return 408, acc.to_message_data()
-            raise
-        finally:
-            done.set()
-        return 200, acc.to_message_data()
-
-
-def http_chat_json(host: str, port: int, body: dict, key: str, timeout: float,
-                   cancel=None) -> tuple[int, dict]:
-    """Lightweight non-streaming chat POST for ~10-token router answers, still cancel/deadline interruptible."""
-    req_body = {**body, "stream": False}
-    deadline = time.monotonic() + timeout
-    with _c("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
-        headers = {"Content-Type": "application/json", "Accept": "application/json"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        conn.connect()
-        done = stream_guard(conn.sock, cancel, deadline)
-        try:
-            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body, allow_nan=False), headers)
-            r = conn.getresponse()
-            if r.status != 200:
-                r.read(64 * 1024)
-                return r.status, {}
-            data = r.read(256 * 1024)
-            if cancel is not None and cancel.is_set():
-                return 499, {}
-            try:
-                return r.status, _json().loads(data or b"{}")
-            except (ValueError, RecursionError):
-                return r.status, {}
-        except (OSError, ValueError, _http().HTTPException):
-            if cancel is not None and cancel.is_set():
-                return 499, {}
-            if time.monotonic() >= deadline:
-                return 408, {}
-            raise
-        finally:
-            done.set()
+                    return 499, {}
+                if time.monotonic() >= deadline:
+                    return 408, {}
+                if reused and attempt == 0:
+                    continue
+                raise
+            finally:
+                if done is not None:
+                    done.set()
 
 
 class LlamaSlot:
@@ -1603,6 +1741,7 @@ class LlamaSlot:
         self._warm_lock = _c("threading").Lock()
         self._proc_lock = _c("threading").RLock()
         self._last_lock = _c("threading").RLock()
+        self._ka = _KeepAlive()
 
     def _p_lock(self):
         lock = getattr(self, "_proc_lock", None)
@@ -1631,6 +1770,9 @@ class LlamaSlot:
             self.warmed = False
             self._verified = False
             self._starting = False
+        ka = getattr(self, "_ka", None)
+        if ka is not None:
+            ka.drop()
         _core.terminate_group(p)
 
     def reap(self) -> None:
@@ -1646,6 +1788,9 @@ class LlamaSlot:
                 self.proc, self.model, self.draft, self.warmed, self._verified = None, "", "", False, False
                 self.num_slots = 1
                 self._starting = False
+            ka = getattr(self, "_ka", None)
+            if ka is not None:
+                ka.drop()
 
     def _is_healthy(self) -> bool:
         with self._p_lock():
@@ -1688,7 +1833,7 @@ class LlamaSlot:
         return self.start_llama(model, tiny, draft) or self._await_start()
 
     def start_llama(self, model: str, tiny: bool = False, draft: str = "") -> str:
-        """Spawn the server without waiting for it; ensure_llama() later waits for /health (AI-PERF-009).
+        """Spawn the server without waiting for it; ensure_llama later waits for /health.
 
         Call only from the daemon's persistent worker thread: PR_SET_PDEATHSIG is tied to the spawning thread."""
         self._lease = None
@@ -1795,11 +1940,12 @@ class Daemon(LlamaSlot):
         self._stop = False
         self._stopping = False      # set before `stop` waits for the lock, so a queued ask does not run in front of it
         self._conns: set = set()    # accepted and not yet answered: the idle timeout must not fire under them
+        self._conns_lock = _c("threading").RLock()
         self._gate = _core.CancelGate()
         self._cancel = self._gate.event
         self._gen_lock = _c("threading").Lock()
         self._wake_lock = _c("threading").RLock()
-        self._jobs: _c("queue").Queue = _c("queue").Queue()
+        self._jobs: _c("queue").Queue = _c("queue").Queue(maxsize=MAX_QUEUED_JOBS)
         self.idle = _h("load_config")()["aiIdleSec"]
         if os.environ.get("MACSHELL_SHELL_AI_IDLE"):          # tests only
             self.idle = float(os.environ["MACSHELL_SHELL_AI_IDLE"])
@@ -1819,7 +1965,7 @@ class Daemon(LlamaSlot):
 
     def ensure_vision(self, model: str, mmproj: str) -> str:
         """Start (or reuse) the vision llama-server with Qwen3VL + mmproj: on the GPU under `gpu-job --shared` when
-        the VRAM headroom is there (AI-PERF-004), else (or when the GPU start fails) CPU-only."""
+        the VRAM headroom is there , else (or when the GPU start fails) CPU-only."""
         p = self.vproc
         if p is not None and p.poll() is None and self.vmodel == model and self.vmmproj == mmproj:
             if getattr(self, "_vverified", False):
@@ -1939,7 +2085,7 @@ class Daemon(LlamaSlot):
         return model if model and model.endswith(".gguf") and os.path.isfile(model) else ""
 
     def _effective_idle(self) -> float:
-        """AI2-PERF-006: keep the shared GPU server warm longer when VRAM is plentiful to avoid the 10 s gpu-job
+        """keep the shared GPU server warm longer when VRAM is plentiful to avoid the 10 s gpu-job
         FaultWindows teardown penalty, while unloading promptly under VRAM pressure."""
         if os.environ.get("MACSHELL_SHELL_AI_IDLE"):
             return self.idle
@@ -1976,7 +2122,7 @@ class Daemon(LlamaSlot):
         return body
 
     def _spawn_chat_prefix_warmup(self) -> None:
-        """AI2-BUG-019 / AI2-PERF-006: wait for the async chat server's /health (no spawn!) and run a 1-token
+        """wait for the async chat server's /health (no spawn!) and run a 1-token
         KV-prefix warmup for SYSTEM_PROMPT + 9 tools so the first chat question hits ~17 ms TTFT instead of 172 ms."""
         proc = self.proc
         if proc is None or proc.poll() is not None or self.tiny or self.warmed or self._warm_for_proc is proc:
@@ -2024,7 +2170,7 @@ class Daemon(LlamaSlot):
         _c("threading").Thread(target=wait_and_warm, daemon=True).start()
 
     def _start_chat_beside_router(self) -> bool:
-        """AI-PERF-009: with the tiny router on, opening Spotlight also starts loading the chat model, so a question
+        """with the tiny router on, opening Spotlight also starts loading the chat model, so a question
         the router hands to `chat` (or an @sel question) does not wait for the load. ensure_llama() later waits for
         /health instead of restarting it. Runs on the worker thread like every spawn (PR_SET_PDEATHSIG)."""
         cfg = _h("load_config")()
@@ -2050,7 +2196,7 @@ class Daemon(LlamaSlot):
         return True
 
     def lease(self, model: str, role: str = "") -> dict:
-        """AI-PERF-003: lend this chat llama-server (GPU, gpu-job --shared) to Writing Tools and Notif AI when they use
+        """lend this chat llama-server (GPU, gpu-job --shared) to Writing Tools and Notif AI when they use
         the same GGUF, instead of each loading its own CPU copy. Same model, so their sampling and prompts are
         unchanged; the server still unloads after aiIdleSec without questions or leases."""
         cfg = _h("load_config")()
@@ -2125,7 +2271,8 @@ class Daemon(LlamaSlot):
             body["id_slot"] = SLOT_CHAT
         try:
             if on_delta is not None:
-                status, data = http_chat_stream(host, port, body, key, ASK_TIMEOUT, on_delta, cancel=cancel)
+                status, data = _chat_stream_call(host, port, body, key, ASK_TIMEOUT, on_delta, cancel,
+                                                 getattr(self, "_ka", None))
             else:
                 status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
         except (OSError, _http().HTTPException) as e:
@@ -2134,7 +2281,7 @@ class Daemon(LlamaSlot):
         if status == 499:
             return {"ok": False, "error": "cancelled", "answer": ""}
         if status == 408:
-            if not self._is_healthy():      # AI2-PERF-006: keep a healthy server to avoid the 10 s gpu-job cooldown
+            if not self._is_healthy(): # keep a healthy server to avoid the 10 s gpu-job cooldown
                 self.stop_llama()
             return {"ok": False, "error": "timeout", "answer": "The model did not answer in time."}
         if status != 200:
@@ -2154,7 +2301,8 @@ class Daemon(LlamaSlot):
             if cancel is None:
                 status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
             else:
-                status, data = _h("http_chat_json")(host, port, body, key, ASK_TIMEOUT, cancel=cancel)
+                status, data = _chat_json_call(_h("http_chat_json"), host, port, body, key, ASK_TIMEOUT,
+                                               cancel, getattr(self.router, "_ka", None))
         except (OSError, _http().HTTPException) as e:
             # A hung router is dropped like a hung chat model: kept "verified", it cost every later ask ASK_TIMEOUT
             self.router.stop_llama()
@@ -2177,7 +2325,7 @@ class Daemon(LlamaSlot):
         except WireError:
             parsed = {"kind": "chat"}
         if parsed["kind"] == "actions" and not slots_verbatim(question, parsed["actions"]):
-            parsed = {"kind": "chat"}       # AI-BUG-009: a slot the router made up is not the user's words
+            parsed = {"kind": "chat"} # a slot the router made up is not the user's words
         if parsed["kind"] == "chat":
             if cancel is not None and cancel.is_set():
                 return {"ok": False, "error": "cancelled", "answer": ""}
@@ -2376,6 +2524,7 @@ class Daemon(LlamaSlot):
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         threading = _c("threading")
         sem = threading.BoundedSemaphore(32)
+        ctrl_sem = threading.BoundedSemaphore(16)
         if not hasattr(self, "_wake_lock"):
             self._wake_lock = threading.RLock()
         workers: list = []
@@ -2385,9 +2534,12 @@ class Daemon(LlamaSlot):
             try:
                 self._serve_conn(conn, overloaded)
             finally:
-                if not overloaded:
+                if overloaded:
+                    ctrl_sem.release()
+                else:
                     sem.release()
 
+        srv.setblocking(False)
         try:
             while not self._stop:
                 if not _core.socket_matches(sock_path, bound_inode):
@@ -2403,7 +2555,9 @@ class Daemon(LlamaSlot):
                             self.vproc, self.vmodel, self.vmmproj, self._vverified = None, "", "", False
                 # Do not exit for idle time under an open request: one that was accepted just before the timeout would
                 # lose its answer between accept and the generation lock. stop/prewarm/status arrive in parallel threads.
-                wait = None if self._conns else self._effective_idle() - (time.monotonic() - self.last)
+                with self._conns_guard():
+                    busy_conns = bool(self._conns)
+                wait = None if busy_conns else self._effective_idle() - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
                 if wait is not None and self._gpu_server_loaded():
@@ -2411,10 +2565,12 @@ class Daemon(LlamaSlot):
                 watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
                 ready = _select().select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
-                    try:
-                        os.read(self._wake_r, 4096)
-                    except (BlockingIOError, OSError):
-                        pass
+                    while True:
+                        try:
+                            if not os.read(self._wake_r, 4096):
+                                break
+                        except (BlockingIOError, OSError):
+                            break
                 if stale_fd >= 0 and stale_fd in ready:
                     _core.drain_inotify(stale_fd)
                 if not _core.socket_matches(sock_path, bound_inode):
@@ -2426,18 +2582,33 @@ class Daemon(LlamaSlot):
                     conn, _ = srv.accept()
                 except OSError:
                     continue
-                # AI7-Wave 5: never block the accept loop on the worker semaphore. Excess connections still get a
-                # thread: control ops (status/cancel/stop) answer immediately, everything else returns busy.
                 acquired = sem.acquire(blocking=False)
-                self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn, not acquired), daemon=True)
+                overloaded = not acquired
+                if overloaded:
+                    if not ctrl_sem.acquire(blocking=False):
+                        try:
+                            conn.settimeout(0.05)
+                            conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                        except OSError:
+                            pass
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                        continue
+                with self._conns_guard():
+                    self._conns.add(conn)
+                t = threading.Thread(target=conn_worker, args=(conn, overloaded), daemon=True)
                 workers.append(t)
                 try:
                     t.start()
                 except RuntimeError:
                     if acquired:
                         sem.release()
-                    self._conns.discard(conn)
+                    else:
+                        ctrl_sem.release()
+                    with self._conns_guard():
+                        self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
@@ -2455,9 +2626,15 @@ class Daemon(LlamaSlot):
             self.stop_llama()
             self.router.stop_llama()
             self.stop_vision()
+            try:
+                self._jobs.put(None, timeout=0.2)
+            except Exception:
+                pass
             # Wake every blocked connection worker first, then join them with a bounded deadline, and only after
             # that close the self-pipe so no worker can race an FD reuse in _wake().
-            for conn in list(self._conns):
+            with self._conns_guard():
+                conns_snapshot = list(self._conns)
+            for conn in conns_snapshot:
                 try:
                     conn.shutdown(_socket().SHUT_RDWR)
                 except OSError:
@@ -2530,8 +2707,23 @@ class Daemon(LlamaSlot):
                     self.last = max(self.last, time.monotonic())  # idle counts from last generation or lease hold
                 self._close(conn)
 
+    def _conns_guard(self):
+        lock = getattr(self, "_conns_lock", None)
+        if lock is None:
+            lock = _c("threading").RLock()
+            self._conns_lock = lock
+        return lock
+
+    def _enqueue_job(self, job) -> bool:
+        try:
+            self._jobs.put_nowait(job)
+            return True
+        except _c("queue").Full:
+            return False
+
     def _close(self, conn) -> None:
-        self._conns.discard(conn)
+        with self._conns_guard():
+            self._conns.discard(conn)
         try:
             conn.close()
         except OSError:
@@ -2616,7 +2808,7 @@ class Daemon(LlamaSlot):
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if overloaded and op not in ("status", "cancel", "stop"):
-            # AI7-Wave 5: a saturated worker pool still answers control ops; every other request is refused at once
+            # a saturated worker pool still answers control ops; every other request is refused at once
             # instead of waiting (and failing) behind 32 blocked generations.
             self._send(conn, {"ok": False, "error": "busy"})
             return True
@@ -2645,7 +2837,9 @@ class Daemon(LlamaSlot):
             self._gate.supersede()
             reply, keep = {"ok": True}, True
         elif op == "prewarm":
-            self._jobs.put((conn, req, None, 0))     # generation worker owns and closes the connection
+            if not self._enqueue_job((conn, req, None, 0)):
+                self._send(conn, {"ok": False, "error": "busy"})
+                return True
             return False
         elif op == "lease":
             model = req.get("model")
@@ -2656,7 +2850,9 @@ class Daemon(LlamaSlot):
             elif not self._stopping and (fast := self._lease_reply(self._lease, model, role=role)):
                 reply, keep = fast, True     # loaded: no queueing behind a running question
             else:
-                self._jobs.put((conn, req, None, 0))         # a spawn must run on the worker thread (PDEATHSIG)
+                if not self._enqueue_job((conn, req, None, 0)):
+                    self._send(conn, {"ok": False, "error": "busy"})
+                    return True
                 return False
         elif op == "ask" and isinstance(req.get("q"), str) and req["q"].strip():
             q = clean_text(req["q"], MAX_QUESTION)
@@ -2671,9 +2867,13 @@ class Daemon(LlamaSlot):
                 reply = {"type": "done", **res} if req.get("stream") else res
                 keep = True
             else:
-                # A newer burst ask can optionally supersede queued/running older ones (newest-wins).
                 ticket = self._gate.supersede() if req.get("supersede") else self._gate.ticket()
-                self._jobs.put((conn, req, q, ticket))
+                if not self._enqueue_job((conn, req, q, ticket)):
+                    if req.get("stream"):
+                        self._send(conn, {"type": "done", "ok": False, "error": "busy", "answer": ""})
+                    else:
+                        self._send(conn, {"ok": False, "error": "busy"})
+                    return True
                 return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True
@@ -2736,7 +2936,7 @@ def _providers_sock_path() -> str:
 
 
 def _content_search_socket(query: str, timeout: float = 1.0) -> list[dict] | None:
-    """AI2-PERF-002: query an already-running spotlight-providers daemon without spawning or reloading rg."""
+    """query an already-running spotlight-providers daemon without spawning or reloading rg."""
     path = _providers_sock_path()
     try:
         info = os.lstat(path)
@@ -2921,8 +3121,8 @@ def _client_request(req: dict, client) -> None:
             client.write({**DISABLED_REPLY, "type": "done", "id": req_id})
             return
         _cancel_asks(client)
-        # AI2-PERF-009: allow streaming for mode === "screen" too (SpotlightContent.qml shows deltas immediately).
-        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)),
+        # allow streaming for mode === "screen" too (SpotlightContent.qml shows deltas immediately).
+        body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)), "supersede": True,
                 "context": ctx if mode else None}
         timeout = ask_timeout(mode)
         client.open(lambda: _with_daemon(lambda: _h("_ac")().open_unix(_sock_path(), body, timeout)), req_id, "done",

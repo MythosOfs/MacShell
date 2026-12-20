@@ -121,11 +121,11 @@ function push(out, kind, text) {
     else out.push({ kind: kind, text: text });
 }
 
-// RichText collapses runs of spaces and tabs, which hides indentation in the Diff view (BUG-168).
+// RichText collapses runs of spaces and tabs, which hides indentation in the Diff view.
 // Keep normal word spaces wrapping, but turn tabs, repeated spaces and line-edge spaces into &nbsp;.
 function htmlText(s) {
     var raw = String(s);
-    // Fast path for ordinary words / single spaces: byte-identical to the pre-BUG-168 HTML (keeps wrapping).
+    // Fast path for ordinary words / single spaces: byte-identical to the previous HTML (keeps wrapping).
     if (raw.indexOf("&") < 0 && raw.indexOf("<") < 0 && raw.indexOf(">") < 0 &&
         raw.indexOf("\n") < 0 && raw.indexOf("\r") < 0 && raw.indexOf("\t") < 0 &&
         raw.indexOf("  ") < 0) return raw;

@@ -12,8 +12,23 @@ Scope {
 
     property var bar: null
 
-    // ── app content: assets/spotlight-providers.py (AI2-PERF-001: persistent NDJSON client, 0 forks/keystroke) ──
-    readonly property string providerScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-providers.py")).replace(/^file:\/\//, ""))
+    readonly property var reFilePrefix: /^file:\/\//
+    readonly property var reContextMode: /^@(screen|sel)\b/i
+    readonly property var reAskOn: /^(?:\?\s*|ask\s+)\S/i
+    readonly property var reAskOff: /^\?\s*\S/
+    readonly property var rePrewarm: /^(?:\?\s*\S|\?\s+|ask\s+|@screen\b|@sel\b)/i
+    readonly property var reLeadingWs: /^\s+/
+    readonly property var reQuestionPrefix: /^(\?\s*|ask\s+|@screen\b[\s:,+-]*|@sel\b[\s:,+-]*)/i
+    readonly property var reWrappedQuote: /^["“„](.*)["”“]$/
+    readonly property var reWebUrl: /^https?:\/\/[^\s]+$/i
+    readonly property var rePlayerName: /^[A-Za-z0-9_.\-]+$/
+    readonly property var reSemanticSpaces: /\s+/
+    readonly property var reSemanticTilde: /^~\s+/
+    readonly property var reControlChars: /[\x00-\x1f\x7f]/g
+    readonly property var reDirsSplit: /[,\r\n]+/
+
+    // ── app content: assets/spotlight-providers.py (persistent NDJSON client, 0 forks/keystroke) ──
+    readonly property string providerScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-providers.py")).replace(sc.reFilePrefix, ""))
     property string query: ""         // latest query asked for
     property string runFor: ""        // query of the running / last sent request
     property string resultsFor: ""    // query the hits belong to
@@ -148,7 +163,7 @@ Scope {
             var crashed = exitCode !== 0 || exitStatus !== 0 || sc.providerFailed;
             sc.providerFailed = false;
             if (sc.query.length >= 2 && sc.runFor !== sc.query) { debounce.restart(); return; }      // the user typed on: latest query wins
-            // BUG-148: record crash without clearing query so binding re-evaluations never spin-loop on 60 ms retries.
+            // record crash without clearing query so binding re-evaluations never spin-loop on 60 ms retries.
             if (crashed && sc.runFor === sc.query) sc.failedFor = sc.runFor;
             else if (sc.runFor === sc.query && !wasReady) sc.failedFor = "";
         }
@@ -157,7 +172,7 @@ Scope {
     readonly property var kindLabel: ({ bookmark: "Bookmark", history: "History", tab: "Tab", window: "Window", media: "Media", content: "File Content" })
     readonly property var kindGlyph: ({ bookmark: "link", history: "clock", tab: "link", window: "layers", media: "play", content: "doc" })
 
-    function isWebUrl(u) { return /^https?:\/\/[^\s]+$/i.test(String(u || "")); }
+    function isWebUrl(u) { return reWebUrl.test(String(u || "")); }
 
     function focusWindow(addr, ws, cls) {
         if (!bar) return;
@@ -181,7 +196,7 @@ Scope {
         if (a.type === "url" && isWebUrl(a.url)) return function () { Quickshell.execDetached(["xdg-open", String(a.url)]); };
         if (a.type === "window") return function () { sc.focusWindow(a.address, a.workspace, a["class"]); };
         if (a.type === "focus_class") return function () { sc.focusWindow("", 0, a["class"]); };
-        if (a.type === "media" && /^[A-Za-z0-9_.\-]+$/.test(String(a.player || "")))
+        if (a.type === "media" && rePlayerName.test(String(a.player || "")))
             return function () { Quickshell.execDetached(["playerctl", "-p", String(a.player), "play-pause"]); };
         if (a.type === "path" && String(a.path || "").charAt(0) === "/") return function () { if (sc.bar) sc.bar.openPath(String(a.path)); };
         return function () {};
@@ -193,7 +208,7 @@ Scope {
         Qt.callLater(sc.request, String(q || ""), true); // fromBinding=true: never auto-retry a crashed query on binding re-eval
         var s = String(q || "").trim();
         if (s.length < 2) return [];
-        // BUG-147: kick off semantic search in parallel before the stale-provider early return
+        // kick off semantic search in parallel before the stale-provider early return
         var didSem = false;
         if (typeof sc.semanticWanted === "function" && typeof sc.semanticQueryOf === "function"
                 && typeof sc.requestSemantic === "function" && sc.semanticWanted(s)) {
@@ -218,8 +233,8 @@ Scope {
         return out;
     }
 
-    // ── semantic search: assets/semantic-search.py (AI2-PERF-001: persistent NDJSON client with CLI fallback; AI2-BUG-018 crash guard) ──
-    readonly property string semanticScript: decodeURIComponent(String(Qt.resolvedUrl("assets/semantic-search.py")).replace(/^file:\/\//, ""))
+    // ── semantic search: assets/semantic-search.py (persistent NDJSON client with CLI fallback; crash guard) ──
+    readonly property string semanticScript: decodeURIComponent(String(Qt.resolvedUrl("assets/semantic-search.py")).replace(sc.reFilePrefix, ""))
     property string semQuery: ""
     property string semFor: ""
     property string semResultsFor: ""
@@ -239,9 +254,9 @@ Scope {
     function semanticWanted(s) {
         s = String(s || "").trim();
         if (s.indexOf("~ ") === 0) return s.length > 2;
-        return s.split(/\s+/).length >= 3 && !sc.isAsk(s);
+        return s.split(reSemanticSpaces).length >= 3 && !sc.isAsk(s);
     }
-    function semanticQueryOf(s) { return String(s || "").trim().replace(/^~\s+/, ""); }
+    function semanticQueryOf(s) { return String(s || "").trim().replace(reSemanticTilde, ""); }
     function requestSemantic(q, fromBinding) {
         q = String(q || "").trim();
         if (q === semQuery && !(fromBinding !== true && semFailedFor === q && q.length >= 2)) return;
@@ -417,7 +432,7 @@ Scope {
             }
             var crashed = exitCode !== 0 || exitStatus !== 0 || sc.semFailed;
             sc.semFailed = false;
-            // AI3-BUG-007: fall back to CLI after 2 pre-ready crashes of any exit code (e.g. exitCode === 1).
+            // fall back to CLI after 2 pre-ready crashes of any exit code (e.g. exitCode === 1).
             if (sc.semUseClient && !wasReady && crashed) {
                 sc.semClientFailCount++;
                 if (sc.semClientFailCount >= 2) {
@@ -455,7 +470,7 @@ Scope {
     }
 
     // ── Shell AI: assets/shell-ai.py; deterministic fast-path in QML, persistent client + streaming for LLM ──
-    readonly property string aiScript: decodeURIComponent(String(Qt.resolvedUrl("assets/shell-ai.py")).replace(/^file:\/\//, ""))
+    readonly property string aiScript: decodeURIComponent(String(Qt.resolvedUrl("assets/shell-ai.py")).replace(sc.reFilePrefix, ""))
     property bool aiEnabled: false
     property string aiModel: ""
     property string aiEndpoint: ""
@@ -469,8 +484,7 @@ Scope {
     property string askContext: ""    // "" | "screen" | "sel"
     property string askFor: ""        // question the answer belongs to
     property bool asking: false
-    property var streamChunks: []     // incremental tokens while asking, joined only on 33 ms coalesced flush (AI2-PERF-003)
-    property string streamBodyText: ""// directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
+    property var streamChunks: [] // incremental tokens while asking, joined only on 33 ms coalesced flush     property string streamBodyText: ""// directly bound by SpotlightPanel preview pane (0/s spResults rebuilds!)
     property string streamFirstLine: ""// directly bound by SpotlightPanel live AI row title
     property bool streamFirstLineDone: false
     property bool streamActive: false // flips 0->1 once on first token so askItems() transitions without per-token rebuilds
@@ -482,22 +496,35 @@ Scope {
     property bool clientReady: false
     property var pendingClientMsgs: []
     property double lastPrewarmMs: 0
+    property double crashCooldownUntil: 0
+    property double crashBackoffMs: 500
 
     // "?" always opens the Ask card; "ask …", "@screen …" and "@sel …" only while Shell AI is on.
     function isAsk(q) {
         var s = String(q || "").trim();
-        if (/^@(screen|sel)\b/i.test(s)) return sc.aiEnabled;
-        return (sc.aiEnabled ? /^(\?\s*|ask\s+)\S/i : /^\?\s*\S/).test(s);
+        var reCtx = (typeof reContextMode !== "undefined") ? reContextMode : new RegExp("^@(screen|sel)\\b", "i");
+        if (reCtx.test(s)) return sc.aiEnabled;
+        var reOn = (typeof reAskOn !== "undefined") ? reAskOn : new RegExp("^(?:\\?\\s*|ask\\s+)\\S", "i");
+        var reOff = (typeof reAskOff !== "undefined") ? reAskOff : new RegExp("^\\?\\s*\\S");
+        return (sc.aiEnabled ? reOn : reOff).test(s);
     }
     function contextMode(q) {
-        var m = /^@(screen|sel)\b/i.exec(String(q || "").trim());
+        var re = (typeof reContextMode !== "undefined") ? reContextMode : new RegExp("^@(screen|sel)\\b", "i");
+        var m = re.exec(String(q || "").trim());
         return m ? m[1].toLowerCase() : "";
     }
-    // AI2-BUG-020: match "?warum" without a space after "?" just like isAsk().
-    function isPrewarmTrigger(q) { return sc.aiEnabled && /^(?:\?\s*\S|\?\s+|ask\s+|@screen\b|@sel\b)/i.test(String(q || "").replace(/^\s+/, "")); }
+    function isPrewarmTrigger(q) {
+        var re = (typeof sc !== "undefined" && sc && sc.rePrewarm) ? sc.rePrewarm
+            : ((typeof rePrewarm !== "undefined") ? rePrewarm : new RegExp("^(?:\\?\\s*\\S|\\?\\s+|ask\\s+|@screen\\b|@sel\\b)", "i"));
+        var ws = (typeof reLeadingWs !== "undefined") ? reLeadingWs : new RegExp("^\\s+");
+        return sc.aiEnabled && re.test(String(q || "").replace(ws, ""));
+    }
     function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
-        return String(q || "").trim().replace(/^(\?\s*|ask\s+|@screen\b[\s:,+-]*|@sel\b[\s:,+-]*)/i, "").replace(/^["“„](.*)["”“]$/, "$1").trim();
+        var pre = (typeof reQuestionPrefix !== "undefined") ? reQuestionPrefix
+            : new RegExp("^(\\?\\s*|ask\\s+|@screen\\b[\\s:,+-]*|@sel\\b[\\s:,+-]*)", "i");
+        var wrap = (typeof reWrappedQuote !== "undefined") ? reWrappedQuote : new RegExp("^[\"“„](.*)[\"”“]$");
+        return String(q || "").trim().replace(pre, "").replace(wrap, "$1").trim();
     }
     Timer {
         id: streamFlushTimer
@@ -567,6 +594,16 @@ Scope {
 
     function sendClient(obj) {
         if (!aiClient.running) {
+            if (Date.now() < crashCooldownUntil) {
+                if (obj.op === "ask" && sc.asking && Number(obj.id) === sc.activeReqId) {
+                    askTimeout.stop();
+                    sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
+                    sc.askFor = sc.askQ;
+                    sc.clearStream();
+                    sc.asking = false;
+                }
+                return;
+            }
             clientReady = false;
             queueClientMsg(obj);
             aiClient.running = true;
@@ -593,6 +630,8 @@ Scope {
         var q = pendingClientMsgs.slice();
         if (obj.op === "prewarm") {
             for (var i = 0; i < q.length; i++) if (q[i].op === "prewarm") return;
+        } else if (obj.op === "ask") {
+            q = q.filter(function (m) { return !m || m.op !== "ask"; });
         }
         if (q.length >= 4) q = q.slice(q.length - 3);
         q.push(obj);
@@ -613,6 +652,7 @@ Scope {
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
             clientReady = true;
+            crashCooldownUntil = 0;
             flushClientMsgs();
         } else if (msg.type === "delta") {
             if (asking && Number(msg.id) === activeReqId && typeof msg.delta === "string") {
@@ -643,7 +683,7 @@ Scope {
 
     function askItems(q) {
         var qq = question(q), mode = contextMode(q);
-        // AI2-PERF-003: do NOT read streamBodyText/streamChunks here; SpotlightPanel binds live tokens directly
+        // do NOT read streamBodyText/streamChunks here; SpotlightPanel binds live tokens directly
         // to sc.streamBodyText / sc.streamFirstLine so spResults rebuilds 0/s during 175 tok/s streaming.
         var answered = reply !== null && askFor === qq && askContext === mode && !asking;
         var streaming = asking && askQ === qq && askContext === mode && streamActive;
@@ -692,6 +732,7 @@ Scope {
 
     function ask(qq, mode) {
         mode = mode || "";
+        qq = String(qq || "").slice(0, 2000);
         if (!qq) return;
         if (asking && askQ === qq && askContext === mode) return;   // same question already running
         var fast = mode ? null : FastPath.parse(qq);
@@ -708,8 +749,8 @@ Scope {
         activeReqId = ++reqSeq;
         askTimeout.interval = mode === "screen" ? 220000 : 160000;
         askTimeout.restart();
-        // AI2-PERF-009: stream: true also for @screen vision responses.
-        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true, context: mode ? { mode: mode } : undefined });
+        // stream: true also for @screen vision responses.
+        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true, supersede: true, context: mode ? { mode: mode } : undefined });
     }
     Timer {
         id: askTimeout
@@ -731,6 +772,7 @@ Scope {
         onExited: (code) => {
             sc.clientReady = false;
             sc.pendingClientMsgs = [];
+            if (code !== 0) sc.crashCooldownUntil = Date.now() + sc.crashBackoffMs;
             if (sc.asking) {
                 askTimeout.stop();
                 sc.reply = { ok: false, answer: I18n.tr("Shell AI did not answer.") };
@@ -783,7 +825,7 @@ Scope {
             return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_dnd":
             if (typeof g.on !== "boolean") return "";
-            // BUG-149: turning DND off must not cancel a non-DND focus mode (Work, Sleep, etc.).
+            // turning DND off must not cancel a non-DND focus mode (Work, Sleep, etc.).
             if (g.on) {
                 bar.setFocusMode("dnd", false);
             } else if (!bar.focusActiveId || bar.focusActiveId === "dnd") {
@@ -814,7 +856,7 @@ Scope {
         }
         case "start_timer": {
             v = clampNum(g.minutes, 0.1, 1440); if (v === null || !bar.hub || !bar.hub.clock) return "";
-            var lbl = typeof g.label === "string" ? g.label.replace(/[\x00-\x1f\x7f]/g, " ").slice(0, 60) : "";
+            var lbl = typeof g.label === "string" ? g.label.replace(reControlChars, " ").slice(0, 60) : "";
             bar.hub.clock.startTimer(Math.round(v * 60000), lbl);
             return "✓ " + I18n.tr("Timer") + " " + (v < 1 ? Math.round(v * 60) + " s" : Math.round(v * 10) / 10 + " min") + (lbl ? " — " + lbl : "");
         }
@@ -846,12 +888,12 @@ Scope {
             sc.models = Array.isArray(c.models) ? c.models : [];
         } }
     }
-    // BUG-150: split on commas and newlines (NOT ':'), so paths containing ':' stay intact
+    // split on commas and newlines (NOT ':'), so paths containing ':' stay intact
     // while single-line comma-separated input from SettingsWindow.qml keeps working.
     function parseContentDirs(value) {
         if (Array.isArray(value))
             return value.map(function (d) { return String(d).trim(); }).filter(function (d) { return d !== ""; });
-        return String(value == null ? "" : value).split(/[,\r\n]+/).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
+        return String(value == null ? "" : value).split(reDirsSplit).map(function (d) { return d.trim(); }).filter(function (d) { return d !== ""; });
     }
     property var cfgQueue: []
     function setConfig(key, value) {

@@ -1,6 +1,6 @@
 .pragma library
 
-// ── Module-scope regexes (AI7-Wave 7) ─────────────────────────────────────────────────────────────────────────────
+// ── Module-scope regexes ─────────────────────────────────────────────────────────────────────────────
 // Compiled once per engine. The /g patterns below are only used with String.replace (which resets lastIndex
 // itself) or with an explicit lastIndex reset, so no state leaks between calls.
 var BARE_INT_RE = /^\d+$/;

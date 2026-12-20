@@ -58,7 +58,7 @@ Scope {
     readonly property bool hasResult: resultText.length > 0
     readonly property bool richPreview: !busy && hasResult && showDiff
     readonly property string previewPlain: (busy && streamText.length > 0) ? streamText : (hasResult ? resultText : sourceText)
-    // Only build the diff HTML while the Diff view is actually showing (PERF-101).
+    // Only build the diff HTML while the Diff view is actually showing.
     readonly property string previewHtml: (showDiff && hasResult) ? Diff.diffHtml(sourceText, resultText) : sourceText
 
     function focusedScreen() {
@@ -77,7 +77,7 @@ Scope {
         repeat: false
         onTriggered: root.flushStream()
     }
-    // AI2-BUG-010: guard against a hung daemon / backend so the spinner can never stick indefinitely.
+    // guard against a hung daemon / backend so the spinner can never stick indefinitely.
     Timer {
         id: rewriteTimeout
         interval: 190000
@@ -89,6 +89,17 @@ Scope {
             root.busy = false;
             root.errorText = I18n.tr("Writing Tools haben nicht rechtzeitig geantwortet.");
             if (client.running) client.running = false;
+        }
+    }
+    Timer {
+        id: selectionTimeout
+        interval: 5000
+        repeat: false
+        onTriggered: {
+            if (root.selectionId === 0) return;
+            root.selectionId = 0;
+            root.busy = false;
+            root.errorText = I18n.tr("Auswahl konnte nicht gelesen werden.");
         }
     }
 
@@ -122,6 +133,7 @@ Scope {
 
     function reset() {
         rewriteTimeout.stop();
+        selectionTimeout.stop();
         sourceText = "";
         resultText = "";
         clearStream();
@@ -148,6 +160,7 @@ Scope {
         if (!open) return;
         open = false;
         rewriteTimeout.stop();
+        selectionTimeout.stop();
         streamFlushTimer.stop();
         busy = false;
         activeId = 0;
@@ -169,6 +182,7 @@ Scope {
 
     function requestSelection() {
         selectionId = ++reqSeq;
+        selectionTimeout.restart();
         sendClient({ op: "selection", id: selectionId });
     }
 
@@ -212,6 +226,7 @@ Scope {
         if (msg.type === "selection") {
             if (!root.open) return;
             if (root.selectionId === 0 || msg.id === undefined || Number(msg.id) !== root.selectionId) return;
+            selectionTimeout.stop();
             selectionSource = String(msg.source || "");
             sourceText = String(msg.text || "");
             if (sourceText.length === 0) {
@@ -223,7 +238,7 @@ Scope {
             return;
         }
         if (activeId === 0 || msg.id === undefined || Number(msg.id) !== activeId) return;
-        // AI3-BUG-004: clear preview buffer before a CPU-fallback retry streams again.
+        // clear preview buffer before a CPU-fallback retry streams again.
         if (msg.type === "reset") { clearStream(); return; }
         if (msg.type === "delta") { appendStream(msg.delta); return; }
         if (msg.type === "done") {
@@ -271,7 +286,9 @@ Scope {
         statusText = "";
         busy = true;
         rewriteTimeout.restart();
-        sendClient({ op: "rewrite", id: activeId, mode: mode, text: sourceText, instruction: instruction, stream: true });
+        var text = String(sourceText).slice(0, 8000);
+        var instr = String(instruction).slice(0, 400);
+        sendClient({ op: "rewrite", id: activeId, mode: mode, text: text, instruction: instr, stream: true });
     }
 
     function copyResult() {
@@ -301,6 +318,9 @@ Scope {
         stdout: SplitParser { onRead: line => root.handleLine(line) }
         onExited: {
             rewriteTimeout.stop();
+            selectionTimeout.stop();
+            root.activeId = 0;
+            root.selectionId = 0;
             root.clientReady = false;
             root.pendingMsgs = [];
             if (root.busy) {

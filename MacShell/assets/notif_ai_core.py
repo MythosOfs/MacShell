@@ -41,7 +41,7 @@ _SHARED: list = []
 
 
 def _shared_core():
-    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server."""
     if not _SHARED:
         spec = _UTIL.spec_from_file_location("macshell_shell_ai_core", os.path.join(HERE, "shell_ai_core.py"))
         mod = _UTIL.module_from_spec(spec)
@@ -56,7 +56,7 @@ def _shared_core():
 
 START_TIMEOUT = 90.0
 ASK_TIMEOUT = 60.0
-# AI3-BUG-003: every in-process wait for a model/triage answer is bounded. A crashed worker or a shutdown race
+# every in-process wait for a model/triage answer is bounded. A crashed worker or a shutdown race
 # must wake the connection thread with an error instead of hanging it for the life of the daemon.
 WAIT_TIMEOUT = START_TIMEOUT + ASK_TIMEOUT + 10.0
 HEALTH_POLL_SEC = 0.02
@@ -64,6 +64,7 @@ SOCK_NAME = "macshell-notif-ai.sock"
 LOCK_NAME = "macshell-notif-ai.lock"
 KEY_NAME = "macshell-notif-ai.key"
 MAX_REQUEST_BYTES = 256 * 1024     # one NDJSON request line; the clients send a few KiB, 300 KiB is abuse
+MAX_QUEUED_JOBS = 32
 MAX_MODEL_RESPONSE_BYTES = 256 * 1024   # one chat reply from llama-server; past it the answer is unreadable
 
 DISABLED = {"ok": False, "error": "disabled"}
@@ -79,7 +80,7 @@ def _lazy(name):
 
 
 def _port_accepts(port: int) -> bool:
-    """AI2-BUG-017: one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
+    """one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
     s = _lazy("socket").socket(_lazy("socket").AF_INET, _lazy("socket").SOCK_STREAM)
     try:
         s.settimeout(0.5)
@@ -91,7 +92,7 @@ def _port_accepts(port: int) -> bool:
 
 
 def _lease_slot(shared, default=None):
-    """AI2-PERF-010: use the lease's id_slot when provided (0 for -np 1, 2 for -np 3); None (omit id_slot) for a
+    """use the lease's id_slot when provided (0 for -np 1, 2 for -np 3); None (omit id_slot) for a
     legacy 3-tuple lease. Never hardcode slot 2: a single-slot llama-server rejects or defers unknown slots."""
     slot = None
     if isinstance(shared, dict):
@@ -106,7 +107,7 @@ def _lease_slot(shared, default=None):
 
 
 def _lease_shared(core, model: str):
-    """AI2-PERF-010 contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
+    """contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
 
     Older shell_ai_core builds only know lease_shared_text(model) with a 3-tuple: in that case no slot is sent.
     """
@@ -234,7 +235,7 @@ def parse_replies(text: str, max_n: int = 3, limit: int = 80) -> list[str]:
 
 # ── prompts ──────────────────────────────────────────────────────────────────
 
-# AI2-PERF-010: one compact, static system prompt for triage / summary / replies (and triage_batch), so every
+# one compact, static system prompt for triage / summary / replies (and triage_batch), so every
 # notification feature shares the same KV-cache prefix. The task (with language hint) closes the user turn.
 COMMON_SYSTEM = (
     "You handle desktop notifications for a menu bar. Follow the task at the end of the user message. "
@@ -349,13 +350,14 @@ class NotifDaemon:
         self._wake_r = self._wake_w = -1
         self._wake_lock = _lazy("threading").RLock()
         self._conns: set = set()
+        self._conns_lock = _lazy("threading").RLock()
         self._accept_seq = 0        # strictly monotone order assigned in the single-thread accept() loop
         self._triage_cv = None      # burst collector (150 ms window) while serve() runs
         self._triage_pending: list = []
         self._inflight_seqs: set = set()   # accept_seq values whose connection thread has not enqueued/finished yet
         self._triage_fallback_seq = 0      # monotone ordering for handle() calls without an accept_seq
         self._triage_stop = False
-        self.wait_timeout = WAIT_TIMEOUT   # AI3-BUG-003: overridable so unit tests can force the timeout path fast
+        self.wait_timeout = WAIT_TIMEOUT # overridable so unit tests can force the timeout path fast
         cfg = config()
         self.idle = float(os.environ.get("MACSHELL_NOTIF_AI_IDLE") or cfg["notifAiIdleSec"])
 
@@ -445,6 +447,8 @@ class NotifDaemon:
         status, data = out
         if status != 200:
             return {"ok": False, "error": "request", "detail": f"HTTP {status}"}
+        if isinstance(data, dict) and data.get("ok") is False and data.get("error"):
+            return {"ok": False, "error": str(data["error"])}
         try:
             msg = data["choices"][0]["message"]
             content = msg.get("content") if isinstance(msg, dict) else ""
@@ -503,19 +507,17 @@ class NotifDaemon:
                 continue                           # at most one extra attempt, and only after a reused connection
             if r.will_close or len(data) > MAX_MODEL_RESPONSE_BYTES:
                 self._drop_model_conn()
+            if len(data) > MAX_MODEL_RESPONSE_BYTES:
+                return 413, {"ok": False, "error": "response-too-large"}
             try:
                 return r.status, json.loads(data or b"{}")
             except (ValueError, RecursionError):
                 return r.status, {}
-        e, no_socket = last_error
-        if no_socket:
-            # Nothing was sent: the one-shot helper reports exactly the same connect error.
-            return _core.http_json(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
-        raise e
+        raise last_error[0]
 
     def _complete(self, model: str, body: dict):
         core = _shared_core()
-        shared = _lease_shared(core, model)                  # AI-PERF-003: Shell AI's GPU server, same GGUF
+        shared = _lease_shared(core, model) # Shell AI's GPU server, same GGUF
         if shared:
             self.stop_llama()
             slot = _lease_slot(shared)
@@ -527,9 +529,11 @@ class NotifDaemon:
             status, data, failure = None, {}, None
             try:
                 status, data = self._post_model(host, port, key, shared_body)
+                if status == 413:
+                    return 200, data
             except Exception as e:                         # OSError / HTTPException: the shared server is gone
                 failure = e.__class__.__name__
-            # AI2-BUG-014: gone / 5xx / 408 falls back once, transparently, to the local CPU server; the stale
+            # gone / 5xx / 408 falls back once, transparently, to the local CPU server; the stale
             # lease is dropped for 408/5xx too instead of being retried against the same dead slot.
             if failure is not None or status == 408 or (isinstance(status, int) and status >= 500):
                 core.drop_shared_lease()
@@ -537,7 +541,8 @@ class NotifDaemon:
                 if err:
                     return {"ok": False, "error": "server", "detail": err}
                 try:
-                    return self._post_model("127.0.0.1", self.port, self.key, body)
+                    status, data = self._post_model("127.0.0.1", self.port, self.key, body)
+                    return (200, data) if status == 413 else (status, data)
                 except Exception as e:
                     self.stop_llama()
                     return {"ok": False, "error": "request", "detail": e.__class__.__name__}
@@ -546,7 +551,8 @@ class NotifDaemon:
         if err:
             return {"ok": False, "error": "server", "detail": err}
         try:
-            return self._post_model("127.0.0.1", self.port, self.key, body)
+            status, data = self._post_model("127.0.0.1", self.port, self.key, body)
+            return (200, data) if status == 413 else (status, data)
         except Exception as e:
             self.stop_llama()
             return {"ok": False, "error": "request", "detail": e.__class__.__name__}
@@ -558,9 +564,12 @@ class NotifDaemon:
             return fn()
         box: list = []
         done = _lazy("threading").Event()
-        jobs.put((fn, box, done))
+        try:
+            jobs.put_nowait((fn, box, done))
+        except _lazy("queue").Full:
+            return {"ok": False, "error": "busy"}
         if not done.wait(getattr(self, "wait_timeout", WAIT_TIMEOUT)) or not box:
-            return {"ok": False, "error": "timeout"}   # AI3-BUG-003: never an unbounded wait
+            return {"ok": False, "error": "timeout"}
         return box[0]
 
     def _model_worker(self) -> None:
@@ -614,9 +623,9 @@ class NotifDaemon:
                 cv.notify_all()
 
     def _triage_queued(self, app: str, summary: str, body: str, accept_seq: int = 0) -> dict:
-        """AI2-PERF-010: hand a triage request to the 150-ms burst collector (serve() only).
+        """hand a triage request to the 150-ms burst collector (serve only).
 
-        AI5-BUG-002 / AI6-Wave 1: accept_seq comes from the single-thread accept() loop; requests without one get a
+        accept_seq comes from the single-thread accept loop; requests without one get a
         monotone fallback_seq. The seq leaves _inflight_seqs atomically when the entry enters _triage_pending.
         """
         box: list = []
@@ -624,7 +633,7 @@ class NotifDaemon:
         cv = self._triage_cv
         seq = int(accept_seq or 0)
         with cv:
-            # AI3-BUG-003: a stop or a dead collector must be seen under the lock, before the wait.
+            # a stop or a dead collector must be seen under the lock, before the wait.
             if self._triage_stop:
                 return {"ok": False, "error": "stopping"}
             if seq <= 0:
@@ -643,7 +652,7 @@ class NotifDaemon:
                     if entry[2] is done:
                         self._triage_pending.remove(entry)   # drop it so a late batch cannot resurrect it
                         break
-            return {"ok": False, "error": "timeout"}        # AI3-BUG-003: bounded, never an endless hang
+            return {"ok": False, "error": "timeout"} # bounded, never an endless hang
         return box[0]
 
     @staticmethod
@@ -701,7 +710,7 @@ class NotifDaemon:
                     ev.set()
                 batch = []
         finally:
-            # AI3-BUG-003: on shutdown and on an unexpected crash alike, neither a queued nor an in-flight waiter
+            # on shutdown and on an unexpected crash alike, neither a queued nor an in-flight waiter
             # may stay asleep: every event that is still unset gets an error and a set().
             with cv:
                 self._triage_stop = True
@@ -814,7 +823,7 @@ class NotifDaemon:
         # thread, the model was SIGTERMed as soon as that connection ended. All model work (spawn, health, chat) runs
         # on one thread that lives as long as the daemon; one at a time also fits llama-server's single slot (-np 1).
         # status/stop keep answering on their own connection threads.
-        self._model_jobs = _lazy("queue").Queue()
+        self._model_jobs = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
         threading.Thread(target=self._model_worker, daemon=True).start()
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self._triage_cv = threading.Condition()
@@ -822,9 +831,11 @@ class NotifDaemon:
         self._inflight_seqs = set()
         self._triage_fallback_seq = 0
         self._accept_seq = 0
-        self._conns = set()
+        with self._conns_lock:
+            self._conns = set()
         threading.Thread(target=self._triage_batcher, daemon=True).start()
         sem = threading.BoundedSemaphore(32)
+        ctrl_sem = threading.BoundedSemaphore(16)
         workers: list = []
 
         struct_mod = _lazy("struct")
@@ -834,7 +845,7 @@ class NotifDaemon:
             try:
                 with conn:
                     try:
-                        # AI2-BUG-017: only a same-uid peer may talk to the daemon socket (SO_PEERCRED).
+                        # only a same-uid peer may talk to the daemon socket (SO_PEERCRED).
                         uid = struct_mod.unpack("3i", conn.getsockopt(socket_mod.SOL_SOCKET, socket_mod.SO_PEERCRED,
                                                                        12))[1]
                         if uid != os.getuid():
@@ -870,21 +881,26 @@ class NotifDaemon:
                             self._stop = True                 # after the reply went out
                     except (OSError, ValueError, RecursionError, struct_mod.error):
                         pass
-                    finally:
-                        self._touch_activity()
             finally:
                 self._inflight_discard(accept_seq)
-                self._conns.discard(conn)
-                if not overloaded:
-                    sem.release()
+                with self._conns_lock:
+                    self._conns.discard(conn)
+                self._touch_activity()
 
         def conn_worker(conn, accept_seq: int, overloaded: bool = False) -> None:
-            serve_conn(conn, accept_seq, overloaded)
+            try:
+                serve_conn(conn, accept_seq, overloaded)
+            finally:
+                if overloaded:
+                    ctrl_sem.release()
+                else:
+                    sem.release()
 
         srv, bound_inode = _core.bind_unix_listener(sock, backlog=64)
+        srv.setblocking(False)
         stale_fd = _core.inotify_watch_dir(rd)
         try:
-            # AI2-BUG-017: no 1-Hz accept() timeout. select() sleeps until a client connects, the idle time is up,
+            # no 1-Hz accept timeout. select sleeps until a client connects, the idle time is up,
             # or _wake() reports a finished connection / stop; 0 idle wakeups.
             select = _lazy("select").select
             while not self._stop:
@@ -892,16 +908,20 @@ class NotifDaemon:
                     self._stop = True
                     break
                 workers = [t for t in workers if t.is_alive()]
-                wait = None if workers else self.idle - (time.monotonic() - self.last)
+                with self._conns_lock:
+                    busy_conns = bool(self._conns)
+                wait = None if busy_conns else self.idle - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
                 watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
                 ready = select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
-                    try:
-                        os.read(self._wake_r, 4096)
-                    except (BlockingIOError, OSError):
-                        pass
+                    while True:
+                        try:
+                            if not os.read(self._wake_r, 4096):
+                                break
+                        except (BlockingIOError, OSError):
+                            break
                 if stale_fd >= 0 and stale_fd in ready:
                     _core.drain_inotify(stale_fd)
                 if not _core.socket_matches(sock, bound_inode):
@@ -917,20 +937,35 @@ class NotifDaemon:
                 self._accept_seq += 1
                 accept_seq = self._accept_seq
                 self._inflight_add(accept_seq)
-                # AI6-Wave 1: never block the accept loop on the worker semaphore. Excess connections still get a
-                # thread: control ops (status/ping/stop) answer immediately, everything else returns busy.
                 acquired = sem.acquire(blocking=False)
-                self._conns.add(conn)
-                # A connection per thread: a slow model call no longer holds a status query or a stop.
-                t = threading.Thread(target=conn_worker, args=(conn, accept_seq, not acquired), daemon=True)
+                overloaded = not acquired
+                if overloaded:
+                    if not ctrl_sem.acquire(blocking=False):
+                        try:
+                            conn.settimeout(0.05)
+                            conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                        except OSError:
+                            pass
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                        self._inflight_discard(accept_seq)
+                        continue
+                with self._conns_lock:
+                    self._conns.add(conn)
+                t = threading.Thread(target=conn_worker, args=(conn, accept_seq, overloaded), daemon=True)
                 workers.append(t)
                 try:
                     t.start()
                 except RuntimeError:
                     if acquired:
                         sem.release()
+                    else:
+                        ctrl_sem.release()
                     self._inflight_discard(accept_seq)
-                    self._conns.discard(conn)
+                    with self._conns_lock:
+                        self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
@@ -946,7 +981,9 @@ class NotifDaemon:
                 with self._triage_cv:
                     self._triage_stop = True
                     self._triage_cv.notify_all()
-            for conn in list(self._conns):
+            with self._conns_lock:
+                conns_snapshot = list(self._conns)
+            for conn in conns_snapshot:
                 try:
                     conn.shutdown(socket_mod.SHUT_RDWR)
                 except OSError:

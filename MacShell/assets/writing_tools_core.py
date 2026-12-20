@@ -43,7 +43,7 @@ _SHARED: list = []
 
 
 def _shared_core():
-    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server."""
     if not _SHARED:
         spec = _UTIL.spec_from_file_location("macshell_shell_ai_core", os.path.join(HERE, "shell_ai_core.py"))
         mod = _UTIL.module_from_spec(spec)
@@ -85,6 +85,7 @@ def _subprocess():
 SOCKET_NAME = "macshell-writing-tools.sock"
 MAX_TEXT = 12000
 MAX_REQUEST_BYTES = 192 * 1024
+MAX_QUEUED_JOBS = 32
 MAX_INSTRUCTION = 500
 START_TIMEOUT = 120.0
 REWRITE_TIMEOUT = 180.0
@@ -166,7 +167,7 @@ def detect_language(text: str) -> str:
     return "de" if de > en else "en"
 
 
-# AI-PERF-008 / AI2-BUG-012: the system prompt is strictly static (COMMON_SYSTEM, ~70 tok) so every mode —
+# the system prompt is strictly static (COMMON_SYSTEM, ~70 tok) so every mode —
 # including translate and custom — shares 100 % of the cached prefix. The selected text always starts the user
 # message, and the mode instruction (with target language or custom instruction) closes it. A user instruction
 # never enters the system role (prompt-injection protection and zero cache-bust across all 7 modes).
@@ -330,7 +331,7 @@ def build_chat_body(messages: list[dict], stream: bool, slot: int | None = None)
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
     }
-    if slot is not None:                 # AI2-PERF-010: writing tools own slot 1 on the shared multi-slot server
+    if slot is not None: # writing tools own slot 1 on the shared multi-slot server
         body["id_slot"] = int(slot)
     return body
 
@@ -396,7 +397,7 @@ def free_port() -> int:
 
 
 def _port_owned_by_process_group(port: int, pid: int, host: str | None = "127.0.0.1") -> bool:
-    """Ownership proof scoped to loopback (AI7-Wave 1): the cached positive proof is keyed per (port, pid, host) and
+    """Ownership proof scoped to loopback: the cached positive proof is keyed per (port, pid, host) and
     re-proves a healthy lease in under 6 µs. A plain two-argument implementation stays supported."""
     try:
         return _core.port_owned_by_process_group(port, pid, host=host)
@@ -405,7 +406,7 @@ def _port_owned_by_process_group(port: int, pid: int, host: str | None = "127.0.
 
 
 def _port_accepts(port: int) -> bool:
-    """AI2-BUG-017: one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
+    """one refused connect instead of parsing /proc/net/tcp{,6} every HEALTH_POLL_SEC."""
     s = _lazy("socket").socket(_lazy("socket").AF_INET, _lazy("socket").SOCK_STREAM)
     try:
         s.settimeout(0.5)
@@ -432,7 +433,7 @@ def _lease_slot(shared, default=None):
 
 
 def _lease_shared(core, model: str):
-    """AI2-PERF-010 contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
+    """contract: lease_shared_text_with_slot(model, role=...) returns (host, port, key, slot).
 
     Older shell_ai_core builds only know lease_shared_text(model) with a 3-tuple: in that case no slot is sent.
     """
@@ -447,7 +448,7 @@ def http_json(host: str, port: int, method: str, path: str, body: dict | None, k
 
 
 def stream_guard(sock, cancel, deadline: float):
-    """Delegate to the one shared `ai_core.stream_guard` (AI7-Wave 1).
+    """Delegate to the one shared `ai_core.stream_guard`.
 
     The local copy blocked the watcher thread on `cancel.wait(remaining)` with the full 180 s deadline and only left
     when the cancel fired: twenty sequential rewrites therefore left twenty live threads. The shared guard wakes on
@@ -456,116 +457,216 @@ def stream_guard(sock, cancel, deadline: float):
     return _core.stream_guard(sock, cancel, deadline)
 
 
+class _KeepAlive:
+    def __init__(self):
+        self._lock = _lazy("threading").Lock()
+        self._conn = None
+        self._target = None
+
+    def _drop_locked(self) -> None:
+        conn, self._conn, self._target = self._conn, None, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def drop(self) -> None:
+        with self._lock:
+            self._drop_locked()
+
+    def _acquire_locked(self, host: str, port: int, timeout: float):
+        target = (host, int(port))
+        if self._conn is not None and self._target != target:
+            self._drop_locked()
+        reused = self._conn is not None and self._conn.sock is not None
+        if self._conn is None:
+            self._conn = _http().HTTPConnection(host, int(port), timeout=timeout)
+            self._target = target
+        else:
+            self._conn.timeout = timeout
+            sock = self._conn.sock
+            if sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(timeout)
+                except OSError:
+                    pass
+        return self._conn, reused
+
+
+_DEFAULT_KA = _KeepAlive()
+
+
+def _response_drained(r) -> bool:
+    if getattr(r, "will_close", True):
+        return False
+    isclosed = getattr(r, "isclosed", None)
+    if not callable(isclosed):
+        return False
+    try:
+        if isclosed():
+            return True
+    except Exception:
+        return False
+    length = getattr(r, "length", None)
+    return length is not None and length <= 0
+
+
+def _chat_stream_call(host, port, body, key, timeout, on_delta, cancel, keepalive):
+    fn = http_chat_stream
+    if getattr(fn, "__module__", None) == __name__:
+        return fn(host, port, body, key, timeout, on_delta, cancel, keepalive=keepalive)
+    return fn(host, port, body, key, timeout, on_delta, cancel)
+
+
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
-                     on_delta, cancel=None) -> tuple[int, str]:
+                     on_delta, cancel=None, keepalive=None) -> tuple[int, str]:
     """POST a streaming completion, forwarding content deltas. Returns (status, accumulated text).
 
     `timeout` is an overall deadline. A set `cancel` stops it immediately. 499 = cancelled, 408 = timed out,
     413 = the SSE line/stream exceeded SSE_LINE_MAX/SSE_TOTAL_MAX (a hard, visible error instead of a silent drop).
     """
     req_body = {**body, "stream": True}
+    payload = _json().dumps(req_body, allow_nan=False)
     deadline = time.monotonic() + timeout
-    parts: list[str] = []
-    with _lazy("contextlib").closing(_http().HTTPConnection(host, port, timeout=timeout)) as conn:
-        headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
-        if key:
-            headers["Authorization"] = "Bearer " + key
-        conn.connect()
-        done = stream_guard(conn.sock, cancel, deadline)
-        try:
-            conn.request("POST", "/v1/chat/completions", _json().dumps(req_body, allow_nan=False), headers)
-            r = conn.getresponse()
-            if r.status != 200:
-                r.read(64 * 1024)
-                return r.status, ""
-            ctype = (r.getheader("Content-Type") or "").lower()
-            if "text/event-stream" not in ctype:
-                data = r.read(256 * 1024)
-                if cancel is not None and cancel.is_set():
-                    return 499, ""                # a blocking non-SSE read must not swallow a cancel
-                try:
-                    obj = _json().loads(data or b"{}")
-                except (ValueError, RecursionError):
-                    obj = {}
-                text = parse_reply(obj)
-                if text and on_delta is not None:
-                    on_delta(text)
-                return r.status, text
-            total = 0
-            line_buf = bytearray()        # one logical SSE line, accumulated across read() chunks
-            read_chunk = getattr(r, "read1", None) or r.read
-            while True:
-                if cancel is not None and cancel.is_set():
-                    return 499, "".join(parts)
-                if time.monotonic() > deadline:
-                    return 408, "".join(parts)
-                chunk = read_chunk(8192)
-                if not chunk:
-                    if cancel is not None and cancel.is_set():  # the guard's shutdown can also read as a clean EOF
-                        return 499, "".join(parts)
+    headers = {"Content-Type": "application/json", "Accept": "text/event-stream"}
+    if key:
+        headers["Authorization"] = "Bearer " + key
+    ka = keepalive if keepalive is not None else _DEFAULT_KA
+    with ka._lock:
+        for attempt in range(2):
+            if cancel is not None and cancel.is_set():
+                ka._drop_locked()
+                return 499, ""
+            if time.monotonic() >= deadline:
+                ka._drop_locked()
+                return 408, ""
+            parts: list[str] = []
+            saw_data = False
+            conn, reused = ka._acquire_locked(host, port, timeout)
+            done = None
+            try:
+                if conn.sock is None:
+                    conn.connect()
+                done = stream_guard(conn.sock, cancel, deadline)
+                conn.request("POST", "/v1/chat/completions", payload, headers)
+                r = conn.getresponse()
+                if r.status != 200:
+                    try:
+                        r.read(64 * 1024)
+                    except (OSError, ValueError, _http().HTTPException):
+                        pass
+                    ka._drop_locked()
+                    return r.status, ""
+                ctype = (r.getheader("Content-Type") or "").lower()
+                if "text/event-stream" not in ctype:
+                    data = r.read(256 * 1024)
+                    if cancel is not None and cancel.is_set():
+                        ka._drop_locked()
+                        return 499, ""
                     if time.monotonic() >= deadline:
+                        ka._drop_locked()
+                        return 408, ""
+                    if not _response_drained(r):
+                        ka._drop_locked()
+                    try:
+                        obj = _json().loads(data or b"{}")
+                    except (ValueError, RecursionError):
+                        obj = {}
+                    text = parse_reply(obj)
+                    if text and on_delta is not None:
+                        on_delta(text)
+                    return r.status, text
+                total = 0
+                line_buf = bytearray()
+                read_chunk = getattr(r, "read1", None) or r.read
+                while True:
+                    if cancel is not None and cancel.is_set():
+                        ka._drop_locked()
+                        return 499, "".join(parts)
+                    if time.monotonic() > deadline:
+                        ka._drop_locked()
                         return 408, "".join(parts)
-                    if not line_buf:        # a stream that just ends after its last newline
+                    chunk = read_chunk(8192)
+                    if not chunk:
+                        if cancel is not None and cancel.is_set():
+                            ka._drop_locked()
+                            return 499, "".join(parts)
+                        if time.monotonic() >= deadline:
+                            ka._drop_locked()
+                            return 408, "".join(parts)
+                        if not line_buf:
+                            break
+                        if len(line_buf) > SSE_LINE_MAX:
+                            ka._drop_locked()
+                            return 413, "".join(parts)
+                        raw, line_buf = bytes(line_buf), bytearray()
+                        kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                        if kind == "data" and obj is not None:
+                            delta = sse_content(obj)
+                            if delta:
+                                saw_data = True
+                                parts.append(delta)
+                                if on_delta is not None:
+                                    on_delta(delta)
+                        break
+                    total += len(chunk)
+                    if total > SSE_TOTAL_MAX:
+                        ka._drop_locked()
+                        return 413, "".join(parts)
+                    line_buf.extend(chunk)
+                    pos = 0
+                    finished = False
+                    while True:
+                        nl = line_buf.find(b"\n", pos)
+                        if nl < 0:
+                            break
+                        if nl - pos > SSE_LINE_MAX:
+                            ka._drop_locked()
+                            return 413, "".join(parts)
+                        raw = bytes(line_buf[pos:nl + 1])
+                        pos = nl + 1
+                        kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                        if kind == "done":
+                            finished = True
+                            break
+                        if kind == "data" and obj is not None:
+                            delta = sse_content(obj)
+                            if delta:
+                                saw_data = True
+                                parts.append(delta)
+                                if on_delta is not None:
+                                    on_delta(delta)
+                    if pos:
+                        del line_buf[:pos]
+                    if finished:
                         break
                     if len(line_buf) > SSE_LINE_MAX:
+                        ka._drop_locked()
                         return 413, "".join(parts)
-                    # EOF cut a line short: parse what arrived instead of dropping it
-                    raw, line_buf = bytes(line_buf), bytearray()
-                    kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-                    if kind == "data" and obj is not None:
-                        delta = sse_content(obj)
-                        if delta:
-                            parts.append(delta)
-                            if on_delta is not None:
-                                on_delta(delta)
-                    break
-                total += len(chunk)
-                if total > SSE_TOTAL_MAX:
-                    return 413, "".join(parts)
-                line_buf.extend(chunk)
-                pos = 0                                   # integer cursor: one delete per chunk, not per line
-                finished = False
-                while True:
-                    nl = line_buf.find(b"\n", pos)
-                    if nl < 0:
-                        break
-                    if nl - pos > SSE_LINE_MAX:           # never split/drop silently: report the hard cap
-                        return 413, "".join(parts)
-                    raw = bytes(line_buf[pos:nl + 1])
-                    pos = nl + 1
-                    kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
-                    if kind == "done":
-                        finished = True
-                        break
-                    if kind == "data" and obj is not None:
-                        delta = sse_content(obj)
-                        if delta:
-                            parts.append(delta)
-                            if on_delta is not None:
-                                on_delta(delta)
-                if pos:
-                    del line_buf[:pos]
-                if finished:
-                    break
-                if len(line_buf) > SSE_LINE_MAX:
-                    return 413, "".join(parts)
-        except (OSError, ValueError, _http().HTTPException):
-            if cancel is not None and cancel.is_set():
-                return 499, "".join(parts)
-            if time.monotonic() >= deadline:
-                return 408, "".join(parts)
-            raise
-        finally:
-            done.set()
-        return 200, "".join(parts)
+                if not _response_drained(r):
+                    ka._drop_locked()
+                return 200, "".join(parts)
+            except (OSError, ValueError, _http().HTTPException):
+                ka._drop_locked()
+                if cancel is not None and cancel.is_set():
+                    return 499, "".join(parts)
+                if time.monotonic() >= deadline:
+                    return 408, "".join(parts)
+                if reused and not saw_data and attempt == 0:
+                    continue
+                raise
+            finally:
+                if done is not None:
+                    done.set()
 
 
 class Daemon:
     def __init__(self) -> None:
         self.proc: _subprocess().Popen | None = None
-        self._proc_lock = _lazy("threading").RLock()   # AI6-Wave 4: serve()/status poll self.proc while
+        self._proc_lock = _lazy("threading").RLock()   # serve/status poll self.proc while
                                                        # stop_llama()/ensure_llama() swap it -> snapshot under lock
-        # AI6-Wave 4: the rewrite runs on the Shell AI daemon's GPU server with this GGUF. Per instance, never a
+        # the rewrite runs on the Shell AI daemon's GPU server with this GGUF. Per instance, never a
         # class attribute: a mutated class attribute leaked the lease from one daemon (test) into the next.
         self.shared_model = ""
         self._shared_slot = None
@@ -577,11 +678,13 @@ class Daemon:
         self._stop = False
         self._stopping = False      # set before `stop` waits for the lock, so a queued rewrite does not run in front of it
         self._conns: set = set()    # accepted and not yet answered: the idle timeout must not fire under them
+        self._conns_lock = _lazy("threading").RLock()
         self._gate = _core.CancelGate()
         self._cancel = self._gate.event
         self._gen_lock = _lazy("threading").Lock()
         self._wake_lock = _lazy("threading").RLock()
-        self._jobs: _lazy("queue").Queue = _lazy("queue").Queue()
+        self._jobs: _lazy("queue").Queue = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
+        self._ka = _KeepAlive()
         self._wake_r = self._wake_w = -1
         self.idle = load_config()["idleSec"]
         if os.environ.get("MACSHELL_WRITING_IDLE"):
@@ -601,16 +704,19 @@ class Daemon:
         return p is not None and p.poll() is None
 
     def _reset_shared(self) -> None:
-        """AI6-Wave 4: a stopped/failed model must not leave a stale shared lease that a later rewrite routes to."""
+        """a stopped/failed model must not leave a stale shared lease that a later rewrite routes to."""
         self.shared_model = ""
         self._shared_slot = None
 
     def stop_llama(self) -> None:
         with self._proc_lock:
             p, self.proc = self.proc, None
+            self.model = ""
+            self._verified = False
+        ka = getattr(self, "_ka", None)
+        if ka is not None:
+            ka.drop()
         _core.terminate_group(p)
-        self.model = ""
-        self._verified = False
         self._reset_shared()
 
     def ensure_llama(self, model: str) -> str:
@@ -631,11 +737,13 @@ class Daemon:
         try:
             log_fd = _open_secure_file(log, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
             with os.fdopen(log_fd, "wb") as lf:
-                self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
-                                             start_new_session=True, preexec_fn=set_pdeathsig)
+                with self._proc_lock:
+                    self.proc = _subprocess().Popen(cmd, stdin=_subprocess().DEVNULL, stdout=lf, stderr=_subprocess().STDOUT,
+                                                 start_new_session=True, preexec_fn=set_pdeathsig)
         except OSError as e:
             return f"could not start llama-server: {e.strerror}"
-        self.model = model
+        with self._proc_lock:
+            self.model = model
         end = time.monotonic() + START_TIMEOUT
         while time.monotonic() < end:
             if self._stopping:             # a superseded rewrite keeps the model loading for the next one
@@ -646,7 +754,7 @@ class Daemon:
                 with self._proc_lock:
                     if self.proc is p:
                         self.proc = None
-                self.model = ""
+                        self.model = ""
                 return "llama-server exited (see ~/.cache/macshell/writing-tools-llama.log)"
             if _port_accepts(self.port):
                 if not self._ours():
@@ -706,14 +814,14 @@ class Daemon:
 
     def _chat_once(self, backend, messages, on_delta, cancel):
         host, port, key, slot = backend
-        return http_chat_stream(host, port, build_chat_body(messages, True, slot), key,
-                                REWRITE_TIMEOUT, on_delta, cancel)
+        return _chat_stream_call(host, port, build_chat_body(messages, True, slot), key,
+                                 REWRITE_TIMEOUT, on_delta, cancel, getattr(self, "_ka", None))
 
     def rewrite(self, mode: str, text: str, instruction: str, on_delta=None, cancel=None,
                 on_reset=None) -> dict:
         """Rewrite `text`.
 
-        `on_reset` (AI3-BUG-004) is called at most once, right before the CPU fallback re-streams an answer whose
+        `on_reset` is called at most once, right before the CPU fallback re-streams an answer whose
         first attempt died after it had already emitted deltas: the consumer must clear what it buffered.
         """
         try:
@@ -745,10 +853,10 @@ class Daemon:
                 if status == 200 or (status != 408 and status < 500):
                     break
                 failure = ("http", status)
-            # AI2-BUG-014: a shared server that is gone / 5xx / 408 falls back once, transparently, to the local
+            # a shared server that is gone / 5xx / 408 falls back once, transparently, to the local
             # CPU server instead of showing the user an error; the stale lease is dropped for 408/5xx too.
             if attempt == 0 and self.shared_model:
-                # AI3-BUG-004: deltas already went out, so the fallback must clear the preview exactly once.
+                # deltas already went out, so the fallback must clear the preview exactly once.
                 if emitted[0] >= 1 and not reset_sent:
                     reset_sent = True
                     if on_reset is not None:
@@ -774,7 +882,7 @@ class Daemon:
         if status == 408:
             return {"ok": False, "error": "timeout", "text": "", "message": "Das Modell hat zu lange gebraucht."}
         if status == 413:
-            # AI6-Wave 4: an over-long SSE line is a hard, visible error now, never a silently dropped answer.
+            # an over-long SSE line is a hard, visible error now, never a silently dropped answer.
             return {"ok": False, "error": "too-large", "text": "",
                     "message": "Die Modellantwort war zu groß (überlange SSE-Zeile)."}
         if status != 200:
@@ -811,13 +919,14 @@ class Daemon:
         _sig.signal(_sig.SIGTERM, exit_on_signal)
         if hasattr(_sig, "SIGINT"):
             _sig.signal(_sig.SIGINT, exit_on_signal)
-        # AI2-BUG-017: no accept() timeout that woke the daemon twice a second while idle. The loop sleeps in
+        # no accept timeout that woke the daemon twice a second while idle. The loop sleeps in
         # select() until a client connects, the idle time is up, or _wake() says a request ended / `stop` arrived.
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         select = _lazy("select").select
         threading = _lazy("threading")
         socket_mod = _lazy("socket")
         sem = threading.BoundedSemaphore(32)
+        ctrl_sem = threading.BoundedSemaphore(16)
         if not hasattr(self, "_wake_lock"):
             self._wake_lock = threading.RLock()
         workers: list = []
@@ -827,9 +936,12 @@ class Daemon:
             try:
                 self._serve_conn(conn, overloaded)
             finally:
-                if not overloaded:
+                if overloaded:
+                    ctrl_sem.release()
+                else:
                     sem.release()
 
+        srv.setblocking(False)
         try:
             while not self._stop:
                 if not _core.socket_matches(sock_path, bound_inode):
@@ -842,16 +954,20 @@ class Daemon:
                         if self.proc is p:
                             self.proc, self.model, self._verified = None, "", False
                 # An open request holds the daemon: one accepted just before the timeout would lose its answer.
-                wait = None if self._conns else self.idle - (time.monotonic() - self.last)
+                with self._conns_guard():
+                    busy_conns = bool(self._conns)
+                wait = None if busy_conns else self.idle - (time.monotonic() - self.last)
                 if wait is not None and wait <= 0:
                     break
                 watch_fds = [srv, self._wake_r] + ([stale_fd] if stale_fd >= 0 else [])
                 ready = select(watch_fds, [], [], wait)[0]
                 if self._wake_r in ready:
-                    try:
-                        os.read(self._wake_r, 4096)
-                    except (BlockingIOError, OSError):
-                        pass
+                    while True:
+                        try:
+                            if not os.read(self._wake_r, 4096):
+                                break
+                        except (BlockingIOError, OSError):
+                            break
                 if stale_fd >= 0 and stale_fd in ready:
                     _core.drain_inotify(stale_fd)
                 if not _core.socket_matches(sock_path, bound_inode):
@@ -863,18 +979,33 @@ class Daemon:
                     conn, _ = srv.accept()
                 except OSError:
                     continue
-                # AI7-Wave 5: never block the accept loop on the worker semaphore. Excess connections still get a
-                # thread: control ops (status/cancel/stop) answer immediately, everything else returns busy.
                 acquired = sem.acquire(blocking=False)
-                self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn, not acquired), daemon=True)
+                overloaded = not acquired
+                if overloaded:
+                    if not ctrl_sem.acquire(blocking=False):
+                        try:
+                            conn.settimeout(0.05)
+                            conn.sendall(b'{"ok":false,"error":"busy"}\n')
+                        except OSError:
+                            pass
+                        try:
+                            conn.close()
+                        except OSError:
+                            pass
+                        continue
+                with self._conns_guard():
+                    self._conns.add(conn)
+                t = threading.Thread(target=conn_worker, args=(conn, overloaded), daemon=True)
                 workers.append(t)
                 try:
                     t.start()
                 except RuntimeError:
                     if acquired:
                         sem.release()
-                    self._conns.discard(conn)
+                    else:
+                        ctrl_sem.release()
+                    with self._conns_guard():
+                        self._conns.discard(conn)
                     try:
                         conn.close()
                     except OSError:
@@ -890,7 +1021,13 @@ class Daemon:
             if cancel is not None:
                 cancel.set()
             self.stop_llama()
-            for conn in list(self._conns):
+            try:
+                self._jobs.put(None, timeout=0.2)
+            except Exception:
+                pass
+            with self._conns_guard():
+                conns_snapshot = list(self._conns)
+            for conn in conns_snapshot:
                 try:
                     conn.shutdown(socket_mod.SHUT_RDWR)
                 except OSError:
@@ -961,8 +1098,23 @@ class Daemon:
                 except (BlockingIOError, OSError):
                     pass
 
+    def _conns_guard(self):
+        lock = getattr(self, "_conns_lock", None)
+        if lock is None:
+            lock = _lazy("threading").RLock()
+            self._conns_lock = lock
+        return lock
+
+    def _enqueue_job(self, job) -> bool:
+        try:
+            self._jobs.put_nowait(job)
+            return True
+        except _lazy("queue").Full:
+            return False
+
     def _close(self, conn) -> None:
-        self._conns.discard(conn)
+        with self._conns_guard():
+            self._conns.discard(conn)
         try:
             conn.close()
         except OSError:
@@ -1001,7 +1153,7 @@ class Daemon:
                         self._cancel.set()
 
                 def emit_reset() -> None:
-                    # AI3-BUG-004: the client clears its preview buffer before the fallback re-streams the answer.
+                    # the client clears its preview buffer before the fallback re-streams the answer.
                     try:
                         conn.settimeout(5)
                         conn.sendall(b'{"type":"reset"}\n')
@@ -1052,7 +1204,7 @@ class Daemon:
             return True
         op = req.get("op") if isinstance(req, dict) else None
         if overloaded and op not in ("status", "cancel", "stop"):
-            # AI7-Wave 5: a saturated worker pool still answers control ops; every other request is refused at once
+            # a saturated worker pool still answers control ops; every other request is refused at once
             # instead of waiting (and failing) behind 32 blocked generations.
             self._send(conn, {"ok": False, "error": "busy"})
             return True
@@ -1072,8 +1224,12 @@ class Daemon:
         elif op == "status":
             reply, keep = {"ok": True, "llama": self._proc_alive(), "model": self.model}, True
         elif op == "rewrite" and isinstance(req.get("text"), str) and req["text"].strip():
-            # a new mode click stops the running generation and outdates the queued ones before this one is queued
-            self._jobs.put((conn, req, self._gate.supersede()))
+            if not self._enqueue_job((conn, req, self._gate.supersede())):
+                if req.get("stream"):
+                    self._send(conn, {"type": "done", "ok": False, "error": "busy", "text": ""})
+                else:
+                    self._send(conn, {"ok": False, "error": "busy"})
+                return True
             return False
         else:
             reply, keep = {"ok": False, "error": "bad request"}, True

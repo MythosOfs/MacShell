@@ -243,6 +243,10 @@ Item {
             deliver(obj.id, { ok: false, error: "disabled" });
             return;
         }
+        if (typeof crashCooldownUntil !== "undefined" && Date.now() < crashCooldownUntil && !aiClient.running) {
+            deliver(obj.id, { ok: false, error: "cooldown" });
+            return;
+        }
         recordPendingTs(obj.id);
         if (stopping || !aiClient.running || !clientReady) {
             // hold while Process starts, restarts after stop, or waits for "ready" (capped at maxSendQueue)
