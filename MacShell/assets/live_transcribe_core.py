@@ -48,7 +48,7 @@ _SHARED: list = []
 
 
 def _shared_core():
-    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server (AI-PERF-003)."""
+    """shell_ai_core, loaded on first use only: the Shell AI daemon owns the shared GPU text server."""
     if not _SHARED:
         core = _load("shell_ai_core")
         _SHARED.append(core)
@@ -84,7 +84,7 @@ def _env_float(name: str, default: float, lo: float, hi: float) -> float:
     return max(lo, min(hi, val))
 
 
-# AI3-PERF-004: tighter VAD windows keep the final Stop-to-Text tail short (< 150 ms in-process).
+# Tighter VAD windows keep the final Stop-to-Text tail short (< 150 ms in-process).
 STREAM_MIN_CHUNK_S = _env_float("MACSHELL_STT_STREAM_MIN_CHUNK_S", 1.6, 0.3, 10.0)
 STREAM_MAX_CHUNK_S = _env_float("MACSHELL_STT_STREAM_MAX_CHUNK_S", 5.5, 1.0, 30.0)
 if STREAM_MAX_CHUNK_S < STREAM_MIN_CHUNK_S:
@@ -168,7 +168,7 @@ def _env_or(name: str, default: str) -> str:
 
 
 def _discover_transcribe_bin(home: str | None = None, env: dict | None = None) -> str:
-    """Resolve transcribe-cli: explicit env > r3 fast build > stock build > PATH (AI3-PERF-004)."""
+    """Resolve transcribe-cli: explicit env > r3 fast build > stock build > PATH."""
     e = os.environ if env is None else env
     h = HOME if home is None else home
     override = e.get("MACSHELL_TRANSCRIBE_BIN", "")
@@ -212,7 +212,7 @@ DEFAULT_SUMMARY_PROMPT = (
     "Transkript:\n{text}\n"
 )
 
-# AI6-W6: SLOT_NOTIF (slot 2) is shared with notif-ai; the transcript summary must reuse the exact
+# SLOT_NOTIF (slot 2) is shared with notif-ai; the transcript summary must reuse the exact
 # notif_ai_core.COMMON_SYSTEM prefix so the resident slot-2 KV cache survives a summary request.
 COMMON_SYSTEM = (
     "You handle desktop notifications for a menu bar. Follow the task at the end of the user message. "
@@ -484,7 +484,7 @@ PREWARM_MIN_VRAM_BYTES = 6 * 1024 ** 3
 
 
 def _prewarm_summary_once() -> bool:
-    """Non-blocking recording prewarm ping to shell-ai (AI3-PERF-005); never starts a server or gpu-job."""
+    """Non-blocking recording prewarm ping to shell-ai; never starts a server or gpu-job."""
     if os.environ.get("MACSHELL_SUMMARY_RESIDENT", "1") == "0":
         return False
     if os.environ.get("MACSHELL_STT_PREWARM_SUMMARY", "1") == "0":
@@ -540,7 +540,7 @@ def summarize_via_resident_server(
     socket_path: str | None = None,
     endpoint: str | None = None,
 ) -> str | None:
-    """Borrow Shell AI's already-loaded shared GPU text server via shell_ai_core.lease_shared_text (AI2-BUG-002).
+    """Borrow Shell AI's already-loaded shared GPU text server via shell_ai_core.lease_shared_text.
 
     Returns the parsed summary text when the leased server answers, or None so the caller falls back cleanly.
     """
@@ -595,7 +595,7 @@ def summarize_via_resident_server(
                         if type(rslot) is int and rslot >= 0:
                             slot = rslot
             elif hasattr(core, "lease_shared_text_with_slot"):
-                # AI2-Wave-2 contract: server already decides 0 (-np 1) vs 2 (-np 3) for role="summary".
+                # Server already decides 0 (-np 1) vs 2 (-np 3) for role="summary".
                 got = core.lease_shared_text_with_slot(SUMMARY_MODEL, role="summary")
                 if got is not None:
                     host, port, key, slot = got[:4]
@@ -848,7 +848,7 @@ def resolve_stt_models(
             "finalNano": False,
             "hybrid": True,
         }
-    # AI5-BUG-016: if Q4 is missing but Nano Q8 is present, never fall back to a nonexistent Q4 path.
+    # if Q4 is missing but Nano Q8 is present, never fall back to a nonexistent Q4 path.
     if nano_ok and not q4_ok:
         return {
             "profile": "stt_stream_fast",
@@ -901,7 +901,7 @@ def _resolve_worker_idle(override: float | None = None) -> float:
     return max(0.05, float(WORKER_IDLE_TIMEOUT))
 
 
-# ── WAV / PCM incremental VAD chunking & transcript merge (AI-PERF-007) ─────
+# ── WAV / PCM incremental VAD chunking & transcript merge ─────
 
 def find_wav_data_offset(path: str) -> tuple[int, int, int]:
     """Locate the PCM data offset, sample rate, and channels of a WAV file (works on live growing WAVs)."""
@@ -954,7 +954,7 @@ def write_pcm_wav(path: str, pcm_bytes: bytes, sample_rate: int = SAMPLE_RATE, c
 
 
 def frames_rms(samples: Any, frame_samples: int) -> list[float]:
-    """Per-frame RMS energy (int16 scale) over an int16 sample sequence: C loop via math.sumprod (AI6-W6)."""
+    """Per-frame RMS energy (int16 scale) over an int16 sample sequence: C loop via math.sumprod."""
     if frame_samples <= 0:
         return []
     math = _lazy("math")
@@ -1007,7 +1007,7 @@ def pcm_has_speech(
 ) -> bool:
     """True when PCM audio contains enough voiced energy frames (prevents silence hallucinations).
 
-    `rms` accepts a precomputed frame-energy list (AI6-W6 incremental VAD cache) to skip the rescan.
+    `rms` accepts a precomputed frame-energy list (incremental VAD cache) to skip the rescan.
     """
     frame_samples = max(1, int(sample_rate * STREAM_VAD_FRAME_MS / 1000))
     if rms is None:
@@ -1035,7 +1035,7 @@ def find_vad_cut_point(
 ) -> tuple[int, bool] | None:
     """Return `(cut_byte_offset, need_overlap)` when ready to emit an incremental chunk, else None.
 
-    `rms` accepts the incrementally cached per-frame energies of `pcm_bytes` (AI6-W6: O(T) instead of O(T²)).
+    `rms` accepts the incrementally cached per-frame energies of `pcm_bytes` (O(T) instead of O(T²)).
     """
     frame_s = STREAM_VAD_FRAME_MS / 1000.0
     frame_samples = max(1, int(sample_rate * frame_s))
@@ -1103,7 +1103,7 @@ def merge_transcript_chunks(prev: str, nxt: str, had_overlap: bool = False) -> s
     return left + " " + right
 
 
-# ── Optional in-process transcribe.cpp C API (AI2-PERF-007) ─────────────────
+# ── Optional in-process transcribe.cpp C API ─────────────────
 
 _NATIVE_LIBS: dict = {}
 
@@ -1111,7 +1111,7 @@ _NATIVE_LIBS: dict = {}
 def discover_transcribe_lib(bin_path: str = "") -> str:
     """Find libtranscribe.so ONLY via explicit env, MacShell's CPU-only prefix, transcribe-fast, or system paths.
 
-    AI3-BUG-010: precedence MACSHELL_TRANSCRIBE_LIB > ~/.local/lib/macshell-stt > transcribe-fast > stock.
+    precedence MACSHELL_TRANSCRIBE_LIB > ~/.local/lib/macshell-stt > transcribe-fast > stock.
     Never scans third-party application bundles (e.g. OpenKodo's cpu-vulkan package): loading a foreign
     Vulkan-enabled build outside gpu-job is forbidden.
     """
@@ -1122,7 +1122,7 @@ def discover_transcribe_lib(bin_path: str = "") -> str:
     transcribe_src = os.path.join(bench, "tools", "transcribe.cpp")
     stt_prefix = os.path.join(HOME, ".local", "lib", "macshell-stt")
     cands: list[str] = [
-        # AI3-Wave 3 default install path (`build-libtranscribe.sh --prefix`) plus the legacy prefix/lib layout.
+        # Default install path (`build-libtranscribe.sh --prefix`) plus the legacy prefix/lib layout.
         os.path.join(stt_prefix, "libtranscribe.so"),
         os.path.join(stt_prefix, "lib", "libtranscribe.so"),
         os.path.join(bench, "r3", "builds", "transcribe-fast", "lib", "libtranscribe.so"),
@@ -1164,7 +1164,7 @@ def _native_ctypes(lib_path: str):
     lib = _NATIVE_LIBS.get(lib_path)
     if lib is not None:
         return lib
-    # AI2-Wave-3 review blocker: never let libtranscribe probe libggml-vulkan.so outside gpu-job.
+    # review blocker: never let libtranscribe probe libggml-vulkan.so outside gpu-job.
     os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
     import ctypes
     c = ctypes
@@ -1207,7 +1207,7 @@ def _native_ctypes(lib_path: str):
         ]
 
     loaded = c.CDLL(lib_path)
-    # AI3-BUG-010: verify the library's public struct sizes BEFORE any *_init() call can write into our buffers.
+    # verify the library's public struct sizes BEFORE any *_init() call can write into our buffers.
     try:
         abi_size = loaded.transcribe_abi_struct_size
     except AttributeError as err:
@@ -1262,44 +1262,51 @@ _S16LE_ACCEL: list[Any] = []      # [callable | None] one-shot feature detection
 
 
 def _s16le_to_f32_accel() -> Any:
-    """Optional libvec_accel.so `s16le_to_f32` helper, feature-detected once (None when absent).
-
-    The STT hot path works with the pure-stdlib fallback; this only engages when a libvec_accel.so
-    that actually exports the symbol is already present on disk (ABI: `int s16le_to_f32(const
-    int16_t *src, size_t n, float *dst)`, returns the number of samples written or -1).
-    """
+    """Optional libvec_accel.so `s16le_to_f32` helper, feature-detected once (None when absent)."""
     if _S16LE_ACCEL:
         return _S16LE_ACCEL[0]
     fn = None
     explicit = os.environ.get("MACSHELL_VEC_ACCEL_LIB", "")
-    candidates = [explicit] if explicit else []
-    candidates.append(os.path.join(HERE, "libvec_accel.so"))
+    candidates = [
+        explicit,
+        os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"),
+        os.path.join(HERE, "libvec_accel.so"),
+    ]
+    seen: set[str] = set()
     for cand in candidates:
-        if not cand or not os.path.isfile(cand):
+        if not cand or cand in seen or not os.path.isfile(cand):
             continue
+        seen.add(cand)
         try:
             c = _lazy("ctypes")
             lib = c.CDLL(cand)
             raw = getattr(lib, "s16le_to_f32", None)
             if raw is None:
                 continue
-            raw.restype = c.c_int
+            raw.restype = None
             raw.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
 
-            def _call(ints: Any, n: int, dst: Any, _raw: Any = raw) -> int:
-                src = (c.c_int16 * n).from_buffer_copy(bytes(memoryview(ints).cast("B")[: n * 2]))
-                return int(_raw(src, n, dst))
+            def _call(src: Any, n: int, dst: Any, _raw: Any = raw, _c: Any = c) -> None:
+                if isinstance(src, memoryview):
+                    base = src.obj
+                    if isinstance(base, (bytes, bytearray)):
+                        src = base
+                if isinstance(src, bytes):
+                    _raw(_c.c_char_p(src), n, dst)
+                else:
+                    anchor = _c.c_char.from_buffer(src)
+                    _raw(_c.addressof(anchor), n, dst)
 
             fn = _call
             break
-        except (OSError, AttributeError, ValueError):
+        except (OSError, AttributeError, ValueError, TypeError):
             continue
     _S16LE_ACCEL.append(fn)
     return fn
 
 
 def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
-    """Convert little-endian int16 PCM bytes to a ctypes c_float array without any LUT (AI6-W6).
+    """Convert little-endian int16 PCM bytes to a ctypes c_float array without any LUT.
 
     Zero-LUT: no 65 536-entry 2.81 MiB tuple and no 23 ms first-call build. The lane view is zero-copy
     (`memoryview.cast("h")`), the scaling runs as one C-level list/array construction, and the ctypes
@@ -1311,7 +1318,7 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     buf = frames if len(frames) == n * 2 else frames[: n * 2]
     array = _lazy("array")
     if sys.byteorder == "little":
-        ints: Any = memoryview(buf).cast("h")     # zero-copy int16 lane view, no byteswap needed
+        ints: Any = memoryview(buf).cast("h")
     else:
         s_ints = array.array("h")
         s_ints.frombytes(buf)
@@ -1319,13 +1326,13 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
         ints = s_ints
     inv = 1.0 / 32768.0
     accel = _s16le_to_f32_accel()
-    if accel is not None:
+    if accel is not None and sys.byteorder == "little" and len(frames) == n * 2 and isinstance(buf, (bytes, bytearray)):
         dst = (c.c_float * n)()
         try:
-            if accel(ints, n, dst) >= 0:
-                return dst, n
+            accel(buf, n, dst)
+            return dst, n
         except (OSError, TypeError, ValueError):
-            pass  # feature-detected helper misbehaved: fall through to the portable path
+            pass
     # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
     floats = array.array("f", map(inv.__mul__, ints))
     return (c.c_float * n).from_buffer(floats), n
@@ -1358,7 +1365,7 @@ class _NativeTranscribeSession:
 
     def transcribe(self, wav_path: str = "", language: str = "auto", timeout: float = 300.0,
                    allow_empty: bool = False, pcm: bytes | None = None) -> dict[str, Any]:
-        """Transcribe a WAV file or raw in-memory 16 kHz mono s16le PCM (AI6-W6: no disk roundtrip)."""
+        """Transcribe a WAV file or raw in-memory 16 kHz mono s16le PCM (no disk roundtrip)."""
         c = self._w["ctypes"]
         if pcm is not None:
             # Direct in-memory PCM: the streaming path already has these bytes, no chunk WAV on disk.
@@ -1424,7 +1431,7 @@ def open_native_transcribe_session(
         raise OSError("libtranscribe.so not found")
     if not weights or not os.path.isfile(weights):
         raise OSError("Cohere Transcribe model not found")
-    # AI2-Wave-3 review blocker: force CPU backends BEFORE CDLL/load_file so Vulkan is never touched outside gpu-job.
+    # review blocker: force CPU backends BEFORE CDLL/load_file so Vulkan is never touched outside gpu-job.
     os.environ["TRANSCRIBE_BACKENDS"] = "cpu"
     wrapped = _native_ctypes(lib_path)
     c = wrapped["ctypes"]
@@ -1698,7 +1705,7 @@ class SttModelSession:
         pcm_tmpdir = ""
         if pcm is not None and not wav_path:
             if self._runner is None and slot["native"] is not None:
-                # AI6-W6: hand the in-memory PCM straight to transcribe.cpp, no chunk WAV on disk.
+                # hand the in-memory PCM straight to transcribe.cpp, no chunk WAV on disk.
                 res = slot["native"].transcribe(
                     language=language,
                     timeout=timeout,
@@ -1789,7 +1796,7 @@ class SttWorker:
         self.lock = _threading().RLock()
 
     def status(self) -> dict[str, Any]:
-        # Lock-free: ping/status must answer immediately even while a chunk transcribes under self.lock (AI2-BUG-007).
+        # Lock-free: ping/status must answer immediately even while a chunk transcribes under self.lock.
         keys = self.session._loaded_keys_snapshot
         key = self.session.loaded_key
         return {
@@ -1899,7 +1906,7 @@ def worker_serve(
     conn_sem = _threading().BoundedSemaphore(32)
     workers: list[Any] = []
     bound_inode: int | None = None
-    ino_ref = [-1]      # AI7-W3: one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
+    ino_ref = [-1]      # one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
 
     def close_ino() -> None:
         fd, ino_ref[0] = ino_ref[0], -1
@@ -1961,6 +1968,7 @@ def worker_serve(
         _signal().signal(_signal().SIGINT, on_signal)
 
     server, bound_inode = _bind_daemon_socket(sock_path)
+    server.setblocking(False)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
     ino_ref[0] = int(ino_fd)
 
@@ -2030,10 +2038,13 @@ def worker_serve(
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                try:
-                    os.read(wake_r, 4096)
-                except OSError:
-                    pass
+                while True:
+                    try:
+                        os.read(wake_r, 4096)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):
@@ -2045,6 +2056,8 @@ def worker_serve(
                 continue
             try:
                 conn, _ = server.accept()
+            except BlockingIOError:
+                continue
             except OSError:
                 break
             if not conn_sem.acquire(blocking=False):
@@ -2181,7 +2194,7 @@ class SttWorkerClient:
         allow_empty: bool = False,
         pcm: bytes | None = None,
     ) -> dict[str, Any] | None:
-        """Transcribe a WAV path or in-memory 16 kHz mono s16le PCM (AI6-W6: no chunk WAV on disk)."""
+        """Transcribe a WAV path or in-memory 16 kHz mono s16le PCM (no chunk WAV on disk)."""
         payload: dict[str, Any] = {
             "cmd": "transcribe",
             "model": str(model),
@@ -2275,7 +2288,7 @@ class StreamingTranscriber:
         self._chunk_idx = 0
         self._chunk_retries = 0
         self.failed_chunks = 0
-        # AI6-W6: unprocessed tail from the cursor plus its incrementally cached per-frame RMS.
+        # unprocessed tail from the cursor plus its incrementally cached per-frame RMS.
         self._vad_buf = bytearray()
         self._vad_rms: list[float] = []
         self._pcm_reads = 0     # diagnostics: number of PCM bytes read from disk (O(T), never O(T²))
@@ -2336,7 +2349,7 @@ class StreamingTranscriber:
                         return res
             except OSError:
                 pass
-        # AI2-BUG-011: forward allow_empty consistently; never swallow missing binary / crash / timeout errors.
+        # forward allow_empty consistently; never swallow missing binary / crash / timeout errors.
         kwargs = {
             "model": use_model,
             "bin_path": self.bin_path,
@@ -2385,7 +2398,7 @@ class StreamingTranscriber:
         self._vad_rms.extend(frames_rms(samples, frame_samples))
 
     def _append_new_pcm(self) -> int:
-        """Read only bytes beyond the cached tail (AI6-W6) and extend the incremental frame-RMS cache."""
+        """Read only bytes beyond the cached tail and extend the incremental frame-RMS cache."""
         if not self._ensure_header():
             return 0
         fd = self._wav_read_fd()
@@ -2448,7 +2461,7 @@ class StreamingTranscriber:
                 self._extend_frame_cache()
 
     def _transcribe_pcm_chunk(self, pcm_bytes: bytes, had_overlap: bool, allow_empty: bool = True) -> None:
-        """Transcribe one chunk. AI6-W6: hand the PCM to the worker in memory, no stream-chunk-N.wav roundtrip."""
+        """Transcribe one chunk. Hand the PCM to the worker in memory, no stream-chunk-N.wav roundtrip."""
         self._chunk_idx += 1
         res = None
         if self.worker_client is not None:
@@ -2516,7 +2529,7 @@ class StreamingTranscriber:
             try:
                 self._transcribe_pcm_chunk(chunk_pcm, had_overlap=had_ov, allow_empty=True)
             except (OSError, RuntimeError, ValueError) as err:
-                # AI2-BUG-006: never advance the cursor before the chunk succeeded: audio stays in the tail.
+                # never advance the cursor before the chunk succeeded: audio stays in the tail.
                 self.last_error = _text(err)
                 self._chunk_retries += 1
                 if self._chunk_retries >= 2:
@@ -2578,7 +2591,7 @@ class StreamingTranscriber:
                 "stopToTextMs": round((time.monotonic() - t0) * 1000.0, 2),
             }
         if self.failed_chunks > 0:
-            # AI2-BUG-006: a chunk failed repeatedly; transcribe the complete WAV once so no speech is lost.
+            # a chunk failed repeatedly; transcribe the complete WAV once so no speech is lost.
             res = self._call_stt(
                 self.wav_path,
                 allow_empty=False,
@@ -2628,7 +2641,7 @@ class Recorder:
                  monitor: str | None = None) -> None:
         self.tmpdir = _tempfile().mkdtemp(prefix="macshell-transcribe-")
         self.path = str(_Path(self.tmpdir) / "recording.wav")
-        # AI-BUG-012: only resolve system_monitor() when caller did not resolve it and no explicit device was given.
+        # only resolve system_monitor() when caller did not resolve it and no explicit device was given.
         if monitor is None:
             self.monitor = system_monitor() if (_is_system_source(source) and not device) else ""
         else:
@@ -2794,7 +2807,7 @@ class Daemon:
               device: str = "", auto_paste: bool = False, nano: bool = False) -> dict[str, Any]:
         system = _is_system_source(source)
         avail = availability()
-        # AI-BUG-012: resolve system_monitor() at most once before the lock, and never when device is explicit
+        # resolve system_monitor() at most once before the lock, and never when device is explicit
         # or the backend is unavailable / already busy.
         need_monitor = (
             system
@@ -2992,17 +3005,17 @@ class Daemon:
             worker_client.spawned = False
 
 
-MAX_CLIENT_LINE = 1 << 20   # 1 MiB hard cap (AI4-BUG-011)
-MAX_DAEMON_LINE = 4 << 20   # 4 MiB hard cap (AI4-BUG-011)
-REQUEST_READ_TIMEOUT = 5.0  # AI5-BUG-015: monotonic request-read deadline (subscribe streams stay persistent)
-ACCEPT_BACKLOG = 64         # AI5-BUG-015: listen backlog (was 8/16)
-MAX_CONCURRENT_CONNS = 32   # AI5-BUG-015: bounded connection worker pool
-MAX_SUBSCRIBER_CONNS = 8    # AI6-W6: subscribe streams get their own cap, never an RPC slot
+MAX_CLIENT_LINE = 1 << 20   # 1 MiB hard cap
+MAX_DAEMON_LINE = 4 << 20   # 4 MiB hard cap
+REQUEST_READ_TIMEOUT = 5.0  # monotonic request-read deadline (subscribe streams stay persistent)
+ACCEPT_BACKLOG = 64         # listen backlog (was 8/16)
+MAX_CONCURRENT_CONNS = 32   # bounded connection worker pool
+MAX_SUBSCRIBER_CONNS = 8    # subscribe streams get their own cap, never an RPC slot
 _DEFAULT_READ_TIMEOUT = object()
 
 
 def _bind_daemon_socket(sock_path: str, backlog: int = ACCEPT_BACKLOG) -> tuple[Any, int | None]:
-    """Atomic daemon socket bind (AI6-W6): bind a tmp path, server.listen(64), then os.replace the path.
+    """Atomic daemon socket bind: bind a tmp path, server.listen(64), then os.replace the path.
 
     unlink()+bind() left a window where a parallel client hit FileNotFoundError or ConnectionRefusedError;
     ai_core.bind_unix_listener() publishes the path only once the listener is complete, so 100 parallel
@@ -3072,7 +3085,7 @@ def _join_threads_bounded(threads: list[Any], budget: float = 1.0) -> None:
 class _LineReader:
     """Buffered single-line socket reader that splits at the first \\n and keeps pipelined data.
 
-    Normal request reads enforce one monotonic deadline across partial chunks (AI5-BUG-015) so a
+    Normal request reads enforce one monotonic deadline across partial chunks so a
     slowloris client cannot pin a handler thread forever. Pass ``read_timeout=None`` for persistent
     streams (they are still woken/closed by the server SHUT_RDWR on shutdown).
     """
@@ -3287,7 +3300,8 @@ def serve() -> int:
     wake_lock = _threading().RLock()
     wake_closed = [False]
     conns: set = set()
-    sub_conns: set = set()      # AI7-W3: open subscribe streams, so an idle shutdown can say goodbye
+    sub_conns: set = set()      # open subscribe streams, so an idle shutdown can say goodbye
+    sub_locks: dict = {}
     conns_lock = _threading().Lock()
     conn_sem = _threading().BoundedSemaphore(32)
     sub_sem = _threading().BoundedSemaphore(MAX_SUBSCRIBER_CONNS)
@@ -3297,7 +3311,7 @@ def serve() -> int:
     idle_shutdown = [False]     # regular idle-timeout exit (not a signal / stale-socket stop)
     workers: list[Any] = []
     bound_inode: int | None = None
-    ino_ref = [-1]      # AI7-W3: one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
+    ino_ref = [-1]      # one idempotent owner for the inotify fd (cleanup() + finally, never leaked)
 
     def close_ino() -> None:
         fd, ino_ref[0] = ino_ref[0], -1
@@ -3310,12 +3324,19 @@ def serve() -> int:
     def announce_idle_shutdown() -> None:
         """Tell every open popover subscriber why the stream ends, before their sockets go away."""
         with conns_lock:
-            open_subs = list(sub_conns)
-        for c in open_subs:
+            open_subs = [(c, sub_locks.get(c)) for c in sub_conns]
+        for c, lock in open_subs:
+            if lock is None:
+                continue
+            if not lock.acquire(timeout=0.5):
+                continue
             try:
+                c.settimeout(0.5)
                 c.sendall(b'{"type":"done","ok":true,"idleShutdown":true,"subscribe":true}\n')
             except (OSError, ValueError):
                 pass
+            finally:
+                lock.release()
 
     def close_wake() -> None:
         with wake_lock:
@@ -3376,13 +3397,14 @@ def serve() -> int:
         _signal().signal(_signal().SIGINT, on_signal)
 
     server, bound_inode = _bind_daemon_socket(sock_path)
+    server.setblocking(False)
     ino_fd = ac.inotify_watch_dir(os.path.dirname(sock_path) or ".")
     ino_ref[0] = int(ino_fd)
 
     def send_line(conn: Any, obj: dict[str, Any]) -> None:
         conn.sendall((json_mod.dumps(obj, ensure_ascii=False, allow_nan=False) + "\n").encode())
 
-    def push_events(conn: Any) -> None:
+    def push_events(conn: Any, sub_lock: Any) -> None:
         """Push status events over one long-lived connection (0-Hz idle wait, instant shutdown wake)."""
         last_seq = -1
         ev_r, ev_w = _make_wake_pipe()
@@ -3393,11 +3415,12 @@ def serve() -> int:
                 with daemon._event_cond:
                     seq = daemon.event_seq
                 if seq != last_seq or st.get("state") == "recording":
-                    send_line(conn, {"type": "event", **st})
+                    with sub_lock:
+                        conn.settimeout(0.5)
+                        send_line(conn, {"type": "event", **st})
                     last_seq = seq
                 if stop_event.is_set():
                     break
-                # True 0-Hz idle: block without timeout until state change, shutdown, or client disconnect.
                 wait_timeout: float | None = 1.0 if st.get("state") == "recording" else None
                 try:
                     readable, _, _ = select.select([conn, ev_r], [], [], wait_timeout)
@@ -3406,14 +3429,17 @@ def serve() -> int:
                 except (OSError, ValueError):
                     break
                 if ev_r in readable:
-                    try:
-                        os.read(ev_r, 4096)
-                    except OSError:
-                        pass
+                    while True:
+                        try:
+                            os.read(ev_r, 4096)
+                        except BlockingIOError:
+                            break
+                        except OSError:
+                            break
                 if conn in readable:
                     try:
-                        peek = conn.recv(1, _socket().MSG_PEEK)
-                        if not peek:
+                        data = conn.recv(4096)
+                        if not data:
                             break
                     except OSError:
                         break
@@ -3431,7 +3457,7 @@ def serve() -> int:
         pending = True      # accept() already counted this connection as an active RPC client
         try:
             try:
-                conn.settimeout(REQUEST_READ_TIMEOUT)   # AI6-W6: 5.0 s monotone slowloris deadline
+                conn.settimeout(REQUEST_READ_TIMEOUT)   # 5.0 s monotone slowloris deadline
                 uid = struct.unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
                 if uid != my_uid:
                     return
@@ -3444,7 +3470,7 @@ def serve() -> int:
                 if not isinstance(req, dict):
                     req = {}
                 cmd = str(req.get("cmd", ""))
-                # AI6-W6: subscribe streams get their own cap and their own counter, so 32 busy RPC
+                # subscribe streams get their own cap and their own counter, so 32 busy RPC
                 # threads never starve an open popover and an open popover never blocks idle shutdown.
                 subscriber = cmd == "subscribe"
                 held_sem = sub_sem if subscriber else conn_sem
@@ -3453,16 +3479,18 @@ def serve() -> int:
                     held_sem = None
                     return
                 if subscriber:
+                    sub_lock = _threading().Lock()
                     with active_lock:
                         active[0] -= 1        # hand the pending RPC slot over to the subscriber counter
                         subs[0] += 1
                     with conns_lock:
                         sub_conns.add(conn)
+                        sub_locks[conn] = sub_lock
                     pending = False
                     wake()
                     last_activity[0] = time.monotonic()
-                    conn.settimeout(None)               # long-lived stream: never inherit the read deadline
-                    push_events(conn)
+                    conn.settimeout(0.5)
+                    push_events(conn, sub_lock)
                     return
                 resp = _handle(daemon, req)
                 send_line(conn, resp)
@@ -3471,14 +3499,16 @@ def serve() -> int:
                     wake_all_events()
                     wake()
             except (OSError, ValueError, RecursionError, struct.error) as err:
-                try:
-                    send_line(conn, {"ok": False, "error": str(err)})
-                except (OSError, ValueError, RecursionError):
-                    pass
+                if not subscriber:
+                    try:
+                        send_line(conn, {"ok": False, "error": str(err)})
+                    except (OSError, ValueError, RecursionError):
+                        pass
         finally:
             with conns_lock:
                 conns.discard(conn)
                 sub_conns.discard(conn)
+                sub_locks.pop(conn, None)
             try:
                 conn.close()
             except OSError:
@@ -3529,10 +3559,13 @@ def serve() -> int:
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                try:
-                    os.read(wake_r, 4096)
-                except OSError:
-                    pass
+                while True:
+                    try:
+                        os.read(wake_r, 4096)
+                    except BlockingIOError:
+                        break
+                    except OSError:
+                        break
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):
@@ -3541,6 +3574,8 @@ def serve() -> int:
             if server in ready:
                 try:
                     conn, _ = server.accept()
+                except BlockingIOError:
+                    continue
                 except OSError:
                     break
                 if n_total >= MAX_CONCURRENT_CONNS + MAX_SUBSCRIBER_CONNS:
@@ -3602,7 +3637,7 @@ def serve() -> int:
     return 0
 
 
-# ── persistent NDJSON client (AI2-PERF-001 / Wave 6 MacBar.qml preparation) ──
+# ── persistent NDJSON client (MacBar.qml preparation) ──
 
 def _client_with_daemon(req: dict[str, Any], timeout: float) -> dict[str, Any]:
     ac = _load("ai_core")
@@ -3614,7 +3649,7 @@ def _client_with_daemon(req: dict[str, Any], timeout: float) -> dict[str, Any]:
 
 
 def _safe_req_id(val: Any) -> int | str | None:
-    """AI3-BUG-011: mirror only int (not bool) or short str request ids; reject list/dict/etc."""
+    """Mirror only int (not bool) or short str request ids; reject list/dict/etc."""
     if isinstance(val, bool):
         return None
     if isinstance(val, int):
@@ -3624,13 +3659,8 @@ def _safe_req_id(val: Any) -> int | str | None:
     return None
 
 
-class _RetryOnEmptyEofSocket:
-    """Socket proxy that transparently reconnects (and respawns) once on an empty EOF.
-
-    An idle-shutdown daemon can close a freshly accepted connection before replying: the client then
-    sees EOF with not a single byte read. `ndjson_client` is another wave's file, so the retry lives
-    here as a thin `fileno()`-preserving proxy that select() and `recv()` keep working with unchanged.
-    """
+class _LegacyRetrySocket:
+    """Fallback socket proxy for open() implementations without retry_empty_eof support."""
 
     def __init__(self, connect: Any, retries: int = 1) -> None:
         self._connect = connect
@@ -3652,7 +3682,7 @@ class _RetryOnEmptyEofSocket:
                 self._sock.close()
             except OSError:
                 pass
-            self._sock = self._connect()     # fresh connect -> with_daemon respawns the dead daemon
+            self._sock = self._connect()
             return self._sock.recv(size)
         return data
 
@@ -3701,15 +3731,25 @@ def _client_request(req: dict[str, Any], client: Any) -> None:
                 lambda: ac.open_unix(SOCKET_PATH, payload, timeout + 20.0), _spawn_daemon)
 
         if cmd in _RETRY_EMPTY_EOF_CMDS:
-            # feature-detected wrapper: transparent 1x retry on an empty EOF, no ndjson_client change
-            def _open() -> Any:
-                return _RetryOnEmptyEofSocket(_connect)
+            try:
+                client.open(
+                    _connect,
+                    req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
+                    retry_empty_eof=True,
+                )
+            except TypeError:
+                def _open() -> Any:
+                    return _LegacyRetrySocket(_connect)
+                client.open(
+                    _open,
+                    req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
+                )
         else:
-            _open = _connect
-        client.open(
-            _open,
-            req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
-        )
+            client.open(
+                _connect,
+                req_id, "done", {"ok": False, "error": "no-daemon"}, timeout + 20.0,
+                retry_empty_eof=False,
+            )
         return
     try:
         resp = ac.request_unix(SOCKET_PATH, payload, timeout) if os.path.exists(SOCKET_PATH) else None
