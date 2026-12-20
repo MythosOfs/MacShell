@@ -63,6 +63,7 @@ ENV_NOISE_WARN_RE = re.compile(
 )
 PAUSE_ANIM_WARN_RE = re.compile(r"PauseAnimation.*(?:negative|duration)|negative.*duration.*PauseAnimation", re.I)
 TS_RE = re.compile(r"^\s*(?:\d{4}-\d\d-\d\d[ T])?\d\d:\d\d:\d\d(?:\.\d+)?\s*")
+ANSI_RE = re.compile(r"\x1b\[[0-9;]*[A-Za-z]")
 
 # R2-PERF-013 steady-state idle measurement contract (30-68 s window, threads sampled at >= 45 s)
 DEFAULT_IDLE_WARMUP_S = 30.0
@@ -73,9 +74,10 @@ OVERLAP_WIN_POS = (900, 1080)
 
 def is_env_noise_warning(line: str) -> bool:
     """Return True only for known sandbox/system-bus noise (UPower/BlueZ/NetworkManager); never suppresses faults."""
-    if FAULT_RE.search(line):
+    clean = ANSI_RE.sub("", line)
+    if FAULT_RE.search(clean):
         return False
-    return bool(ENV_NOISE_WARN_RE.search(line))
+    return bool(ENV_NOISE_WARN_RE.search(clean))
 
 
 def classify_log_warnings(lines: list[str]) -> dict:
@@ -84,9 +86,10 @@ def classify_log_warnings(lines: list[str]) -> dict:
     qml_warnings: list[str] = []
     env_noise_warnings: list[str] = []
     for ln in lines:
-        if FAULT_RE.search(ln):
+        clean = ANSI_RE.sub("", ln)
+        if FAULT_RE.search(clean):
             faults.append(ln)
-        elif WARN_RE.search(ln):
+        elif WARN_RE.search(clean):
             if is_env_noise_warning(ln):
                 env_noise_warnings.append(ln)
             else:

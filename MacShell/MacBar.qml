@@ -868,7 +868,7 @@ Scope {
         { id: "airdrop",    label: I18n.tr("AirDrop"),       glyph: "airdrop",    w: 1, h: 1, sizes: ccBtnSizes },
         { id: "stagemanager", label: I18n.tr("Stage Manager"), glyph: "stage",    w: 1, h: 1, sizes: ccBtnSizes }
     ]
-    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "tv", "display", "sound"]
+    readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "gaming", "nightshift", "keepawake", "tv", "mirroring", "display", "sound"]
     // Screen Recording as a single cell packs the default controls into full 4-cell rows (no hole); keep ccSizes' initial value in step
     readonly property var ccDefaultSizes: ["record:1:1"]
     // the control's definition with the size picked for it (the default when none is saved, or when the saved one isn't allowed any more)

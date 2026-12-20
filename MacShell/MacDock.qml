@@ -1576,7 +1576,10 @@ Scope {
         glassBurstTick++;
     }
     readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
+    property bool fullscreenHold: false
+    Timer { id: fullscreenHoldT; interval: 1000; onTriggered: root.fullscreenHold = false }
     function handleDockHyprEvent(name, data) {
+        if (name === "fullscreen") { root.fullscreenHold = true; fullscreenHoldT.restart(); }
         if (root.shouldBurstGlassForEvent(name, data)) root.bumpGlassBurst();
         if (!root.shouldRefreshDockForEvent(name)) return;
         // a restore leaves special:minimized only after the shell dropped its record: re-read the tiles on the move
@@ -2406,6 +2409,7 @@ Scope {
 
                 readonly property bool stackOpen: root.stackFolder !== null && (root.stackScreen === "" || root.stackScreen === win.modelData.name)
                 readonly property bool tucked: wantsHide && !revealed && !menuOpen && !stackOpen && !dragging && !tearing
+                readonly property bool resting: !hh.hovered && !menuOpen && !stackOpen && !dragging && !tearing
                 readonly property real refLeft: (width - root.totalW0) / 2
                 readonly property real refTop: (height - root.totalW0) / 2
                 readonly property real activeTop: height - root.margin - root.bgHeight
@@ -2602,7 +2606,10 @@ Scope {
                                 visible: !gone                    // a window of the workspace we just left must not linger behind the Dock
                                 onGoneChanged: if (!gone && !sc.wantLive && sc.armed) sc.snap()
                                 // the closing window's own capture stops the moment Hyprland announces the close
-                                readonly property bool closing: !!root.hub && root.hub.closingWins[String(addr || "").replace(/^0x/i, "").trim().toLowerCase()] === true
+                                readonly property string addrKey: String(addr || "").replace(/^0x/i, "").trim().toLowerCase()
+                                readonly property bool closing: !!root.hub && root.hub.closingWins[addrKey] === true
+                                // fullscreen toggle: stop requesting frames before the foreign-toplevel state arrives
+                                readonly property bool fsHold: root.fullscreenHold
                                 readonly property var tl: { if (!root.hub || gone || closing || root.backdropDraining) return null; var t = root.hub.tlTick; return root.hub.tlFor(addr); }
                                 // does this window reach the glass (Dock + the backdrop margin the refraction / blur read from)?
                                 readonly property real dockTop: dock.y + bd.height - ui.height
@@ -2640,7 +2647,7 @@ Scope {
                                     anchors.fill: parent
                                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
                                     glassOn: !ui.tucked && gw.overlap
-                                    want: (gw.near && !gw.gone && !gw.closing && !root.backdropDraining) ? gw.tl : null
+                                    want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null
                                     // Event-/motion-paced live bursts (1.3 s smooth 60 fps on any
                                     // window/workspace/focus/dock activity, then 0.4 Hz idle refresh while static).
                                     paceIdle: true
@@ -2654,8 +2661,8 @@ Scope {
                                     readonly property bool canRun: !quiet && !ui.menuOpen && !gw.gone && !gw.closing && (root.glassRT
                                         ? !(root.bar && root.bar.gaming)
                                         : !ui.tucked)
-                                    hold: quiet || gw.gone || gw.closing
-                                    wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked
+                                    hold: quiet || gw.gone || gw.closing || gw.fsHold
+                                    wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked && !ui.resting && !gw.fsHold
                                     Timer {
                                         // With Real-time glass ON no periodic snaps for !gw.overlap
                                         // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.

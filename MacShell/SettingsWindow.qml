@@ -178,6 +178,7 @@ Window {
         glassGrain: prefsWindow.dock.glassGrain
         glassTint: prefsWindow.dock.glassOpacity
         borderTint: prefsWindow.dock.bar ? prefsWindow.dock.bar.menuBorderColor : "#8A9AB5"
+        opacity: enabled ? 1 : 0.55
         onGlassFailed: prefsWindow.dock.glassState = "failed"
 
         // "Reset to default": every settings slider can name its default (resetValue, in the slider's own from..to units).

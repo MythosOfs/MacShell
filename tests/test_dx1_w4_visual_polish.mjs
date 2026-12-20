@@ -77,7 +77,7 @@ const settings = read("MacShell/SettingsWindow.qml");
     assert.match(notif, /I18n\.tr\("Notification Center"\)/);
     assert.doesNotMatch(notif, /Notification system/);
     assert.doesNotMatch(notif, /#FF453A/i, "the low-contrast red is gone");
-    assert.match(notif, /barCtx\.effDark \? "#FF6961" : "#D70015"/, "weekday red per theme");
+    assert.match(notif, /barCtx\.effDark \? "#FF8A80" : "#D70015"/, "weekday coral per theme");
     const wx = after(notif, "id: wxCard", "{");
     assert.match(wx, /wxEmpty \? Qt\.rgba\(palCtx\.fg\.r, palCtx\.fg\.g, palCtx\.fg\.b, 0\.78\) : palCtx\.fg2/,
         "empty weather text uses the full foreground");

@@ -303,6 +303,38 @@ class MacBarIdleGates(unittest.TestCase):
         rows = max(y for y, _ in occ) + 1
         self.assertEqual(len(occ), rows * 4, "the default Control Center layout has a hole")
 
+
+    def test_default_cc_grid_stays_full_for_fresh_and_minimal_settings(self):
+        cat = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'\{ id: "(\w+)",.*?w: (\d), h: (\d)', MACBAR)}
+        ids = json.loads(re.search(r"readonly property var ccDefault: (\[.*?\])", MACBAR).group(1))
+        sizes = json.loads(re.search(r"readonly property var ccDefaultSizes: (\[.*?\])", MACBAR).group(1))
+        self.assertIn("gaming", ids)
+        self.assertIn("cg.indexOf(\"gaming\") < 0", MACBAR)
+        for s in sizes:
+            i, w, h = s.split(":")
+            cat[i] = (int(w), int(h))
+        def pack(control_ids):
+            occ = set()
+            for i in control_ids:
+                w, h = cat[i]
+                r = 0
+                while True:
+                    c = next((c for c in range(5 - w) if all((y, x) not in occ for y in range(r, r + h) for x in range(c, c + w))), None)
+                    if c is not None:
+                        occ.update((y, x) for y in range(r, r + h) for x in range(c, c + w))
+                        break
+                    r += 1
+            rows = max(y for y, _ in occ) + 1
+            self.assertEqual(len(occ), rows * 4, "default Control Center layout has a hole")
+            self.assertEqual(len(occ) % 4, 0)
+            return rows
+        for settings in ({}, {"wallpaper": "/tmp/x.jpg"}):
+            controls = settings.get("ccControls", ids)[:]
+            if not settings.get("ccMigGame", False) and "gaming" not in controls:
+                controls.append("gaming")
+            self.assertEqual(controls.count("gaming"), 1, settings)
+            self.assertGreaterEqual(pack(controls), 1)
+
     def test_fresh_settings_keep_the_default_layout(self):
         self.assertIn("root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true;", MACBAR)
 

@@ -339,7 +339,7 @@ Item {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
                                             text: I18n.locale().toString(sysClock.date, "dddd").toUpperCase()
-                                            color: barCtx.effDark ? "#FF6961" : "#D70015"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
+                                            color: barCtx.effDark ? "#FF8A80" : "#D70015"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
                                         }
                                         Text {
                                             text: I18n.locale().toString(sysClock.date, "d")

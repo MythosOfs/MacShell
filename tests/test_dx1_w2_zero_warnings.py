@@ -15,6 +15,19 @@ NOISE = [
     'WARN qt.qpa.services: Failed to register with host portal QDBusError("org.freedesktop.DBus.Error.ServiceUnknown", '
     '"The name org.freedesktop.portal.Desktop was not provided by any .service files")',
 ]
+ANSI_NOISE = [
+    "\x1b[31m ERROR\x1b[97m quickshell.service.pipewire.loop\x1b[0m: Failed to connect pipewire context. Errno: 112",
+    "\x1b[31m ERROR\x1b[97m quickshell.network\x1b[0m: Network will not work. Could not find an available backend.",
+    "\x1b[33m  WARN\x1b[97m quickshell.service.powerprofiles\x1b[0m: Could not start PowerProfilesDaemon. The PowerProfiles service will not work.",
+    '\x1b[33m  WARN\x1b[97m qt.qpa.services\x1b[0m: Failed to register with host portal QDBusError("org.freedesktop.DBus.Error.ServiceUnknown", '
+    '"The name org.freedesktop.portal.Desktop was not provided by any .service files")',
+]
+ANSI_REAL = [
+    "\x1b[33m  WARN\x1b[97m scene\x1b[0m: Binding loop detected for property width",
+    "\x1b[33m  WARN\x1b[97m quickshell.wayland.screencopy.hyprland\x1b[0m: Ending recording due to screencopy failure for qs::wayland::screencopy::ScreencopyContext(0x5582)",
+    "\x1b[33m  WARN\x1b[97m quickshell.io.fileview\x1b[0m: got operation finished from dropped operation qs::io::FileViewOperation(0x5581)",
+]
+
 REAL = [
     "WARN quickshell.io.fileview: got operation finished from dropped operation qs::io::FileViewOperation(0x5581)",
     "WARN quickshell.wayland.screencopy.hyprland: Ending recording due to screencopy failure for qs::wayland::screencopy::ScreencopyContext(0x5582)",
@@ -31,6 +44,18 @@ class ClassifyTests(unittest.TestCase):
 
     def test_real_warnings_never_swallowed(self):
         for ln in REAL:
+            r = e2e.classify_log_warnings([ln])
+            self.assertEqual((r["qs_qml_warnings"], r["qs_env_noise_warnings"]), (1, 0), ln)
+
+
+    def test_ansi_escaped_env_noise_is_classified_and_real_warnings_survive(self):
+        r = e2e.classify_log_warnings(ANSI_NOISE)
+        self.assertEqual(r["qs_env_noise_warnings"], 4)
+        self.assertEqual(r["qs_qml_warnings"], 0)
+        self.assertEqual(r["faults"], [])
+        r = e2e.classify_log_warnings(ANSI_REAL[:1])
+        self.assertEqual((len(r["faults"]), r["qs_qml_warnings"], r["qs_env_noise_warnings"]), (1, 0, 0))
+        for ln in ANSI_REAL[1:]:
             r = e2e.classify_log_warnings([ln])
             self.assertEqual((r["qs_qml_warnings"], r["qs_env_noise_warnings"]), (1, 0), ln)
 
