@@ -573,37 +573,77 @@ def _read_state() -> dict:
     return raw if isinstance(raw, dict) else {}
 
 
+_MIRROR = {"key": None, "ok": None, "ts": 0.0}
+
+
+def _docs_mirror_enabled() -> bool:
+    """The loose docs_dir/*.txt mirror only exists for `xerj autoindex`; without xerj it is dead IO for the
+    whole corpus on every index pass, so it is materialised lazily (probe cached per cache root for 30 s)."""
+    if (os.environ.get("MACSHELL_XERJ_BIN") or "").strip():
+        return True
+    if (os.environ.get("MACSHELL_SEMANTIC_DOCS_MIRROR") or "").strip().lower() in ("1", "true", "on", "yes"):
+        return True
+    key = str(cache_root())
+    now = time.monotonic()
+    if _MIRROR["key"] == key and _MIRROR["ok"] is not None and now - _MIRROR["ts"] < 30.0:
+        return _MIRROR["ok"]
+    try:
+        ok = bool(_shutil().which("xerj")) or state_path().is_file() or _h("xerj_available")()
+    except (OSError, ValueError):
+        ok = False
+    _MIRROR.update(key=key, ok=ok, ts=now)
+    return ok
+
+
+def _stored_digests() -> dict[str, str]:
+    """Per-id content digests of the last index pass, straight from snapshot.db (never a snapshot.json parse)."""
+    try:
+        with _lazy("contextlib").closing(
+                _sqlite3().connect(f"file:{search_db_path()}?mode=ro", uri=True)) as db:
+            return {str(ident): str(dig or "") for ident, dig in db.execute("SELECT id, digest FROM docs")}
+    except (_sqlite3().Error, OSError, TypeError):
+        return {}
+
+
 def materialize(docs: list[dict], force: bool = False) -> dict:
     """Write changed documents only. Returns counts plus the file->id map for search result mapping."""
-    out_dir = docs_dir()
-    out_dir.mkdir(parents=True, exist_ok=True)
-    state = _read_state()
-    if force:
-        state = {}
+    state = {} if force else _read_state()
+    mirror = _docs_mirror_enabled()
+    known = state if mirror else ({} if force else _stored_digests())
+    out_dir = docs_dir() if mirror else None
     changed = 0
     new_state: dict[str, dict] = {}
     by_file: dict[str, str] = {}
     digests: dict[str, str] = {}
+    if out_dir is not None:
+        out_dir.mkdir(parents=True, exist_ok=True)
     for doc in docs:
         content = _doc_content(doc)
         digest = _digest(content)
-        digests[doc["id"]] = digest
-        fname = _hashlib().sha1(doc["id"].encode("utf-8", "replace")).hexdigest() + ".txt"
-        target = out_dir / fname
-        entry = state.get(doc["id"])
-        if not entry or entry.get("hash") != digest or entry.get("file") != fname or not target.is_file():
-            _atomic_write(target, content)
+        ident = doc["id"]
+        digests[ident] = digest
+        fname = _hashlib().sha1(ident.encode("utf-8", "replace")).hexdigest() + ".txt"
+        entry = known.get(ident)
+        prev_digest = entry.get("hash") if isinstance(entry, dict) else entry
+        doc_changed = (prev_digest != digest
+                       or (mirror and isinstance(entry, dict) and entry.get("file") != fname))
+        if doc_changed:
             changed += 1
-        new_state[doc["id"]] = {"file": fname, "hash": digest, "kind": doc.get("kind", "")}
-        by_file[fname] = doc["id"]
-    keep = {v["file"] for v in new_state.values()}
-    for path in out_dir.glob("*.txt"):
-        if path.name not in keep:
-            try:
-                path.unlink()
-            except OSError:
-                pass
-    state_changed = new_state != state
+        if out_dir is not None:
+            target = out_dir / fname
+            if doc_changed or not target.is_file():
+                _atomic_write(target, content)
+            new_state[ident] = {"file": fname, "hash": digest, "kind": doc.get("kind", "")}
+            by_file[fname] = ident
+    if out_dir is not None:
+        keep = {v["file"] for v in new_state.values()}
+        for path in out_dir.glob("*.txt"):
+            if path.name not in keep:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+    state_changed = mirror and new_state != state
     if state_changed:
         _atomic_write(state_path(), _json().dumps(new_state, ensure_ascii=False, separators=(",", ":")))
     docs_proj = []
@@ -611,12 +651,14 @@ def materialize(docs: list[dict], force: bool = False) -> dict:
         proj = {k: d.get(k) for k in ("id", "kind", "title", "text", "path", "mtime")}
         proj["digest"] = digests.get(d.get("id"), "")
         docs_proj.append(proj)
-    snapshot = {"version": 1, "docs": docs_proj}
-    snap_text = _json().dumps(snapshot, ensure_ascii=False, separators=(",", ":"))
-    old_docs = list(load_snapshot().values())
-    snapshot_changed = force or old_docs != docs_proj or not snapshot_path().is_file()
+    snapshot_changed = force or not snapshot_path().is_file()
+    if not snapshot_changed:
+        # the ordered id+digest signature lives in snapshot.db: a full 5.5 MB snapshot.json parse per index pass
+        # only to find out that nothing changed is exactly what the incremental db was built to avoid.
+        snapshot_changed = _search_db_signature() != _docs_signature(docs_proj)
     if snapshot_changed:
-        _atomic_write(snapshot_path(), snap_text)
+        _atomic_write(snapshot_path(), _json().dumps({"version": 1, "docs": docs_proj},
+                                                    ensure_ascii=False, separators=(",", ":")))
         _write_search_db(docs_proj, force=force)
     else:
         try:
@@ -672,6 +714,28 @@ def _search_db_stamp():
         return None
 
 
+def _docs_signature(docs: list) -> str:
+    """Ordered (id, digest) signature: the cheap equality test for "is the snapshot content unchanged?"""
+    h = _hashlib().sha256()
+    for d in docs:
+        if not isinstance(d, dict):
+            continue
+        h.update(str(d.get("id") or "").encode("utf-8", "replace"))
+        h.update(b"\x00")
+        h.update(str(d.get("digest") or "").encode("utf-8", "replace"))
+        h.update(b"\x1f")
+    return h.hexdigest()
+
+
+def _search_db_signature():
+    """The docs signature snapshot.db was built from, or None when there is no readable db."""
+    try:
+        with _lazy("contextlib").closing(_sqlite3().connect(f"file:{search_db_path()}?mode=ro", uri=True)) as db:
+            return db.execute("SELECT v FROM meta WHERE k='docs'").fetchone()[0]
+    except (_sqlite3().Error, TypeError, OSError):
+        return None
+
+
 def _search_doc_values(d: dict):
     title = str(d.get("title") or "")
     text = str(d.get("text") or "")
@@ -683,8 +747,8 @@ def _search_doc_values(d: dict):
 def _write_search_db(docs: list, force: bool = False) -> None:
     """The snapshot as SQLite for fallback_search: an FTS5 trigram index over the lowercased haystack finds the
     candidate documents, so a query no longer parses the whole snapshot.json (1500 docs x 4000 chars).
-    Incrementally diffs existing rows (upsert/delete only changed docs) with meta.snapshot updated in the same
-    transaction; a full atomic rebuild is only used on first run / schema mismatch / corruption."""
+    Incrementally diffs existing rows by (id, digest) and rebuilds the per-doc hay/bi columns only for the ids that
+    really changed; a full atomic rebuild is only used on first run / schema mismatch / corruption."""
     sqlite3 = _sqlite3()
     target = search_db_path()
     try:
@@ -692,10 +756,9 @@ def _write_search_db(docs: list, force: bool = False) -> None:
     except OSError:
         stamp = ""
     by_id = {d["id"]: d for d in docs if isinstance(d, dict) and isinstance(d.get("id"), str)}
-    desired: dict[str, tuple] = {}
-    for pos, (ident, d) in enumerate(by_id.items()):
-        vals = _search_doc_values(d)
-        desired[str(ident)] = (pos, vals[0], vals[1], vals[2], vals[3], vals[4], vals[5], vals[6])
+    order = [str(ident) for ident in by_id]
+    digests = {ident: str(by_id[ident].get("digest") or _digest(_doc_content(by_id[ident]))) for ident in order}
+    signature = _docs_signature([{"id": ident, "digest": digests[ident]} for ident in order])
 
     def _full_rebuild() -> None:
         fd, tmp = _tempfile().mkstemp(prefix=target.name + ".", suffix=".tmp", dir=str(target.parent))
@@ -706,19 +769,21 @@ def _write_search_db(docs: list, force: bool = False) -> None:
                 db.execute("PRAGMA journal_mode=OFF")
                 db.execute("CREATE TABLE meta(k TEXT PRIMARY KEY, v TEXT)")
                 db.execute("CREATE TABLE docs(pos INTEGER PRIMARY KEY, id TEXT, kind TEXT, title TEXT, text TEXT,"
-                           " path TEXT, hay TEXT, bi TEXT)")
+                           " path TEXT, hay TEXT, bi TEXT, digest TEXT)")
                 db.execute("CREATE VIRTUAL TABLE fts USING fts5(hay, content='docs', content_rowid='pos',"
                            " tokenize='trigram case_sensitive 1')")
                 db.execute("CREATE VIRTUAL TABLE fts_tok USING fts5(hay, content='docs', content_rowid='pos',"
                            " tokenize=\"unicode61 tokenchars '_-'\")")
                 db.execute("CREATE VIRTUAL TABLE fts_bi USING fts5(bi, content='docs', content_rowid='pos',"
                            " tokenize=\"unicode61 tokenchars '_-'\")")
-                db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?)",
-                               (desired[k] for k in by_id))
+                db.executemany("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?)",
+                               ((pos, *_search_doc_values(by_id[ident]), digests[ident])
+                                for pos, ident in enumerate(order)))
                 db.execute("INSERT INTO fts(fts) VALUES('rebuild')")
                 db.execute("INSERT INTO fts_tok(fts_tok) VALUES('rebuild')")
                 db.execute("INSERT INTO fts_bi(fts_bi) VALUES('rebuild')")
                 db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
+                db.execute("INSERT INTO meta VALUES('docs', ?)", (signature,))
                 db.commit()
             os.replace(tmp, target)
         except (OSError, UnicodeError, sqlite3.Error):
@@ -733,66 +798,79 @@ def _write_search_db(docs: list, force: bool = False) -> None:
             db = sqlite3.connect(str(target), timeout=5)
             tables = {r[0] for r in db.execute("SELECT name FROM sqlite_master WHERE type='table'")}
             if {"meta", "docs", "fts", "fts_tok", "fts_bi"} <= tables:
-                existing = {}
-                for row in db.execute("SELECT pos,id,kind,title,text,path,hay,bi FROM docs ORDER BY pos"):
-                    existing[str(row[1])] = row
-                desired_order = list(desired.keys())
-                common_order = [ident for ident in existing if ident in desired]
-                resulting_order = common_order + [ident for ident in desired_order if ident not in existing]
-                if resulting_order != desired_order:
+                columns = {r[1] for r in db.execute("PRAGMA table_info(docs)")}
+                if "digest" not in columns:
+                    db.close()                 # pre-digest schema: one atomic rebuild, then perpetual incremental
+                    _full_rebuild()
+                    return
+                existing: dict[str, tuple[int, str]] = {}
+                existing_order: list[str] = []
+                for pos, ident, dig in db.execute("SELECT pos, id, digest FROM docs ORDER BY pos"):
+                    s_id = str(ident)
+                    existing[s_id] = (int(pos), dig if isinstance(dig, str) else None)
+                    existing_order.append(s_id)
+                common_order = [ident for ident in existing_order if ident in by_id]
+                resulting_order = common_order + [ident for ident in order if ident not in existing]
+                if resulting_order != order:
                     db.close()                 # doc order changed: rebuild atomically to preserve snapshot order
                     _full_rebuild()
                     return
-                deletes = [ident for ident in existing if ident not in desired]
-                updates = []
-                inserts = []
-                next_pos = max((int(row[0]) for row in existing.values()), default=-1) + 1
-                for ident, want in desired.items():
-                    old = existing.get(ident)
-                    if old is None:
-                        inserts.append((next_pos, *want[1:]))
-                        next_pos += 1
-                    elif (str(old[1]), old[2], old[3], old[4], old[5], old[6], old[7]) != want[1:]:
-                        updates.append((int(old[0]), ident, want))
-                meta_row = None
+                deletes = [ident for ident in existing_order if ident not in by_id]
+                updates = [ident for ident in order if ident in existing and existing[ident][1] != digests[ident]]
+                inserts = [ident for ident in order if ident not in existing]
                 try:
-                    meta_row = db.execute("SELECT v FROM meta WHERE k='snapshot'").fetchone()
+                    meta_rows = dict(db.execute("SELECT k, v FROM meta"))
                 except sqlite3.Error:
-                    meta_row = None
-                meta_changed = (meta_row is None or meta_row[0] != stamp)
+                    meta_rows = {}
+                meta_changed = (meta_rows.get("snapshot") != stamp or meta_rows.get("docs") != signature)
                 if not deletes and not updates and not inserts and not meta_changed:
                     db.close()
                     return
+                old_rows: dict[str, tuple[int, str, str]] = {}
+                for ident in deletes + updates:
+                    row = db.execute("SELECT pos, hay, bi FROM docs WHERE id=?", (ident,)).fetchone()
+                    if row is not None:
+                        old_rows[ident] = (int(row[0]), row[1], row[2])
                 try:
                     db.execute("PRAGMA journal_mode=DELETE")   # atomic transaction for meta.snapshot swap
                 except sqlite3.Error:
                     pass
                 with db:
                     for ident in deletes:
-                        old = existing[ident]
-                        pos, old_hay, old_bi = int(old[0]), old[6], old[7]
+                        old = old_rows.get(ident)
+                        if old is None:
+                            continue
+                        pos, old_hay, old_bi = old
                         db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_bi(fts_bi, rowid, bi) VALUES('delete', ?, ?)", (pos, old_bi))
                         db.execute("DELETE FROM docs WHERE pos=?", (pos,))
-                    for pos, ident, want in updates:
-                        old_hay, old_bi = existing[ident][6], existing[ident][7]
+                    for ident in updates:
+                        old = old_rows.get(ident)
+                        if old is None:
+                            continue
+                        pos, old_hay, old_bi = old
+                        ident_v, kind, title, text, path, hay, bi = _search_doc_values(by_id[ident])
                         db.execute("INSERT INTO fts(fts, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_tok(fts_tok, rowid, hay) VALUES('delete', ?, ?)", (pos, old_hay))
                         db.execute("INSERT INTO fts_bi(fts_bi, rowid, bi) VALUES('delete', ?, ?)", (pos, old_bi))
-                        db.execute("UPDATE docs SET kind=?, title=?, text=?, path=?, hay=?, bi=? WHERE pos=?",
-                                   (want[2], want[3], want[4], want[5], want[6], want[7], pos))
-                        db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, want[6]))
-                        db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, want[6]))
-                        db.execute("INSERT INTO fts_bi(rowid, bi) VALUES(?, ?)", (pos, want[7]))
-                    for pos, ident, kind, title, text, path, hay, bi in inserts:
-                        db.execute("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?)",
-                                   (pos, ident, kind, title, text, path, hay, bi))
+                        db.execute("UPDATE docs SET kind=?, title=?, text=?, path=?, hay=?, bi=?, digest=?"
+                                   " WHERE pos=?", (kind, title, text, path, hay, bi, digests[ident], pos))
                         db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (pos, hay))
                         db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (pos, hay))
                         db.execute("INSERT INTO fts_bi(rowid, bi) VALUES(?, ?)", (pos, bi))
-                    db.execute("DELETE FROM meta WHERE k='snapshot'")
+                    next_pos = max((pos for pos, _dig in existing.values()), default=-1) + 1
+                    for ident in inserts:
+                        ident_v, kind, title, text, path, hay, bi = _search_doc_values(by_id[ident])
+                        db.execute("INSERT INTO docs VALUES (?,?,?,?,?,?,?,?,?)",
+                                   (next_pos, ident_v, kind, title, text, path, hay, bi, digests[ident]))
+                        db.execute("INSERT INTO fts(rowid, hay) VALUES(?, ?)", (next_pos, hay))
+                        db.execute("INSERT INTO fts_tok(rowid, hay) VALUES(?, ?)", (next_pos, hay))
+                        db.execute("INSERT INTO fts_bi(rowid, bi) VALUES(?, ?)", (next_pos, bi))
+                        next_pos += 1
+                    db.execute("DELETE FROM meta WHERE k IN ('snapshot','docs')")
                     db.execute("INSERT INTO meta VALUES('snapshot', ?)", (stamp,))
+                    db.execute("INSERT INTO meta VALUES('docs', ?)", (signature,))
                 db.close()
                 return
             db.close()
@@ -1024,8 +1102,35 @@ def _listening(target: str, timeout: float) -> bool:
     return True
 
 
+_XERJ_PROBE = {"neg_ttl": 30.0, "hits": {}, "lock": threading.Lock()}
+
+
+def xerj_cache_reset() -> None:
+    """Drop the negative probe cache (tests with mock servers, or after starting xerj by hand)."""
+    with _XERJ_PROBE["lock"]:
+        _XERJ_PROBE["hits"].clear()
+
+
 def xerj_available(url: str | None = None, timeout: float = 0.3) -> bool:
     target = (url or xerj_url())
+    if url:
+        return _xerj_probe(target, timeout)          # explicit url: never cached, never flaky under tests
+    cache = _XERJ_PROBE
+    now = time.monotonic()
+    with cache["lock"]:
+        hit = cache["hits"].get(target)
+        if hit is not None and now - hit < cache["neg_ttl"]:
+            return False
+    if _xerj_probe(target, timeout):
+        with cache["lock"]:
+            cache["hits"].pop(target, None)
+        return True
+    with cache["lock"]:
+        cache["hits"][target] = time.monotonic()
+    return False
+
+
+def _xerj_probe(target: str, timeout: float) -> bool:
     if not _listening(target, timeout):
         return False
     try:
@@ -2669,7 +2774,127 @@ def _read_vectors(key: str) -> dict[str, tuple[str, bytes]]:
     return out
 
 
+_I8_SIDECAR_MAGIC = b"MSI8BIN\x01"
+_I8_SIDECAR_TAG = 20
+
+
+def _i8_sidecar_path() -> Path:
+    return cache_root() / "embeddings.i8.bin"
+
+
+def _embed_db_signature() -> str:
+    """(inode, size, mtime) of the sqlite file and a non-empty WAL: a sidecar is only trusted for exactly this
+    state. An empty -wal is ignored because a plain read-only open creates one without changing any row."""
+    parts = []
+    base = str(_embed_cache_path())
+    for path in (base, base + "-wal"):
+        try:
+            st = os.stat(path)
+        except OSError:
+            parts.append("-")
+            continue
+        if path.endswith("-wal") and st.st_size == 0:
+            parts.append("-")
+            continue
+        parts.append(f"{st.st_ino}:{st.st_size}:{st.st_mtime_ns}")
+    return "|".join(parts)
+
+
+def _drop_i8_sidecar() -> None:
+    try:
+        os.unlink(_i8_sidecar_path())
+    except OSError:
+        pass
+
+
+def _write_i8_sidecar(key: str, packed, digests: dict[str, str]) -> bool:
+    """Persist the already quantized Int8 matrix (+ids, digests, scales) atomically, so a cold start loads the
+    matrix straight from disk instead of streaming and re-quantizing every FP32 row."""
+    if packed is None or not packed.n or not packed.dim:
+        return False
+    try:
+        ids = list(packed.ids[:packed.n])
+        matrix = bytes(packed.i8_buf[:packed.n * packed.dim])
+        scales = _lazy("array").array("f", packed.scales[:packed.n]).tobytes()
+        header = _json().dumps({"v": 1, "key": key, "n": len(ids), "dim": int(packed.dim),
+                                "db": _embed_db_signature(), "ids": ids,
+                                "digests": [str(digests.get(ident, "")) for ident in ids]},
+                               ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+        body = header + matrix + scales
+        blob = (_I8_SIDECAR_MAGIC + _lazy("struct").pack("<I", len(header)) + body
+                + _hashlib().blake2b(body, digest_size=_I8_SIDECAR_TAG).digest())
+        path = _i8_sidecar_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        fd, tmp = _tempfile().mkstemp(prefix=path.name + ".", suffix=".tmp", dir=str(path.parent))
+        try:
+            os.fchmod(fd, 0o600)
+            with os.fdopen(fd, "wb") as f:
+                f.write(blob)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(tmp, path)
+        except Exception:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        return True
+    except (OSError, ValueError, TypeError):
+        return False
+
+
+def _load_i8_sidecar(key: str):
+    """The pre-quantized matrix; None on any version/key/db-state/checksum mismatch (caller rebuilds from FP32)."""
+    try:
+        raw = _i8_sidecar_path().read_bytes()
+    except OSError:
+        return None
+    tag = _I8_SIDECAR_TAG
+    magic_len = len(_I8_SIDECAR_MAGIC)
+    if len(raw) < magic_len + 4 + tag or not raw.startswith(_I8_SIDECAR_MAGIC):
+        return None
+    body = raw[magic_len + 4:-tag]
+    if _hashlib().blake2b(body, digest_size=tag).digest() != raw[-tag:]:
+        _drop_i8_sidecar()
+        return None
+    try:
+        head_len = _lazy("struct").unpack("<I", raw[magic_len:magic_len + 4])[0]
+        if head_len <= 0 or head_len > len(body):
+            raise ValueError("bad header length")
+        header = _json().loads(body[:head_len].decode("utf-8"))
+        ids = [str(ident) for ident in header["ids"]]
+        header_digests = header["digests"]
+        n, dim = int(header["n"]), int(header["dim"])
+        if (header.get("v") != 1 or header.get("key") != key or n != len(ids) or dim <= 0
+                or len(header_digests) != n or header.get("db") != _embed_db_signature()):
+            return None
+        tail = body[head_len:]
+        if len(tail) != n * dim + n * 4:
+            return None
+        array = _lazy("array")
+        scales = array.array("f")
+        scales.frombytes(tail[n * dim:])
+        if sys.byteorder != "little":
+            scales.byteswap()
+        digests = {ident: str(dig) for ident, dig in zip(ids, header_digests)}
+        return digests, _PackedVectors.from_i8(ids, bytearray(tail[:n * dim]), scales, dim)
+    except (ValueError, TypeError, KeyError, IndexError, AttributeError, _lazy("struct").error):
+        _drop_i8_sidecar()
+        return None
+
+
 def _load_packed_from_db(key: str) -> tuple[dict[str, str], _PackedVectors]:
+    cached = _load_i8_sidecar(key)
+    if cached is not None:
+        return cached
+    digests, packed = _load_packed_from_sqlite(key)
+    if packed.n:
+        _write_i8_sidecar(key, packed, digests)
+    return digests, packed
+
+
+def _load_packed_from_sqlite(key: str) -> tuple[dict[str, str], _PackedVectors]:
     """Stream SQLite embeddings in 256-row chunks into an exactly pre-sized Int8 _PackedVectors
     (len(i8_buf) == n * dim, zero slack, and never all FP32 rows buffered in RAM)."""
     sqlite3 = _sqlite3()
@@ -2820,6 +3045,7 @@ def _store_vectors(key: str, rows: list[tuple[str, str, bytes]], conn=None) -> N
             packed = _VECTORS["packed"]
             if packed is not None:
                 packed.upsert_f32_rows(rows)
+                _write_i8_sidecar(key, packed, _VECTORS["digests"])
 
 
 def _purge_vectors(key: str, ids, conn=None) -> None:
@@ -2857,6 +3083,7 @@ def _purge_vectors(key: str, ids, conn=None) -> None:
             packed = _VECTORS["packed"]
             if packed is not None:
                 packed.remove_ids(stale)
+                _write_i8_sidecar(key, packed, _VECTORS["digests"])
 
 
 def _query_vector(endpoint: str, query: str) -> list[float] | None:
@@ -3088,7 +3315,8 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
         snap_stamp = ""
     packed = _packed_vectors(key)
     known = _row_ids_snapshot(packed)
-    reconcile_key = (snap_stamp, len(snapshot))
+    max_docs = _max_docs()
+    reconcile_key = (snap_stamp, min(len(snapshot), max_docs))
     with _VECTORS["lock"]:
         need_reconcile = _VECTORS["reconciled"].get(key) != reconcile_key
     if need_reconcile:
@@ -3105,7 +3333,11 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
             known = _row_ids_snapshot(packed)
         with _VECTORS["lock"]:
             _VECTORS["reconciled"][key] = reconcile_key
-    if len(known) < len(snapshot) or need_reconcile:
+    if known and len(snapshot) > max_docs:
+        # steady state on a big corpus: the query path answers hybrid RRF from the vectors it already has and never
+        # spends the request on up to 64 synchronous batch embeds; the backfill runs on the background embedder.
+        _schedule_background_embed()
+    elif len(known) < len(snapshot) or need_reconcile:
         docs = _ranked_docs(snapshot, query)
         missing = [doc for doc in docs if str(doc.get("id") or "") not in known]
         if missing and len(missing) <= _embed_sync_max():
@@ -3280,6 +3512,29 @@ def _daemon_send(conn, payload: bytes, timeout: float) -> dict:
     return resp
 
 
+_SPAWNED_DAEMONS: list = []
+
+
+def _open_lock_file(path: str):
+    """A 0600 lock file opened with O_NOFOLLOW: a symlink planted in the cache dir must never be followed."""
+    flags = os.O_CREAT | os.O_RDWR | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags, 0o600)
+    return os.fdopen(fd, "a+", encoding="utf-8")
+
+
+def _reap_spawned_daemons() -> None:
+    """poll() the daemon handles we spawned: a finished Popen otherwise stays a zombie for the caller's lifetime."""
+    procs = _SPAWNED_DAEMONS
+    alive = []
+    for proc in procs:
+        try:
+            if proc.poll() is None:
+                alive.append(proc)
+        except Exception:
+            pass
+    procs[:] = alive
+
+
 def _ensure_daemon(timeout: float = 30.0):
     """A connected socket to the daemon; auto-starts it under the shared lock when it is not running."""
     path = _daemon_socket_path()
@@ -3291,19 +3546,21 @@ def _ensure_daemon(timeout: float = 30.0):
     os.makedirs(directory, mode=0o700, exist_ok=True)
     fcntl = _lazy("fcntl")
     subprocess = _subprocess()
-    with open(path + ".lock", "a+", encoding="utf-8") as lock:
+    with _open_lock_file(path + ".lock") as lock:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX)
         try:
             return _daemon_connect(path, timeout)
         except OSError:
             pass
+        _reap_spawned_daemons()
         env = dict(os.environ, PYTHONDONTWRITEBYTECODE="1")
         entry = os.path.join(HERE, "semantic-search.py")
         if not os.path.isfile(entry):
             entry = os.path.abspath(__file__)
-        subprocess.Popen([sys.executable, "-S", "-I", "-B", entry, "serve"], env=env,
-                         stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                         start_new_session=True, close_fds=True)
+        _SPAWNED_DAEMONS.append(subprocess.Popen(
+            [sys.executable, "-S", "-I", "-B", entry, "serve"], env=env,
+            stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+            start_new_session=True, close_fds=True))
         return _daemon_connect(path, timeout, wait=5.0)
 
 
@@ -3415,7 +3672,7 @@ def serve() -> int:
         return 1
     fcntl = _lazy("fcntl")
     try:
-        bind_lock = open(path + ".bind.lock", "a+", encoding="utf-8")
+        bind_lock = _open_lock_file(path + ".bind.lock")
     except OSError:
         return 1
     try:
@@ -3544,14 +3801,24 @@ def _serve_bound(path: str, select, signal, socket) -> int:
 
         _STATE["daemon"] = True
         idle = _daemon_idle()
-        read_timeout = 5.0                      # hard 5.0 s monotonic read deadline
+        read_timeout = 5.0                      # 5.0 s monotonic deadline, but only while a partial line is pending
+        conn_idle = None                        # between requests a client may hold the connection open indefinitely
+
+        # A signal handler must never take a lock: the main loop can hold wake_lock when the signal arrives, and the
+        # old stop.set()+wake() pair deadlocked there. The handler only flips a flag, set_wakeup_fd writes the wake
+        # byte from the C handler, and the main loop checks signalled[0] right after select().
+        signalled = [False]
+        old_wakeup_fd = [-1]
 
         def on_signal(_sig, _frame):
-            stop.set()
-            wake()
+            signalled[0] = True
 
         signal.signal(signal.SIGTERM, on_signal)
         signal.signal(signal.SIGINT, on_signal)
+        try:
+            old_wakeup_fd[0] = signal.set_wakeup_fd(wake_w, warn_on_full_buffer=False)
+        except (ValueError, OSError, AttributeError):
+            old_wakeup_fd[0] = -1
 
         max_buffer = 4 * 1024 * 1024            # bounded daemon NDJSON buffer
 
@@ -3566,13 +3833,16 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     return
                 buf = bytearray()
                 start = 0
-                req_deadline = time.monotonic() + read_timeout
-                while not stop.is_set():
-                    remain = req_deadline - time.monotonic()
-                    if remain <= 0:
-                        return
-                    try:
+                req_deadline = 0.0
+                while not stop.is_set() and not signalled[0]:
+                    if req_deadline:
+                        remain = req_deadline - time.monotonic()
+                        if remain <= 0:
+                            return
                         conn.settimeout(remain)
+                    else:
+                        conn.settimeout(conn_idle)
+                    try:
                         chunk = conn.recv(65536)
                     except socket.timeout:
                         return                  # close Slowloris socket on deadline; never continue
@@ -3595,7 +3865,6 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                         line = buf[start:nl]
                         start = nl + 1
                         if not line.strip():
-                            req_deadline = time.monotonic() + read_timeout
                             continue
                         shutdown = False
                         try:
@@ -3624,7 +3893,6 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                             return
                         with active_lock:
                             last[0] = time.monotonic()
-                        req_deadline = time.monotonic() + read_timeout
                         if shutdown:
                             stop.set()      # only after the reply is on the wire, otherwise the client sees EOF
                             wake()
@@ -3632,6 +3900,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     if start:
                         del buf[:start]
                         start = 0
+                    req_deadline = time.monotonic() + read_timeout if buf else 0.0
             finally:
                 with active_lock:
                     active_conns.discard(conn)
@@ -3647,7 +3916,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                     pass
                 wake()
 
-        while not stop.is_set():
+        while not stop.is_set() and not signalled[0]:
             with active_lock:
                 busy = active[0] > 0
                 remaining = idle - (time.monotonic() - last[0])
@@ -3669,7 +3938,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             if wake_r in ready:
                 _inotify_core().drain_nonblocking(wake_r)
                 workers[:] = [w for w in workers if w.is_alive()]   # prune finished workers
-            if stop.is_set():
+            if stop.is_set() or signalled[0]:
                 break
             if not ready:
                 if not socket_still_ours():
@@ -3719,6 +3988,17 @@ def _serve_bound(path: str, select, signal, socket) -> int:
 
     finally:
         stop.set()
+        # Ignore further signals and restore the previous wakeup fd BEFORE the wake pipe is closed: a SIGTERM landing
+        # on a half-closed pipe would raise OSError inside the interpreter's C-level signal forwarding.
+        for _sig in (signal.SIGTERM, signal.SIGINT):
+            try:
+                signal.signal(_sig, getattr(signal, "SIG_IGN", 1))
+            except (ValueError, OSError):
+                pass
+        try:
+            signal.set_wakeup_fd(old_wakeup_fd[0])
+        except (ValueError, OSError, AttributeError):
+            pass
         try:
             srv.close()
         except (OSError, ValueError):
@@ -3911,8 +4191,11 @@ def client(ready: bool = True) -> int:
                     except OSError:
                         pass
                     conn = None
-                time_mod.sleep(0.02)
                 result = _daemon_call(req, timeout)
+                try:
+                    conn = _ensure_daemon(timeout)      # re-cache the connection for the next request
+                except OSError:
+                    conn = None
             if op == "search":
                 hits = result if isinstance(result, list) else []
                 reply = {"id": ident, "ok": True, "result": hits, "results": hits}
