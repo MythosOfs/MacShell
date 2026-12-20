@@ -1,0 +1,276 @@
+"""Idle resource behaviour of the shell's helpers: daemons exit when idle, watchers and timers only run when needed."""
+import ast
+import importlib.util
+import json
+import os
+import re
+import shutil
+import socket
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+SHELL = ROOT / "MacShell"
+ASSETS = SHELL / "assets"
+MACBAR = (SHELL / "MacBar.qml").read_text(encoding="utf-8")
+SPOT = (SHELL / "SpotlightContent.qml").read_text(encoding="utf-8")
+BRIDGE = ASSETS / "appmenu-bridge.py"
+
+
+def qml_string(name):
+    """The value of `readonly property string <name>: "..." + "..."` in MacBar.qml (JS string literals concatenated)."""
+    m = re.search(r"readonly property string " + name + r":((?:\s*\+?\s*\"(?:[^\"\\]|\\.)*\")+)", MACBAR)
+    return "".join(json.loads(p) for p in re.findall(r"\"(?:[^\"\\]|\\.)*\"", m.group(1)))
+
+
+def qml_function(src, name):
+    start = src.index("function " + name + "(")
+    i = src.index("{", start)
+    depth = 0
+    for j in range(i, len(src)):
+        depth += {"{": 1, "}": -1}.get(src[j], 0)
+        if depth == 0:
+            return src[start:j + 1]
+    raise AssertionError(name)
+
+
+def isolated_env(tmp, **extra):
+    env = {k: v for k, v in os.environ.items() if not k.startswith(("MACSHELL_", "HYPRLAND_", "XDG_", "WAYLAND_"))}
+    env.update(HOME=str(tmp), XDG_CACHE_HOME=str(tmp / "cache"), XDG_CONFIG_HOME=str(tmp / "config"),
+               XDG_DATA_HOME=str(tmp / "data"), XDG_RUNTIME_DIR=str(tmp / "run"))
+    env.update(extra)
+    return env
+
+
+class ProvidersDaemonIdleExit(unittest.TestCase):
+    """`spotlight-providers.py serve` goes away on its own when nobody asks it anything."""
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp(prefix="dx1w3-"))
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        (self.tmp / "run").mkdir(mode=0o700)
+        self.sock = self.tmp / "s" / "sp.sock"
+
+    def serve(self, idle):
+        env = isolated_env(self.tmp, MACSHELL_SPOTLIGHT_DAEMON_SOCKET=str(self.sock), MACSHELL_SPOTLIGHT_DAEMON_IDLE=idle)
+        proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(ASSETS / "spotlight-providers.py"), "serve"],
+                                env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+        self.addCleanup(lambda: (proc.poll() is None and proc.kill(), proc.wait(), proc.stderr.close()))
+        return proc
+
+    def assert_clean_exit(self, proc, started):
+        rc = proc.wait(timeout=20)
+        self.assertEqual(rc, 0, proc.stderr.read().decode(errors="replace")[-400:])
+        self.assertLess(time.monotonic() - started, 15)
+        self.assertFalse(self.sock.exists(), "socket left behind")
+        # only the persistent bind lock may stay; no `<sock>.t<pid>` temp socket or other debris
+        self.assertEqual(sorted(p.name for p in self.sock.parent.iterdir()), ["sp.sock.bind.lock"])
+
+    def test_default_idle_is_60s_and_env_overrides_it(self):
+        sys.path.insert(0, str(ASSETS))
+        self.addCleanup(sys.path.remove, str(ASSETS))
+        spec = importlib.util.spec_from_file_location("dx1w3_providers_core", ASSETS / "spotlight_providers_core.py")
+        core = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(core)
+        keys = ("MACSHELL_SPOTLIGHT_DAEMON_IDLE", "MACSHELL_SPOTLIGHT_IDLE", "MACSHELL_SEARCH_DAEMON_IDLE", "MACSHELL_DAEMON_IDLE")
+        saved = {k: os.environ.pop(k) for k in keys if k in os.environ}
+        self.addCleanup(os.environ.update, saved)
+        self.assertEqual(core._daemon_idle(), 60.0)
+        os.environ["MACSHELL_SPOTLIGHT_DAEMON_IDLE"] = "0.2"
+        try:
+            self.assertEqual(core._daemon_idle(), 0.2)
+        finally:
+            del os.environ["MACSHELL_SPOTLIGHT_DAEMON_IDLE"]
+
+    def test_exits_cleanly_when_idle(self):
+        started = time.monotonic()
+        self.assert_clean_exit(self.serve("0.2"), started)
+
+    def test_exits_when_idle_even_with_a_client_connected(self):
+        started = time.monotonic()
+        proc = self.serve("0.2")
+        for _ in range(200):
+            if self.sock.exists() or proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as c:
+            try:
+                c.connect(str(self.sock))
+            except OSError:
+                pass              # already gone: idle exit won the race, which is what is under test anyway
+            self.assert_clean_exit(proc, started)
+
+
+class AppMenuBridgeIdleImports(unittest.TestCase):
+    def test_parses(self):
+        ast.parse(BRIDGE.read_text(encoding="utf-8"), str(BRIDGE))
+
+    def test_module_import_pulls_in_no_gi_and_no_compression_libraries(self):
+        code = ("import importlib.util, sys\n"
+                f"s = importlib.util.spec_from_file_location('b', {str(BRIDGE)!r}); m = importlib.util.module_from_spec(s)\n"
+                "s.loader.exec_module(m)\n"
+                "print(' '.join(n for n in ('gi', 'shutil', 'bz2', 'lzma') if n in sys.modules))\n")
+        out = subprocess.run([sys.executable, "-I", "-B", "-c", code], capture_output=True, text=True, timeout=30, check=True)
+        self.assertEqual(out.stdout.strip(), "")
+        top = [n for n in ast.parse(BRIDGE.read_text(encoding="utf-8")).body if isinstance(n, (ast.Import, ast.ImportFrom))]
+        self.assertNotIn("shutil", {a.name for n in top for a in n.names})
+
+    def test_find_program_matches_shutil_which(self):
+        spec = importlib.util.spec_from_file_location("dx1w3_bridge", BRIDGE)
+        bridge = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(bridge)
+        self.assertEqual(bridge.find_program("sh"), shutil.which("sh"))
+        self.assertEqual(bridge.find_program("dx1w3-no-such-program"), "")
+
+    def test_cli_without_watch_prints_usage(self):
+        out = subprocess.run([sys.executable, "-I", "-B", str(BRIDGE)], capture_output=True, text=True, timeout=30)
+        self.assertEqual(out.returncode, 1)
+        self.assertEqual(json.loads(out.stdout), {"type": "error", "error": "usage: appmenu-bridge.py watch"})
+
+    def test_watch_owns_registrar_and_answers_queries(self):
+        dbus_run = shutil.which("dbus-run-session")
+        if not dbus_run:
+            self.skipTest("dbus-run-session not available")
+        proc = subprocess.Popen([dbus_run, "--", sys.executable, "-I", "-B", str(BRIDGE), "watch"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        self.addCleanup(lambda: proc.poll() is None and proc.kill())
+        timer = threading.Timer(30, proc.kill)
+        timer.start()
+        self.addCleanup(timer.cancel)
+        # stdin EOF ends the bridge, so the query goes out only after the registrar is owned
+        self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready", "registrar": True})
+        out, err = proc.communicate('{"cmd":"query","pid":4242}\n', timeout=30)
+        self.assertEqual(proc.returncode, 0, err[-400:])
+        lines = [json.loads(l) for l in out.splitlines() if l.strip()]
+        self.assertIn({"type": "menu", "pid": 4242, "menus": [], "service": "", "path": ""}, lines)
+
+
+class ClipboardSingleWatcher(unittest.TestCase):
+    def test_one_wl_paste_watcher(self):
+        self.assertNotIn("copyWatchCmd", MACBAR)
+        self.assertNotRegex(MACBAR, r"clipWatchText|clipWatchImg|id: copyWatch\b")
+        self.assertNotIn('--type \\"$0\\" --watch', MACBAR)
+        self.assertEqual(MACBAR.count("root.clipWatchCmd"), 1)
+        self.assertEqual(len(re.findall(r"wl-paste --watch", qml_string("clipWatchCmd"))), 2)   # setpriv + fallback
+        code = "\n".join(l for l in MACBAR.splitlines() if not l.lstrip().startswith("//"))
+        self.assertEqual(len(re.findall(r"wl-paste --watch", code)), 2)
+
+    def run_watcher(self, store):
+        """Fake wl-paste: --watch fires the handler for the start-up offer, one copy and a clear."""
+        with tempfile.TemporaryDirectory() as d:
+            d = Path(d)
+            log = d / "log"
+            log.write_text("")
+            (d / "wl-paste").write_text(
+                "#!/bin/sh\ncase \"$*\" in\n"
+                " *--watch*) shift; for st in data data clear; do printf DEFAULT | CLIPBOARD_STATE=$st \"$@\"; done;;\n"
+                " *--list-types*) printf 'text/plain\\nimage/png\\n';;\n"
+                " *'--type text'*) printf TXT;;\n"
+                " *'--type image'*) printf IMG;;\nesac\n")
+            (d / "wl-paste").chmod(0o755)
+            env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
+            cmd = store.replace("LOG", str(log))
+            out = subprocess.run(["sh", "-c", qml_string("clipWatchCmd"), "sh", cmd], env=env,
+                                 capture_output=True, text=True, timeout=20)
+            return out.stdout, log.read_text()
+
+    def test_stores_text_and_image_and_passes_clear_once(self):
+        toast, stored = self.run_watcher('printf "%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" >> "LOG"')
+        self.assertEqual(toast, "text/plain image/png \ntext/plain image/png \n\n")
+        self.assertEqual(stored, "TXT|data\nIMG|data\nTXT|data\nIMG|data\n|clear\n")
+
+    def test_toast_only_without_store_command(self):
+        toast, stored = self.run_watcher("")
+        self.assertEqual(toast, "text/plain image/png \ntext/plain image/png \n\n")
+        self.assertEqual(stored, "")
+
+    def test_store_follows_history_setting_and_probe(self):
+        sync = qml_function(MACBAR, "clipWatchSync")
+        self.assertIn('clipHistory && clipState === "ok" ? clipStoreCmd : ""', sync)
+        self.assertIn("if (!barEnabled || !settingsReady) { clipWatch.running = false; return; }", sync)
+        self.assertIn("clipWatchSync()", qml_function(MACBAR, "clipStart"))
+
+
+class MacBarIdleGates(unittest.TestCase):
+    def test_brightness_poll_needs_a_backlight_device(self):
+        self.assertRegex(MACBAR, r'running: root\.barEnabled && !root\.gaming && root\.brightMode === "bl" && root\.brightDev !== ""; onTriggered: root\.refreshBrightness\(\)')
+
+    def test_no_update_check_at_start_up(self):
+        # the only callers are Settings (delayed, while its window is shown) and its button: nothing fetches at login
+        self.assertEqual(MACBAR.count("checkForUpdates("), 1)
+        for f in SHELL.glob("*.qml"):
+            if f.name not in ("MacBar.qml", "SettingsWindow.qml"):
+                self.assertNotIn("checkForUpdates(", f.read_text(encoding="utf-8"), f.name)
+
+    def test_airplane_follows_rfkill(self):
+        self.assertNotRegex(MACBAR, r"airplane:\s*!wifiOn\s*&&\s*!btOn")
+        self.assertIn("readonly property bool airplane: rfRadios > 0 && (airplaneOpt >= 0 ? airplaneOpt === 1 : rfBlocked === rfRadios)", MACBAR)
+        self.assertIn("/sys/class/rfkill/rfkill*/soft", MACBAR)
+        for fn in ("toggleWifi", "toggleBt"):
+            self.assertIn("root.airplaneOpt = -1;", qml_function(MACBAR, fn))
+
+    def test_default_control_center_packs_full_rows(self):
+        cat = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'\{ id: "(\w+)",.*?w: (\d), h: (\d)', MACBAR)}
+        ids = json.loads(re.search(r"readonly property var ccDefault: (\[.*?\])", MACBAR).group(1))
+        sizes = json.loads(re.search(r"readonly property var ccDefaultSizes: (\[.*?\])", MACBAR).group(1))
+        self.assertIn("property var ccSizes: " + json.dumps(sizes).replace('","', '", "'), MACBAR)
+        self.assertIn("ccSizes = ccDefaultSizes.slice();", MACBAR)
+        for s in sizes:
+            i, w, h = s.split(":")
+            cat[i] = (int(w), int(h))
+        occ = set()
+        for i in ids:                                   # ccLayout's first-fit pass over a 4-column grid
+            w, h = cat[i]
+            r = 0
+            while True:
+                c = next((c for c in range(5 - w) if all((y, x) not in occ for y in range(r, r + h) for x in range(c, c + w))), None)
+                if c is not None:
+                    occ.update((y, x) for y in range(r, r + h) for x in range(c, c + w))
+                    break
+                r += 1
+        rows = max(y for y, _ in occ) + 1
+        self.assertEqual(len(occ), rows * 4, "the default Control Center layout has a hole")
+
+    def test_fresh_settings_keep_the_default_layout(self):
+        self.assertIn("root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true;", MACBAR)
+
+    def test_spotlight_clients_idle_only_while_closed(self):
+        self.assertIn("onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()", MACBAR)
+        pre = qml_function(MACBAR, "prewarmSpotlightSearch")
+        self.assertIn("fileSearchProc.running = true;", pre)
+        opened = qml_function(SPOT, "onPanelOpened")
+        self.assertIn("sc.panelOpen = true;", opened)
+        self.assertIn("clientIdleTimer.stop();", opened)
+        self.assertIn("providerProc.running = true;", opened)
+        self.assertIn("prewarmSpotlightSearch()", opened)
+        self.assertNotIn("semProc", opened)              # the semantic client starts only for a `~ ` query
+        self.assertIn("onPanelOpened();", qml_function(SPOT, "ensureConfig"))
+        self.assertIn("sc.panelOpen = false;", qml_function(SPOT, "onPanelClosed"))
+        idle = SPOT[SPOT.index("id: clientIdleTimer"):SPOT.index("id: semDebounce")]
+        self.assertIn("if (sc.panelOpen) return;", idle)
+
+
+class GlassAndDesktop(unittest.TestCase):
+    def test_second_blur_pass_only_live_when_used(self):
+        lg = (SHELL / "LGlass.qml").read_text(encoding="utf-8")
+        block = lg[lg.index("id: bblur2\n"):]
+        self.assertRegex(block[:600], r"live: g\.liveBackdrop && lg\.bn > 1\.0")
+
+    def test_empty_desktop_keeps_its_menu_and_an_empty_backdrop(self):
+        dk = (SHELL / "Desktop.qml").read_text(encoding="utf-8")
+        # mapped whenever desktop icons are on, also with zero icons: right-click on an empty desktop still opens the menu
+        self.assertIn("model: root.enabled ? Quickshell.screens : []", dk)
+        self.assertIn("readonly property bool enabled: dock ? dock.desktopIcons : true", dk)
+        bd = dk[dk.index("id: desktopGlassBackdrop"):dk.index("// ── the one pointer handler")]
+        self.assertRegex(bd, r"source: w\.glassNeeded && ")              # no wallpaper texture until a menu or sheet shows
+        self.assertIn("live: !!root.dock && root.dock.glassLive && dctx.open", bd)
+        self.assertIn("paused: !w.glassNeeded", bd)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -21,7 +21,7 @@ def qml_string(name):
 
 
 class ClipWatchOrphanTest(unittest.TestCase):
-    """The clipboard watchers MacBar starts must not outlive the shell process that started them."""
+    """The clipboard watcher MacBar starts must not outlive the shell process that started it."""
 
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
@@ -32,11 +32,11 @@ class ClipWatchOrphanTest(unittest.TestCase):
         (d / "wl-paste").chmod(0o755)
         self.env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
 
-    def test_watcher_dies_with_the_shell(self):
-        self.assert_dies_with_shell(["sh", "-c", qml_string("clipWatchCmd"), "text", qml_string("clipStoreCmd")])
+    def test_history_watcher_dies_with_the_shell(self):
+        self.assert_dies_with_shell(["sh", "-c", qml_string("clipWatchCmd"), "sh", qml_string("clipStoreCmd")])
 
-    def test_copy_toast_watcher_dies_with_the_shell(self):
-        self.assert_dies_with_shell(["sh", "-c", qml_string("copyWatchCmd")])
+    def test_copy_toast_only_watcher_dies_with_the_shell(self):
+        self.assert_dies_with_shell(["sh", "-c", qml_string("clipWatchCmd"), "sh", ""])
 
     def assert_dies_with_shell(self, cmd):
         # stand-in for qs: starts the watcher like Process does, then is killed without cleanup

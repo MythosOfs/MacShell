@@ -108,7 +108,7 @@ class AppMenuBridgeHardeningTests(unittest.TestCase):
 
     def test_window_owner_pid_uses_fixed_argv_and_bounded_timeout(self):
         fake = SimpleNamespace(stdout="_NET_WM_PID(CARDINAL) = 4242\n")
-        with mock.patch.object(bridge.shutil, "which", return_value="/usr/bin/xprop"), \
+        with mock.patch.object(bridge, "find_program", return_value="/usr/bin/xprop"), \
              mock.patch.object(bridge.subprocess, "run", return_value=fake) as run:
             self.assertEqual(bridge.window_owner_pid(0x1234), 4242)
             args, kwargs = run.call_args
@@ -119,7 +119,7 @@ class AppMenuBridgeHardeningTests(unittest.TestCase):
             self.assertLessEqual(kwargs["timeout"], 5)
 
     def test_window_owner_pid_handles_timeout(self):
-        with mock.patch.object(bridge.shutil, "which", return_value="/usr/bin/xprop"), \
+        with mock.patch.object(bridge, "find_program", return_value="/usr/bin/xprop"), \
              mock.patch.object(bridge.subprocess, "run",
                                side_effect=subprocess.TimeoutExpired(["xprop"], 0.3)):
             self.assertEqual(bridge.window_owner_pid(0x1234), 0)

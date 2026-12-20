@@ -46,7 +46,7 @@
 // Folder: ~/Pictures/Wallpapers by default (change it inside the picker, or "wallpaperDir" in settings.json).
 // Star a wallpaper to pin it to the top. Applied through Noctalia / awww / swww / hyprpaper, or your own "wallpaperCmd" ({} = image path).
 // Clipboard history + Emoji live inside Spotlight (the clipboard and smiley buttons next to the search field):
-//   needs wl-clipboard + cliphist (this shell starts the `wl-paste --watch cliphist store` watchers itself, unless you already run them).
+//   needs wl-clipboard + cliphist (this shell feeds `cliphist store` from its own clipboard watcher, unless you already run a cliphist watcher).
 //   bind = SUPER, V, exec, qs -c MacShell ipc call spotlight clipboard       # Clipboard history (replace any default SUPER+V bind)
 //   bind = SUPER, period, exec, qs -c MacShell ipc call spotlight emoji      # Emoji picker
 // Hyprland (Lua):
@@ -684,7 +684,7 @@ Scope {
     // without an entry are placed first-fit; once the user edits the layout every control gets an entry, so nothing re-flows by itself.
     property var ccPos: []
     // Control Center: the size picked for a control with the corner knob, "id:w:h" strings (cells). Controls without an entry keep their default size.
-    property var ccSizes: []
+    property var ccSizes: ["record:1:1"]
     property bool ccEditing: false             // Control Center is in "Edit Controls" mode (shows the empty cells and two spare rows)
     property bool ccMigRec: false              // one-time: add the Screen Recording tile to an existing Control Center layout
     property var ccUsage: ({})                 // how often each control was used (feeds the "Suggested" row in Edit Controls)
@@ -869,6 +869,8 @@ Scope {
         { id: "stagemanager", label: I18n.tr("Stage Manager"), glyph: "stage",    w: 1, h: 1, sizes: ccBtnSizes }
     ]
     readonly property var ccDefault: ["wifi", "nowplaying", "bluetooth", "airplane", "focus", "record", "nightshift", "keepawake", "tv", "display", "sound"]
+    // Screen Recording as a single cell packs the default controls into full 4-cell rows (no hole); keep ccSizes' initial value in step
+    readonly property var ccDefaultSizes: ["record:1:1"]
     // the control's definition with the size picked for it (the default when none is saved, or when the saved one isn't allowed any more)
     function ccDef(id) {
         for (var i = 0; i < ccCatalog.length; i++) {
@@ -2477,7 +2479,7 @@ Scope {
     property int wifiOptSeq: 0
     readonly property bool wifiOn: wifiOpt >= 0 ? (wifiOpt === 1) : wifiActual
     Timer { id: wifiOptTimer; interval: 4000; onTriggered: root.wifiOpt = -1 }
-    onWifiActualChanged: if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); }
+    onWifiActualChanged: { if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); } rfkillReadT.restart(); }
     Process {
         id: wifiToggleProc
         property int seq: 0
@@ -2497,6 +2499,7 @@ Scope {
         var want = !root.wifiOn;
         var s = ++root.wifiOptSeq;
         ++root.airplaneOptSeq;
+        root.airplaneOpt = -1;
         root.wifiOpt = want ? 1 : 0;
         wifiOptTimer.restart();
         if (Networking.backend !== NetworkBackendType.None) {
@@ -2668,7 +2671,7 @@ Scope {
     property int btOptSeq: 0
     readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
     Timer { id: btOptTimer; interval: 5000; onTriggered: root.btOpt = -1 }
-    onBtActualChanged: if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); }
+    onBtActualChanged: { if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); } rfkillReadT.restart(); }
     Process {
         id: btToggleProc
         property int seq: 0
@@ -2755,6 +2758,7 @@ Scope {
         var want = !root.btOn;
         var s = ++root.btOptSeq;
         ++root.airplaneOptSeq;
+        root.airplaneOpt = -1;
         root.btOpt = want ? 1 : 0;
         btOptTimer.restart();
         var cmd = ["sh", "-c",
@@ -2768,8 +2772,28 @@ Scope {
             Quickshell.execDetached(cmd);
         }
     }
-    readonly property bool airplane: !wifiOn && !btOn
+    // Airplane Mode is the kernel's rfkill state: on only when at least one radio exists and every radio is soft-blocked.
+    // Wi-Fi and Bluetooth merely switched off (or missing, as on most desktop PCs) do not count.
+    property int rfRadios: 0
+    property int rfBlocked: 0
+    property int airplaneOpt: -1               // optimistic state while the toggle runs: -1 = follow rfkill, 0 = off, 1 = on
+    readonly property bool airplane: rfRadios > 0 && (airplaneOpt >= 0 ? airplaneOpt === 1 : rfBlocked === rfRadios)
     property int airplaneOptSeq: 0
+    // read on start-up and whenever a radio changes state (no polling): one `soft` flag (0/1) per rfkill device
+    Process {
+        id: rfkillProc
+        command: ["sh", "-c", "cat /sys/class/rfkill/rfkill*/soft 2>/dev/null; exit 0"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var l = text.split("\n"), n = 0, b = 0;
+                for (let i = 0; i < l.length; i++) { const v = l[i].trim(); if (v === "0" || v === "1") { n++; if (v === "1") b++; } }
+                root.rfRadios = n;
+                root.rfBlocked = b;
+                if (!airplaneToggleProc.running) root.airplaneOpt = -1;
+            }
+        }
+    }
+    Timer { id: rfkillReadT; interval: 300; running: true; onTriggered: if (rfkillProc.running) restart(); else rfkillProc.running = true }
     Process {
         id: airplaneToggleProc
         property int seq: 0
@@ -2778,11 +2802,13 @@ Scope {
                 root.wifiOpt = -1; root.btOpt = -1;
                 wifiOptTimer.stop(); btOptTimer.stop();
             }
+            rfkillReadT.restart();
         }
     }
     function toggleAirplane() {
         var turningOff = root.airplane;
         var s = ++root.airplaneOptSeq;
+        root.airplaneOpt = turningOff ? 0 : 1;
         ++root.wifiOptSeq;
         ++root.btOptSeq;
         root.wifiOpt = turningOff ? 1 : 0;
@@ -2884,7 +2910,8 @@ Scope {
         brightApply.restart();
         showOsd("brightness", brightness);
     }
-    Timer { interval: root.popCount > 0 ? 2500 : 8000; repeat: true; running: root.barEnabled && !root.gaming && root.brightMode === "bl"; onTriggered: root.refreshBrightness() }
+    // only a real sysfs backlight is polled: without one (desktop PCs) the start-up reading is the only brightnessctl run
+    Timer { interval: root.popCount > 0 ? 2500 : 8000; repeat: true; running: root.barEnabled && !root.gaming && root.brightMode === "bl" && root.brightDev !== ""; onTriggered: root.refreshBrightness() }
     // Caps Lock key (IPC hardware capsLock, a non-consuming release bind in macshell.lua): read the new state once, no polling
     function hwCapsLock() { if (!capsProc.running) capsProc.running = true; }
     Process {
@@ -4091,11 +4118,24 @@ Scope {
         }
         if (fileSearchFallbackProc.running) fileSearchFallbackProc.running = false;
     }
+    // started when Spotlight opens, so the first keystroke finds the client ready
+    function prewarmSpotlightSearch() {
+        if (!root.fileSearchUseClient || fileSearchProc.running) return;
+        root.fileSearchStopping = false;
+        root.spPreviewStopping = false;
+        root.fileSearchClientReady = false;
+        root.spPreviewClientReady = false;
+        root.fileSearchGotLine = false;
+        root.spPreviewGotLine = false;
+        root.fileSearchPendingQuery = "";
+        fileSearchProc.running = true;
+    }
+    // counts down only while Spotlight is closed: an open panel keeps its client however long the user pauses
     Timer {
         id: spotSearchIdleTimer
         interval: 45000
         repeat: false
-        onTriggered: root.stopSpotlightSearchClients()
+        onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()
     }
     function requestSpotPreview(p) {
         var clean = String(p || "").trim();
@@ -4549,7 +4589,7 @@ Scope {
     }
 
     // ═════════════ CLIPBOARD HISTORY + EMOJI (Spotlight panels) ═════════════
-    // History comes from cliphist; its `wl-paste --watch` watchers are started here (unless you already run them), and every
+    // History comes from cliphist, fed by the clipboard watcher below (unless you already run a cliphist watcher), and every
     // new entry also gets a timestamp in ~/.cache/macbar/clip-times so the list can say "Copied 4:11 pm".
     property string clipState: "unknown"      // unknown | ok | external | missing
     property var clipEntries: []              // newest first
@@ -4596,7 +4636,16 @@ Scope {
 
     function clipStart() {
         if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
-        else { clipWatchText.running = false; clipWatchImg.running = false; }
+        clipWatchSync();
+    }
+    // one watcher serves the copy toast and, once the probe says ok, the history store; it restarts only when that changes
+    function clipWatchSync() {
+        if (!barEnabled || !settingsReady) { clipWatch.running = false; return; }
+        var st = clipHistory && clipState === "ok" ? clipStoreCmd : "";
+        if (clipWatch.running && clipWatch.storeCmd === st) return;
+        clipWatch.storeCmd = st;
+        clipWatch.running = false;
+        clipWatch.running = true;    // restarts once the old watcher has exited
     }
     onSettingsReadyChanged: { clipStart(); updateScreenshotRenameSince(); if (iphoneMirroring) mirrorApply(false, false); if (iphoneControl) hidApply(false); }
     onClipHistoryChanged: clipStart()
@@ -4613,25 +4662,26 @@ Scope {
         stdout: StdioCollector {
             onStreamFinished: {
                 root.clipState = text.trim();
-                if (root.clipState === "ok") { clipWatchText.running = true; clipWatchImg.running = true; }
+                root.clipWatchSync();
             }
         }
     }
-    // The watchers die with the shell (parent-death signal via util-linux setpriv): when qs was killed or crashed they stayed
-    // behind as orphans. Without setpriv they start as before.  $0 = MIME type, $1 = store command.
-    readonly property string clipWatchCmd: "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --type \"$0\" --watch sh -c \"$1\" sh; "
-        + "exec wl-paste --type \"$0\" --watch sh -c \"$1\" sh"
-    Process { id: clipWatchText; command: ["sh", "-c", root.clipWatchCmd, "text", root.clipStoreCmd] }
-    Process { id: clipWatchImg; command: ["sh", "-c", root.clipWatchCmd, "image", root.clipStoreCmd] }
+    // One wl-paste watcher for every clipboard offer. Each offer prints its MIME types on one line for the copy toast
+    // (wl-paste --watch also fires once at start, that line is skipped). With a store command in $1 the offer's text and
+    // image are then piped into it (both when both are offered), and a cleared or sensitive selection reaches it once
+    // with CLIPBOARD_STATE set. It dies with the shell (parent-death signal via util-linux setpriv): when qs was killed
+    // or crashed it stayed behind as an orphan. Without setpriv it starts as before.
+    readonly property string clipWatchCmd: "w='cat >/dev/null; s=; [ \"$CLIPBOARD_STATE\" = data ] && s=$(wl-paste --list-types | tr \"\\n\" \" \"); echo \"$s\"; "
+        + "[ -n \"$1\" ] || exit 0; if [ \"$CLIPBOARD_STATE\" != data ]; then sh -c \"$1\" </dev/null >/dev/null; exit 0; fi; "
+        + "case \" $s\" in *\" text/\"*|*TEXT*|*STRING*) wl-paste --type text | sh -c \"$1\" >/dev/null;; esac; "
+        + "case \" $s\" in *\" image/\"*) wl-paste --type image | sh -c \"$1\" >/dev/null;; esac'; "
+        + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch sh -c \"$w\" sh \"$1\"; "
+        + "exec wl-paste --watch sh -c \"$w\" sh \"$1\""
 
     // Copy confirmation for Ghostty in the glass OSD (Item 306). Ghostty's own "Copied to clipboard" is a flat libadwaita
-    // toast; turn it off with `app-notifications = no-clipboard-copy` in ~/.config/ghostty/config. Every new clipboard offer
-    // prints its MIME types on one line (wl-paste --watch also fires once at start, that line is skipped). A copy counts when
+    // toast; turn it off with `app-notifications = no-clipboard-copy` in ~/.config/ghostty/config. A copy counts when
     // Ghostty is the active window and the offer has text but none of wl-copy's X11 atoms (Ghostty offers only
     // text/plain;charset=utf-8, text/plain and text/html), so MacShell's own wl-copy writes and screenshots stay quiet.
-    readonly property string copyWatchCmd: "w='cat >/dev/null; [ \"$CLIPBOARD_STATE\" = data ] && wl-paste --list-types | tr \"\\n\" \" \"; echo'; "
-        + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch sh -c \"$w\"; "
-        + "exec wl-paste --watch sh -c \"$w\""
     function copyOffered(types) {
         var t = " " + types + " ";
         if (activeAppId !== "com.mitchellh.ghostty" || t.indexOf(" text/plain") < 0 || / (TEXT|STRING|UTF8_STRING) /.test(t)) return;
@@ -4640,13 +4690,13 @@ Scope {
         osdTimer.restart();
     }
     Process {
-        id: copyWatch
+        id: clipWatch
         property bool primed: false
-        running: root.barEnabled && root.settingsReady
+        property string storeCmd: ""
         onRunningChanged: primed = false
-        command: ["sh", "-c", root.copyWatchCmd]
+        command: ["sh", "-c", root.clipWatchCmd, "sh", storeCmd]
         stdout: SplitParser {
-            onRead: line => { if (copyWatch.primed) root.copyOffered(String(line || "")); else copyWatch.primed = true; }
+            onRead: line => { if (clipWatch.primed) root.copyOffered(String(line || "")); else clipWatch.primed = true; }
         }
     }
 
@@ -6289,7 +6339,7 @@ Scope {
         barAutoHide = "never"; globalMenuEnabled = true; liveActivities = true;
         barRightOrder = MenuBar.DEFAULT_RIGHT_ORDER.slice();
         barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
-        ccControls = ccDefault.slice(); ccPos = []; ccSizes = [];
+        ccControls = ccDefault.slice(); ccPos = []; ccSizes = ccDefaultSizes.slice();
         barItemModes = []; clockStyle = "digital"; clockFlashSep = false; clockAnnounce = "off"; trayBlocked = []; energyModeShow = "active";
         uiScaleAuto = true; uiScaleManual = 1.0;
         tvMode = false; tvModeScale = 2.0; tvModeDockIconSize = 80; tvModeSavedDesktop = null; tvModeOnCmd = ""; tvModeOffCmd = "";
@@ -6342,7 +6392,7 @@ Scope {
             root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"].filter(function (k) { return !barObj || barObj[k] === undefined; }));
             if (o.dockStyle !== undefined && (!barObj || barObj.barStyle === undefined)) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
         } catch (err) { }
-        if (barSettingsFailed) { root.ccMigRec = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
+        if (barSettingsFailed) { root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
         try { root.applySettings(JSON.parse(barSettingsText), root.settingKeys); } catch (err) { }
         if (!root.ccMigGame) {
             root.ccMigGame = true;
@@ -6359,6 +6409,8 @@ Scope {
             var ct = root.ccControls.slice();
             if (ct.indexOf("tv") < 0) { var gi = ct.indexOf("gaming"); ct.splice(gi >= 0 ? gi + 1 : ct.length, 0, "tv"); root.ccControls = ct; }
         }
+        // the untouched default layout from before the single-cell Screen Recording default gets the hole-free sizes too
+        if (String(root.ccSizes) === "" && String(root.ccPos) === "" && String(root.ccControls) === String(root.ccDefault)) root.ccSizes = root.ccDefaultSizes.slice();
         root.tvMode = root.tvMode === true || root.tvMode === "true";
         root.tvModeScale = TvMode.clampTvScale(root.tvModeScale);
         root.tvModeDockIconSize = TvMode.clampTvDockIconSize(root.tvModeDockIconSize);

@@ -13,7 +13,6 @@ import concurrent.futures
 import json
 import os
 import re
-import shutil
 import signal
 import subprocess
 import sys
@@ -200,9 +199,18 @@ def valid_pid(pid: Any) -> bool:
     return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
 
 
+def find_program(name: str) -> str:
+    """PATH lookup without shutil, whose import pulls in the bz2/lzma/zstd modules and their libraries for good."""
+    for d in os.get_exec_path():
+        path = os.path.join(d, name)
+        if os.access(path, os.X_OK) and not os.path.isdir(path):
+            return path
+    return ""
+
+
 def window_owner_pid(xid: int) -> int:
     """Best-effort _NET_WM_PID of an X11 window, so a client cannot register a menu for someone else's window."""
-    xprop = shutil.which("xprop")
+    xprop = find_program("xprop")
     if not xprop or xid <= 0:
         return 0
     try:
@@ -313,7 +321,7 @@ def run_watch() -> int:
     owner_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="appmenu-xprop")
 
     def window_owner_pid_async(xid: int, on_done) -> None:
-        if xid <= 0 or not shutil.which("xprop"):
+        if xid <= 0 or not find_program("xprop"):
             on_done(0)
             return
         def worker() -> None:

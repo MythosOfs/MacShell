@@ -41,6 +41,7 @@ Scope {
     property int providerReqSeq: 0
     property int providerActiveReqId: 0
     property string providerPendingQuery: ""
+    property bool panelOpen: false    // Spotlight is showing: the idle timer leaves the clients alone until it closes
 
     function request(q, fromBinding) {
         q = String(q || "").trim();
@@ -371,13 +372,28 @@ Scope {
         sc.semActiveReqId = ++sc.semReqSeq;
         sc.semPendingQuery = "";
         sc.semQuery = "";
+        sc.panelOpen = false;
         clientIdleTimer.restart();
+    }
+    // Spotlight opened: start the app-content and file-search clients now so the first keystroke finds them ready
+    // (the semantic client still starts only for a `~ ` query)
+    function onPanelOpened() {
+        sc.panelOpen = true;
+        clientIdleTimer.stop();
+        if (!providerProc.running) {
+            sc.providerStopping = false;
+            sc.providerClientReady = false;
+            sc.providerPendingQuery = "";
+            providerProc.running = true;
+        }
+        if (sc.bar && typeof sc.bar.prewarmSpotlightSearch === "function") sc.bar.prewarmSpotlightSearch();
     }
     Timer {
         id: clientIdleTimer
         interval: 30000
         repeat: false
         onTriggered: {
+            if (sc.panelOpen) return;
             if (providerProc.running) {
                 sc.providerStopping = true;
                 sc.providerClientReady = false;
@@ -861,7 +877,8 @@ Scope {
     // ── settings (System Settings → Spotlight) ──
     property bool cfgLoaded: false
     function loadConfig() { if (!cfgProc.running) cfgProc.running = true; }
-    function ensureConfig() { if (!cfgLoaded && !cfgProc.running) loadConfig(); }
+    // called each time Spotlight opens
+    function ensureConfig() { onPanelOpened(); if (!cfgLoaded && !cfgProc.running) loadConfig(); }
     Process {
         id: cfgProc
         running: false

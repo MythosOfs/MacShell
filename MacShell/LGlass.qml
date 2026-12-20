@@ -128,7 +128,7 @@ Item {
                     id: bblur2
                     // the 2nd pass is a pure copy unless the blur radius exceeds one pass: skip it then (same pixels, one GPU pass less)
                     sourceItem: lg.bn > 1.0 ? bblur2Fx : null
-                    live: lg.bn > 1.0
+                    live: g.liveBackdrop && lg.bn > 1.0
                     mipmap: true
                     visible: false
                 }
