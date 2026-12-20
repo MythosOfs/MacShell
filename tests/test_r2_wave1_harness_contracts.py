@@ -324,7 +324,7 @@ class TestMetricsAndDiagnosticsContracts(unittest.TestCase):
             out_json = Path(d) / "bench.json"
             r = subprocess.run(
                 [sys.executable, "-I", str(ROOT / "tests/bench_macshell.py"),
-                 "--only", "static", "--no-ui", "--runs", "1", "--json", str(out_json)],
+                 "--only", "ui", "--no-ui", "--runs", "1", "--json", str(out_json)],
                 capture_output=True, text=True, timeout=120,
             )
             self.assertEqual(r.returncode, 0, r.stderr)

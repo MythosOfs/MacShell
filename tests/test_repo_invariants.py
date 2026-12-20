@@ -89,6 +89,46 @@ def _self_source_sha256() -> str:
     return hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
 
+_REPO_TEXT_CACHE: dict[tuple[Path, str], str] = {}
+_REPO_BYTES_CACHE: dict[Path, bytes] = {}
+
+
+def _read_repo_text(path: Path, errors: str = "strict") -> str:
+    key = (path, errors)
+    try:
+        return _REPO_TEXT_CACHE[key]
+    except KeyError:
+        text = path.read_text(encoding="utf-8", errors=errors)
+        _REPO_TEXT_CACHE[key] = text
+        return text
+
+
+def _read_repo_bytes(path: Path) -> bytes:
+    try:
+        return _REPO_BYTES_CACHE[path]
+    except KeyError:
+        data = path.read_bytes()
+        _REPO_BYTES_CACHE[path] = data
+        return data
+
+
+_GIT_PATHS_CACHE: dict[tuple[str, ...], tuple[str, ...]] = {}
+
+
+def _copy_module_tree(src: Path, dst: Path, suffixes: tuple[str, ...], ignore_shared: bool = False) -> None:
+    def ignore(dirpath: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        for name in names:
+            p = Path(dirpath) / name
+            if ignore_shared and name == "shared":
+                ignored.add(name)
+            elif p.is_file() and not p.is_symlink() and p.suffix not in suffixes:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src, dst, symlinks=False, ignore=ignore)
+
+
 def derive_qml_sinks_inventory(qml_root: Path = QMLTYPES_ROOT) -> dict:
     """Mechanically derive all top-level and recursive nested/grouped URL/component sinks from Qt6 + Quickshell .qmltypes."""
     qmltypes_files: list[Path] = []
@@ -2378,8 +2418,13 @@ def qml_module_exports(mod: str, qml_root: Path = QMLTYPES_ROOT) -> frozenset[st
 
 
 def git_paths(*args: str) -> list[str]:
-    out = subprocess.check_output(["git", "-C", str(ROOT), *args])
-    return [p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p]
+    key = tuple(args)
+    cached = _GIT_PATHS_CACHE.get(key)
+    if cached is None:
+        out = subprocess.check_output(["git", "-C", str(ROOT), *args])
+        cached = tuple(p.decode("utf-8", "surrogateescape") for p in out.split(b"\0") if p)
+        _GIT_PATHS_CACHE[key] = cached
+    return list(cached)
 
 
 def is_archive(rel_path: str) -> bool:
@@ -3208,7 +3253,7 @@ def _qml_ast_module_types_hash(
                     h.update(f"QML:{rel_s}:{rec[4]}:{rec[5]}\0".encode("utf-8"))
                     continue
             try:
-                raw = p.read_text(encoding="utf-8", errors="replace")
+                raw = _read_repo_text(p, "replace")
             except OSError:
                 raw = ""
             # Root type is the first `<Type> {` after header pragmas/imports; inline components always contain "component".
@@ -3670,10 +3715,10 @@ class RepoInvariantsTest(unittest.TestCase):
         )
 
     def test_version_files_match(self):
-        version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
+        version = _read_repo_text(ROOT / "MacShell" / "VERSION").strip()
         self.assertRegex(version, SEMVER_RE, f"invalid MacShell/VERSION: {version!r}")
 
-        about_raw = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
+        about_raw = _read_repo_text(ROOT / "MacShell" / "AboutApp.qml")
         about_code = strip_qml_comments(about_raw)
         code_labels = re.findall(r"MacShell (\d+(?:\.\d+)+)", about_code)
         self.assertTrue(code_labels, "MacShell/AboutApp.qml missing 'MacShell <version>' display string")
@@ -3790,7 +3835,7 @@ class RepoInvariantsTest(unittest.TestCase):
                     continue
 
                 if path.suffix in (".qml", ".js"):
-                    code = strip_qml_comments(path.read_text(encoding="utf-8"))
+                    code = strip_qml_comments(_read_repo_text(path))
                     if other_name == "MacShell":
                         self.assertNotRegex(code, r"\bMacShell/", f"{rel} references MacShell/ path")
                     else:
@@ -3948,7 +3993,7 @@ class RepoInvariantsTest(unittest.TestCase):
 
             # 1c. R10 Probe E: product LockScreen with an extra coverUrl source + Loader target must not match the real allowlist
             e_repo = td / "ProbeE"
-            shutil.copytree(ROOT / "MacLock", e_repo / "MacLock")
+            _copy_module_tree(ROOT / "MacLock", e_repo / "MacLock", (".qml", ".js", ".frag", ".qsb"))
             e_ls = e_repo / "MacLock" / "LockScreen.qml"
             e_src = e_ls.read_text(encoding="utf-8")
             old_cover = "    readonly property string coverUrl: localCoverUrl || trackArtUrl\n"
@@ -4030,7 +4075,7 @@ class RepoInvariantsTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 0, f"positive control {rel} failed! stdout={r.stdout}")
             # 5b. Real SettingsWindow.qml plus a StackView stays GREEN against the real allowlist (R11)
             sw_repo = td / "SwCtl"
-            shutil.copytree(ROOT / "MacShell", sw_repo / "MacShell")
+            _copy_module_tree(ROOT / "MacShell", sw_repo / "MacShell", (".qml", ".js", ".frag", ".qsb"))
             sw = sw_repo / "MacShell" / "SettingsWindow.qml"
             sw_src = sw.read_text(encoding="utf-8").rstrip()
             self.assertTrue(sw_src.endswith("}"))
@@ -4057,7 +4102,7 @@ class RepoInvariantsTest(unittest.TestCase):
             sweep_repo = td / "Sweep"
             swept = 0
             for mod in ("MacShell", "MacLock"):
-                shutil.copytree(ROOT / mod, sweep_repo / mod, ignore=shutil.ignore_patterns("shared"))
+                _copy_module_tree(ROOT / mod, sweep_repo / mod, (".qml", ".js"), ignore_shared=True)
                 if mod == "MacShell":  # R13: one-line root object and a comment after the last `}` must not break the sweep
                     for rel in ("r13_sweep_one_line.qml", "r13_sweep_trailing_comment.qml"):
                         shutil.copy2(FIXTURES_DIR / rel, sweep_repo / mod / rel)
@@ -4092,7 +4137,7 @@ class RepoInvariantsTest(unittest.TestCase):
 
             # 6. Runtime counterprobe (R8 #5): secondary-screen (!ls.isPrimary) alias-load inside LockScreen.qml
             lock_copy = td / "MacLockRun"
-            shutil.copytree(ROOT / "MacLock", lock_copy)
+            _copy_module_tree(ROOT / "MacLock", lock_copy, (".qml", ".js", ".frag", ".qsb", ".py", ".sh", ".lua", ".otf", ".ttf"))
             ls_file = lock_copy / "LockScreen.qml"
             ls_orig = ls_file.read_text(encoding="utf-8")
             idx = ls_orig.rfind("}")
@@ -4125,14 +4170,14 @@ class RepoInvariantsTest(unittest.TestCase):
         This used to be a prose comment next to `settings.watchFiles: false`; the check makes the
         constraint impossible to drop silently (Phase 3: a constraint comment becomes a test).
         """
-        code = strip_qml_comments((ROOT / "MacLock" / "shell.qml").read_text(encoding="utf-8"))
+        code = strip_qml_comments(_read_repo_text(ROOT / "MacLock" / "shell.qml"))
         self.assertRegex(code, r"\bsettings\.watchFiles:\s*false\b",
                          "MacLock/shell.qml must set settings.watchFiles: false (no hot reload under the lock)")
 
     def test_self_fading_overlays_skip_hyprland_layer_fade(self):
         """M27-B4: an overlay that stays mapped until its own QML fade ends gets no_anim (Hyprland's fade would multiply
         with it); an overlay without its own animation keeps Hyprland's fade, its only one."""
-        shell = strip_qml_comments((ROOT / "MacShell" / "shell.qml").read_text(encoding="utf-8"))
+        shell = strip_qml_comments(_read_repo_text(ROOT / "MacShell" / "shell.qml"))
         m = re.search(r"name = \"macshell-overlay-noanim\", match = \{ namespace = \"([^\"]+)\" \}, no_anim = true", shell)
         self.assertIsNotNone(m, "shell.qml must register the macshell-overlay-noanim layer rule")
         rule = re.compile(m.group(1))
@@ -4141,7 +4186,7 @@ class RepoInvariantsTest(unittest.TestCase):
         # windows whose `visible` (or `readonly property bool shown` feeding `visible`) waits for their own fade-out (`... || panel.opacity > 0`)
         self_fading = set()
         for f in sorted((ROOT / "MacShell").glob("*.qml")):
-            for chunk in strip_qml_comments(f.read_text(encoding="utf-8")).split("PanelWindow {")[1:]:
+            for chunk in strip_qml_comments(_read_repo_text(f)).split("PanelWindow {")[1:]:
                 ns = re.search(r'WlrLayershell\.namespace:\s*"([^"]+)"', chunk)
                 vis = re.search(r"^\s*(?:readonly\s+property\s+bool\s+shown|visible):(.*)$", chunk, re.M)
                 if ns and vis and re.search(r"\.opacity\s*>", vis.group(1)):
@@ -4154,7 +4199,7 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertFalse(rule.search(ns), f"{ns} must keep Hyprland's layer fade (or has its own rule)")
 
     def test_greeter_launch_no_login_shell(self):
-        greeter = strip_qml_comments((ROOT / "MacGreeter" / "shell.qml").read_text(encoding="utf-8"))
+        greeter = strip_qml_comments(_read_repo_text(ROOT / "MacGreeter" / "shell.qml"))
         fn_src = extract_js_function(greeter, "launchSession")
         harness = (
             "const calls = [];\n"
@@ -4200,7 +4245,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink():
                 continue
-            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
                 if not stale.search(line):
                     continue
                 # `remove your separate qs -c macdock autostart` is a historical note, not an instruction
@@ -4215,7 +4260,7 @@ class RepoInvariantsTest(unittest.TestCase):
         Fix c8f6287 removed duplicates and back-filled ru keys; 9c742a9 bumped a stale translated version string.
         Both drifts reappeared until now (es had 18 keys ru lacked, MacInstaller/lang/es carried 0.4.3 at VERSION 0.5.3).
         """
-        version = (ROOT / "MacShell" / "VERSION").read_text(encoding="utf-8").strip()
+        version = _read_repo_text(ROOT / "MacShell" / "VERSION").strip()
 
         def js_object_keys(src: str) -> list[str]:
             # keys of the single `var strings = {...}` object, in file order
@@ -4227,8 +4272,8 @@ class RepoInvariantsTest(unittest.TestCase):
         parity_reports: list[str] = []
         version_reports: list[str] = []
         for base in ("shared/lang",):
-            es = js_object_keys((ROOT / base / "es.js").read_text(encoding="utf-8"))
-            ru = js_object_keys((ROOT / base / "ru.js").read_text(encoding="utf-8"))
+            es = js_object_keys(_read_repo_text(ROOT / base / "es.js"))
+            ru = js_object_keys(_read_repo_text(ROOT / base / "ru.js"))
             for lang, keys in (("es", es), ("ru", ru)):
                 dups = sorted({k for k in keys if keys.count(k) > 1})
                 if dups:
@@ -4244,11 +4289,11 @@ class RepoInvariantsTest(unittest.TestCase):
                         version_reports.append(f"{base}/{lang}.js version key {m.group(1)} != VERSION {version}")
 
         # the Settings window shows a translated literal whose key must also match VERSION
-        sw = (ROOT / "MacShell" / "SettingsWindow.qml").read_text(encoding="utf-8")
+        sw = _read_repo_text(ROOT / "MacShell" / "SettingsWindow.qml")
         for m in re.finditer(r'I18n\.tr\("Version (\d+\.\d+\.\d+)', sw):
             if m.group(1) != version:
                 version_reports.append(f"MacShell/SettingsWindow.qml version label {m.group(1)} != VERSION {version}")
-        about = (ROOT / "MacShell" / "AboutApp.qml").read_text(encoding="utf-8")
+        about = _read_repo_text(ROOT / "MacShell" / "AboutApp.qml")
         for m in re.finditer(r"MacShell (\d+\.\d+\.\d+)", about):
             if m.group(1) != version:
                 version_reports.append(f"MacShell/AboutApp.qml version label {m.group(1)} != VERSION {version}")
@@ -4282,7 +4327,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink():
                 continue
-            for no, line in enumerate(path.read_text(encoding="utf-8").splitlines(), 1):
+            for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
                 if pattern.search(line):
                     offenders.append(f"{rel}:{no}: {line.strip()}")
         self.assertEqual(offenders, [], "`read -p` is Bash-only and fails under `sh` (dash):\n" + "\n".join(offenders))
@@ -4304,7 +4349,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            text = path.read_text(encoding="utf-8")
+            text = _read_repo_text(path)
             if rel.endswith((".qml", ".js")):
                 text = strip_qml_comments(text)
             for no, line in enumerate(text.splitlines(), 1):
@@ -4334,7 +4379,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            lines = path.read_text(encoding="utf-8").splitlines()
+            lines = _read_repo_text(path).splitlines()
             imports: list[tuple[int, str]] = []
             body_lines: list[str] = []
             in_header = True
@@ -4412,7 +4457,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            cleaned = strip_qml_comments(_read_repo_text(path))
             for no, line in enumerate(cleaned.splitlines(), 1):
                 if raw_file_re.search(line):
                     offenders.append(f"{rel}:{no}: raw file:// concatenation (use shared/FileUrl.js): {line.strip()}")
@@ -4425,7 +4470,7 @@ class RepoInvariantsTest(unittest.TestCase):
         )
 
         # Behavioral check on shared/FileUrl.js
-        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", file_url_js.read_text(encoding="utf-8"), flags=re.M)
+        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", _read_repo_text(file_url_js), flags=re.M)
         harness = (
             src
             + "\nconst assert = require('node:assert/strict');\n"
@@ -4451,7 +4496,7 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertTrue(lg_js.is_file(), "canonical shared/LiquidGlass.js must exist")
 
         # Behavioral check on shared/LiquidGlass.js
-        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", lg_js.read_text(encoding="utf-8"), flags=re.M)
+        src = re.sub(r"^\s*\.(?:pragma|import)\b.*$", "", _read_repo_text(lg_js), flags=re.M)
         harness = (
             src
             + "\nconst assert = require('node:assert/strict');\n"
@@ -4479,7 +4524,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            cleaned = strip_qml_comments(_read_repo_text(path))
             if not (re.search(r"\bproperty\s+real\s+pad\s*:", cleaned) and re.search(r"\bproperty\s+vector2d\s+srcOffset\s*:", cleaned)):
                 continue
             consumers.add(rel)
@@ -4533,7 +4578,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            cleaned = strip_qml_comments(path.read_text(encoding="utf-8"))
+            cleaned = strip_qml_comments(_read_repo_text(path))
             for no, line in enumerate(cleaned.splitlines(), 1):
                 if manual_split_re.search(line):
                     offenders.append(
@@ -4574,7 +4619,7 @@ class RepoInvariantsTest(unittest.TestCase):
         for path in sorted((ROOT / "MacShell").rglob("*.qml")):
             if path.is_symlink() or "shared" in path.relative_to(ROOT / "MacShell").parts:
                 continue
-            code = strip_qml_comments_and_strings(path.read_text(encoding="utf-8"))
+            code = strip_qml_comments_and_strings(_read_repo_text(path))
             for line in loader_without_source_violations(code):
                 rel = path.relative_to(ROOT)
                 offenders.append(f"{rel}:{line}")
@@ -4597,7 +4642,7 @@ class RepoInvariantsTest(unittest.TestCase):
             canonical_path.is_file(),
             f"canonical inotify helper {canonical_rel} must exist",
         )
-        canonical_tree = ast.parse(canonical_path.read_text(encoding="utf-8"), filename=canonical_rel)
+        canonical_tree = ast.parse(_read_repo_text(canonical_path), filename=canonical_rel)
         canonical_defs = {
             node.name
             for node in ast.walk(canonical_tree)
@@ -4622,7 +4667,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            tree = ast.parse(_read_repo_text(path), filename=rel)
             for node in ast.walk(tree):
                 if isinstance(node, ast.Attribute) and node.attr in banned_syscalls:
                     offenders.append(f"{rel}:{node.lineno}: duplicate ctypes {node.attr} wrapper (use {canonical_rel})")
@@ -4691,7 +4736,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            tree = ast.parse(_read_repo_text(path), filename=rel)
             for node in ast.walk(tree):
                 if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "parse_sse_line":
                     if rel == canonical_rel:
@@ -4757,7 +4802,7 @@ class RepoInvariantsTest(unittest.TestCase):
             path = ROOT / rel
             if path.is_symlink() or not path.is_file():
                 continue
-            src = path.read_text(encoding="utf-8")
+            src = _read_repo_text(path)
             for tok in tokenize.generate_tokens(io.StringIO(src).readline):
                 if tok.type != tokenize.COMMENT:
                     continue
@@ -4774,7 +4819,7 @@ class RepoInvariantsTest(unittest.TestCase):
             if path.is_symlink() or not path.is_file():
                 continue
             try:
-                raw = path.read_bytes()
+                raw = _read_repo_bytes(path)
             except OSError:
                 continue
             if not raw.startswith(b"#!/bin/sh"):

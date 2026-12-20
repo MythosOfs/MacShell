@@ -5,6 +5,7 @@ import socket
 from pathlib import Path
 import subprocess
 import tempfile
+import threading
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
@@ -200,14 +201,36 @@ class StartGuardTest(unittest.TestCase):
 
 _GLASS_TPL_TMP: tempfile.TemporaryDirectory | None = None
 _GLASS_TPL_CACHE: dict[str, tuple[Path, str]] = {}
+_GLASS_SRC_TMP: tempfile.TemporaryDirectory | None = None
+_GLASS_SRC_ROOT: Path | None = None
+_GLASS_SRC_LOCK = threading.Lock()
+
+
+def _glass_source_root() -> Path:
+    global _GLASS_SRC_TMP, _GLASS_SRC_ROOT
+    with _GLASS_SRC_LOCK:
+        if _GLASS_SRC_ROOT is None:
+            _GLASS_SRC_TMP = tempfile.TemporaryDirectory(prefix="macshell-glass-src-")
+            root = Path(_GLASS_SRC_TMP.name)
+            shutil.copy2(ROOT / "install.sh", root / "install.sh")
+            (root / "MacShell").mkdir()
+            shutil.copy2(ROOT / "MacShell" / "VERSION", root / "MacShell" / "VERSION")
+            (root / "MacShell" / "shell.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            shutil.copytree(ROOT / "contrib" / "hypr-terminal-glass", root / "contrib" / "hypr-terminal-glass")
+            _GLASS_SRC_ROOT = root
+        return _GLASS_SRC_ROOT
 
 
 def _cleanup_glass_templates():
-    global _GLASS_TPL_TMP
+    global _GLASS_TPL_TMP, _GLASS_SRC_TMP, _GLASS_SRC_ROOT
     _GLASS_TPL_CACHE.clear()
     if _GLASS_TPL_TMP is not None:
         _GLASS_TPL_TMP.cleanup()
         _GLASS_TPL_TMP = None
+    if _GLASS_SRC_TMP is not None:
+        _GLASS_SRC_TMP.cleanup()
+        _GLASS_SRC_TMP = None
+        _GLASS_SRC_ROOT = None
 
 
 atexit.register(_cleanup_glass_templates)
@@ -241,7 +264,7 @@ class _TerminalGlassMixin:
             f.chmod(0o755)
         env = {"HOME": str(home), "XDG_RUNTIME_DIR": str(home.parent), "PATH": f"{stub}:/usr/bin:/bin", "TERM": "dumb"}
         r = subprocess.run(["bash", str(ROOT / "install.sh"), "-y", "--no-deps", "--no-services", "--no-start", "--no-verify",
-                            "--no-gui", "--no-lock", "--local", "--from-dir", str(from_dir or ROOT), *args],
+                            "--no-gui", "--no-lock", "--local", "--from-dir", str(from_dir or _glass_source_root()), *args],
                            env=env, capture_output=True, text=True, timeout=120)
         if r.returncode != 0:
             raise AssertionError(r.stdout[-2000:] + r.stderr[-2000:])
@@ -528,15 +551,7 @@ class TerminalGlassPluginTest(_TerminalGlassMixin, unittest.TestCase):
         self.assertEqual(stamp.read_text(), before)   # unchanged source: nothing rebuilt
         # Copy the install source tree (excluding .git) into tmpdir so we never mutate the working tree.
         alt_root = home.parent / "alt-root"
-        alt_root.mkdir()
-        for name in ("MacShell", "shared", "hypr-macshell", "contrib"):
-            src_sub = ROOT / name
-            if src_sub.is_dir():
-                shutil.copytree(src_sub, alt_root / name, symlinks=True)
-        for name in ("install.sh", "VERSION"):
-            src_f = ROOT / name
-            if src_f.is_file():
-                shutil.copy2(src_f, alt_root / name)
+        shutil.copytree(_glass_source_root(), alt_root, symlinks=True)
         src = alt_root / "contrib/hypr-terminal-glass/src/main.cpp"
         src.write_text(src.read_text() + "\n// changed\n")
         self.install(home, stubs=self.plugin_stubs(), from_dir=alt_root)

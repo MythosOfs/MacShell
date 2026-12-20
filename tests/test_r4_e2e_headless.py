@@ -139,10 +139,24 @@ def transform_panels(src: str) -> str:
     return "\n".join(out) + "\n"
 
 
-def _copy_tree(src: Path, dst: Path) -> None:
+def _copy_tree(src: Path, dst: Path, keep_suffixes: tuple[str, ...] | None = None,
+               keep_rel: tuple[str, ...] = (), skip: tuple[str, ...] = ()) -> None:
     if dst.exists():
         shutil.rmtree(dst)
-    shutil.copytree(src, dst, symlinks=True, ignore_dangling_symlinks=False)
+    keep_files = set(keep_rel)
+
+    def ignore(dirpath: str, names: list[str]) -> set[str]:
+        ignored: set[str] = set()
+        for name in names:
+            p = Path(dirpath) / name
+            rel = p.relative_to(src).as_posix()
+            if rel in skip:
+                ignored.add(name)
+            elif keep_suffixes is not None and p.is_file() and not p.is_symlink() and p.suffix not in keep_suffixes and rel not in keep_files:
+                ignored.add(name)
+        return ignored
+
+    shutil.copytree(src, dst, symlinks=True, ignore=ignore, ignore_dangling_symlinks=False)
     for child in src.iterdir():
         if child.is_symlink():
             target = (src / os.readlink(child)).resolve()
@@ -223,7 +237,7 @@ class HeadlessE2ESuite(unittest.TestCase):
         t0 = time.monotonic()
         td, home, cfg, cache, state, run, proj = _make_sandbox("r4e2e-a-")
         self.addCleanup(td.cleanup)
-        _copy_tree(ROOT / "MacLock", proj)
+        _copy_tree(ROOT / "MacLock", proj, keep_suffixes=(".qml", ".js", ".py", ".sh", ".frag", ".qsb", ".lua"))
         shell_qml = proj / "shell.qml"
         shell_qml.write_text(transform_panels(shell_qml.read_text(encoding="utf-8")), encoding="utf-8")
         env = _base_env(home, cfg, cache, state, run, {"MACLOCK_DAEMON": "1"})
@@ -258,7 +272,7 @@ class HeadlessE2ESuite(unittest.TestCase):
         t0 = time.monotonic()
         td, home, cfg, cache, state, run, proj = _make_sandbox("r4e2e-a2-")
         self.addCleanup(td.cleanup)
-        _copy_tree(ROOT / "MacLock", proj)
+        _copy_tree(ROOT / "MacLock", proj, keep_suffixes=(".qml", ".js", ".py", ".sh", ".frag", ".qsb", ".lua"))
         shell_qml = proj / "shell.qml"
         shell_qml.write_text(transform_panels(shell_qml.read_text(encoding="utf-8")), encoding="utf-8")
 
@@ -315,7 +329,11 @@ class HeadlessE2ESuite(unittest.TestCase):
         t0 = time.monotonic()
         td, home, cfg, cache, state, run, proj = _make_sandbox("r4e2e-b-")
         self.addCleanup(td.cleanup)
-        _copy_tree(ROOT / "MacShell", proj)
+        _copy_tree(ROOT / "MacShell", proj, keep_suffixes=(".qml", ".js", ".frag", ".qsb"),
+                   keep_rel=("assets/about-info.sh", "assets/image-dims.py", "assets/spotlight-search.py",
+                             "assets/spotlight_search_core.py", "assets/spotlight-providers.py",
+                             "assets/spotlight_providers_core.py"),
+                   skip=("MacBar.qml", "shell.qml"))
         for qml in ("ClockApp.qml", "QuickLook.qml", "AboutApp.qml", "CaptureSuite.qml", "WindowDecor.qml"):
             p = proj / qml
             p.write_text(transform_panels(p.read_text(encoding="utf-8")), encoding="utf-8")
@@ -404,7 +422,11 @@ class HeadlessE2ESuite(unittest.TestCase):
         t0 = time.monotonic()
         td, home, cfg, cache, state, run, proj = _make_sandbox("r4e2e-c-")
         self.addCleanup(td.cleanup)
-        _copy_tree(ROOT / "MacShell", proj)
+        _copy_tree(ROOT / "MacShell", proj, keep_suffixes=(".qml", ".js", ".frag", ".qsb"),
+                   keep_rel=("assets/about-info.sh", "assets/image-dims.py", "assets/spotlight-search.py",
+                             "assets/spotlight_search_core.py", "assets/spotlight-providers.py",
+                             "assets/spotlight_providers_core.py"),
+                   skip=("MacBar.qml", "shell.qml"))
         for qml in ("WindowMgmt.qml", "MissionControl.qml"):
             p = proj / qml
             p.write_text(transform_panels(p.read_text(encoding="utf-8")), encoding="utf-8")
