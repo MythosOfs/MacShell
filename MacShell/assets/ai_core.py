@@ -1369,3 +1369,36 @@ def enqueue_job(jobs, job) -> bool:
         return True
     except lazy("queue").Full:
         return False
+
+
+VEC_ACCEL_LIB_ENV = "MACSHELL_VEC_ACCEL_LIB"
+
+
+def vec_accel_env() -> str:
+    """Return expanded MACSHELL_VEC_ACCEL_LIB override path, or empty string when unset."""
+    override = (os.environ.get(VEC_ACCEL_LIB_ENV) or "").strip()
+    return os.path.expanduser(override) if override else ""
+
+
+def vec_accel_candidates(here: str | None = None) -> list[str]:
+    """Discovery order: MACSHELL_VEC_ACCEL_LIB > ~/.local/lib/macshell-ai > XDG data lib > assets dir."""
+    out: list[str] = []
+    override = vec_accel_env()
+    if override:
+        out.append(override)
+    out.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"))
+    out.append(os.path.expanduser("~/.local/lib/macshell-ai/libvec_dot.so"))
+    data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
+    data_dir = os.path.join(data_home, "macshell", "lib")
+    out.append(os.path.join(data_dir, "libvec_accel.so"))
+    out.append(os.path.join(data_dir, "libvec_dot.so"))
+    assets_dir = os.fspath(here) if here is not None else os.path.dirname(os.path.abspath(__file__))
+    out.append(os.path.join(assets_dir, "libvec_accel.so"))
+    out.append(os.path.join(assets_dir, "libvec_dot.so"))
+    seen: set[str] = set()
+    unique: list[str] = []
+    for path in out:
+        if path and path not in seen:
+            seen.add(path)
+            unique.append(path)
+    return unique

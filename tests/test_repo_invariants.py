@@ -5130,6 +5130,92 @@ class RepoInvariantsTest(unittest.TestCase):
                 os.close(r_fd)
                 os.close(w_fd)
 
+    def test_single_canonical_vec_accel_candidates(self):
+        """libvec_accel.so path discovery (MACSHELL_VEC_ACCEL_LIB + candidate list) must live in ai_core.py.
+
+        live_transcribe_core.py previously duplicated path discovery alongside semantic_search_core.py
+        (omitting expanduser on MACSHELL_VEC_ACCEL_LIB and the XDG/libvec_dot candidates).
+        """
+        canonical_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+
+        canonical_defs: list[int] = []
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "vec_accel_candidates":
+                    if rel == canonical_rel:
+                        canonical_defs.append(node.lineno)
+                    else:
+                        # Allow a thin single-return delegator (e.g. semantic_search_core.vec_accel_candidates),
+                        # never a duplicate implementation that touches os.environ or path literals.
+                        body = [
+                            st for st in node.body
+                            if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str))
+                        ]
+                        if len(body) != 1 or not isinstance(body[0], ast.Return):
+                            offenders.append(
+                                f"{rel}:{node.lineno}: duplicate `def vec_accel_candidates` implementation (use {canonical_rel})"
+                            )
+                elif rel != canonical_rel and isinstance(node, ast.Constant) and isinstance(node.value, str):
+                    val = node.value
+                    if val == "MACSHELL_VEC_ACCEL_LIB":
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate MACSHELL_VEC_ACCEL_LIB lookup (use {canonical_rel}.vec_accel_candidates)"
+                        )
+                    elif val in ("libvec_accel.so", "libvec_dot.so") or val.endswith(("/libvec_accel.so", "/libvec_dot.so")):
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate vec_accel path literal {val!r} (use {canonical_rel}.vec_accel_candidates)"
+                        )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate libvec_accel.so discovery outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(
+            len(canonical_defs),
+            1,
+            f"expected exactly 1 `def vec_accel_candidates` in {canonical_rel}, found {canonical_defs}",
+        )
+
+        # Behavioral checks on canonical ai_core.vec_accel_candidates
+        import importlib.util
+        from unittest import mock
+
+        spec = importlib.util.spec_from_file_location("test_canonical_ai_core_vec", canonical_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        ai_core = importlib.util.module_from_spec(spec)
+        old_dbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(ai_core)
+        finally:
+            sys.dont_write_bytecode = old_dbc
+
+        with mock.patch.dict(os.environ, {"MACSHELL_VEC_ACCEL_LIB": "  ~/custom/libvec_accel.so  ", "XDG_DATA_HOME": "/tmp/xdg-data"}, clear=False):
+            cands = ai_core.vec_accel_candidates(here="/opt/assets")
+        self.assertEqual(cands[0], os.path.expanduser("~/custom/libvec_accel.so"))
+        self.assertEqual(cands[1], os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"))
+        self.assertEqual(cands[2], os.path.expanduser("~/.local/lib/macshell-ai/libvec_dot.so"))
+        self.assertEqual(cands[3], "/tmp/xdg-data/macshell/lib/libvec_accel.so")
+        self.assertEqual(cands[4], "/tmp/xdg-data/macshell/lib/libvec_dot.so")
+        self.assertEqual(cands[5], "/opt/assets/libvec_accel.so")
+        self.assertEqual(cands[6], "/opt/assets/libvec_dot.so")
+        self.assertEqual(len(cands), len(set(cands)))
+
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
         """Every `# noqa` in shipped MacShell/assets/*.py must state why, and #!/bin/sh scripts must not suppress SC3xxx.
 

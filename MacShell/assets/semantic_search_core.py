@@ -1722,7 +1722,6 @@ def _ranked_docs(snapshot: dict, query: str) -> list[dict]:
 # ── CPU-only AVX2 Int8+TopK vector engine (libvec_accel.so via stdlib ctypes; 0 external deps) ─
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-VEC_ACCEL_LIB_ENV = "MACSHELL_VEC_ACCEL_LIB"
 _VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "path": "", "abi_version": 0,
               "isa_flags": 0, "env": None, "stat_ts": 0.0, "path_sig": None, "load_error": "",
               "dot_f32_batch": None, "dot_i8_batch": None,
@@ -1733,27 +1732,8 @@ _VEC_ACCEL_STAT_TTL = 2.0
 
 
 def vec_accel_candidates() -> list[str]:
-    """Discovery order: MACSHELL_VEC_ACCEL_LIB > ~/.local/lib/macshell-ai > XDG data lib > next to semantic-search.py."""
-    out: list[str] = []
-    override = (os.environ.get(VEC_ACCEL_LIB_ENV) or "").strip()
-    if override:
-        out.append(os.path.expanduser(override))
-    local_dir = os.path.join(os.path.expanduser("~"), ".local", "lib", "macshell-ai")
-    out.append(os.path.join(local_dir, "libvec_accel.so"))
-    out.append(os.path.join(local_dir, "libvec_dot.so"))
-    data_home = os.environ.get("XDG_DATA_HOME") or os.path.join(os.path.expanduser("~"), ".local", "share")
-    data_dir = os.path.join(data_home, "macshell", "lib")
-    out.append(os.path.join(data_dir, "libvec_accel.so"))
-    out.append(os.path.join(data_dir, "libvec_dot.so"))
-    out.append(os.path.join(HERE, "libvec_accel.so"))
-    out.append(os.path.join(HERE, "libvec_dot.so"))
-    seen: set[str] = set()
-    unique: list[str] = []
-    for path in out:
-        if path and path not in seen:
-            seen.add(path)
-            unique.append(path)
-    return unique
+    """Discovery order delegated to canonical ai_core.vec_accel_candidates."""
+    return _ai_core().vec_accel_candidates(here=HERE)
 
 
 def _vec_accel_key(candidates: list[str]):
@@ -1768,8 +1748,7 @@ def _vec_accel_key(candidates: list[str]):
 
 
 def _vec_accel_env() -> str:
-    override = (os.environ.get(VEC_ACCEL_LIB_ENV) or "").strip()
-    return os.path.expanduser(override) if override else ""
+    return _ai_core().vec_accel_env()
 
 
 def _vec_accel_path_sig(path: str):

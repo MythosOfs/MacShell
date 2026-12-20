@@ -487,7 +487,9 @@ class SourceHygieneTests(unittest.TestCase):
         self.assertNotIn("_RetryOnEmptyEofSocket", CORE_SRC)
         self.assertIn("retry_empty_eof=True", CORE_SRC)
         self.assertEqual(CORE_SRC.count("server.setblocking(False)"), 2)
-        self.assertIn('os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so")', CORE_SRC)
+        ai_core_src = Path(os.path.join(ASSETS, "ai_core.py")).read_text(encoding="utf-8")
+        self.assertIn("vec_accel_candidates", CORE_SRC)
+        self.assertIn('os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so")', ai_core_src)
         self.assertIn("raw.restype = None", CORE_SRC)
 
 

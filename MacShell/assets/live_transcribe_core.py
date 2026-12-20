@@ -1262,21 +1262,13 @@ _S16LE_ACCEL: list[Any] = []      # [callable | None] one-shot feature detection
 
 
 def _s16le_to_f32_accel() -> Any:
-    """Optional libvec_accel.so `s16le_to_f32` helper, feature-detected once (None when absent)."""
+    """Optional SIMD `s16le_to_f32` helper, feature-detected once via ai_core.vec_accel_candidates (None when absent)."""
     if _S16LE_ACCEL:
         return _S16LE_ACCEL[0]
     fn = None
-    explicit = os.environ.get("MACSHELL_VEC_ACCEL_LIB", "")
-    candidates = [
-        explicit,
-        os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so"),
-        os.path.join(HERE, "libvec_accel.so"),
-    ]
-    seen: set[str] = set()
-    for cand in candidates:
-        if not cand or cand in seen or not os.path.isfile(cand):
+    for cand in _load("ai_core").vec_accel_candidates(here=HERE):
+        if not cand or not os.path.isfile(cand):
             continue
-        seen.add(cand)
         try:
             c = _lazy("ctypes")
             lib = c.CDLL(cand)

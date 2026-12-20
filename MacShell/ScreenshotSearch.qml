@@ -261,10 +261,6 @@ Scope {
         }
         if (msg.type === "indexed") {
             root.indexFailed = msg.ok !== true;
-            if (msg.ok === true && msg.result && msg.result.pending === true) {
-                if (root.enabled && !root.paused && root.request !== "") debounce.restart();
-                return;
-            }
             if (root.enabled && !root.paused && root.request !== "") debounce.restart();
             return;
         }
