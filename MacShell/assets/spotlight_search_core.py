@@ -341,54 +341,39 @@ _IN_WATCH_MASK = (
 )
 _IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
 
-_INOTIFY_LIBC = None
-_INOTIFY_LOADED = False
-_INOTIFY_STRUCT = None
+_INOTIFY_CORE = None
 
 
-def _get_inotify_libc():
-    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
-    if _INOTIFY_LOADED:
-        return _INOTIFY_LIBC
-    _INOTIFY_LOADED = True
-    try:
-        import ctypes
-        import ctypes.util
-        import struct
-        lib_name = ctypes.util.find_library("c") or "libc.so.6"
-        libc = ctypes.CDLL(lib_name, use_errno=True)
-        libc.inotify_init1.argtypes = [ctypes.c_int]
-        libc.inotify_init1.restype = ctypes.c_int
-        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-        libc.inotify_add_watch.restype = ctypes.c_int
-        _INOTIFY_STRUCT = struct.Struct("=iIII")
-        _INOTIFY_LIBC = libc
-    except Exception:
-        _INOTIFY_LIBC = None
-    return _INOTIFY_LIBC
+def _inotify_core():
+    global _INOTIFY_CORE
+    if _INOTIFY_CORE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inotify_core.py")
+        existing = sys.modules.get("macshell_inotify_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INOTIFY_CORE = existing
+        else:
+            spec = importlib.util.spec_from_file_location("macshell_inotify_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("inotify_core.py not found next to spotlight_search_core.py")
+            mod = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_inotify_core"] = mod
+            _INOTIFY_CORE = mod
+    return _INOTIFY_CORE
 
 
 def _inotify_init() -> int:
-    libc = _get_inotify_libc()
-    if libc is None:
-        return -1
-    try:
-        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
-    except Exception:
-        return -1
-    return fd if fd >= 0 else -1
+    return _inotify_core().init()
 
 
 def _inotify_add_watch(fd: int, path: str) -> int:
-    if fd < 0:
-        return -1
-    libc = _get_inotify_libc()
-    if libc is None:
-        return -1
-    try:
-        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
-    except Exception:
-        return -1
+    return _inotify_core().add_watch(fd, path, _IN_WATCH_MASK)
 
 
 def _close_root_inotify(idx: dict | None) -> None:
@@ -1133,48 +1118,32 @@ def _sync_root_inotify(idx: dict) -> bool:
     wd_to_dir = idx["wd_to_dir"]
     root = idx["root"]
     changed_paths: set[str] = set()
-    unpack = _INOTIFY_STRUCT.unpack_from
-    while True:
-        try:
-            buf = os.read(fd, 65536)
-        except BlockingIOError:
-            break
-        except InterruptedError:
-            continue
-        except OSError:
+    events = _inotify_core().read_events(fd)
+    if events is None:
+        return False
+    for wd, mask, name_bytes in events:
+        if mask & _IN_REBUILD_MASK:
             return False
-        if not buf:
-            break
-        off = 0
-        blen = len(buf)
-        while off + 16 <= blen:
-            wd, mask, _cookie, name_len = unpack(buf, off)
-            off += 16
-            raw_name = buf[off:off + name_len]
-            off += name_len
-            if mask & _IN_REBUILD_MASK:
+        dirpath = wd_to_dir.get(wd)
+        if dirpath is None:
+            continue
+        if not name_bytes:
+            return False
+        try:
+            name = os.fsdecode(name_bytes)
+        except Exception:
+            return False
+        if name.startswith("."):
+            continue
+        if dirpath == root and idx["scan_roots"] != [root]:
+            if name in ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"):
                 return False
-            dirpath = wd_to_dir.get(wd)
-            if dirpath is None:
-                continue
-            name_bytes = raw_name.rstrip(b"\x00")
-            if not name_bytes:
+            continue
+        if mask & _IN_ISDIR:
+            if name not in SKIP_DIRS:
                 return False
-            try:
-                name = os.fsdecode(name_bytes)
-            except Exception:
-                return False
-            if name.startswith("."):
-                continue
-            if dirpath == root and idx["scan_roots"] != [root]:
-                if name in ("Documents", "Desktop", "Downloads", "Pictures", "Notes", "Projects", "src"):
-                    return False
-                continue
-            if mask & _IN_ISDIR:
-                if name not in SKIP_DIRS:
-                    return False
-                continue
-            changed_paths.add(os.path.join(dirpath, name))
+            continue
+        changed_paths.add(os.path.join(dirpath, name))
     if not idx["inotify_ok"] and _fallback_check_is_stale(idx):
         return False
     for p in changed_paths:

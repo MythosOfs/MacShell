@@ -170,38 +170,44 @@ def socket_matches(path, bound_inode) -> bool:
     return bool(stat.S_ISSOCK(st.st_mode) and bound_inode is not None and st.st_ino == bound_inode)
 
 
+_INOTIFY_CORE = None
+
+
+def _inotify_core():
+    """Load canonical sibling inotify_core.py lazily without writing bytecode."""
+    global _INOTIFY_CORE
+    if _INOTIFY_CORE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inotify_core.py")
+        existing = sys.modules.get("macshell_inotify_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INOTIFY_CORE = existing
+        else:
+            util = lazy("importlib.util")
+            spec = util.spec_from_file_location("macshell_inotify_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("inotify_core.py not found next to ai_core.py")
+            mod = util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_inotify_core"] = mod
+            _INOTIFY_CORE = mod
+    return _INOTIFY_CORE
+
+
 def inotify_watch_dir(path) -> int:
     """Watch a directory for socket unlink/replace events; returns a non-blocking fd or -1 when unavailable.
 
     Selecting on this fd keeps stale-socket detection event-driven: 0 idle wakeups, immediate orphan exit.
     """
-    try:
-        ctypes = lazy("ctypes")
-        libc = ctypes.CDLL(None, use_errno=True)
-        fd = libc.inotify_init1(0o2000000 | 0o4000)        # IN_CLOEXEC | IN_NONBLOCK
-        if fd < 0:
-            return -1
-        IN_ATTRIB, IN_MOVED_FROM, IN_MOVED_TO, IN_CREATE, IN_DELETE = 0x4, 0x40, 0x80, 0x100, 0x200
-        mask = IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DELETE
-        wd = libc.inotify_add_watch(fd, os.fsencode(os.fspath(path)), mask)
-        if wd < 0:
-            os.close(fd)
-            return -1
-        return fd
-    except Exception:
-        return -1
+    return _inotify_core().watch_dir(path)
 
 
 def drain_inotify(fd: int) -> None:
-    if fd < 0:
-        return
-    while True:
-        try:
-            data = os.read(fd, 4096)
-        except (BlockingIOError, OSError):
-            return
-        if not data:
-            return
+    _inotify_core().drain(fd)
 
 
 def unlink_if_same_inode(path, bound_inode) -> None:

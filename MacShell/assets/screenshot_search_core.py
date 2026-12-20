@@ -1378,90 +1378,46 @@ _IN_WATCH_MASK = (
 )
 _IN_REBUILD_MASK = _IN_Q_OVERFLOW | _IN_DELETE_SELF | _IN_MOVE_SELF | _IN_UNMOUNT | _IN_IGNORED
 
-_INOTIFY_LIBC = None
-_INOTIFY_LOADED = False
-_INOTIFY_STRUCT = None
+_INOTIFY_CORE = None
 _INOTIFY_STATES = {}
 _INOTIFY_ATEXIT = False
 
 
-def _inotify_libc():
-    global _INOTIFY_LIBC, _INOTIFY_LOADED, _INOTIFY_STRUCT
-    if _INOTIFY_LOADED:
-        return _INOTIFY_LIBC
-    _INOTIFY_LOADED = True
-    try:
-        import ctypes
-        import ctypes.util
-        import struct
-        lib_name = ctypes.util.find_library("c") or "libc.so.6"
-        libc = ctypes.CDLL(lib_name, use_errno=True)
-        libc.inotify_init1.argtypes = [ctypes.c_int]
-        libc.inotify_init1.restype = ctypes.c_int
-        libc.inotify_add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-        libc.inotify_add_watch.restype = ctypes.c_int
-        _INOTIFY_STRUCT = struct.Struct("=iIII")
-        _INOTIFY_LIBC = libc
-    except Exception:
-        _INOTIFY_LIBC = None
-    return _INOTIFY_LIBC
+def _inotify_core():
+    global _INOTIFY_CORE
+    if _INOTIFY_CORE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inotify_core.py")
+        existing = sys.modules.get("macshell_inotify_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INOTIFY_CORE = existing
+        else:
+            spec = importlib.util.spec_from_file_location("macshell_inotify_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("inotify_core.py not found next to screenshot_search_core.py")
+            mod = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_inotify_core"] = mod
+            _INOTIFY_CORE = mod
+    return _INOTIFY_CORE
 
 
 def _inotify_init() -> int:
-    libc = _inotify_libc()
-    if libc is None:
-        return -1
-    try:
-        fd = int(libc.inotify_init1(_IN_NONBLOCK | _IN_CLOEXEC))
-    except Exception:
-        return -1
-    return fd if fd >= 0 else -1
+    return _inotify_core().init()
 
 
 def _inotify_add_watch(fd: int, path: str) -> int:
-    if fd < 0:
-        return -1
-    libc = _inotify_libc()
-    if libc is None:
-        return -1
-    try:
-        return int(libc.inotify_add_watch(fd, os.fsencode(path), _IN_WATCH_MASK))
-    except Exception:
-        return -1
+    return _inotify_core().add_watch(fd, path, _IN_WATCH_MASK)
 
 
 def _inotify_drain(fd: int):
     """Non-blocking inotify drain. Returns list of (wd, mask, name_bytes), or None on hard error."""
-    if fd is None or fd < 0:
-        return None
-    import errno as _errno
-    events = []
-    st = _INOTIFY_STRUCT
-    if st is None:
-        _inotify_libc()
-        st = _INOTIFY_STRUCT
-        if st is None:
-            return None
-    while True:
-        try:
-            data = os.read(fd, 65536)
-        except BlockingIOError:
-            break
-        except OSError as error:
-            if error.errno in (_errno.EAGAIN, _errno.EWOULDBLOCK):
-                break
-            return None
-        if not data:
-            break
-        off = 0
-        size = len(data)
-        while off + 16 <= size:
-            wd, mask, _cookie, length = st.unpack_from(data, off)
-            off += 16
-            name = data[off:off + min(length, max(0, size - off))].split(b"\x00", 1)[0]
-            off += (length + 15) & ~15
-            events.append((wd, mask, name))
-    return events
+    return _inotify_core().read_events(fd)
 
 
 def _inotify_destroy_state(key) -> None:

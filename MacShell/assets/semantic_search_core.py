@@ -206,72 +206,49 @@ _IN_CLOEXEC = 0x00080000
 _IN_DIR_MASK = (_IN_MODIFY | _IN_ATTRIB | _IN_CLOSE_WRITE | _IN_MOVED_FROM | _IN_MOVED_TO |
                 _IN_CREATE | _IN_DELETE | _IN_DELETE_SELF | _IN_MOVE_SELF)
 _IN_SOCK_MASK = _IN_DELETE | _IN_MOVED_FROM | _IN_MOVED_TO | _IN_CREATE | _IN_DELETE_SELF | _IN_MOVE_SELF
-_LIBC_INOTIFY = {"ready": False, "init1": None, "add_watch": None}
+_INOTIFY_CORE = None
 
 
-def _inotify_libc():
-    if not _LIBC_INOTIFY["ready"]:
-        try:
-            ctypes = _lazy("ctypes")
-            libc = ctypes.CDLL(None, use_errno=True)
-            init1 = libc.inotify_init1
-            init1.argtypes = [ctypes.c_int]
-            init1.restype = ctypes.c_int
-            add_watch = libc.inotify_add_watch
-            add_watch.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-            add_watch.restype = ctypes.c_int
-            _LIBC_INOTIFY["init1"] = init1
-            _LIBC_INOTIFY["add_watch"] = add_watch
-        except Exception:
-            _LIBC_INOTIFY["init1"] = None
-            _LIBC_INOTIFY["add_watch"] = None
-        _LIBC_INOTIFY["ready"] = True
-    return _LIBC_INOTIFY["init1"], _LIBC_INOTIFY["add_watch"]
+def _inotify_core():
+    global _INOTIFY_CORE
+    if _INOTIFY_CORE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inotify_core.py")
+        existing = sys.modules.get("macshell_inotify_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INOTIFY_CORE = existing
+        else:
+            util = _lazy("importlib.util")
+            spec = util.spec_from_file_location("macshell_inotify_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("inotify_core.py not found next to semantic_search_core.py")
+            mod = util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_inotify_core"] = mod
+            _INOTIFY_CORE = mod
+    return _INOTIFY_CORE
 
 
 def _inotify_open() -> int:
-    init1, _ = _inotify_libc()
-    if init1 is None:
-        return -1
-    try:
-        fd = int(init1(_IN_NONBLOCK | _IN_CLOEXEC))
-    except Exception:
-        return -1
-    return fd if fd >= 0 else -1
+    return _inotify_core().init()
 
 
 def _inotify_watch(fd: int, path: str, mask: int) -> int:
-    _, add_watch = _inotify_libc()
-    if fd < 0 or add_watch is None:
-        return -1
-    try:
-        return int(add_watch(fd, os.fsencode(path), mask))
-    except Exception:
-        return -1
+    return _inotify_core().add_watch(fd, path, mask)
 
 
 def _inotify_drain(fd: int) -> list[tuple[int, int]]:
     """Drain pending inotify events non-blockingly; returns [(wd, mask), ...]."""
     if fd < 0:
         return []
-    struct = _lazy("struct")
-    events: list[tuple[int, int]] = []
-    while True:
-        try:
-            buf = os.read(fd, 65536)
-        except BlockingIOError:
-            break
-        except OSError:
-            return [(-1, _IN_Q_OVERFLOW)]
-        if not buf:
-            break
-        pos = 0
-        size = len(buf)
-        while pos + 16 <= size:
-            wd, mask, _cookie, name_len = struct.unpack_from("iIII", buf, pos)
-            pos += 16 + name_len
-            events.append((wd, mask))
-    return events
+    events = _inotify_core().read_events(fd)
+    if events is None:
+        return [(-1, _IN_Q_OVERFLOW)]
+    return [(wd, mask) for wd, mask, _name in events]
 
 
 _FILE_DOC_CACHE = {

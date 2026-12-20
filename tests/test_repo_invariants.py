@@ -1,3 +1,4 @@
+import ast
 from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import functools
@@ -4583,6 +4584,91 @@ class RepoInvariantsTest(unittest.TestCase):
             "Loader with `active: false` but no sourceComponent:/source: "
             "(its .item would always be null):\n" + "\n".join(offenders),
         )
+
+    def test_single_canonical_inotify_ctypes_wrapper(self):
+        """Linux ctypes inotify bindings must live exclusively in MacShell/assets/inotify_core.py.
+
+        Five daemons previously maintained separate ctypes inotify_init1/inotify_add_watch wrappers,
+        causing repeated FD-ownership and watcher bugs across daemons (1531fa8, e9b81bb, c4b08bc, 5422715).
+        """
+        canonical_rel = "MacShell/assets/inotify_core.py"
+        canonical_path = ROOT / canonical_rel
+        self.assertTrue(
+            canonical_path.is_file(),
+            f"canonical inotify helper {canonical_rel} must exist",
+        )
+        canonical_tree = ast.parse(canonical_path.read_text(encoding="utf-8"), filename=canonical_rel)
+        canonical_defs = {
+            node.name
+            for node in ast.walk(canonical_tree)
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef))
+        }
+        required_api = {"init", "add_watch", "watch_dir", "drain", "read_events"}
+        self.assertGreaterEqual(
+            canonical_defs,
+            required_api,
+            f"{canonical_rel} missing required API: {sorted(required_api - canonical_defs)}",
+        )
+
+        banned_syscalls = frozenset({"inotify_init1", "inotify_add_watch", "inotify_rm_watch"})
+        banned_helpers = frozenset({"_inotify_libc", "_get_inotify_libc"})
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py") or rel == canonical_rel:
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(path.read_text(encoding="utf-8"), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Attribute) and node.attr in banned_syscalls:
+                    offenders.append(f"{rel}:{node.lineno}: duplicate ctypes {node.attr} wrapper (use {canonical_rel})")
+                elif isinstance(node, ast.Constant) and isinstance(node.value, str) and node.value in banned_syscalls:
+                    offenders.append(f"{rel}:{node.lineno}: dynamic ctypes {node.value!r} lookup (use {canonical_rel})")
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in banned_helpers:
+                    offenders.append(f"{rel}:{node.lineno}: duplicate inotify libc loader {node.name}() (use {canonical_rel})")
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate ctypes inotify wrappers outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+
+        # Behavioral check on canonical MacShell/assets/inotify_core.py (FD ownership & event parsing)
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("test_canonical_inotify_core", canonical_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        ino = importlib.util.module_from_spec(spec)
+        old_dbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(ino)
+        finally:
+            sys.dont_write_bytecode = old_dbc
+        self.assertIsNone(ino.read_events(-1))
+        self.assertEqual(ino.add_watch(-1, "/tmp"), -1)
+        ino.drain(-1)
+        with tempfile.TemporaryDirectory() as td:
+            missing = Path(td) / "does-not-exist"
+            before_fds = len(os.listdir("/proc/self/fd"))
+            self.assertEqual(ino.watch_dir(str(missing)), -1)
+            self.assertEqual(len(os.listdir("/proc/self/fd")), before_fds, "failed watch_dir must close its fd")
+            fd = ino.watch_dir(td, ino.IN_WATCH_MASK)
+            self.assertGreaterEqual(fd, 0)
+            try:
+                (Path(td) / "probe.txt").write_text("ok", encoding="utf-8")
+                events = ino.read_events(fd)
+                self.assertIsNotNone(events)
+                self.assertTrue(any(name == b"probe.txt" for _wd, _mask, name in events), events)
+                self.assertEqual(ino.read_events(fd), [])
+                (Path(td) / "probe2.txt").write_text("ok", encoding="utf-8")
+                ino.drain(fd)
+                self.assertEqual(ino.read_events(fd), [])
+            finally:
+                os.close(fd)
 
     def test_no_bytecode_or_archives(self):
         top_dirs = (
