@@ -457,66 +457,7 @@ def stream_guard(sock, cancel, deadline: float):
     return _core.stream_guard(sock, cancel, deadline)
 
 
-class _KeepAlive:
-    def __init__(self):
-        self._lock = _lazy("threading").Lock()
-        self._conn = None
-        self._target = None
-
-    def _drop_locked(self) -> None:
-        conn, self._conn, self._target = self._conn, None, None
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def drop(self) -> None:
-        with self._lock:
-            self._drop_locked()
-
-    def _acquire_locked(self, host: str, port: int, timeout: float):
-        target = (host, int(port))
-        if self._conn is not None and self._target != target:
-            self._drop_locked()
-        reused = self._conn is not None and self._conn.sock is not None
-        if self._conn is None:
-            self._conn = _http().HTTPConnection(host, int(port), timeout=timeout)
-            self._target = target
-        else:
-            self._conn.timeout = timeout
-            sock = self._conn.sock
-            if sock is not None and hasattr(sock, "settimeout"):
-                try:
-                    sock.settimeout(timeout)
-                except OSError:
-                    pass
-        return self._conn, reused
-
-
-_DEFAULT_KA = _KeepAlive()
-
-
-def _response_drained(r) -> bool:
-    if getattr(r, "will_close", True):
-        return False
-    isclosed = getattr(r, "isclosed", None)
-    if not callable(isclosed):
-        return False
-    try:
-        if isclosed():
-            return True
-    except Exception:
-        return False
-    length = getattr(r, "length", None)
-    return length is not None and length <= 0
-
-
-def _chat_stream_call(host, port, body, key, timeout, on_delta, cancel, keepalive):
-    fn = http_chat_stream
-    if getattr(fn, "__module__", None) == __name__:
-        return fn(host, port, body, key, timeout, on_delta, cancel, keepalive=keepalive)
-    return fn(host, port, body, key, timeout, on_delta, cancel)
+_DEFAULT_KA = _core.KeepAlive(http_factory=lambda: _http())
 
 
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
@@ -543,7 +484,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                 return 408, ""
             parts: list[str] = []
             saw_data = False
-            conn, reused = ka._acquire_locked(host, port, timeout)
+            conn, reused = ka._acquire_locked(host, port, timeout, http_factory=_http)
             done = None
             try:
                 if conn.sock is None:
@@ -567,7 +508,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     if time.monotonic() >= deadline:
                         ka._drop_locked()
                         return 408, ""
-                    if not _response_drained(r):
+                    if not _core.response_drained(r):
                         ka._drop_locked()
                     try:
                         obj = _json().loads(data or b"{}")
@@ -644,7 +585,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     if len(line_buf) > SSE_LINE_MAX:
                         ka._drop_locked()
                         return 413, "".join(parts)
-                if not _response_drained(r):
+                if not _core.response_drained(r):
                     ka._drop_locked()
                 return 200, "".join(parts)
             except (OSError, ValueError, _http().HTTPException):
@@ -684,7 +625,7 @@ class Daemon:
         self._gen_lock = _lazy("threading").Lock()
         self._wake_lock = _lazy("threading").RLock()
         self._jobs: _lazy("queue").Queue = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
-        self._ka = _KeepAlive()
+        self._ka = _core.KeepAlive(http_factory=lambda: _http())
         self._wake_r = self._wake_w = -1
         self.idle = load_config()["idleSec"]
         if os.environ.get("MACSHELL_WRITING_IDLE"):
@@ -814,8 +755,10 @@ class Daemon:
 
     def _chat_once(self, backend, messages, on_delta, cancel):
         host, port, key, slot = backend
-        return _chat_stream_call(host, port, build_chat_body(messages, True, slot), key,
-                                 REWRITE_TIMEOUT, on_delta, cancel, getattr(self, "_ka", None))
+        return _core.call_with_keepalive(
+            http_chat_stream, __name__, host, port, build_chat_body(messages, True, slot), key,
+            REWRITE_TIMEOUT, on_delta, cancel, keepalive=getattr(self, "_ka", None),
+        )
 
     def rewrite(self, mode: str, text: str, instruction: str, on_delta=None, cancel=None,
                 on_reset=None) -> dict:
@@ -1099,18 +1042,10 @@ class Daemon:
                     pass
 
     def _conns_guard(self):
-        lock = getattr(self, "_conns_lock", None)
-        if lock is None:
-            lock = _lazy("threading").RLock()
-            self._conns_lock = lock
-        return lock
+        return _core.ensure_rlock(self, "_conns_lock")
 
     def _enqueue_job(self, job) -> bool:
-        try:
-            self._jobs.put_nowait(job)
-            return True
-        except _lazy("queue").Full:
-            return False
+        return _core.enqueue_job(self._jobs, job)
 
     def _close(self, conn) -> None:
         with self._conns_guard():

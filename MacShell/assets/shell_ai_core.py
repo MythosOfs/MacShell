@@ -1444,72 +1444,7 @@ def _sse_cap_error(acc: SSEAccumulator) -> tuple[int, dict]:
     return 413, acc.to_message_data()
 
 
-class _KeepAlive:
-    def __init__(self):
-        self._lock = _c("threading").Lock()
-        self._conn = None
-        self._target = None
-
-    def _drop_locked(self) -> None:
-        conn, self._conn, self._target = self._conn, None, None
-        if conn is not None:
-            try:
-                conn.close()
-            except OSError:
-                pass
-
-    def drop(self) -> None:
-        with self._lock:
-            self._drop_locked()
-
-    def _acquire_locked(self, host: str, port: int, timeout: float):
-        target = (host, int(port))
-        if self._conn is not None and self._target != target:
-            self._drop_locked()
-        reused = self._conn is not None and self._conn.sock is not None
-        if self._conn is None:
-            self._conn = _http().HTTPConnection(host, int(port), timeout=timeout)
-            self._target = target
-        else:
-            self._conn.timeout = timeout
-            sock = self._conn.sock
-            if sock is not None and hasattr(sock, "settimeout"):
-                try:
-                    sock.settimeout(timeout)
-                except OSError:
-                    pass
-        return self._conn, reused
-
-
-_DEFAULT_KA = _KeepAlive()
-
-
-def _response_drained(r) -> bool:
-    if getattr(r, "will_close", True):
-        return False
-    isclosed = getattr(r, "isclosed", None)
-    if not callable(isclosed):
-        return False
-    try:
-        if isclosed():
-            return True
-    except Exception:
-        return False
-    length = getattr(r, "length", None)
-    return length is not None and length <= 0
-
-
-def _chat_stream_call(host, port, body, key, timeout, on_delta, cancel, keepalive):
-    fn = http_chat_stream
-    if getattr(fn, "__module__", None) == __name__:
-        return fn(host, port, body, key, timeout, on_delta, cancel, keepalive=keepalive)
-    return fn(host, port, body, key, timeout, on_delta, cancel)
-
-
-def _chat_json_call(fn, host, port, body, key, timeout, cancel, keepalive):
-    if getattr(fn, "__module__", None) == __name__:
-        return fn(host, port, body, key, timeout, cancel=cancel, keepalive=keepalive)
-    return fn(host, port, body, key, timeout, cancel=cancel)
+_DEFAULT_KA = _core.KeepAlive(http_factory=lambda: _http())
 
 
 def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
@@ -1538,7 +1473,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                 return 408, {}
             acc = SSEAccumulator()
             saw_data = False
-            conn, reused = ka._acquire_locked(host, port, timeout)
+            conn, reused = ka._acquire_locked(host, port, timeout, http_factory=_http)
             done = None
             try:
                 if conn.sock is None:
@@ -1562,7 +1497,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     if time.monotonic() >= deadline:
                         ka._drop_locked()
                         return 408, {}
-                    if not _response_drained(r):
+                    if not _core.response_drained(r):
                         ka._drop_locked()
                     try:
                         return r.status, _json().loads(data or b"{}")
@@ -1630,7 +1565,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     if len(line_buf) > SSE_MAX_LINE:
                         ka._drop_locked()
                         return _sse_cap_error(acc)
-                if not _response_drained(r):
+                if not _core.response_drained(r):
                     ka._drop_locked()
                 return 200, acc.to_message_data()
             except (OSError, ValueError, _http().HTTPException):
@@ -1665,7 +1600,7 @@ def http_chat_json(host: str, port: int, body: dict, key: str, timeout: float,
             if time.monotonic() >= deadline:
                 ka._drop_locked()
                 return 408, {}
-            conn, reused = ka._acquire_locked(host, port, timeout)
+            conn, reused = ka._acquire_locked(host, port, timeout, http_factory=_http)
             done = None
             try:
                 if conn.sock is None:
@@ -1690,7 +1625,7 @@ def http_chat_json(host: str, port: int, body: dict, key: str, timeout: float,
                 if time.monotonic() >= deadline:
                     ka._drop_locked()
                     return 408, {}
-                if not _response_drained(r):
+                if not _core.response_drained(r):
                     ka._drop_locked()
                 try:
                     return r.status, _json().loads(data or b"{}")
@@ -1741,7 +1676,7 @@ class LlamaSlot:
         self._warm_lock = _c("threading").Lock()
         self._proc_lock = _c("threading").RLock()
         self._last_lock = _c("threading").RLock()
-        self._ka = _KeepAlive()
+        self._ka = _core.KeepAlive(http_factory=lambda: _http())
 
     def _p_lock(self):
         lock = getattr(self, "_proc_lock", None)
@@ -2271,8 +2206,10 @@ class Daemon(LlamaSlot):
             body["id_slot"] = SLOT_CHAT
         try:
             if on_delta is not None:
-                status, data = _chat_stream_call(host, port, body, key, ASK_TIMEOUT, on_delta, cancel,
-                                                 getattr(self, "_ka", None))
+                status, data = _core.call_with_keepalive(
+                    http_chat_stream, __name__, host, port, body, key, ASK_TIMEOUT, on_delta, cancel,
+                    keepalive=getattr(self, "_ka", None),
+                )
             else:
                 status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
         except (OSError, _http().HTTPException) as e:
@@ -2301,8 +2238,10 @@ class Daemon(LlamaSlot):
             if cancel is None:
                 status, data = _h("http_json")(host, port, "POST", "/v1/chat/completions", body, key, ASK_TIMEOUT)
             else:
-                status, data = _chat_json_call(_h("http_chat_json"), host, port, body, key, ASK_TIMEOUT,
-                                               cancel, getattr(self.router, "_ka", None))
+                status, data = _core.call_with_keepalive(
+                    _h("http_chat_json"), __name__, host, port, body, key, ASK_TIMEOUT,
+                    cancel=cancel, keepalive=getattr(self.router, "_ka", None),
+                )
         except (OSError, _http().HTTPException) as e:
             # A hung router is dropped like a hung chat model: kept "verified", it cost every later ask ASK_TIMEOUT
             self.router.stop_llama()
@@ -2708,18 +2647,10 @@ class Daemon(LlamaSlot):
                 self._close(conn)
 
     def _conns_guard(self):
-        lock = getattr(self, "_conns_lock", None)
-        if lock is None:
-            lock = _c("threading").RLock()
-            self._conns_lock = lock
-        return lock
+        return _core.ensure_rlock(self, "_conns_lock")
 
     def _enqueue_job(self, job) -> bool:
-        try:
-            self._jobs.put_nowait(job)
-            return True
-        except _c("queue").Full:
-            return False
+        return _core.enqueue_job(self._jobs, job)
 
     def _close(self, conn) -> None:
         with self._conns_guard():

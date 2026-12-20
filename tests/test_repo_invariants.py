@@ -4777,6 +4777,161 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(ai_core.parse_sse_line("data: [1, 2]"), ("skip", None))
         self.assertEqual(ai_core.parse_sse_line("data: {broken"), ("skip", None))
 
+    def test_single_canonical_keepalive_and_response_drained(self):
+        """HTTP keep-alive and response-drain helpers must live exclusively in MacShell/assets/ai_core.py.
+
+        shell_ai_core.py and writing_tools_core.py previously duplicated _KeepAlive, _response_drained
+        (with bare `except Exception:`), and _chat_stream_call alongside ai_core.stream_guard/parse_sse_line.
+        """
+        canonical_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+
+        banned_classes = frozenset({"KeepAlive", "_KeepAlive"})
+        banned_funcs = frozenset({"response_drained", "_response_drained", "_chat_stream_call"})
+        canonical_ka_lines: list[int] = []
+        canonical_rd_nodes: list[ast.FunctionDef] = []
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if isinstance(node, ast.ClassDef) and node.name in banned_classes:
+                    if rel == canonical_rel and node.name == "KeepAlive":
+                        canonical_ka_lines.append(node.lineno)
+                    else:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate `class {node.name}` (use {canonical_rel}:KeepAlive)"
+                        )
+                elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in banned_funcs:
+                    if rel == canonical_rel and node.name == "response_drained":
+                        canonical_rd_nodes.append(node)
+                    else:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate `def {node.name}` (use {canonical_rel})"
+                        )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate KeepAlive/response_drained helpers outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(
+            len(canonical_ka_lines),
+            1,
+            f"expected exactly 1 `class KeepAlive` in {canonical_rel}, found {canonical_ka_lines}",
+        )
+        self.assertEqual(
+            len(canonical_rd_nodes),
+            1,
+            f"expected exactly 1 `def response_drained` in {canonical_rel}, found {len(canonical_rd_nodes)}",
+        )
+        # Ensure canonical response_drained uses specific exceptions, never bare `except:` or `except Exception:`.
+        for handler in ast.walk(canonical_rd_nodes[0]):
+            if isinstance(handler, ast.ExceptHandler):
+                self.assertIsNotNone(handler.type, "response_drained must not use bare `except:`")
+                if isinstance(handler.type, ast.Name):
+                    self.assertNotIn(
+                        handler.type.id,
+                        ("Exception", "BaseException"),
+                        "response_drained must catch specific exceptions, not bare `Exception`",
+                    )
+
+        # Behavioral checks on canonical ai_core helpers
+        import importlib.util
+        import queue as queue_mod
+        import types
+
+        spec = importlib.util.spec_from_file_location("test_canonical_ai_core_ka", canonical_path)
+        self.assertIsNotNone(spec)
+        self.assertIsNotNone(spec.loader)
+        ai_core = importlib.util.module_from_spec(spec)
+        old_dbc = sys.dont_write_bytecode
+        sys.dont_write_bytecode = True
+        try:
+            spec.loader.exec_module(ai_core)
+        finally:
+            sys.dont_write_bytecode = old_dbc
+
+        created: list[tuple] = []
+
+        class _FakeSock:
+            def __init__(self) -> None:
+                self.timeout = None
+
+            def settimeout(self, t) -> None:
+                self.timeout = t
+
+        class _FakeConn:
+            def __init__(self, host, port, timeout=None) -> None:
+                self.host = host
+                self.port = port
+                self.timeout = timeout
+                self.sock = _FakeSock()
+                self.closed = False
+                created.append((host, port, timeout))
+
+            def close(self) -> None:
+                self.closed = True
+
+        fake_http = types.SimpleNamespace(HTTPConnection=_FakeConn)
+        ka = ai_core.KeepAlive(http_factory=lambda: fake_http)
+        with ka._lock:
+            c1, reused1 = ka._acquire_locked("127.0.0.1", 8080, 5.0)
+            self.assertFalse(reused1)
+            c2, reused2 = ka._acquire_locked("127.0.0.1", 8080, 9.0)
+            self.assertTrue(reused2)
+            self.assertIs(c1, c2)
+            self.assertEqual(c2.sock.timeout, 9.0)
+            c3, reused3 = ka._acquire_locked("127.0.0.1", 8081, 4.0)
+            self.assertFalse(reused3)
+            self.assertTrue(c1.closed)
+            self.assertIsNot(c1, c3)
+        ka.drop()
+        self.assertTrue(c3.closed)
+        self.assertEqual(len(created), 2)
+
+        self.assertFalse(ai_core.response_drained(types.SimpleNamespace(will_close=True, isclosed=lambda: True)))
+        self.assertTrue(ai_core.response_drained(types.SimpleNamespace(will_close=False, isclosed=lambda: True)))
+        self.assertTrue(ai_core.response_drained(types.SimpleNamespace(will_close=False, isclosed=lambda: False, length=0)))
+        self.assertFalse(ai_core.response_drained(types.SimpleNamespace(will_close=False, isclosed=lambda: False, length=42)))
+
+        def _boom():
+            raise OSError("closed")
+
+        self.assertFalse(ai_core.response_drained(types.SimpleNamespace(will_close=False, isclosed=_boom)))
+
+        seen_kw: dict = {}
+
+        def _same_mod(a, keepalive=None):
+            seen_kw["same"] = (a, keepalive)
+            return "same"
+
+        def _other_mod(a):
+            seen_kw["other"] = a
+            return "other"
+
+        self.assertEqual(ai_core.call_with_keepalive(_same_mod, _same_mod.__module__, 1, keepalive="ka"), "same")
+        self.assertEqual(seen_kw["same"], (1, "ka"))
+        self.assertEqual(ai_core.call_with_keepalive(_other_mod, "different_module", 2, keepalive="ka"), "other")
+        self.assertEqual(seen_kw["other"], 2)
+
+        holder = types.SimpleNamespace()
+        l1 = ai_core.ensure_rlock(holder, "_conns_lock")
+        self.assertIs(l1, ai_core.ensure_rlock(holder, "_conns_lock"))
+
+        q = queue_mod.Queue(maxsize=1)
+        self.assertTrue(ai_core.enqueue_job(q, "a"))
+        self.assertFalse(ai_core.enqueue_job(q, "b"))
+
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
         """Every `# noqa` in shipped MacShell/assets/*.py must state why, and #!/bin/sh scripts must not suppress SC3xxx.
 

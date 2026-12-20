@@ -1281,3 +1281,86 @@ def parse_sse_line(line: str) -> tuple[str, dict | None]:
     except (ValueError, RecursionError):
         return ("skip", None)
     return ("data", obj) if isinstance(obj, dict) else ("skip", None)
+
+
+class KeepAlive:
+    """Single-slot HTTP/1.1 keep-alive connection holder with lazy http.client resolution."""
+
+    def __init__(self, http_factory=None) -> None:
+        self._lock = lazy("threading").Lock()
+        self._conn = None
+        self._target = None
+        self._http_factory = http_factory
+
+    def _drop_locked(self) -> None:
+        conn, self._conn, self._target = self._conn, None, None
+        if conn is not None:
+            try:
+                conn.close()
+            except OSError:
+                pass
+
+    def drop(self) -> None:
+        with self._lock:
+            self._drop_locked()
+
+    def _acquire_locked(self, host: str, port: int, timeout: float, http_factory=None):
+        target = (host, int(port))
+        if self._conn is not None and self._target != target:
+            self._drop_locked()
+        reused = self._conn is not None and self._conn.sock is not None
+        if self._conn is None:
+            factory = http_factory if http_factory is not None else self._http_factory
+            http_mod = factory() if factory is not None else lazy("http.client")
+            self._conn = http_mod.HTTPConnection(host, int(port), timeout=timeout)
+            self._target = target
+        else:
+            self._conn.timeout = timeout
+            sock = self._conn.sock
+            if sock is not None and hasattr(sock, "settimeout"):
+                try:
+                    sock.settimeout(timeout)
+                except OSError:
+                    pass
+        return self._conn, reused
+
+
+def response_drained(r) -> bool:
+    """True when an HTTPResponse finished cleanly and its keep-alive socket can be reused."""
+    if getattr(r, "will_close", True):
+        return False
+    isclosed = getattr(r, "isclosed", None)
+    if not callable(isclosed):
+        return False
+    try:
+        if isclosed():
+            return True
+    except (OSError, ValueError, RuntimeError, AttributeError, TypeError):
+        return False
+    length = getattr(r, "length", None)
+    return length is not None and length <= 0
+
+
+def call_with_keepalive(fn, module_name: str, *args, keepalive=None, **kwargs):
+    """Invoke `fn`, forwarding `keepalive=` only when `fn` is the unpatched function from `module_name`."""
+    if getattr(fn, "__module__", None) == module_name:
+        kwargs["keepalive"] = keepalive
+    return fn(*args, **kwargs)
+
+
+def ensure_rlock(obj, attr: str = "_conns_lock"):
+    """Lazily create and cache an RLock on `obj.<attr>` (safe on `__new__`-built test instances)."""
+    lock = getattr(obj, attr, None)
+    if lock is None:
+        lock = lazy("threading").RLock()
+        setattr(obj, attr, lock)
+    return lock
+
+
+def enqueue_job(jobs, job) -> bool:
+    """Non-blocking put onto a bounded queue; returns False when full."""
+    try:
+        jobs.put_nowait(job)
+        return True
+    except lazy("queue").Full:
+        return False
