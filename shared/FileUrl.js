@@ -1,5 +1,3 @@
-.pragma library
-
 // Canonical local-path -> file:// URL encoder shared across MacShell, MacLock, MacGreeter, and MacInstaller.
 //
 // - Empty / non-string input returns "".
@@ -9,6 +7,8 @@
 //   as URL fragments or query strings.
 function fromPath(path) {
     if (!path || typeof path !== "string") return "";
+    var stripped = path.replace(/[?#].*$/, "").toLowerCase();
+    if (/\.(?:qml|js|mjs|frag|qsb)$/.test(stripped)) return "";
     if (path.indexOf("file://") === 0) return path;
     if (path.charAt(0) !== "/") return "";
     return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");

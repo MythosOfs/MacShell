@@ -902,7 +902,7 @@ Window {
                         x: sgl.m - 1 - prefsGlassGeo.x
                         y: sgl.m - 1 - prefsGlassGeo.y
                         width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
-                        source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
+                        source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
                         // the sidebar only samples the left strip: decode into a box of twice the backdrop (both
                         // dimensions cap tall/portrait wallpapers), not the whole monitor
                         sourceSize: Qt.size(Math.max(1, Math.round(Math.min(prefsGlassGeo.mw, wp.width * 2))),
@@ -1073,7 +1073,7 @@ Window {
                             x: sbg.m - prefsGlassGeo.x
                             y: sbg.m - prefsGlassGeo.y
                             width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
-                            source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
+                            source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
                             sourceSize.width: prefsGlassGeo.mw
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true; smooth: true
@@ -5715,7 +5715,7 @@ Window {
                         readonly property int wght: b ? b.lockClockWeight : 680
                         Image {
                             anchors.fill: parent
-                            source: root.fileUrl(root.wallpaperFor(prefsGlassGeo.mon))
+                            source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
                             sourceSize.width: 640
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
@@ -6190,7 +6190,7 @@ Window {
                                 Rectangle { anchors.fill: parent; radius: 8; color: pal.ctrl }
                                 Image {
                                     anchors.fill: parent; anchors.margins: 1
-                                    source: root.fileUrl(spTile.pic)
+                                    source: FileUrl.fromPath(spTile.pic)
                                     sourceSize.width: 192
                                     fillMode: Image.PreserveAspectCrop
                                     asynchronous: true; smooth: true

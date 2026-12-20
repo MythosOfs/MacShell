@@ -8516,7 +8516,15 @@ Scope {
                     graceMs: 250
                     paintCursor: false
                     property real takenAt: 0
-                    function grab() { if (armed) { snap(); takenAt = Date.now(); } }
+                    function grab() {
+                        if (armed) {
+                            snap();
+                            takenAt = Date.now();
+                            ui.snapFresh = true;
+                            snapExpiryT.interval = Math.max(1, 3000 - (Date.now() - screenSnap.takenAt));
+                            snapExpiryT.restart();
+                        }
+                    }
                 }
                 property bool snapFresh: false
                 // a moment after a popover starts opening (its rect is known), measure what's behind it
@@ -8564,7 +8572,7 @@ Scope {
                 }
                 // refresh while the pointer rests on the bar with nothing open; a snapshot is "fresh" for 3 s
                 Timer { interval: 600; repeat: true; running: barHover.hovered && ui.pop === "" && win.barShown; onTriggered: screenSnap.grab() }
-                Timer { interval: 250; repeat: true; running: root.liquidActive && ui.snapFresh && ui.pop === ""; onTriggered: ui.snapFresh = (Date.now() - screenSnap.takenAt) < 3000 }
+                Timer { id: snapExpiryT; repeat: false; onTriggered: ui.snapFresh = false }
 
                 // keeps the (otherwise unseen) backdrop rendering so its window captures stay valid; draws one 1%-opaque pixel
                 ShaderEffectSource {
@@ -10631,7 +10639,7 @@ Scope {
                                     Image {
                                         id: wpTileImg
                                         anchors.fill: parent
-                                        source: root.fileUrl(wc.modelData.video ? wc.modelData.thumb : wc.modelData.path)
+                                        source: FileUrl.fromPath(wc.modelData.video ? wc.modelData.thumb : wc.modelData.path)
                                         sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
                                         fillMode: Image.PreserveAspectCrop
                                         asynchronous: true
@@ -10691,7 +10699,7 @@ Scope {
                                             AnimatedImage {
                                                 id: wpTilePreview
                                                 anchors.fill: parent
-                                                source: root.fileUrl(wc.modelData.preview)
+                                                source: FileUrl.fromPath(wc.modelData.preview)
                                                 sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
                                                 fillMode: Image.PreserveAspectCrop
                                                 asynchronous: true

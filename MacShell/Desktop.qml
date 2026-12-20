@@ -903,7 +903,7 @@ Scope {
                         fillMode: Image.PreserveAspectCrop
                         sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
                         source: w.glassNeeded && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
-                            ? root.dock.fileUrl(root.dock.wallpaperFor(w.modelData.name)) : ""
+                            ? FileUrl.fromPath(root.dock.wallpaperFor(w.modelData.name)) : ""
                     }
                     LiveWall {
                         anchors.fill: parent
@@ -1473,7 +1473,7 @@ Scope {
                     }
                     // fallback only: decodes the whole image, so it loads just when the header read (root.info.dims) found nothing
                     Image { id: probe; visible: false; asynchronous: true
-                            source: previewSheet.item && previewSheet.item.kind === "Image" && root.info.ready && !root.info.dims ? root.fileUrl(previewSheet.item.path) : "" }
+                            source: previewSheet.item && previewSheet.item.kind === "Image" && root.info.ready && !root.info.dims ? FileUrl.fromPath(previewSheet.item.path) : "" }
                     Item {
                         anchors.fill: parent
                         Image {
@@ -1555,7 +1555,7 @@ Scope {
                     onCloseRequested: open = false
                     function begin(it) {
                         item = it;
-                        var url = root.fileUrl(it.path);
+                        var url = FileUrl.fromPath(it.path);
                         pending = true;
                         pendTimer.restart();
                         freeTimer.stop();

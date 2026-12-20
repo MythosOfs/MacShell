@@ -12,6 +12,7 @@ import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "DesktopWidgets.js" as DesktopWidgets
 import "shared"
+import "shared/FileUrl.js" as FileUrl
 
 Item {
     id: root
@@ -383,7 +384,7 @@ Item {
                 Image {
                     id: pImg
                     anchors.fill: parent
-                    source: root.host ? root.host.fileUrl(root.photo) : ""
+                    source: root.host ? FileUrl.fromPath(root.photo) : ""
                     fillMode: Image.PreserveAspectCrop; asynchronous: true; smooth: true
                     sourceSize: Qt.size(720, 720)
                     opacity: status === Image.Ready ? 1 : 0

@@ -50,7 +50,7 @@ Item {
         Image {
             id: wall
             anchors.fill: parent
-            source: ls.st.wallpaper ? ls.localFileUrl(ls.st.wallpaper) : ""
+            source: ls.st.wallpaper ? FileUrl.fromPath(ls.st.wallpaper) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             cache: true
@@ -72,7 +72,7 @@ Item {
             sourceComponent: Item {
                 MediaPlayer {
                     id: aerialMp
-                    source: wallVideo.videoSrc ? ls.localFileUrl(wallVideo.videoSrc) : ""
+                    source: wallVideo.videoSrc ? FileUrl.fromPath(wallVideo.videoSrc) : ""
                     loops: MediaPlayer.Infinite
                     playbackRate: ls.leaving ? 0.12 : (wallVideo.isAerial ? (ls.st.aerialRate || 1.0) : 1.0)
                     Behavior on playbackRate { NumberAnimation { duration: 420; easing.type: Easing.OutCubic } }
@@ -141,7 +141,7 @@ Item {
                 readonly property bool playing: bgMp.hasVideo && bgMp.playbackState === MediaPlayer.PlayingState
                 MediaPlayer {
                     id: bgMp
-                    source: ls.canvasVideo !== "" ? ls.localFileUrl(ls.canvasVideo) : ""
+                    source: ls.canvasVideo !== "" ? FileUrl.fromPath(ls.canvasVideo) : ""
                     loops: MediaPlayer.Infinite
                     videoOutput: bgVo
                     audioOutput: null
@@ -1226,7 +1226,6 @@ Item {
     readonly property string canvasMode: ls.st && ls.st.artBg && ls.st.canvasMode !== undefined ? ls.st.canvasMode : "off"
     readonly property string canvasKey: JSON.stringify([trackKey, trackArtUrl, spotifyTrackId, canvasMode])
     readonly property string canvasScript: decodeURIComponent(Qt.resolvedUrl("canvas_fetcher.py").toString().replace(/^file:\/\//, ""))
-    function localFileUrl(path) { return FileUrl.fromPath(path); }
     function clearCanvas() {
         canvasVideo = "";
         canvasSource = "";
@@ -1268,7 +1267,7 @@ Item {
                 if (ls.canvasRequestKey !== ls.canvasKey) return;
                 var data;
                 try { data = JSON.parse(line); } catch (e) { return; }
-                if (data.localArt) ls.localCoverUrl = ls.localFileUrl(data.localArt);
+                if (data.localArt) ls.localCoverUrl = FileUrl.fromPath(data.localArt);
                 if (data.videoPath !== undefined) {
                     ls.canvasVideo = data.videoPath;
                     ls.canvasSource = data.source;
@@ -1673,7 +1672,7 @@ Item {
             Image {
                 id: avatarImg
                 anchors.fill: parent
-                source: ls.st.avatar ? ls.localFileUrl(ls.st.avatar) : ""
+                source: ls.st.avatar ? FileUrl.fromPath(ls.st.avatar) : ""
                 fillMode: Image.PreserveAspectCrop
                 asynchronous: true; smooth: true; mipmap: true
                 sourceSize: Qt.size(256, 256)

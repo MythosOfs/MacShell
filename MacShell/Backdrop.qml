@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import "shared/FileUrl.js" as FileUrl
 
                     Item {
     property var barRef: null
@@ -86,7 +87,7 @@ import Quickshell
                             z: -2
                             anchors.fill: parent
                             visible: status === Image.Ready
-                            source: barRef.fileUrl(barRef.wallpaperFor(winRef.modelData.name))
+                            source: FileUrl.fromPath(barRef.wallpaperFor(winRef.modelData.name))
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -116,7 +117,7 @@ import Quickshell
                             sourceComponent: WidgetGlassSource {
                                 screenW: winRef.modelData.width
                                 screenH: winRef.modelData.height
-                                wallUrl: barRef.fileUrl(barRef.wallpaperFor(winRef.modelData.name))
+                                wallUrl: FileUrl.fromPath(barRef.wallpaperFor(winRef.modelData.name))
                                 wallVideo: barRef.glassVideo
                                 sharedWall: barLiveWall
                                 glassBlur: barRef.hub.widgets.glassBlur

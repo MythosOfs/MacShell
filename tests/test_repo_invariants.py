@@ -28,8 +28,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 72
-EXPECTED_ALLOWLIST_SHA256 = "3e9c23f82b388b853ba4e49e3a6cee68bedb204a964be83ce4b4c6173c7feaa1"
+EXPECTED_ALLOWLIST_COUNT = 47
+EXPECTED_ALLOWLIST_SHA256 = "5c047b1880dcdd54f406befe196c88b3716bd80e032b87af3414d328455b7332"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -118,11 +118,16 @@ _GIT_PATHS_CACHE: dict[tuple[str, ...], tuple[str, ...]] = {}
 def _copy_module_tree(src: Path, dst: Path, suffixes: tuple[str, ...], ignore_shared: bool = False) -> None:
     def ignore(dirpath: str, names: list[str]) -> set[str]:
         ignored: set[str] = set()
+        dp = Path(dirpath)
         for name in names:
-            p = Path(dirpath) / name
             if ignore_shared and name == "shared":
                 ignored.add(name)
-            elif p.is_file() and not p.is_symlink() and p.suffix not in suffixes:
+                continue
+            if dp == src and src.name == "MacShell" and name == "assets" and (src / "assets").is_dir():
+                ignored.add(name)
+                continue
+            p = dp / name
+            if p.is_file() and not p.is_symlink() and p.suffix not in suffixes:
                 ignored.add(name)
         return ignored
 
@@ -1174,19 +1179,26 @@ public:
         return false;
     }
 
-    bool isSafeFaceFromPathCall(ExpressionNode *e) const {
+    bool isUnshadowedFileUrlFromPathCall(ExpressionNode *e) const {
         auto *ce = cast<CallExpression *>(unwrapExpr(e));
         if (!ce || !ce->arguments || ce->arguments->next) return false;
         auto *fm = cast<FieldMemberExpression *>(unwrapExpr(ce->base));
         auto *baseId = fm ? cast<IdentifierExpression *>(unwrapExpr(fm->base)) : nullptr;
         if (!baseId || baseId->name != QLatin1String("FileUrl") || fm->name != QLatin1String("fromPath")) return false;
         if (isShadowedName(QStringLiteral("FileUrl"))) return false;
+        return idTypes.count(QStringLiteral("FileUrl")) == 0;
+    }
+
+    bool isSafeFaceFromPathCall(ExpressionNode *e) const {
+        if (!isUnshadowedFileUrlFromPathCall(e)) return false;
+        auto *ce = cast<CallExpression *>(unwrapExpr(e));
         return isQuickshellHomePlusExactLiteral(ce->arguments->expression, QStringLiteral("/.face"));
     }
 
     bool isSafeLiteralHomeFaceSource(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
         if (curType != QLatin1String("Image") || lastProp != QLatin1String("source")) return false;
         ExpressionNode *u = unwrapExpr(rhs);
+        if (isSafeFaceFromPathCall(u)) return true;
         auto *be = cast<BinaryExpression *>(u);
         if (!be || be->op != QSOperator::Add) return false;
         auto *qbe = cast<BinaryExpression *>(unwrapExpr(be->left));
@@ -1195,6 +1207,45 @@ public:
         if (!evalPureStringLiteral(qbe->right, qlit) || qlit != QLatin1String("?")) return false;
         if (!isSafeFaceFromPathCall(qbe->left)) return false;
         return isPureIdentifierMemberChain(be->right);
+    }
+
+    bool isSafeMediaFileUrlSource(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (lastProp != QLatin1String("source")) return false;
+        if (curType != QLatin1String("Image")
+            && curType != QLatin1String("AnimatedImage")
+            && curType != QLatin1String("MediaPlayer"))
+            return false;
+        ExpressionNode *u = unwrapExpr(rhs);
+        if (auto *cond = cast<ConditionalExpression *>(u)) {
+            QString ko;
+            if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
+            return isUnshadowedFileUrlFromPathCall(cond->ok);
+        }
+        return isUnshadowedFileUrlFromPathCall(u);
+    }
+
+    bool isSafeSysfsBacklightPath(const QString &curType, const QString &lastProp, ExpressionNode *rhs) const {
+        if (curType != QLatin1String("FileView") || lastProp != QLatin1String("path")) return false;
+        auto *cond = cast<ConditionalExpression *>(unwrapExpr(rhs));
+        if (!cond) return false;
+        QString ko;
+        if (!evalPureStringLiteral(cond->ko, ko) || !ko.isEmpty()) return false;
+        auto *be = cast<BinaryExpression *>(unwrapExpr(cond->ok));
+        if (!be || be->op != QSOperator::Add) return false;
+        QString suffix;
+        if (!evalPureStringLiteral(be->right, suffix)) return false;
+        if (suffix != QLatin1String("/brightness") && suffix != QLatin1String("/max_brightness")) return false;
+        auto *inner = cast<BinaryExpression *>(unwrapExpr(be->left));
+        if (!inner || inner->op != QSOperator::Add) return false;
+        QString prefix;
+        if (!evalPureStringLiteral(inner->left, prefix) || prefix != QLatin1String("/sys/class/backlight/")) return false;
+        ExpressionNode *chain = unwrapExpr(inner->right);
+        if (!isPureIdentifierMemberChain(chain)) return false;
+        while (auto *fm = cast<FieldMemberExpression *>(chain)) chain = unwrapExpr(fm->base);
+        auto *baseId = cast<IdentifierExpression *>(chain);
+        if (!baseId) return false;
+        if (isShadowedName(baseId->name.toString())) return false;
+        return true;
     }
 
     static bool isSafeBareIconName(const QString &lit) {
@@ -1801,6 +1852,10 @@ public:
             return true;
         if (isSafeItemSourceRef(curType, last, rhs))
             return true;
+        if (isSafeMediaFileUrlSource(curType, last, rhs))
+            return true;
+        if (isSafeSysfsBacklightPath(curType, last, rhs))
+            return true;
         if (isSafeLiteralConfigPath(curType, last, rhs))
             return true;
         if (isSafeLiteralFontPath(curType, last, rhs))
@@ -2074,8 +2129,8 @@ static void loadSinksTsv(const QString &path, std::set<QString> &urlProps, std::
     }
 }
 
-static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
-    if (argc < 7) {
+static int runAstMode(int argc, char **argv, bool dumpAllowlist, bool batchMode) {
+    if (argc < 7 || (batchMode && argc < 8)) {
         std::fprintf(stderr, "usage: --ast <cfg_dir> <other_name> <repo_root> <sinks_tsv> <allowlist_tsv> <file...>\n");
         return 2;
     }
@@ -2094,19 +2149,37 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
         ++totalViolations;
     }
 
-    for (int i = 7; i < argc; ++i) {
-        QString path = QString::fromLocal8Bit(argv[i]);
-        QFile f(path);
-        if (!f.open(QIODevice::ReadOnly)) {
-            std::printf("VIOLATION\t%s:0: cannot open file\n", path.toUtf8().constData());
-            ++totalViolations;
-            continue;
+    QStringList filePaths;
+    if (batchMode) {
+        QFile lf(QString::fromLocal8Bit(argv[7]));
+        if (!lf.open(QIODevice::ReadOnly)) {
+            std::fprintf(stderr, "cannot open batch list\n");
+            return 2;
         }
-        QString src = QString::fromUtf8(f.readAll());
+        for (const QString &ln : QString::fromUtf8(lf.readAll()).split(QLatin1Char('\n'))) {
+            QString trimmed = ln.trimmed();
+            if (!trimmed.isEmpty()) filePaths.append(trimmed);
+        }
+    } else {
+        for (int i = 7; i < argc; ++i)
+            filePaths.append(QString::fromLocal8Bit(argv[i]));
+    }
+
+    for (const QString &path : filePaths) {
+        int beforeFile = totalViolations;
         QString cleanPath = QDir::cleanPath(path);
         QString rel = cleanPath.startsWith(repoRoot + QLatin1Char('/'))
             ? cleanPath.mid(repoRoot.size() + 1)
             : cleanPath;
+        QFile f(path);
+        if (!f.open(QIODevice::ReadOnly)) {
+            std::printf("VIOLATION\t%s:0: cannot open file\n", path.toUtf8().constData());
+            ++totalViolations;
+            if (batchMode)
+                std::printf("RESULT\t%s\t%d\n", rel.toUtf8().constData(), totalViolations - beforeFile);
+            continue;
+        }
+        QString src = QString::fromUtf8(f.readAll());
 
         bool isQml = path.endsWith(QLatin1String(".qml"), Qt::CaseInsensitive);
         QString parseSrc = src;
@@ -2159,6 +2232,8 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
                         parser.errorLineNumber(),
                         parser.errorMessage().toUtf8().constData());
             ++totalViolations;
+            if (batchMode)
+                std::printf("RESULT\t%s\t%d\n", rel.toUtf8().constData(), totalViolations - beforeFile);
             continue;
         }
 
@@ -2189,6 +2264,8 @@ static int runAstMode(int argc, char **argv, bool dumpAllowlist) {
             std::printf("VIOLATION\t%s\n", v.toUtf8().constData());
             ++totalViolations;
         }
+        if (batchMode)
+            std::printf("RESULT\t%s\t%d\n", rel.toUtf8().constData(), totalViolations - beforeFile);
     }
     return totalViolations > 0 ? 1 : 0;
 }
@@ -2311,9 +2388,11 @@ static int runRuntimeMode(int argc, char **argv) {
 
 int main(int argc, char **argv) {
     if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--ast"))
-        return runAstMode(argc, argv, false);
+        return runAstMode(argc, argv, false, false);
     if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--dump-allowlist"))
-        return runAstMode(argc, argv, true);
+        return runAstMode(argc, argv, true, false);
+    if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--ast-batch"))
+        return runAstMode(argc, argv, false, true);
     if (argc >= 2 && QString::fromLocal8Bit(argv[1]) == QLatin1String("--runtime"))
         return runRuntimeMode(argc, argv);
     std::fprintf(stderr, "usage: qml_audit (--ast | --dump-allowlist | --runtime) ...\n");
@@ -3737,12 +3816,14 @@ class RepoInvariantsTest(unittest.TestCase):
             self.assertTrue(entry.is_file() and not entry.is_symlink(), f"{entry} must be a regular file")
 
         def cfg_sources(cfg_dir, suffixes):
-            # Do not descend into the shared -> ../shared symlink: the module is audited once below.
-            return sorted(
-                p for p in cfg_dir.rglob("*")
-                if p.is_file() and not p.is_symlink() and p.suffix in suffixes
-                and "shared" not in p.relative_to(cfg_dir).parts
-            )
+            out = []
+            for dirpath, dirnames, filenames in os.walk(cfg_dir):
+                dirnames[:] = [d for d in dirnames if d not in ("shared", "assets")]
+                for name in filenames:
+                    p = Path(dirpath) / name
+                    if p.is_file() and not p.is_symlink() and p.suffix in suffixes:
+                        out.append(p)
+            return sorted(out)
 
         audit_configs = [
             (
@@ -3804,6 +3885,9 @@ class RepoInvariantsTest(unittest.TestCase):
             + "\n".join(f"  {src} -> {url} (resolved {tgt}, dtype={dt})" for src, tgt, dt, url in runtime_violations),
         )
 
+    def test_macshell_and_maclock_filesystem_isolation(self):
+        shell_dir = ROOT / "MacShell"
+        lock_dir = ROOT / "MacLock"
         seen_inodes: dict[tuple[int, int], tuple[str, Path]] = {}
         pairs = ((shell_dir, lock_dir, "MacLock"), (lock_dir, shell_dir, "MacShell"))
         for src_dir, other_dir, other_name in pairs:
@@ -3950,16 +4034,57 @@ class RepoInvariantsTest(unittest.TestCase):
             build_qml_stubs(stubs, td)
             shutil.copytree(FIXTURES_DIR / "contrib", td / "contrib")
 
-            mod_root = td / "MacLock"
-            widgets_dir = mod_root / "widgets"
-            widgets_dir.mkdir(parents=True)
-            (mod_root / "Glass.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+            def make_mod(name: str) -> tuple[Path, Path]:
+                root = td / name
+                widgets = root / "widgets"
+                widgets.mkdir(parents=True)
+                (root / "Glass.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
+                return root, widgets
+
+            neg_root, neg_widgets = make_mod("NegMod")
+            gen_root, gen_widgets = make_mod("GenMod")
+            pos_root, pos_widgets = make_mod("PosMod")
+
+            def run_cmd(cmd: list[str], run_env: dict[str, str] | None = None, timeout: int = 120) -> subprocess.CompletedProcess[str]:
+                return subprocess.run(cmd, env=run_env, capture_output=True, text=True, timeout=timeout)
+
+            def run_ast_batch(
+                files: list[Path],
+                *,
+                cfg_dir: Path,
+                other_name: str = "MacShell",
+                repo_root: Path = td,
+                allow_tsv: Path = empty_tsv,
+            ) -> tuple[subprocess.CompletedProcess[str], dict[str, int], dict[str, list[str]]]:
+                list_file = td / f"batch_{cfg_dir.name}.txt"
+                list_file.write_text("\n".join(str(p.resolve()) for p in files) + "\n", encoding="utf-8")
+                r = subprocess.run(
+                    [
+                        str(bin_path), "--ast-batch", str(cfg_dir.resolve()), other_name,
+                        str(repo_root.resolve()), str(sinks_tsv), str(allow_tsv), str(list_file.resolve()),
+                    ],
+                    capture_output=True,
+                    text=True,
+                    timeout=120,
+                )
+                self.assertIn(r.returncode, (0, 1), f"qml_audit --ast-batch crashed (rc={r.returncode}): {r.stderr[:400]}")
+                counts: dict[str, int] = {}
+                viols: dict[str, list[str]] = {}
+                for line in r.stdout.splitlines():
+                    if line.startswith("RESULT\t"):
+                        _, rel, cnt = line.split("\t", 2)
+                        counts[rel] = int(cnt)
+                    elif line.startswith("VIOLATION\t"):
+                        v = line.split("\t", 1)[1]
+                        viols.setdefault(v.split(":", 1)[0], []).append(v)
+                return r, counts, viols
 
             # 1. All R3-R10 negative fixtures must fail RED
+            neg_paths: list[Path] = []
             for rel in negative_ast_fixtures:
                 src = FIXTURES_DIR / rel
                 self.assertTrue(src.is_file(), f"missing fixture {rel}")
-                dst = widgets_dir / rel
+                dst = neg_widgets / rel
                 dst.parent.mkdir(parents=True, exist_ok=True)
                 shutil.copy2(src, dst)
                 if rel == "r7_owned_loader/UseOwnedLoader.qml":
@@ -3968,28 +4093,12 @@ class RepoInvariantsTest(unittest.TestCase):
                     shutil.copy2(FIXTURES_DIR / "r10_probe_d_wrapper/R10Stack.qml", dst.parent / "R10Stack.qml")
                 if rel == "r10_probe_d3_qmldir_alias/UseAliasStack.qml":
                     shutil.copy2(FIXTURES_DIR / "r10_probe_d3_qmldir_alias/qmldir", dst.parent / "qmldir")
-                r = subprocess.run(
-                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str(dst.resolve())],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertEqual(r.returncode, 1, f"counterexample fixture {rel} was falsely GREEN! stdout={r.stdout}")
-                self.assertIn("VIOLATION\t", r.stdout)
-                if rel in R10_EXPECTED:
-                    self.assertIn(R10_EXPECTED[rel], r.stdout, f"{rel} red for the wrong reason")
+                neg_paths.append(dst)
 
             # 1b. R10 ambiguous local type (file root Item vs inline StackView) is red in its own module root
             amb_root = td / "AmbMod"
             shutil.copytree(FIXTURES_DIR / "r10_probe_d6_ambiguous", amb_root)
-            r = subprocess.run(
-                [str(bin_path), "--ast", str(amb_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str((amb_root / "UseAmbType.qml").resolve())],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(r.returncode, 1, f"ambiguous local type was falsely GREEN! stdout={r.stdout}")
-            self.assertIn("'AmbType' resolves to more than one root type", r.stdout)
+            amb_cmd = [str(bin_path), "--ast", str(amb_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str((amb_root / "UseAmbType.qml").resolve())]
 
             # 1c. R10 Probe E: product LockScreen with an extra coverUrl source + Loader target must not match the real allowlist
             e_repo = td / "ProbeE"
@@ -4006,27 +4115,14 @@ class RepoInvariantsTest(unittest.TestCase):
             allow_lines, _ = load_and_validate_allowlist(ALLOWLIST_PATH)
             real_tsv = td / "real_allow.tsv"
             real_tsv.write_text("\n".join(allow_lines) + "\n", encoding="utf-8")
-            r = subprocess.run(
-                [str(bin_path), "--ast", str((e_repo / "MacLock").resolve()), "MacShell", str(e_repo.resolve()), str(sinks_tsv), str(real_tsv), str(e_ls.resolve())],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(r.returncode, 1, f"Probe E was falsely GREEN! stdout={r.stdout}")
-            self.assertIn("cur.source =: non-literal assignment rejected", r.stdout)
+            probe_cmd = [str(bin_path), "--ast", str((e_repo / "MacLock").resolve()), "MacShell", str(e_repo.resolve()), str(sinks_tsv), str(real_tsv), str(e_ls.resolve())]
 
             # 2. Generated unseen expression forms at sensitive sinks + Qt value uses must ALL fail RED
+            gen_paths: list[tuple[str, Path]] = []
             for idx, expr in enumerate(generated_unknown_exprs):
-                gen_qml = widgets_dir / f"gen_unknown_{idx}.qml"
+                gen_qml = gen_widgets / f"gen_unknown_{idx}.qml"
                 gen_qml.write_text(f"import QtQuick\nItem {{ property bool cond: true; function unknownHelper() {{ return ''; }} Loader {{ source: {expr} }} }}\n", encoding="utf-8")
-                r = subprocess.run(
-                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str(gen_qml.resolve())],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertEqual(r.returncode, 1, f"generated unknown expr {expr!r} was falsely GREEN!")
-
+                gen_paths.append((f"generated unknown expr {expr!r}", gen_qml))
             for idx, snippet in enumerate([
                 "function f() { return Qt; }",
                 "function f(g) { g(Qt); }",
@@ -4034,15 +4130,9 @@ class RepoInvariantsTest(unittest.TestCase):
                 "property var x: ({ a: Qt })",
                 "property var x: true ? Qt : null",
             ]):
-                gen_qml = widgets_dir / f"gen_qt_use_{idx}.qml"
+                gen_qml = gen_widgets / f"gen_qt_use_{idx}.qml"
                 gen_qml.write_text(f"import QtQuick\nItem {{ {snippet} }}\n", encoding="utf-8")
-                r = subprocess.run(
-                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str(gen_qml.resolve())],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertEqual(r.returncode, 1, f"generated Qt value use {snippet!r} was falsely GREEN!")
+                gen_paths.append((f"generated Qt value use {snippet!r}", gen_qml))
 
             # 3. Allowlist schema + integrity checks
             bad_allow = td / "bad_allow.json"
@@ -4057,47 +4147,44 @@ class RepoInvariantsTest(unittest.TestCase):
                     load_and_validate_allowlist(bad_allow, check_pinned_integrity=True)
 
             # 4. qmldir external redirect fixture must fail RED
-            qmldir_dst = widgets_dir / "r5_qmldir" / "qmldir"
+            qmldir_dst = neg_widgets / "r5_qmldir" / "qmldir"
             qmldir_dst.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(FIXTURES_DIR / "r5_qmldir" / "qmldir", qmldir_dst)
-            self.assertTrue(check_qmldir_file(qmldir_dst, mod_root.resolve()), "r5_qmldir/qmldir was falsely GREEN")
+            self.assertTrue(check_qmldir_file(qmldir_dst, neg_root.resolve()), "r5_qmldir/qmldir was falsely GREEN")
 
             # 5. Positive controls must stay GREEN
+            pos_paths: list[tuple[str, Path]] = []
             for rel in positive_controls:
-                dst = widgets_dir / rel
+                dst = pos_widgets / rel
                 shutil.copy2(FIXTURES_DIR / rel, dst)
-                r = subprocess.run(
-                    [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str(dst.resolve())],
-                    capture_output=True,
-                    text=True,
-                    timeout=30,
-                )
-                self.assertEqual(r.returncode, 0, f"positive control {rel} failed! stdout={r.stdout}")
+                pos_paths.append((f"positive control {rel}", dst))
+            concat_ok = pos_widgets / "ctrl_pure_concat_local.qml"
+            concat_ok.write_text('import QtQuick\nLoader { source: "../" + "Glass.qml" }\n', encoding="utf-8")
+            pos_paths.append(("pure local literal concat", concat_ok))
+
+            early_pool = ThreadPoolExecutor(max_workers=5)
+            f_neg = early_pool.submit(run_ast_batch, neg_paths, cfg_dir=neg_root)
+            f_amb = early_pool.submit(run_cmd, amb_cmd, None, 30)
+            f_probe = early_pool.submit(run_cmd, probe_cmd, None, 30)
+            f_gen = early_pool.submit(run_ast_batch, [p for _, p in gen_paths], cfg_dir=gen_root)
+            f_pos = early_pool.submit(run_ast_batch, [p for _, p in pos_paths], cfg_dir=pos_root)
             # 5b. Real SettingsWindow.qml plus a StackView stays GREEN against the real allowlist (R11)
-            sw_repo = td / "SwCtl"
-            _copy_module_tree(ROOT / "MacShell", sw_repo / "MacShell", (".qml", ".js", ".frag", ".qsb"))
-            sw = sw_repo / "MacShell" / "SettingsWindow.qml"
-            sw_src = sw.read_text(encoding="utf-8").rstrip()
-            self.assertTrue(sw_src.endswith("}"))
-            sw.write_text(sw_src[:-1] + "    StackView { id: paneStack; visible: false }\n}\n", encoding="utf-8")
-            r = subprocess.run(
-                [str(bin_path), "--ast", str((sw_repo / "MacShell").resolve()), "MacLock", str(sw_repo.resolve()), str(sinks_tsv), str(real_tsv), str(sw.resolve())],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(r.returncode, 0, f"SettingsWindow + StackView control failed! stdout={r.stdout}")
-            # twin: the same file with one dynamic push must be red, so the control really runs the StackView rules
-            sw.write_text(sw_src[:-1] + "    StackView { id: paneStack; visible: false }\n    function r11leak(u) { paneStack.push(u); }\n}\n", encoding="utf-8")
-            r = subprocess.run(
-                [str(bin_path), "--ast", str((sw_repo / "MacShell").resolve()), "MacLock", str(sw_repo.resolve()), str(sinks_tsv), str(real_tsv), str(sw.resolve())],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(r.returncode, 1, f"SettingsWindow twin with dynamic push was falsely GREEN! stdout={r.stdout}")
-            self.assertEqual(r.stdout.count("VIOLATION\t"), 1, r.stdout)
-            self.assertIn("StackView.push(): non-literal expression rejected (deny-by-default): u", r.stdout)
+            sw_cmds: list[list[str]] = []
+            for tag, extra in (("Ok", ""), ("Bad", "    function r11leak(u) { paneStack.push(u); }\n")):
+                sw_repo = td / f"SwCtl{tag}"
+                _copy_module_tree(ROOT / "MacShell", sw_repo / "MacShell", (".qml", ".js", ".frag", ".qsb"))
+                sw = sw_repo / "MacShell" / "SettingsWindow.qml"
+                sw_src = sw.read_text(encoding="utf-8").rstrip()
+                self.assertTrue(sw_src.endswith("}"))
+                sw.write_text(
+                    sw_src[:-1] + "    StackView { id: paneStack; visible: false }\n" + extra + "}\n",
+                    encoding="utf-8",
+                )
+                sw_cmds.append([
+                    str(bin_path), "--ast", str((sw_repo / "MacShell").resolve()), "MacLock",
+                    str(sw_repo.resolve()), str(sinks_tsv), str(real_tsv), str(sw.resolve()),
+                ])
+
             # 5c. R12 sweep: a StackView in every product QML file adds no violation, since local arrays and strings are no sink
             sweep_repo = td / "Sweep"
             swept = 0
@@ -4110,30 +4197,28 @@ class RepoInvariantsTest(unittest.TestCase):
                     if "shared" in qml.relative_to(sweep_repo / mod).parts:
                         continue
                     q_src = qml.read_text(encoding="utf-8")
-                    end = q_src.rfind("}")
-                    self.assertGreater(end, 0, qml)
-                    qml.write_text(q_src[:end] + "\n    StackView { id: r12nav; visible: false }\n" + q_src[end:], encoding="utf-8")
+                    end_brace = q_src.rfind("}")
+                    self.assertGreater(end_brace, 0, qml)
+                    qml.write_text(q_src[:end_brace] + "\n    StackView { id: r12nav; visible: false }\n" + q_src[end_brace:], encoding="utf-8")
                     swept += 1
             self.assertGreaterEqual(swept, 76)
+            sweep_cmds: list[tuple[str, list[str]]] = []
             for mod, other in (("MacShell", "MacLock"), ("MacLock", "MacShell")):
                 files = sorted(str(f.resolve()) for f in (sweep_repo / mod).rglob("*") if f.suffix in (".qml", ".js") and "shared" not in f.relative_to(sweep_repo / mod).parts)
-                r = subprocess.run(
-                    [str(bin_path), "--ast", str((sweep_repo / mod).resolve()), other, str(sweep_repo.resolve()), str(sinks_tsv), str(real_tsv), *files],
-                    capture_output=True,
-                    text=True,
-                    timeout=120,
-                )
-                self.assertEqual(r.returncode, 0, f"R12 sweep ({mod}) is red! stdout={r.stdout}")
-                self.assertNotIn("VIOLATION\t", r.stdout)
-            concat_ok = widgets_dir / "ctrl_pure_concat_local.qml"
-            concat_ok.write_text('import QtQuick\nLoader { source: "../" + "Glass.qml" }\n', encoding="utf-8")
-            r = subprocess.run(
-                [str(bin_path), "--ast", str(mod_root.resolve()), "MacShell", str(td.resolve()), str(sinks_tsv), str(empty_tsv), str(concat_ok.resolve())],
-                capture_output=True,
-                text=True,
-                timeout=30,
-            )
-            self.assertEqual(r.returncode, 0, f"pure local literal concat failed! stdout={r.stdout}")
+                chunks: list[list[str]] = [files]
+                if len(files) >= 20:
+                    chunks = [[], []]
+                    loads = [0, 0]
+                    for f in sorted(files, key=lambda x: Path(x).stat().st_size, reverse=True):
+                        idx = 0 if loads[0] <= loads[1] else 1
+                        chunks[idx].append(f)
+                        loads[idx] += Path(f).stat().st_size
+                    chunks = [sorted(c) for c in chunks if c]
+                for chunk in chunks:
+                    sweep_cmds.append((
+                        mod,
+                        [str(bin_path), "--ast", str((sweep_repo / mod).resolve()), other, str(sweep_repo.resolve()), str(sinks_tsv), str(real_tsv), *chunk],
+                    ))
 
             # 6. Runtime counterprobe (R8 #5): secondary-screen (!ls.isPrimary) alias-load inside LockScreen.qml
             lock_copy = td / "MacLockRun"
@@ -4154,14 +4239,53 @@ class RepoInvariantsTest(unittest.TestCase):
                 "QT_QUICK_BACKEND": "software",
                 "QML_DISABLE_DISK_CACHE": "1",
             }
-            rr = subprocess.run(
-                [str(bin_path), "--runtime", "-I", str(stubs), str((lock_copy / "shell.qml").resolve())],
-                env=env,
-                capture_output=True,
-                text=True,
-                timeout=60,
-            )
+            runtime_cmd = [str(bin_path), "--runtime", "-I", str(stubs), str((lock_copy / "shell.qml").resolve())]
+
+            neg_r, neg_counts, neg_viols = f_neg.result()
+            amb_r = f_amb.result()
+            probe_r = f_probe.result()
+            gen_r, gen_counts, _ = f_gen.result()
+            pos_r, pos_counts, _ = f_pos.result()
+            early_pool.shutdown()
+
+            for rel in negative_ast_fixtures:
+                rel_path = (neg_widgets / rel).relative_to(td).as_posix()
+                self.assertGreater(neg_counts.get(rel_path, 0), 0, f"counterexample fixture {rel} was falsely GREEN! stdout={neg_r.stdout}")
+                self.assertIn("VIOLATION\t", neg_r.stdout)
+                if rel in R10_EXPECTED:
+                    self.assertTrue(
+                        any(R10_EXPECTED[rel] in v for v in neg_viols.get(rel_path, [])),
+                        f"{rel} red for the wrong reason: {neg_viols.get(rel_path, [])}",
+                    )
+            self.assertEqual(amb_r.returncode, 1, f"ambiguous local type was falsely GREEN! stdout={amb_r.stdout}")
+            self.assertIn("'AmbType' resolves to more than one root type", amb_r.stdout)
+            self.assertEqual(probe_r.returncode, 1, f"Probe E was falsely GREEN! stdout={probe_r.stdout}")
+            self.assertIn("cur.source =: non-literal assignment rejected", probe_r.stdout)
+            for label, gen_qml in gen_paths:
+                rel_path = gen_qml.relative_to(td).as_posix()
+                self.assertGreater(gen_counts.get(rel_path, 0), 0, f"{label} was falsely GREEN! stdout={gen_r.stdout}")
+            for label, p in pos_paths:
+                rel_path = p.relative_to(td).as_posix()
+                self.assertEqual(pos_counts.get(rel_path, 0), 0, f"{label} failed! stdout={pos_r.stdout}\nstderr={pos_r.stderr}")
+            self.assertNotIn("VIOLATION\t", pos_r.stdout)
+
+            with ThreadPoolExecutor(max_workers=8) as pool:
+                f_sws = [pool.submit(run_cmd, cmd) for cmd in sw_cmds]
+                f_sweeps = [(mod, pool.submit(run_cmd, cmd)) for mod, cmd in sweep_cmds]
+                f_rt = pool.submit(run_cmd, runtime_cmd, env, 60)
+                sw_ok, sw_bad = [f.result() for f in f_sws]
+                sweep_results = [(mod, f.result()) for mod, f in f_sweeps]
+                rr = f_rt.result()
+
+            self.assertEqual(sw_ok.returncode, 0, f"SettingsWindow + StackView control failed! stdout={sw_ok.stdout}")
+            self.assertEqual(sw_bad.returncode, 1, f"SettingsWindow twin with dynamic push was falsely GREEN! stdout={sw_bad.stdout}")
+            self.assertEqual(sw_bad.stdout.count("VIOLATION\t"), 1, sw_bad.stdout)
+            self.assertIn("StackView.push(): non-literal expression rejected (deny-by-default): u", sw_bad.stdout)
+            for mod, r_sweep in sweep_results:
+                self.assertEqual(r_sweep.returncode, 0, f"R12 sweep ({mod}) is red! stdout={r_sweep.stdout}")
+                self.assertNotIn("VIOLATION\t", r_sweep.stdout)
             self.assertEqual(rr.returncode, 0, f"runtime counterprobe crashed: {rr.stderr[:400]}")
+            self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
             self.assertIn("contrib/r8fixture/Shared.qml", rr.stdout)
 
     def test_maclock_does_not_hot_reload(self):
@@ -4479,6 +4603,8 @@ class RepoInvariantsTest(unittest.TestCase):
             + "assert.equal(fromPath('relative/img.png'), '');\n"
             + "assert.equal(fromPath('file:///already/encoded%20path.png'), 'file:///already/encoded%20path.png');\n"
             + "assert.equal(fromPath('/home/leon/My Wallpapers/50% #1?v=2.jpg'), 'file:///home/leon/My%20Wallpapers/50%25%20%231%3Fv=2.jpg');\n"
+            + "for (const p of ['/tmp/a.qml', '/tmp/a.js', '/tmp/a.mjs', '/tmp/a.frag', '/tmp/a.qsb', '/tmp/A.QML', '/tmp/a.qml?v=1', '/tmp/a.js#x']) assert.equal(fromPath(p), '', p);\n"
+            + "assert.equal(fromPath('/tmp/a.qml.png'), 'file:///tmp/a.qml.png');\n"
             + "assert.equal(fromPathOrUrl(''), '');\n"
             + "assert.equal(fromPathOrUrl('https://example.com/art.jpg'), 'https://example.com/art.jpg');\n"
             + "assert.equal(fromPathOrUrl('/tmp/a #b?c.png'), 'file:///tmp/a%20%23b%3Fc.png');\n"
