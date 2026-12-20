@@ -1287,15 +1287,18 @@ def _s16le_to_f32_accel() -> Any:
             raw.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
 
             def _call(src: Any, n: int, dst: Any, _raw: Any = raw, _c: Any = c) -> None:
+                # A sliced memoryview must reach the bound of the slice, never its base object.
                 if isinstance(src, memoryview):
-                    base = src.obj
-                    if isinstance(base, (bytes, bytearray)):
-                        src = base
-                if isinstance(src, bytes):
+                    if src.readonly:
+                        _raw(_c.c_char_p(src.tobytes()), n, dst)
+                        return
+                    anchor = _c.c_char.from_buffer(src)
+                elif isinstance(src, bytes):
                     _raw(_c.c_char_p(src), n, dst)
+                    return
                 else:
                     anchor = _c.c_char.from_buffer(src)
-                    _raw(_c.addressof(anchor), n, dst)
+                _raw(_c.addressof(anchor), n, dst)
 
             fn = _call
             break
@@ -1336,6 +1339,17 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
     floats = array.array("f", map(inv.__mul__, ints))
     return (c.c_float * n).from_buffer(floats), n
+
+
+def _drain_nonblocking(fd: int) -> None:
+    """Empty one non-blocking wake pipe; an empty read is EOF and MUST end the loop."""
+    while True:
+        try:
+            chunk = os.read(fd, 4096)
+        except OSError:
+            return
+        if not chunk:
+            return
 
 
 def _make_wake_pipe() -> tuple[int, int]:
@@ -2038,13 +2052,7 @@ def worker_serve(
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                while True:
-                    try:
-                        os.read(wake_r, 4096)
-                    except BlockingIOError:
-                        break
-                    except OSError:
-                        break
+                _drain_nonblocking(wake_r)
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):
@@ -3331,7 +3339,6 @@ def serve() -> int:
             if not lock.acquire(timeout=0.5):
                 continue
             try:
-                c.settimeout(0.5)
                 c.sendall(b'{"type":"done","ok":true,"idleShutdown":true,"subscribe":true}\n')
             except (OSError, ValueError):
                 pass
@@ -3416,7 +3423,8 @@ def serve() -> int:
                     seq = daemon.event_seq
                 if seq != last_seq or st.get("state") == "recording":
                     with sub_lock:
-                        conn.settimeout(0.5)
+                        if stop_event.is_set():
+                            break
                         send_line(conn, {"type": "event", **st})
                     last_seq = seq
                 if stop_event.is_set():
@@ -3429,13 +3437,7 @@ def serve() -> int:
                 except (OSError, ValueError):
                     break
                 if ev_r in readable:
-                    while True:
-                        try:
-                            os.read(ev_r, 4096)
-                        except BlockingIOError:
-                            break
-                        except OSError:
-                            break
+                    _drain_nonblocking(ev_r)
                 if conn in readable:
                     try:
                         data = conn.recv(4096)
@@ -3483,13 +3485,13 @@ def serve() -> int:
                     with active_lock:
                         active[0] -= 1        # hand the pending RPC slot over to the subscriber counter
                         subs[0] += 1
+                    conn.settimeout(0.5)
+                    last_activity[0] = time.monotonic()
                     with conns_lock:
                         sub_conns.add(conn)
                         sub_locks[conn] = sub_lock
                     pending = False
                     wake()
-                    last_activity[0] = time.monotonic()
-                    conn.settimeout(0.5)
                     push_events(conn, sub_lock)
                     return
                 resp = _handle(daemon, req)
@@ -3559,13 +3561,7 @@ def serve() -> int:
             except (OSError, ValueError):
                 break
             if wake_r in ready:
-                while True:
-                    try:
-                        os.read(wake_r, 4096)
-                    except BlockingIOError:
-                        break
-                    except OSError:
-                        break
+                _drain_nonblocking(wake_r)
             if ino_fd >= 0 and ino_fd in ready:
                 ac.drain_inotify(ino_fd)
                 if not ac.socket_matches(sock_path, bound_inode):

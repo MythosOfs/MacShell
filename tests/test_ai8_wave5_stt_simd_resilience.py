@@ -180,6 +180,67 @@ class SimdPcmAccelTests(unittest.TestCase):
         self.assertEqual(n, 1)
         self.assertAlmostEqual(arr[0], 1.0 / 32768.0, places=9)
 
+    def test_sliced_memoryview_honours_slice_offset(self):
+        values = [i * 977 - 20000 for i in range(8)]
+        ref = [v / 32768.0 for v in values]
+        raw = struct.pack("<2h", 1111, -2222) + struct.pack(f"<{len(values)}h", *values)
+        os.environ["MACSHELL_VEC_ACCEL_LIB"] = str(self.so_path)
+        lt._S16LE_ACCEL.clear()
+        accel = lt._s16le_to_f32_accel()
+        self.assertIsNotNone(accel)
+        for backing in (raw, bytearray(raw)):
+            view = memoryview(backing)[4:20]
+            self.assertEqual(len(view), 16)
+            dst = (ctypes.c_float * len(values))()
+            accel(view, len(values), dst)
+            self.assertTrue(
+                all(abs(dst[i] - ref[i]) < 1e-6 for i in range(len(values))),
+                f"slice offset dropped for {type(backing).__name__}-backed memoryview",
+            )
+
+
+class WakePipeDrainTests(unittest.TestCase):
+    def _run_drain(self, write_bytes: bytes) -> tuple[int, bool]:
+        r_fd, w_fd = os.pipe()
+        self.addCleanup(os.close, r_fd)
+        os.set_blocking(r_fd, False)
+        if write_bytes:
+            os.write(w_fd, write_bytes)
+        os.close(w_fd)
+        reads: list = []
+        orig_read = os.read
+
+        def spy(fd, n):
+            if fd == r_fd:
+                reads.append(n)
+            return orig_read(fd, n)
+
+        th = threading.Thread(target=lt._drain_nonblocking, args=(r_fd,), daemon=True)
+        with mock.patch.object(os, "read", spy):
+            th.start()
+            th.join(timeout=1.0)
+        return len(reads), th.is_alive()
+
+    def test_data_then_eof_terminates_without_spin(self):
+        reads, alive = self._run_drain(b"wake" * 512)
+        self.assertFalse(alive, "pipe drain spun on EOF after data")
+        self.assertEqual(reads, 2, f"expected one data read plus one EOF read, got {reads}")
+
+    def test_empty_eof_terminates_without_spin(self):
+        reads, alive = self._run_drain(b"")
+        self.assertFalse(alive, "pipe drain spun on immediate EOF")
+        self.assertEqual(reads, 1, f"expected a single EOF read, got {reads}")
+
+
+def _wait_server_conn(accepted: list, timeout: float = 2.0):
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        open_conns = [c for c in accepted if c.fileno() != -1]
+        if len(open_conns) == 1:
+            return open_conns[0]
+        time.sleep(0.01)
+    raise AssertionError(f"could not isolate the accepted subscriber conn ({len(accepted)} accepted)")
+
 
 class _ServeMixin:
     def _serve(self, td: str, idle_timeout: float = 10.0, env_idle: str = ""):
@@ -218,34 +279,49 @@ class _ServeMixin:
 class PushEventsDrainTests(_ServeMixin, unittest.TestCase):
     def test_trailing_bytes_drain_without_spin_and_clean_eof(self):
         captured: list = []
+        accepted: list = []
+        orig_accept = socket.socket.accept
+
+        def spy_accept(self, *a, **kw):
+            conn, addr = orig_accept(self, *a, **kw)
+            accepted.append(conn)
+            return conn, addr
+
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(threading, "excepthook", side_effect=lambda args: captured.append(args)):
+                mock.patch.object(threading, "excepthook", side_effect=lambda args: captured.append(args)), \
+                mock.patch.object(socket.socket, "accept", spy_accept):
             sock_path, th = self._serve(td)
             sub = _connect(sock_path)
-            sub_fd = sub.fileno()
-            wakeups = [0]
-            orig_select = select_mod.select
+            try:
+                sub.sendall(b'{"cmd":"subscribe"}\n')
+                self.assertEqual(_read_line(sub).get("type"), "event")
+                srv_fd = _wait_server_conn(accepted).fileno()
+                polls = [0]
+                orig_select = select_mod.select
 
-            def _fd(obj):
-                return obj if isinstance(obj, int) else obj.fileno()
+                def _fd(obj):
+                    return obj if isinstance(obj, int) else obj.fileno()
 
-            def spy(rlist, wlist, xlist, timeout=None):
-                if any(_fd(x) == sub_fd for x in rlist):
-                    wakeups[0] += 1
-                return orig_select(rlist, wlist, xlist, timeout)
+                def spy(rlist, wlist, xlist, timeout=None):
+                    if any(_fd(x) == srv_fd for x in rlist):
+                        polls[0] += 1
+                    return orig_select(rlist, wlist, xlist, timeout)
 
-            with mock.patch("select.select", side_effect=spy):
-                try:
-                    sub.sendall(b'{"cmd":"subscribe"}\n')
-                    self.assertEqual(_read_line(sub).get("type"), "event")
-                    time.sleep(0.05)
+                with mock.patch("select.select", side_effect=spy):
+                    polls[0] = 0
                     sub.sendall(b"trailing bytes that must be consumed\n")
-                    time.sleep(0.10)
-                    wakeups[0] = 0
+                    time.sleep(0.15)
+                    self.assertGreaterEqual(polls[0], 1, "trailing bytes were never drained")
+                    self.assertLessEqual(polls[0], 5, f"subscriber select spin: {polls[0]} wakeups")
+                    polls[0] = 0
                     time.sleep(0.25)
-                    self.assertEqual(wakeups[0], 0, f"subscriber select spin: {wakeups[0]} wakeups")
-                finally:
+                    self.assertEqual(polls[0], 0, f"subscriber still polling after drain: {polls[0]}")
+                    polls[0] = 0
                     sub.close()
+                    time.sleep(0.15)
+                    self.assertLessEqual(polls[0], 5, f"EOF spin: {polls[0]} wakeups")
+            finally:
+                sub.close()
             self.assertTrue(lt.request({"cmd": "status"}, timeout=2.0).get("ok"))
             self.assertEqual(lt.request({"cmd": "shutdown"}, timeout=2.0),
                              {"ok": True, "state": "shutdown"})
@@ -257,16 +333,44 @@ class PushEventsDrainTests(_ServeMixin, unittest.TestCase):
 class IdleShutdownWriteSafetyTests(_ServeMixin, unittest.TestCase):
     def test_stalled_and_active_subscribers_get_single_done_and_bounded_exit(self):
         captured: list = []
+        accepted: list = []
+        orig_accept = socket.socket.accept
+
+        def spy_accept(self, *a, **kw):
+            conn, addr = orig_accept(self, *a, **kw)
+            accepted.append(conn)
+            return conn, addr
+
         with tempfile.TemporaryDirectory() as td, \
-                mock.patch.object(threading, "excepthook", side_effect=lambda args: captured.append(args)):
-            sock_path, th = self._serve(td, idle_timeout=10.0, env_idle="0.30")
+                mock.patch.object(threading, "excepthook", side_effect=lambda args: captured.append(args)), \
+                mock.patch.object(socket.socket, "accept", spy_accept):
+            sock_path, th = self._serve(td, idle_timeout=10.0, env_idle="0.40")
             stalled = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
             stalled.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 4096)
             stalled.settimeout(1.0)
             stalled.connect(sock_path)
-            active = _connect(sock_path)
+            active = None
             try:
                 stalled.sendall(b'{"cmd":"subscribe"}\n')
+                self.assertEqual(_read_line(stalled).get("type"), "event")
+                server_conn = _wait_server_conn(accepted)
+                server_conn.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 2048)
+                server_conn.setblocking(False)
+                filler = b"F" * 65536
+                filled = 0
+                deadline = time.monotonic() + 2.0
+                blocked = False
+                while time.monotonic() < deadline:
+                    try:
+                        filled += server_conn.send(filler)
+                    except BlockingIOError:
+                        blocked = True
+                        break
+                self.assertTrue(blocked, f"subscriber send buffer never filled ({filled} bytes)")
+                server_conn.settimeout(0.5)
+                self.assertEqual(stalled.recv(1, socket.MSG_PEEK), b"F",
+                                 "filler never reached the unread subscriber")
+                active = _connect(sock_path)
                 active.sendall(b'{"cmd":"subscribe"}\n')
                 first = _read_line(active)
                 self.assertEqual(first.get("type"), "event")
@@ -274,12 +378,16 @@ class IdleShutdownWriteSafetyTests(_ServeMixin, unittest.TestCase):
                 th.join(timeout=2.5)
                 elapsed = time.monotonic() - t0
                 self.assertFalse(th.is_alive(), "daemon hung on stalled subscriber idle shutdown")
-                self.assertLess(elapsed, 1.5, f"idle shutdown took {elapsed:.2f}s")
+                self.assertLess(elapsed, 1.6, f"idle shutdown took {elapsed:.2f}s")
+                self.assertGreaterEqual(elapsed, 0.7, f"stalled send never blocked ({elapsed:.2f}s)")
                 line = _read_line(active)
                 self.assertEqual(line, {"type": "done", "ok": True,
                                         "idleShutdown": True, "subscribe": True})
+                tail = stalled.recv(65536)
+                self.assertNotIn(b"idleShutdown", tail, "truncated done line corrupted the stalled stream")
             finally:
-                active.close()
+                if active is not None:
+                    active.close()
                 stalled.close()
             self.assertEqual(captured, [])
 
