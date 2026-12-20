@@ -82,6 +82,15 @@ Scope {
     }
 
     function runIndex() { if (!indexer.running) indexer.running = true; }
+    function runSafetyIndex() {
+        if (root.pushActive && lookup.running && root.clientReady) {
+            try {
+                lookup.write('{"id":0,"op":"index"}\n');
+                return;
+            } catch (e) {}
+        }
+        root.runIndex();
+    }
 
     // The index pass used to be a 20 s timer that spawned a gate process every tick. Instead a
     // long-lived inotifywait watches the screenshot folders and only a change triggers the pass;
@@ -144,7 +153,7 @@ Scope {
         interval: 300000
         running: root.enabled && !root.paused && (root.watchActive || root.pushActive)
         repeat: true
-        onTriggered: root.runIndex()
+        onTriggered: root.runSafetyIndex()
     }
     Process {
         id: indexer
@@ -264,6 +273,7 @@ Scope {
             if (root.enabled && !root.paused && root.request !== "") debounce.restart();
             return;
         }
+        if (msg.id === 0) return;
         if (msg.id !== undefined && Number(msg.id) !== root.activeReqId) return;
         // Latest-query-wins immediately over persistent stdin (no 180 ms double-debounce).
         if (lookup.forRequest !== root.request) {

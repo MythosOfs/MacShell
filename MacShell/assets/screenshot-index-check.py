@@ -32,6 +32,26 @@ def desktop_folder(home):
     return os.path.join(home, "Desktop")
 
 
+def vision_state():
+    raw = os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0")
+    try:
+        port = int(raw)
+    except (TypeError, ValueError):
+        return [0, 0]
+    if not 0 < port <= 65535:
+        return [0, 0]
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(0.01)
+        listening = 1 if probe.connect_ex(("127.0.0.1", port)) == 0 else 0
+    except OSError:
+        listening = 0
+    finally:
+        probe.close()
+    return [port, listening]
+
+
 def signature(home, folder):
     desktop = os.path.realpath(desktop_folder(home))
     path = os.path.realpath(os.path.expanduser(folder) if folder else os.path.join(home, "Pictures", "Screenshots"))
@@ -71,13 +91,13 @@ def signature(home, folder):
             tools.append([tool, info.st_mtime_ns, info.st_size])
         except OSError:
             tools.append([tool, 0, 0])
-    return repr([sorted(files), tools])
+    return repr([sorted(files), tools, vision_state()])
 
 
 def main(argv):
     if len(argv) < 2 or argv[1] != "index":
         # only the index pass is gated; search/tag/usage go straight to the full script
-        os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])
+        os.execve(sys.executable, [sys.executable, "-S", "-I", "-B", FULL] + argv[1:], os.environ)
     folder = ""
     rest = argv[2:]
     i = 0
@@ -94,7 +114,7 @@ def main(argv):
         elif arg.startswith("--rename-since-ms="):
             i += 1
         else:
-            os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])  # let the full parser decide
+            os.execve(sys.executable, [sys.executable, "-S", "-I", "-B", FULL] + argv[1:], os.environ)  # let the full parser decide
     import fcntl
     home = os.environ.get("HOME") or os.path.expanduser("~")
     cache = os.environ.get("XDG_CACHE_HOME") or os.path.join(home, ".cache")
@@ -103,7 +123,7 @@ def main(argv):
         os.makedirs(directory, mode=0o700, exist_ok=True)
         lock = open(os.path.join(directory, "index.lock"), "a")
     except OSError:
-        os.execv(sys.executable, [sys.executable, "-B", FULL] + argv[1:])
+        os.execve(sys.executable, [sys.executable, "-S", "-I", "-B", FULL] + argv[1:], os.environ)
     try:
         fcntl.flock(lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
     except BlockingIOError:
@@ -122,7 +142,7 @@ def main(argv):
     fcntl.flock(lock.fileno(), fcntl.LOCK_UN)
     lock.close()
     env = dict(os.environ, MACSHELL_INDEX_SIG=sig)
-    os.execve(sys.executable, [sys.executable, "-B", FULL] + argv[1:], env)
+    os.execve(sys.executable, [sys.executable, "-S", "-I", "-B", FULL] + argv[1:], env)
 
 
 if __name__ == "__main__":

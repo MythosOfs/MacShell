@@ -564,8 +564,49 @@ def vision_token() -> str:
         os.close(fd)
 
 
+_PORT_OWNER_CACHE: dict[int, tuple] = {}
+
+
+def _listener_present(port: int) -> bool:
+    import socket
+    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    try:
+        probe.settimeout(0.01)
+        return probe.connect_ex(("127.0.0.1", port)) == 0
+    except OSError:
+        return False
+    finally:
+        probe.close()
+
+
+def _proc_starttime(pid: int) -> str:
+    with open(f"/proc/{pid}/stat", "r", encoding="ascii", errors="replace") as f:
+        return f.read().rsplit(")", 1)[1].split()[19]
+
+
+def _cached_listener_ok(record) -> bool:
+    inode, pid, starttime, fd_path = record
+    try:
+        if os.stat(f"/proc/{pid}").st_uid != os.getuid():
+            return False
+        if _proc_starttime(pid) != starttime:
+            return False
+        return os.readlink(fd_path) == f"socket:[{inode}]"
+    except (OSError, IndexError, ValueError):
+        return False
+
+
 def _port_owned_by_current_uid(port: int) -> bool:
     """Every TCP listener on `port` must belong to this uid before a screenshot is uploaded to it."""
+    if port <= 0 or port > 65535:
+        return False
+    cached = _PORT_OWNER_CACHE.get(port)
+    if cached:
+        if all(_cached_listener_ok(record) for record in cached):
+            return True
+        _PORT_OWNER_CACHE.pop(port, None)
+    if not _listener_present(port):
+        return False
     inodes: set[str] = set()
     for name in ("/proc/net/tcp", "/proc/net/tcp6"):
         try:
@@ -583,25 +624,37 @@ def _port_owned_by_current_uid(port: int) -> bool:
         except OSError:
             continue
     if not inodes:
+        _PORT_OWNER_CACHE.pop(port, None)
         return False
-    found: set[str] = set()
+    found: dict[str, tuple] = {}
+    uid = os.getuid()
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
         fd_dir = f"/proc/{entry}/fd"
         try:
-            if os.stat(f"/proc/{entry}").st_uid != os.getuid():
+            if os.stat(f"/proc/{entry}").st_uid != uid:
                 continue
             for fd in os.listdir(fd_dir):
+                fd_path = f"{fd_dir}/{fd}"
                 try:
-                    target = os.readlink(f"{fd_dir}/{fd}")
+                    target = os.readlink(fd_path)
                 except OSError:
                     continue
                 if target.startswith("socket:[") and target[8:-1] in inodes:
-                    found.add(target[8:-1])
+                    inode = target[8:-1]
+                    if inode not in found:
+                        try:
+                            found[inode] = (inode, int(entry), _proc_starttime(int(entry)), fd_path)
+                        except (OSError, IndexError, ValueError):
+                            continue
         except OSError:
             continue
-    return found == inodes
+    if set(found) != inodes:
+        _PORT_OWNER_CACHE.pop(port, None)
+        return False
+    _PORT_OWNER_CACHE[port] = tuple(found[inode] for inode in inodes)
+    return True
 
 
 def read_image(path, stamp):
@@ -1152,6 +1205,9 @@ def describe(data, mime_type, port, window_app="", *, connection=None, owner_ok=
     return title, description, "\n".join(dict.fromkeys(tag for tag in tags if tag))
 
 
+_OCR_FAILED = object()
+
+
 def _ocr_workers() -> int:
     raw = os.environ.get("MACSHELL_SCREENSHOT_OCR_WORKERS")
     if raw:
@@ -1202,6 +1258,16 @@ def _ocr_pending(pending, languages):
         except (OSError, ImageChanged):
             return rowid, None
         except sub.TimeoutExpired:
+            return rowid, None
+        except sub.CalledProcessError as error:
+            if (error.returncode is not None and error.returncode > 0
+                    and _mod("shutil").which("tesseract") is not None):
+                try:
+                    info = os.lstat(path)
+                    if stat.S_ISREG(info.st_mode) and _h("file_stamp")(info) == stamp:
+                        return rowid, _OCR_FAILED
+                except OSError:
+                    pass
             return rowid, None
         except (sub.SubprocessError, ValueError):
             return rowid, None
@@ -1663,12 +1729,12 @@ _OCR_PENDING_SQL = """SELECT id, path, stamp FROM (
     UNION ALL
     SELECT id, path, stamp, modified FROM (
         SELECT id, path, stamp, modified FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
-        WHERE ocr_lang < ? ORDER BY modified DESC LIMIT 24
+        WHERE ocr_lang < ?1 AND ocr_lang != ('failed:' || ?1) ORDER BY modified DESC LIMIT 24
     )
     UNION ALL
     SELECT id, path, stamp, modified FROM (
         SELECT id, path, stamp, modified FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
-        WHERE ocr_lang > ? ORDER BY modified DESC LIMIT 24
+        WHERE ocr_lang > ?2 AND ocr_lang != ('failed:' || ?2) ORDER BY modified DESC LIMIT 24
     )
     ORDER BY modified DESC LIMIT 24
 )"""
@@ -1677,11 +1743,13 @@ _OCR_PENDING_EXISTS_SQL = """SELECT 1 FROM (
 )
 UNION ALL
 SELECT 1 FROM (
-    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang WHERE ocr_lang < ? LIMIT 1
+    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
+    WHERE ocr_lang < ?1 AND ocr_lang != ('failed:' || ?1) LIMIT 1
 )
 UNION ALL
 SELECT 1 FROM (
-    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang WHERE ocr_lang > ? LIMIT 1
+    SELECT ocr FROM shots_meta INDEXED BY idx_shots_meta_ocr_lang
+    WHERE ocr_lang > ?2 AND ocr_lang != ('failed:' || ?2) LIMIT 1
 ) LIMIT 1"""
 
 
@@ -1700,13 +1768,20 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
                 # Tesseract vanished after it was detected -> reset + cooldown, retry later.
                 _h("_reset_languages_state")(state)
             updates = []
+            failed = []
             for rowid, text in (ocr_rows or ()):
                 if text is None:
                     continue  # disappeared/changed, one-off timeout or broken read: retry next pass
+                if text is _OCR_FAILED:
+                    failed.append(("failed:" + languages, rowid))
+                    continue
                 updates.append((text, languages, rowid))
-            if updates:
+            if updates or failed:
                 with db:
-                    db.executemany("UPDATE shots_meta SET ocr=?, ocr_lang=? WHERE id=?", updates)
+                    if updates:
+                        db.executemany("UPDATE shots_meta SET ocr=?, ocr_lang=? WHERE id=?", updates)
+                    if failed:
+                        db.executemany("UPDATE shots_meta SET ocr=NULL, ocr_lang=? WHERE id=?", failed)
             wrote = len(updates)
             if ocr_rows is not None and not wrote and _mod("shutil").which("tesseract") is None:
                 # Empty result and no tesseract on PATH -> stale languages, reset + cooldown.
@@ -1772,7 +1847,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
     pending = False
     if languages and db.execute(_OCR_PENDING_EXISTS_SQL, (languages, languages)).fetchone():
         pending = True
-    if port and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
+    if vision == "on" and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
         pending = True
     return vision, pending, {"wrote": wrote, "described": described}
 
@@ -2508,23 +2583,43 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         reconnect_at = time.monotonic() + min(5.0, 0.25 * (2 ** (watch_failures - 1)))
         return False
 
-    def handle_line(line: bytes) -> None:
-        nonlocal json_mod, watch_target, watch_failures, reconnect_at, fallback_sent
+    def parse_line(line: bytes):
+        nonlocal json_mod
         if not line.strip():
-            return
+            return None
         if len(line) > CLIENT_MAX_LINE_BYTES:
             emit_raw('{"ok":false,"error":"request too large"}\n')
-            return
+            return None
         if json_mod is None:
             json_mod = _mod("json")
         try:
             req = json_mod.loads(line.decode("utf-8", errors="replace"))
         except (ValueError, RecursionError):
             emit({"ok": False, "error": "bad request"})
-            return
+            return None
         if not isinstance(req, dict):
             emit({"ok": False, "error": "bad request"})
-            return
+            return None
+        return req
+
+    def execute_search(query, limit):
+        try:
+            try:
+                out = call_daemon({"op": "search", "query": query, "limit": limit})
+            except Exception:
+                out = _h("search")(query, limit=limit)
+            return True, out if isinstance(out, list) else []
+        except Exception:
+            return False, None
+
+    def emit_search(req_id, ok, out):
+        if ok:
+            emit({"id": req_id, "ok": True, "result": out})
+        else:
+            emit({"id": req_id, "ok": False, "error": "search failed"})
+
+    def handle_req(req: dict) -> None:
+        nonlocal watch_target, watch_failures, reconnect_at, fallback_sent
         req_id = _safe_req_id(req["id"]) if "id" in req else 0
         op = req.get("op") or req.get("cmd")
         if op == "ping":
@@ -2563,15 +2658,27 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
         elif op == "search":
             query = str(req.get("query") or "")[:400]
             limit = _safe_limit(req.get("limit", 60))
+            ok, out = execute_search(query, limit)
+            emit_search(req_id, ok, out)
+        elif op == "index":
+            target = watch_target or {}
+            payload = {
+                "op": "index",
+                "folder": str(req.get("folder", target.get("folder", "")) or "")[:4096],
+                "rename_since_ms": req.get("rename_since_ms", target.get("rename_since_ms", 0)),
+                "port": req.get("port", target.get("port", os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0"))),
+            }
             try:
-                out = call_daemon({"op": "search", "query": query, "limit": limit})
+                resp = daemon_request(payload, timeout=min(30.0, max(1.0, idle)))
             except Exception:
-                try:
-                    out = _h("search")(query, limit=limit)
-                except Exception:
-                    emit({"id": req_id, "ok": False, "error": "search failed"})
-                    return
-            emit({"id": req_id, "ok": True, "result": out if isinstance(out, list) else []})
+                emit({"id": req_id, "ok": False, "error": "index failed"})
+                return
+            if isinstance(resp, dict) and resp.get("ok"):
+                emit({"id": req_id, "ok": True,
+                      "result": resp.get("result") if isinstance(resp.get("result"), dict) else {}})
+            else:
+                error = resp.get("error") if isinstance(resp, dict) else "index failed"
+                emit({"id": req_id, "ok": False, "error": str(error or "index failed")[:200]})
         else:
             emit({"id": req_id, "ok": False, "error": "unsupported request"})
 
@@ -2594,11 +2701,28 @@ def client_loop(ready_emitted: bool = False, initial_data: bytes = b"") -> int:
                 pending += data
             return
         parts = data.split(b"\n")
-        first = pending + parts[0]
+        lines = [pending + parts[0]]
+        lines.extend(parts[1:-1])
         pending = b""
-        handle_line(first)
-        for mid in parts[1:-1]:
-            handle_line(mid)
+        parsed = []
+        for line in lines:
+            req = parse_line(line)
+            if req is not None:
+                parsed.append(req)
+        search_indexes = [i for i, req in enumerate(parsed)
+                          if (req.get("op") or req.get("cmd")) == "search"]
+        if len(search_indexes) > 1:
+            last = parsed[search_indexes[-1]]
+            ok, out = execute_search(str(last.get("query") or "")[:400], _safe_limit(last.get("limit", 60)))
+            for req in parsed:
+                if (req.get("op") or req.get("cmd")) == "search":
+                    req_id = _safe_req_id(req["id"]) if "id" in req else 0
+                    emit_search(req_id, ok, out)
+                else:
+                    handle_req(req)
+        else:
+            for req in parsed:
+                handle_req(req)
         tail = parts[-1]
         if len(tail) > CLIENT_MAX_LINE_BYTES:
             pending = b""
