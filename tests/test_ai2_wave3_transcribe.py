@@ -551,7 +551,11 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
             )
             pw.chmod(0o755)
             fake_bin = bin_dir / "transcribe-cli"
-            fake_bin.write_text("#!/bin/sh\necho 'text: Hallo Push'\n", encoding="utf-8")
+            gate = Path(d) / "release-transcribe"
+            fake_bin.write_text(
+                f"#!/bin/sh\nwhile [ ! -e '{gate}' ]; do sleep 0.02; done\necho 'text: Hallo Push'\n",
+                encoding="utf-8",
+            )
             fake_bin.chmod(0o755)
             model = Path(d) / "model.gguf"
             model.write_bytes(b"GGUF")
@@ -635,6 +639,8 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
                         continue
                     if msg.get("type") == "event":
                         states.append(msg.get("state"))
+                        if msg.get("state") == "transcribing":
+                            gate.touch()
                         if msg.get("state") == "idle" and "transcribing" in states:
                             break
                 self.assertIn("transcribing", states)
