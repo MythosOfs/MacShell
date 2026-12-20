@@ -159,15 +159,18 @@ class IncrementalPkLookup(unittest.TestCase):
                 for i in range(250):
                     changed[i * 37]["text"] = f"brand new zanzibar quokka token {i} alpha beta"
                 samples = []
+                loads = [os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0]
                 for _ in range(4):
                     started = time.perf_counter()
                     core._write_search_db(changed)
                     samples.append((time.perf_counter() - started) * 1000.0)
+                    loads.append(os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0)
                     started = time.perf_counter()
                     core._write_search_db(base)
                     samples.append((time.perf_counter() - started) * 1000.0)
+                    loads.append(os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0)
                 best = min(samples)
-                load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
+                load = max(loads)
                 budget = max(35.0, 35.0 * max(1.0, load / 6.0))
                 db = sqlite3.connect(f"file:{core.search_db_path()}?mode=ro", uri=True)
                 try:
