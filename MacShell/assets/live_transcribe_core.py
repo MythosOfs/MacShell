@@ -3632,15 +3632,7 @@ _SPAWNED_DAEMONS_LOCK = _threading().Lock()
 
 def _reap_spawned_daemons() -> None:
     """poll() the daemon handles we spawned: a finished Popen otherwise stays a zombie for our lifetime."""
-    with _SPAWNED_DAEMONS_LOCK:
-        alive = []
-        for proc in _SPAWNED_DAEMONS:
-            try:
-                if proc.poll() is None:
-                    alive.append(proc)
-            except OSError:
-                pass
-        _SPAWNED_DAEMONS[:] = alive
+    _load("ai_core").reap_processes(_SPAWNED_DAEMONS, _SPAWNED_DAEMONS_LOCK)
 
 
 def _spawn_daemon() -> bool:
@@ -3656,8 +3648,7 @@ def _spawn_daemon() -> bool:
         )
     except OSError:
         return False
-    with _SPAWNED_DAEMONS_LOCK:
-        _SPAWNED_DAEMONS.append(proc)
+    _load("ai_core").track_process(_SPAWNED_DAEMONS, proc, _SPAWNED_DAEMONS_LOCK)
     deadline = time.monotonic() + 4.0
     delay = 0.005
     while time.monotonic() < deadline:

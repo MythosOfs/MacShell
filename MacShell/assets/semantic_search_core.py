@@ -3991,6 +3991,14 @@ def _daemon_send(conn, payload: bytes, timeout: float) -> dict:
 
 
 _SPAWNED_DAEMONS: list = []
+_SPAWNED_DAEMONS_LOCK = None
+
+
+def _spawned_daemons_lock():
+    global _SPAWNED_DAEMONS_LOCK
+    if _SPAWNED_DAEMONS_LOCK is None:
+        _SPAWNED_DAEMONS_LOCK = _lazy("threading").Lock()
+    return _SPAWNED_DAEMONS_LOCK
 
 
 def _open_lock_file(path: str):
@@ -4002,15 +4010,7 @@ def _open_lock_file(path: str):
 
 def _reap_spawned_daemons() -> None:
     """poll() the daemon handles we spawned: a finished Popen otherwise stays a zombie for the caller's lifetime."""
-    procs = _SPAWNED_DAEMONS
-    alive = []
-    for proc in procs:
-        try:
-            if proc.poll() is None:
-                alive.append(proc)
-        except Exception:
-            pass
-    procs[:] = alive
+    _inotify_core().reap_processes(_SPAWNED_DAEMONS, _spawned_daemons_lock())
 
 
 def _ensure_daemon(timeout: float = 30.0):
@@ -4035,10 +4035,11 @@ def _ensure_daemon(timeout: float = 30.0):
         entry = os.path.join(HERE, "semantic-search.py")
         if not os.path.isfile(entry):
             entry = os.path.abspath(__file__)
-        _SPAWNED_DAEMONS.append(subprocess.Popen(
+        proc = subprocess.Popen(
             [sys.executable, "-S", "-I", "-B", entry, "serve"], env=env,
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-            start_new_session=True, close_fds=True))
+            start_new_session=True, close_fds=True)
+        _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _spawned_daemons_lock())
         return _daemon_connect(path, timeout, wait=5.0)
 
 

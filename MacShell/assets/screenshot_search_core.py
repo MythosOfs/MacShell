@@ -2322,15 +2322,7 @@ def _open_lock_fd(path: str) -> int:
 
 
 def _reap_spawned_daemons() -> None:
-    with _spawned_daemons_lock():
-        alive = []
-        for proc in _SPAWNED_DAEMONS:
-            try:
-                if proc.poll() is None:
-                    alive.append(proc)
-            except Exception:
-                pass
-        _SPAWNED_DAEMONS[:] = alive
+    _inotify_core().reap_processes(_SPAWNED_DAEMONS, _spawned_daemons_lock())
 
 
 def _daemon_connect(timeout: float = 30.0):
@@ -2369,8 +2361,7 @@ def _daemon_connect(timeout: float = 30.0):
         proc = sub.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
                          stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
                          start_new_session=True, close_fds=True)
-        with _spawned_daemons_lock():
-            _SPAWNED_DAEMONS.append(proc)
+        _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _spawned_daemons_lock())
         deadline = time.monotonic() + 5.0
         last_error = None
         while time.monotonic() < deadline:

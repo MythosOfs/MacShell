@@ -6036,6 +6036,139 @@ class RepoInvariantsTest(unittest.TestCase):
                 cache.get_or_fetch("m.gguf", fetch)
                 self.assertEqual(len(calls), 4)
 
+    def test_single_canonical_process_reaper(self):
+        """Process reaping and detached spawning must use canonical helpers in inotify_core.py (re-exported by ai_core.py).
+
+        Previously 4 AI daemon cores duplicated _reap_spawned_daemons() (semantic_search_core without a lock)
+        and mac-discord-ctl / mac-earbuds-ctl duplicated _reap_detached() / _spawn_detached() without close_fds=True.
+        Thin single-statement delegators are allowed for test/caller compatibility, never duplicate poll loops.
+        """
+        canonical_rel = "MacShell/assets/inotify_core.py"
+        reexport_rel = "MacShell/assets/ai_core.py"
+        canonical_path = ROOT / canonical_rel
+        reexport_path = ROOT / reexport_rel
+        self.assertTrue(canonical_path.is_file(), f"canonical module {canonical_rel} must exist")
+        self.assertTrue(reexport_path.is_file(), f"re-export module {reexport_rel} must exist")
+
+        canonical_reap: list[int] = []
+        canonical_spawn: list[int] = []
+        offenders: list[str] = []
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            if not rel.endswith(".py"):
+                raw = _read_repo_bytes(path)
+                if not raw.startswith(b"#!") or b"python" not in raw.split(b"\n", 1)[0]:
+                    continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            for node in ast.walk(tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if node.name == "reap_processes":
+                    if rel == canonical_rel:
+                        canonical_reap.append(node.lineno)
+                    elif rel != reexport_rel:
+                        offenders.append(f"{rel}:{node.lineno}: duplicate `def reap_processes` (use {canonical_rel})")
+                elif node.name == "spawn_detached":
+                    if rel == canonical_rel:
+                        canonical_spawn.append(node.lineno)
+                    elif rel != reexport_rel:
+                        offenders.append(f"{rel}:{node.lineno}: duplicate `def spawn_detached` (use {canonical_rel})")
+                elif rel != canonical_rel and node.name in ("_reap_spawned_daemons", "_reap_detached", "_spawn_detached"):
+                    body = [
+                        st for st in node.body
+                        if not (isinstance(st, ast.Expr) and isinstance(st.value, ast.Constant) and isinstance(st.value.value, str))
+                    ]
+                    is_thin = len(body) == 1 and isinstance(body[0], (ast.Return, ast.Expr))
+                    has_inline_poll_or_popen = any(
+                        isinstance(sub, ast.Attribute) and sub.attr in ("poll", "Popen")
+                        and not (
+                            node.name == "_spawn_detached"
+                            and sub.attr == "Popen"
+                            and isinstance(sub.value, ast.Name)
+                            and sub.value.id == "subprocess"
+                        )
+                        for sub in ast.walk(node)
+                    )
+                    if not is_thin or has_inline_poll_or_popen:
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate `{node.name}()` implementation (delegate to {canonical_rel})"
+                        )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Duplicate daemon/detached reaper code outside {canonical_rel}:\n" + "\n".join(offenders),
+        )
+        self.assertEqual(len(canonical_reap), 1, f"expected 1 reap_processes in {canonical_rel}")
+        self.assertEqual(len(canonical_spawn), 1, f"expected 1 spawn_detached in {canonical_rel}")
+
+        # Behavioral checks on canonical inotify_core & ai_core re-exports
+        import importlib.util
+
+        def load_mod(mod_name: str, path: Path):
+            spec = importlib.util.spec_from_file_location(mod_name, path)
+            self.assertIsNotNone(spec)
+            self.assertIsNotNone(spec.loader)
+            mod = importlib.util.module_from_spec(spec)
+            old_dbc = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old_dbc
+            return mod
+
+        ino = load_mod("test_canonical_ino_reap", canonical_path)
+        ai_core = load_mod("test_canonical_ai_reap", reexport_path)
+        self.assertTrue(callable(ai_core.reap_processes))
+        self.assertTrue(callable(ai_core.track_process))
+        self.assertTrue(callable(ai_core.spawn_detached))
+
+        class _Proc:
+            def __init__(self, rc=None, fail=False):
+                self.rc = rc
+                self.fail = fail
+
+            def poll(self):
+                if self.fail:
+                    raise OSError("gone")
+                return self.rc
+
+        alive = _Proc(None)
+        dead = _Proc(0)
+        broken = _Proc(fail=True)
+        procs = [dead, alive, broken]
+        lock = threading.Lock()
+        ino.reap_processes(procs, lock)
+        self.assertEqual(procs, [alive])
+        alive.rc = 0
+        ai_core.reap_processes(procs, lock)
+        self.assertEqual(procs, [])
+
+        seen_kwargs: list[dict] = []
+
+        def fake_popen(args, **kwargs):
+            seen_kwargs.append(kwargs)
+            return _Proc(None)
+
+        err = ino.spawn_detached(["true"], procs, lock, popen=fake_popen)
+        self.assertIsNone(err)
+        self.assertEqual(len(procs), 1)
+        self.assertTrue(seen_kwargs[0].get("start_new_session"))
+        self.assertTrue(seen_kwargs[0].get("close_fds"))
+
+        def failing_popen(_args, **_kwargs):
+            raise FileNotFoundError("missing")
+
+        err2 = ino.spawn_detached(["missing"], procs, lock, popen=failing_popen)
+        self.assertIsInstance(err2, FileNotFoundError)
+
     def test_single_canonical_vec_accel_candidates(self):
         """libvec_accel.so path discovery (MACSHELL_VEC_ACCEL_LIB + candidate list) must live in ai_core.py.
 

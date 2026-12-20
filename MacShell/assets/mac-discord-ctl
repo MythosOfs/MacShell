@@ -364,21 +364,42 @@ def send_discord_shortcut(key):
     return True
 
 
+_INOTIFY_CORE = None
+
+
+def _inotify_core():
+    global _INOTIFY_CORE
+    if _INOTIFY_CORE is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "inotify_core.py")
+        existing = sys.modules.get("macshell_inotify_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INOTIFY_CORE = existing
+        else:
+            import importlib.util
+            spec = importlib.util.spec_from_file_location("macshell_inotify_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("inotify_core.py not found next to mac-discord-ctl")
+            mod = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_inotify_core"] = mod
+            _INOTIFY_CORE = mod
+    return _INOTIFY_CORE
+
+
 _detached_procs = []
 
 
 def _reap_detached():
-    _detached_procs[:] = [proc for proc in _detached_procs if proc.poll() is None]
+    _inotify_core().reap_processes(_detached_procs)
 
 
 def _spawn_detached(args):
-    _reap_detached()
-    try:
-        proc = subprocess.Popen(args, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
-    except OSError as exc:
-        return exc
-    _detached_procs.append(proc)
-    return None
+    return _inotify_core().spawn_detached(args, _detached_procs, popen=subprocess.Popen)
 
 
 def focus_or_launch():

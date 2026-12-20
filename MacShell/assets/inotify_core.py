@@ -279,3 +279,54 @@ class WakeupSignalGuard:
 def install_wakeup_signals(wake_w: int, *, sig_mod=None) -> WakeupSignalGuard:
     """Install a lock-free WakeupSignalGuard for `wake_w`."""
     return WakeupSignalGuard(wake_w, sig_mod=sig_mod)
+
+
+def reap_processes(procs: list, lock=None) -> None:
+    """Poll and drop exited Popen handles from `procs` (thread-safe when `lock` is provided)."""
+    def _reap() -> None:
+        alive = []
+        for proc in procs:
+            try:
+                if proc.poll() is None:
+                    alive.append(proc)
+            except Exception:  # noqa: BLE001 - exited/broken process handle is dropped instead of leaking
+                pass
+        procs[:] = alive
+
+    if lock is not None:
+        with lock:
+            _reap()
+    else:
+        _reap()
+
+
+def track_process(procs: list, proc, lock=None) -> None:
+    """Append a newly spawned Popen handle to `procs` under `lock` when provided."""
+    if lock is not None:
+        with lock:
+            procs.append(proc)
+    else:
+        procs.append(proc)
+
+
+def spawn_detached(args, procs: list, lock=None, *, popen=None):
+    """Reap finished children in `procs`, spawn a detached child with close_fds=True, and track it.
+
+    Returns None on success or the OSError raised by Popen on failure.
+    """
+    reap_processes(procs, lock)
+    import subprocess as _sub
+    popen_fn = popen if popen is not None else _sub.Popen
+    try:
+        proc = popen_fn(
+            args,
+            stdin=_sub.DEVNULL,
+            stdout=_sub.DEVNULL,
+            stderr=_sub.DEVNULL,
+            start_new_session=True,
+            close_fds=True,
+        )
+    except OSError as exc:
+        return exc
+    track_process(procs, proc, lock)
+    return None

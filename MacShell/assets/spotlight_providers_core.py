@@ -2926,15 +2926,7 @@ _SPAWNED_DAEMONS_LOCK = threading.Lock()
 
 
 def _reap_spawned_daemons() -> None:
-    with _SPAWNED_DAEMONS_LOCK:
-        alive = []
-        for proc in _SPAWNED_DAEMONS:
-            try:
-                if proc.poll() is None:
-                    alive.append(proc)
-            except Exception:
-                pass
-        _SPAWNED_DAEMONS[:] = alive
+    _inotify_core().reap_processes(_SPAWNED_DAEMONS, _SPAWNED_DAEMONS_LOCK)
 
 
 def _daemon_connect(timeout: float = 30.0):
@@ -2978,8 +2970,7 @@ def _daemon_connect(timeout: float = 30.0):
         proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True, close_fds=True)
-        with _SPAWNED_DAEMONS_LOCK:
-            _SPAWNED_DAEMONS.append(proc)
+        _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _SPAWNED_DAEMONS_LOCK)
         deadline = time.monotonic() + 5.0
         last_error = None
         while time.monotonic() < deadline:

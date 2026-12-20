@@ -253,6 +253,21 @@ def install_wakeup_signals(wake_w: int, *, sig_mod=None):
     return _inotify_core().install_wakeup_signals(wake_w, sig_mod=sig_mod)
 
 
+def reap_processes(procs: list, lock=None) -> None:
+    """Poll and drop exited Popen handles from `procs` (canonical helper in inotify_core.py)."""
+    _inotify_core().reap_processes(procs, lock)
+
+
+def track_process(procs: list, proc, lock=None) -> None:
+    """Record a spawned Popen handle under `lock` (canonical helper in inotify_core.py)."""
+    _inotify_core().track_process(procs, proc, lock)
+
+
+def spawn_detached(args, procs: list, lock=None, *, popen=None):
+    """Reap finished handles and spawn a detached process with close_fds=True (inotify_core.py)."""
+    return _inotify_core().spawn_detached(args, procs, lock, popen=popen)
+
+
 def unlink_if_same_inode(path, bound_inode) -> None:
     """Unlink only our own socket: a replacement daemon's socket must survive a late cleanup."""
     try:
