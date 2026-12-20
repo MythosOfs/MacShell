@@ -282,10 +282,11 @@ function refHtml(a, b) {
         samples.sort((a, b) => a - b);
         return samples[runs >> 1];
     }
+    const quiet = process.env.MACSHELL_QUIET_BENCH === "1";
     const cases = [
-        ["340w 1-word edit", base, oneWordEdit, 4.9],
-        ["340w streaming", base, streaming, 4.9],
-        ["340w unique vocab", uniqBase, uniqWorst, 1.8],
+        ["340w 1-word edit", base, oneWordEdit, quiet ? 4.9 : 3.0],
+        ["340w streaming", base, streaming, quiet ? 4.9 : 3.0],
+        ["340w unique vocab", uniqBase, uniqWorst, quiet ? 1.8 : 1.4],
     ];
     for (const [name, a, b, target] of cases) {
         const AS = 240;

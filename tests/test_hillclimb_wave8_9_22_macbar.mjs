@@ -222,7 +222,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // the daemon answers {"cmd":"status"} on this socket and the CLI adds running: true (what the client sets too)
     const lt = read("../MacShell/assets/live-transcribe.py");
     has(lt, /SOCKET_NAME = "live-transcribe\.sock"/);
-    has(lt, /os\.environ\.get\(\s*\n\s*"MACSHELL_TRANSCRIBE_SOCKET",\s*\n\s*os\.path\.join\(os\.environ\.get\("XDG_RUNTIME_DIR"\) or _runtime_dir\(\), "macshell", SOCKET_NAME\),/);
+    has(lt, /path = os\.environ\.get\("MACSHELL_TRANSCRIBE_SOCKET"\)/);
+    has(lt, /if path is None:\s*\n\s*path = os\.path\.join\(os\.environ\.get\("XDG_RUNTIME_DIR"\) or _runtime_dir\(\), "macshell", SOCKET_NAME\)/);
     has(bar, /o\.running = true;/);
 }
 
