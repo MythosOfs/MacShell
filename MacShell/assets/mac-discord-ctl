@@ -6,6 +6,7 @@ Detects active Discord clients on Hyprland + PipeWire voice streams and synchron
 microphone mute, call audio deafen, and window focus / launch without requiring any
 Discord API tokens or plugins.
 """
+import concurrent.futures
 import contextlib
 import fcntl
 import json
@@ -165,19 +166,25 @@ def _parse_volume(val):
     return max(0.0, min(1.5, v))
 
 
+def _pgrep_running():
+    return bool(run_cmd(["pgrep", "-xi", "|".join(CLIENT_NAMES)], timeout=0.6))
+
+
 def get_status(pw_state=None, default_mic=None):
-    win = get_discord_window()
-    proc_running = bool(win) or bool(
-        run_cmd(["pgrep", "-xi", "|".join(CLIENT_NAMES)], timeout=0.6)
-    )
-    if pw_state is not None:
-        in_streams, out_streams = pw_state
-    else:
-        in_streams, out_streams = get_pw_state() if proc_running else ([], [])
-    if default_mic is not None:
-        mic_muted, mic_vol = default_mic
-    else:
-        mic_muted, mic_vol = get_default_mic()
+    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
+        win_f = pool.submit(get_discord_window)
+        pgrep_f = pool.submit(_pgrep_running)
+        mic_f = pool.submit(get_default_mic) if default_mic is None else None
+        win = win_f.result()
+        pw_f = None
+        if pw_state is None and (win or pgrep_f.result()):
+            pw_f = pool.submit(get_pw_state)
+        proc_running = bool(win) or pgrep_f.result()
+        if pw_state is not None:
+            in_streams, out_streams = pw_state
+        else:
+            in_streams, out_streams = pw_f.result() if pw_f else ([], [])
+        mic_muted, mic_vol = default_mic if mic_f is None else mic_f.result()
     st = load_saved_state()
 
     in_call = len(in_streams) > 0
