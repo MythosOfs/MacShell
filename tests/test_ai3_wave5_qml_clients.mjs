@@ -52,7 +52,7 @@ function arrowHandler(src, id, handlerName) {
     return src.slice(open + 1, i);
 }
 
-// ── 1. AI3-BUG-006: Pre-ready client stop in onPanelClosed & clientIdleTimer + stopping guards ──
+// ── 1. keep-warm onPanelClosed, pre-ready client stop in clientIdleTimer, stopping guards ──
 {
     const closeSrc = qmlFunction(spot, "onPanelClosed");
     assert.doesNotMatch(closeSrc, /providerClientReady\s*\)/, "onPanelClosed must stop providerProc even before ready");
@@ -74,10 +74,10 @@ function arrowHandler(src, id, handlerName) {
         const sc = {
             query: "orchid", runFor: "orchid", resultsFor: "", failedFor: "",
             providerFailed: false, providerClientReady: false, providerStopping: false,
-            providerPendingQuery: "orchid",
+            providerReqSeq: 3, providerActiveReqId: 3, providerPendingQuery: "orchid",
             semQuery: "steuer", semFor: "steuer", semResultsFor: "", semFailedFor: "",
             semFailed: false, semUseClient: true, semClientReady: false, semStopping: false,
-            semClientFailCount: 0, semPendingQuery: "steuer", semGotLine: false,
+            semClientFailCount: 0, semReqSeq: 2, semActiveReqId: 2, semPendingQuery: "steuer", semGotLine: false,
             sendProviderQuery: (q) => sent.push(["provider", q]),
             sendSemanticQuery: (q) => sent.push(["semantic", q]),
             applyProviderHits: () => {},
@@ -85,10 +85,10 @@ function arrowHandler(src, id, handlerName) {
         };
         const providerProc = { running: true };
         const semProc = { running: true };
-        let debStops = 0, debRestarts = 0, semDebStops = 0, semDebRestarts = 0, idleStops = 0;
+        let debStops = 0, debRestarts = 0, semDebStops = 0, semDebRestarts = 0, idleStops = 0, idleRestarts = 0;
         const debounce = { stop: () => debStops++, restart: () => debRestarts++ };
         const semDebounce = { stop: () => semDebStops++, restart: () => semDebRestarts++ };
-        const clientIdleTimer = { stop: () => idleStops++ };
+        const clientIdleTimer = { stop: () => idleStops++, restart: () => idleRestarts++ };
 
         const onPanelClosed = new Function("sc", "providerProc", "semProc", "debounce", "semDebounce", "clientIdleTimer",
             `return (${closeSrc});`)(sc, providerProc, semProc, debounce, semDebounce, clientIdleTimer);
@@ -100,7 +100,7 @@ function arrowHandler(src, id, handlerName) {
         const handleSemanticLine = new Function("sc", `return (${handleSemSrc});`)(sc);
         return {
             sc, providerProc, semProc, sent,
-            stats: () => ({ debStops, debRestarts, semDebStops, semDebRestarts, idleStops }),
+            stats: () => ({ debStops, debRestarts, semDebStops, semDebRestarts, idleStops, idleRestarts }),
             onPanelClosed, onIdleTriggered,
             onProviderExited: (c, s) => onProviderExited(sc, debounce, c, s),
             onSemanticExited: (c, s) => onSemanticExited(sc, semDebounce, c, s),
@@ -108,35 +108,50 @@ function arrowHandler(src, id, handlerName) {
         };
     };
 
-    // onPanelClosed stops both pre-ready processes and guards against late ready + exit-as-crash
+    // onPanelClosed keeps both clients warm, invalidates in-flight requests and restarts the idle timer
     const h1 = makeHarness();
     h1.onPanelClosed();
-    assert.equal(h1.providerProc.running, false, "providerProc stopped before ready");
-    assert.equal(h1.semProc.running, false, "semProc stopped before ready");
-    assert.equal(h1.sc.providerStopping, true);
-    assert.equal(h1.sc.semStopping, true);
+    assert.equal(h1.providerProc.running, true, "providerProc stays warm after close");
+    assert.equal(h1.semProc.running, true, "semProc stays warm after close");
+    assert.equal(h1.sc.providerStopping, false);
+    assert.equal(h1.sc.semStopping, false);
     assert.equal(h1.sc.providerPendingQuery, "");
     assert.equal(h1.sc.semPendingQuery, "");
+    assert.equal(h1.sc.semQuery, "", "close clears semantic query");
+    assert.equal(h1.sc.providerActiveReqId, 4, "close invalidates in-flight provider request");
+    assert.equal(h1.sc.semActiveReqId, 3, "close invalidates in-flight semantic request");
+    assert.equal(h1.stats().debStops, 1);
+    assert.equal(h1.stats().semDebStops, 1);
+    assert.equal(h1.stats().debRestarts, 0);
+    assert.equal(h1.stats().semDebRestarts, 0);
+    assert.equal(h1.stats().idleStops, 0);
+    assert.equal(h1.stats().idleRestarts, 1, "close restarts the 30s client idle timer");
+    h1.handleProviderLine(JSON.stringify({ id: 3, ok: true, result: [{ kind: "bookmark", title: "stale", sub: "", action: {} }] }));
+    h1.handleSemanticLine(JSON.stringify({ id: 2, ok: true, result: [{ kind: "note", title: "stale", path: "/tmp/a.md" }] }));
+    assert.deepEqual(h1.sent, [], "results for invalidated request ids must be ignored");
+    h1.sc.query = "";
     h1.handleProviderLine(JSON.stringify({ type: "ready" }));
     h1.handleSemanticLine(JSON.stringify({ type: "ready" }));
-    assert.deepEqual(h1.sent, [], "late ready during stop must not fire stale queries");
-    h1.onProviderExited(15, 0);
-    h1.onSemanticExited(15, 0);
-    assert.equal(h1.sc.providerStopping, false, "providerStopping reset on exit");
-    assert.equal(h1.sc.semStopping, false, "semStopping reset on exit");
-    assert.equal(h1.sc.failedFor, "", "controlled provider stop must not record failedFor");
-    assert.equal(h1.sc.semFailedFor, "", "controlled sem stop must not record semFailedFor");
-    assert.equal(h1.sc.semClientFailCount, 0, "controlled sem stop must not count as crash");
-    assert.equal(h1.stats().debRestarts, 0, "controlled stop must not respawn provider");
-    assert.equal(h1.stats().semDebRestarts, 0, "controlled stop must not respawn sem");
+    assert.equal(h1.sc.providerClientReady, true);
+    assert.equal(h1.sc.semClientReady, true);
+    assert.deepEqual(h1.sent, [], "late ready must not fire stale queries after close");
 
-    // clientIdleTimer also stops both pre-ready processes
+    // clientIdleTimer stops both pre-ready processes and exit guards suppress crash accounting
     const h2 = makeHarness();
     h2.onIdleTriggered();
     assert.equal(h2.providerProc.running, false, "idle timer stops pre-ready providerProc");
     assert.equal(h2.semProc.running, false, "idle timer stops pre-ready semProc");
     assert.equal(h2.sc.providerStopping, true);
     assert.equal(h2.sc.semStopping, true);
+    h2.onProviderExited(15, 0);
+    h2.onSemanticExited(15, 0);
+    assert.equal(h2.sc.providerStopping, false, "providerStopping reset on exit");
+    assert.equal(h2.sc.semStopping, false, "semStopping reset on exit");
+    assert.equal(h2.sc.failedFor, "", "controlled provider stop must not record failedFor");
+    assert.equal(h2.sc.semFailedFor, "", "controlled sem stop must not record semFailedFor");
+    assert.equal(h2.sc.semClientFailCount, 0, "controlled sem stop must not count as crash");
+    assert.equal(h2.stats().debRestarts, 0, "controlled stop must not respawn provider");
+    assert.equal(h2.stats().semDebRestarts, 0, "controlled stop must not respawn sem");
 }
 
 // ── 2. AI3-BUG-007: semProc pre-ready crash counter -> CLI fallback (>= 2), reset on ready ──
