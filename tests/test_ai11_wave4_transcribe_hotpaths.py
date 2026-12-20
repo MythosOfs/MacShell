@@ -218,17 +218,23 @@ class PcmFrameRmsZeroCopyTests(unittest.TestCase):
         real = lt.frames_rms
 
         def spy(samples, frame_samples):
-            seen.append(samples)
+            seen.append((isinstance(samples, memoryview), getattr(samples, "format", None),
+                         getattr(samples, "readonly", None), getattr(samples, "obj", None), samples))
             return real(samples, frame_samples)
 
         with mock.patch.object(lt, "frames_rms", side_effect=spy):
             lt.pcm_frame_rms(raw)
         self.assertEqual(len(seen), 1)
-        samples = seen[0]
-        self.assertIsInstance(samples, memoryview)
-        self.assertEqual(samples.format, "h")
-        self.assertTrue(samples.readonly)
-        self.assertIs(samples.obj, raw, "frame RMS worked on a copy instead of the caller's bytes")
+        is_view, fmt, readonly, base, samples = seen[0]
+        self.assertTrue(is_view)
+        self.assertEqual(fmt, "h")
+        self.assertTrue(readonly)
+        self.assertIs(base, raw, "frame RMS worked on a copy instead of the caller's bytes")
+        try:
+            base_after = samples.obj
+        except ValueError:
+            base_after = None
+        self.assertIsNone(base_after, "the local lane view outlived the call")
 
     def test_sixty_seconds_allocate_far_less_than_the_buffer(self):
         raw = ramp_pcm(60.0)
@@ -250,6 +256,18 @@ class PcmFrameRmsZeroCopyTests(unittest.TestCase):
         view = memoryview(raw + b"\x00\x00")[: len(raw)]
         lt.pcm_frame_rms(view)
         view.release()
+
+    def test_failed_frames_rms_releases_the_local_views(self):
+        buf = bytearray(ramp_pcm(0.5))
+        with mock.patch.object(lt, "frames_rms", side_effect=RuntimeError("boom")):
+            with self.assertRaises(RuntimeError):
+                lt.pcm_frame_rms(buf)
+        buf.extend(b"\x01\x02")   # a dangling buffer export would raise BufferError here
+
+    def test_bytearray_caller_stays_resizable_after_success(self):
+        buf = bytearray(ramp_pcm(0.5))
+        self.assertEqual(len(lt.pcm_frame_rms(buf)), 16)
+        buf.extend(b"\x01\x02")
 
 
 class PcmS16leToF32ZeroCopyTests(unittest.TestCase):
@@ -324,6 +342,20 @@ class PcmS16leToF32ZeroCopyTests(unittest.TestCase):
         buf = bytearray(raw)
         lt._pcm_s16le_to_f32(buf, ctypes)
         buf.extend(b"\x01\x02")   # an unreleased from_buffer export would forbid the resize
+
+    def test_failed_python_fallback_releases_the_local_views(self):
+        buf = bytearray(ramp_pcm(0.02))
+        with mock.patch.object(lt, "_s16le_to_f32_accel", return_value=None), \
+                mock.patch.object(lt, "map", side_effect=RuntimeError("boom"), create=True):
+            with self.assertRaises(RuntimeError):
+                lt._pcm_s16le_to_f32(buf, ctypes)
+        buf.extend(b"\x01\x02")
+
+    def test_odd_length_bytearray_slice_is_released(self):
+        buf = bytearray(ramp_pcm(0.02) + b"\x7f")
+        arr, n = lt._pcm_s16le_to_f32(buf, ctypes)
+        self.assertEqual(n, (len(buf) - 1) // 2)
+        buf.extend(b"\x01\x02")
 
     def test_failed_call_still_releases_the_buffer(self):
         raw = ramp_pcm(0.02)

@@ -989,22 +989,31 @@ def pcm_frame_rms(pcm_bytes: bytes, frame_samples: int = 480) -> list[float]:
     if n_bytes < frame_samples * 2 or frame_samples <= 0:
         return []
     samples: Any = None
-    if sys.byteorder == "little":
-        # Zero-copy lane view: no 1.92 MiB array copy per 60 s chunk.
-        try:
-            mv = pcm_bytes if isinstance(pcm_bytes, memoryview) else memoryview(pcm_bytes)
-            if mv.format != "B":
-                mv = mv.cast("B")
-            samples = mv[:n_bytes].cast("h")
-        except (TypeError, ValueError):
-            samples = None
-    if samples is None:
-        array = _lazy("array")
-        samples = array.array("h")
-        samples.frombytes(bytes(memoryview(pcm_bytes)[:n_bytes]))
-        if sys.byteorder != "little":
-            samples.byteswap()
-    return frames_rms(samples, frame_samples)
+    views: list[Any] = []
+    try:
+        if sys.byteorder == "little":
+            # Zero-copy lane view: no 1.92 MiB array copy per 60 s chunk.
+            try:
+                mv = pcm_bytes if isinstance(pcm_bytes, memoryview) else memoryview(pcm_bytes)
+                if mv is not pcm_bytes:
+                    views.append(mv)
+                if mv.format != "B":
+                    mv = mv.cast("B")
+                    views.append(mv)
+                samples = mv[:n_bytes].cast("h")
+                views.append(samples)
+            except (TypeError, ValueError):
+                samples = None
+        if samples is None:
+            array = _lazy("array")
+            samples = array.array("h")
+            samples.frombytes(bytes(memoryview(pcm_bytes)[:n_bytes]))
+            if sys.byteorder != "little":
+                samples.byteswap()
+        return frames_rms(samples, frame_samples)
+    finally:
+        for view in views:
+            view.release()
 
 
 def _adaptive_vad_threshold(rms_list: list[float], base: float = STREAM_VAD_RMS_THRESHOLD) -> float:
@@ -1469,36 +1478,47 @@ def _pcm_s16le_to_f32(frames: bytes, c: Any) -> tuple[Any, int]:
     n = len(frames) // 2
     if n <= 0:
         return (c.c_float * 0)(), 0
-    if len(frames) != n * 2:
-        frames = frames[: n * 2]
-    array = _lazy("array")
-    ints: Any = None
-    if sys.byteorder == "little":
-        try:
-            mv = frames if isinstance(frames, memoryview) else memoryview(frames)
-            if mv.format != "B":
-                mv = mv.cast("B")
-            ints = mv.cast("h")
-        except (TypeError, ValueError):
-            ints = None
-    if ints is None:
-        s_ints = array.array("h")
-        s_ints.frombytes(bytes(memoryview(frames)) if isinstance(frames, memoryview) else frames)
-        if sys.byteorder != "little":
-            s_ints.byteswap()
-        ints = s_ints
-    inv = 1.0 / 32768.0
-    accel = _s16le_to_f32_accel()
-    if accel is not None and sys.byteorder == "little" and isinstance(frames, (bytes, bytearray, memoryview)):
-        dst = (c.c_float * n)()
-        try:
-            accel(frames, n, dst)
-            return dst, n
-        except (OSError, TypeError, ValueError):
-            pass
-    # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
-    floats = array.array("f", map(inv.__mul__, ints))
-    return (c.c_float * n).from_buffer(floats), n
+    views: list[Any] = []
+    try:
+        if len(frames) != n * 2:
+            frames = frames[: n * 2]
+            if isinstance(frames, memoryview):
+                views.append(frames)
+        inv = 1.0 / 32768.0
+        accel = _s16le_to_f32_accel()
+        if accel is not None and sys.byteorder == "little" and isinstance(frames, (bytes, bytearray, memoryview)):
+            dst = (c.c_float * n)()
+            try:
+                accel(frames, n, dst)
+                return dst, n
+            except (OSError, TypeError, ValueError):
+                pass
+        array = _lazy("array")
+        ints: Any = None
+        if sys.byteorder == "little":
+            try:
+                mv = frames if isinstance(frames, memoryview) else memoryview(frames)
+                if mv is not frames:
+                    views.append(mv)
+                if mv.format != "B":
+                    mv = mv.cast("B")
+                    views.append(mv)
+                ints = mv.cast("h")
+                views.append(ints)
+            except (TypeError, ValueError):
+                ints = None
+        if ints is None:
+            s_ints = array.array("h")
+            s_ints.frombytes(bytes(memoryview(frames)) if isinstance(frames, memoryview) else frames)
+            if sys.byteorder != "little":
+                s_ints.byteswap()
+            ints = s_ints
+        # One C-level array construction from a map iterator: no intermediate float list (0 MB temp alloc).
+        floats = array.array("f", map(inv.__mul__, ints))
+        return (c.c_float * n).from_buffer(floats), n
+    finally:
+        for view in views:
+            view.release()
 
 
 def _make_wake_pipe() -> tuple[int, int]:
