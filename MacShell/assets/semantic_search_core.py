@@ -2817,7 +2817,8 @@ _VECTORS = {"key": None, "vectors": {}, "digests": {}, "queries": {}, "packed": 
             "sidecar_last_ts": 0.0, "sidecar_flushed": False, "sidecar_key": None,
             "sidecar_io_inflight": 0}
 _EMBED_RO_CACHE = {"key": None, "conn": None, "lock": threading.Lock()}
-_STATE = {"daemon": False, "bg": None, "bg_stop": threading.Event(), "bg_lock": threading.Lock()}
+_STATE = {"daemon": False, "bg": None, "bg_stop": threading.Event(), "bg_lock": threading.Lock(),
+          "bg_last": 0.0}
 # Online queries win over the background embedding: the daemon yields between batches while a search is running.
 _QUERIES = {"active": 0, "lock": threading.Lock()}
 
@@ -3531,6 +3532,15 @@ def _schedule_background_embed() -> bool:
         return True
 
 
+def _background_warmup_active() -> bool:
+    """A live background embedder is real work, not idleness: the daemon must not exit in the middle of a warmup."""
+    thread = _STATE.get("bg")
+    if thread is None or not thread.is_alive():
+        return False
+    stop = _STATE.get("bg_stop")
+    return stop is None or not stop.is_set()
+
+
 def _background_embed_loop() -> None:
     """Embed the missing/stale documents in AI_RUNTIME.embedding_batch() batches using one queue build,
     one persistent writer connection and no repeated snapshot scans."""
@@ -3539,6 +3549,7 @@ def _background_embed_loop() -> None:
     def stopping() -> bool:
         return stop is not None and stop.is_set()
 
+    _STATE["bg_last"] = time.monotonic()
     try:
         budget = float(os.environ.get("MACSHELL_SEMANTIC_EMBED_BUDGET") or 300.0)
     except ValueError:
@@ -3580,6 +3591,7 @@ def _background_embed_loop() -> None:
                          _lazy("array").array("f", vec).tobytes())
                         for (s_id, doc), vec in zip(batch, got)]
                 _store_vectors(key, rows, conn=writer)
+                _STATE["bg_last"] = time.monotonic()
                 index += len(batch)
                 while time.monotonic() < deadline and not stopping():
                     with _QUERIES["lock"]:
@@ -3593,6 +3605,7 @@ def _background_embed_loop() -> None:
             except Exception:
                 pass
     finally:
+        _STATE["bg_last"] = time.monotonic()
         try:
             _flush_i8_sidecar(force=True)
         except Exception:
@@ -4330,10 +4343,14 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                 wake()
 
         while not stop.is_set() and not signalled[0]:
+            warmup = _background_warmup_active()
             with active_lock:
                 busy = active[0] > 0
-                remaining = idle - (time.monotonic() - last[0])
-            if remaining <= 0 and not busy:
+                activity = last[0]
+            # a warmup in flight is work, not idleness: a short idle window must not kill the backfill after one batch.
+            activity = max(activity, float(_STATE.get("bg_last") or 0.0))
+            remaining = idle if warmup else idle - (time.monotonic() - activity)
+            if remaining <= 0 and not busy and not warmup:
                 break
             if not socket_still_ours():
                 break

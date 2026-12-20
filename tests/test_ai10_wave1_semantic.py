@@ -7,7 +7,10 @@ import math
 import os
 import pathlib
 import random
+import select
+import signal
 import socket
+import sqlite3
 import struct
 import sys
 import tempfile
@@ -173,6 +176,67 @@ class DeferredSidecarFlush(unittest.TestCase):
                 loaded = core._load_i8_sidecar(key)
                 self.assertIsNotNone(loaded)
                 self.assertEqual(loaded[1].n, 2, "teardown must flush vectors stored after the last periodic flush")
+
+
+class MultiBatchBackgroundWarmup(unittest.TestCase):
+    def test_short_idle_daemon_never_exits_in_the_middle_of_a_multi_batch_warmup(self):
+        with tempfile.TemporaryDirectory(prefix="ai10-warmup-") as td:
+            t = pathlib.Path(td)
+            env = _env(t, MACSHELL_EMBED_URL="http://127.0.0.1:9/v1/embeddings",
+                       MACSHELL_SEMANTIC_EMBED_BUDGET="60")
+            with mock.patch.dict(os.environ, env, clear=False):
+                sem = _load_sem("ai10_warmup")
+                core = sem._get_core()
+                n = 300
+                snapshot = {}
+                for i in range(n):
+                    ident = f"file:/warmup/{i}.md"
+                    snapshot[ident] = {"id": ident, "kind": "file", "title": f"w{i}.md", "text": f"body {i}",
+                                       "path": f"/warmup/{i}.md", "mtime": float(i), "digest": f"dg{i}"}
+                batches: list[int] = []
+
+                def slow_embed(_endpoint, texts, timeout=60.0):
+                    batches.append(len(texts))
+                    time.sleep(0.05)      # per batch slower than the idle window: a mid-warmup exit loses vectors
+                    return [[1.0, 0.5] for _ in texts]
+
+                class DummySignal:
+                    SIGTERM = signal.SIGTERM
+                    SIGINT = signal.SIGINT
+
+                    @staticmethod
+                    def signal(*_args, **_kwargs):
+                        return None
+
+                scheduled: list[bool] = []
+
+                def trigger():
+                    deadline = time.monotonic() + 5.0
+                    while time.monotonic() < deadline:
+                        if core._schedule_background_embed():
+                            scheduled.append(True)
+                            return
+                        time.sleep(0.005)
+
+                with mock.patch.object(core, "_vec_accel", return_value=_scalar()), \
+                        mock.patch.object(core, "load_snapshot", return_value=snapshot), \
+                        mock.patch.object(core, "_embed_batch_size", return_value=32), \
+                        mock.patch.object(core, "_embed_post", side_effect=slow_embed), \
+                        mock.patch.object(core, "_embed_http_close", return_value=None), \
+                        mock.patch.object(core, "_daemon_idle", return_value=0.1):
+                    helper = threading.Thread(target=trigger, daemon=True)
+                    helper.start()
+                    self.assertEqual(core._serve_bound(str(t / "warmup.sock"), select, DummySignal, socket), 0)
+                    helper.join(5.0)
+                self.assertEqual(scheduled, [True], "the background warmup never started")
+                self.assertEqual(batches, [32] * 9 + [12],
+                                 f"the warmup stopped after {len(batches)} of 10 batches: {batches}")
+                db = sqlite3.connect(str(core._embed_cache_path()))
+                try:
+                    rows = db.execute("SELECT COUNT(*) FROM embeddings").fetchone()[0]
+                finally:
+                    db.close()
+                self.assertEqual(rows, n)
 
 
 class StreamingSidecarIO(unittest.TestCase):

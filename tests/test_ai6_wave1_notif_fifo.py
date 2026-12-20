@@ -63,6 +63,9 @@ class FakeChat:
             return "\n".join(f"{i}={self.levels.get(app, 'normal')}" for i, app in enumerate(apps, 1))
         m = re.search(r"^App: (\S+)", user, re.M)
         app = m.group(1) if m else ""
+        if app and "Aufgabe (triage):" in user:
+            with self.lock:
+                self.calls.append([app])
         return self.levels.get(app, "normal")
 
 
