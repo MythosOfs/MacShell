@@ -15,16 +15,33 @@ CLIENT_IDLE = 600.0
 NDJSON_MAX_LINE = 4 * 1024 * 1024   # hard cap for one NDJSON line / partial line without a newline
 MAX_LINE = NDJSON_MAX_LINE
 DELTA_PREFIX = b'{"type":"delta","delta":"'
+_JSON = None
+_SELECT = None
+_DELTA_RE = None
 
 
 def _json():
-    import json
-    return json
+    global _JSON
+    if _JSON is None:
+        import json
+        _JSON = json
+    return _JSON
 
 
 def _select():
-    import select
-    return select
+    global _SELECT
+    if _SELECT is None:
+        import select
+        _SELECT = select
+    return _SELECT
+
+
+def _delta_re():
+    global _DELTA_RE
+    if _DELTA_RE is None:
+        import re
+        _DELTA_RE = re.compile(rb'\{"type":"delta","delta":"[\x20-\x21\x23-\x5b\x5d-\x7e]*"\}')
+    return _DELTA_RE
 
 
 def _rid_bytes(req_id):
@@ -38,14 +55,18 @@ def _rid_bytes(req_id):
 
 
 def _fast_delta_line(line: bytes, rid: bytes | None) -> bytes | None:
-    """Append `"id"` to a delta line whose exact shape was proven by one strict `json.loads`.
+    """Append `"id"` to a canonical delta line while preserving strict JSON safety.
 
-    Only `{"type":"delta","delta":"<string>"}` with no further field qualifies, so the spliced bytes stay valid
-    JSON; every other type, extra field, bad escape, control character, invalid UTF-8, lone surrogate escape or
-    trailing garbage returns None and takes the json.loads/json.dumps fallback. Parsing once and skipping the
-    dump is what makes a stream of small deltas cheaper than a full round trip.
+    Plain ASCII `{"type":"delta","delta":"<string>"}` lines without escapes, quotes or control characters are
+    validated in one byte-regex pass and spliced without parsing. Any non-ASCII byte, escape, extra field or
+    doubt takes the strict `json.loads` check; invalid JSON, lone surrogates and trailing garbage return None and
+    reach the json.loads/json.dumps fallback.
     """
-    if rid is None or not line.startswith(DELTA_PREFIX) or not line.endswith(b"}"):
+    if rid is None:
+        return None
+    if _delta_re().fullmatch(line) is not None:
+        return line[:-1] + b',"id":' + rid + b"}"
+    if not line.startswith(DELTA_PREFIX) or not line.endswith(b"}"):
         return None
     try:
         obj = _json().loads(line)
@@ -208,7 +229,7 @@ class NdjsonClient:
             self.write({**failure, "type": final, "id": req_id})
             return
         self._streams[sock] = [bytearray(), req_id, final, failure, timeout, time.monotonic() + timeout,
-                               connect, False, bool(retry_empty_eof), False]
+                               connect, False, bool(retry_empty_eof), False, _rid_bytes(req_id)]
         self._register(sock)
 
     def drop(self, final: str) -> bool:
@@ -252,7 +273,12 @@ class NdjsonClient:
         if chunk:
             buf.extend(chunk)
         st[5] = self._now() + st[4]
-        rid = _rid_bytes(st[1])
+        if len(st) > 10:
+            rid = st[10]
+        else:
+            rid = _rid_bytes(st[1])
+            if len(st) == 10:
+                st.append(rid)
         raw = bytearray()               # fast-path delta lines of this chunk, written as one block
         pos = 0
         wrote = False
@@ -315,7 +341,7 @@ class NdjsonClient:
                 now = self._now()
                 remaining = max(0.0, old_deadline - now)
                 self._streams[new_sock] = [bytearray(), st[1], st[2], st[3], st[4], now + remaining,
-                                           st[6], False, st[8], True]
+                                           st[6], False, st[8], True, _rid_bytes(st[1])]
                 self._register(new_sock)
                 return
             self._finish(sock, None)
@@ -346,7 +372,7 @@ class NdjsonClient:
         import select
         import time
         idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
-        pending = b""
+        pending = bytearray()
         quiet_since = time.monotonic()
         poller = None
         if hasattr(select, "poll"):
@@ -410,13 +436,19 @@ class NdjsonClient:
                         return 0
                     if not data:
                         return 0
-                    combined = pending + data
-                    if len(combined) > MAX_LINE and b"\n" not in combined:
+                    old_len = len(pending)
+                    pending.extend(data)
+                    if len(pending) > MAX_LINE and b"\n" not in pending:
                         return 0                    # abort an incomplete line at the cap instead of growing forever
-                    *lines, pending = combined.split(b"\n")
-                    if len(pending) > MAX_LINE:
-                        return 0
-                    for line in lines:
+                    line_start = 0
+                    search_from = old_len
+                    while True:
+                        nl = pending.find(b"\n", search_from)
+                        if nl < 0:
+                            break
+                        line = bytes(pending[line_start:nl])
+                        line_start = nl + 1
+                        search_from = line_start
                         if len(line) > MAX_LINE:
                             return 0
                         try:
@@ -427,6 +459,10 @@ class NdjsonClient:
                             handle(req, self)
                             if self._broken:
                                 return 0
+                    if line_start:
+                        del pending[:line_start]
+                    if len(pending) > MAX_LINE:
+                        return 0
         finally:
             self._poller = None
             self._fd_of.clear()

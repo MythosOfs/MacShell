@@ -1033,6 +1033,79 @@ def _holders_still_own(holders: tuple, pid: int, start_time: int | None) -> bool
     return True
 
 
+def _proc_tree_children(pid: int) -> list[int]:
+    try:
+        tasks = os.listdir(f"/proc/{pid}/task")
+    except OSError:
+        return []
+    out: list[int] = []
+    for task in tasks:
+        try:
+            with open(f"/proc/{pid}/task/{task}/children", "r", encoding="ascii", errors="replace") as f:
+                tokens = f.read().split()
+        except OSError:
+            continue
+        for token in tokens:
+            try:
+                out.append(int(token))
+            except ValueError:
+                continue
+    return out
+
+
+def _fd_socket_owners(proc_pids, inodes: set[str], pid: int, want_pgid: int,
+                      starts: dict, pgids: dict) -> tuple[set[str], dict[str, tuple]]:
+    found: set[str] = set()
+    owners: dict[str, tuple] = {}
+    for proc_pid in proc_pids:
+        fd_dir = f"/proc/{proc_pid}/fd"
+        try:
+            fds = os.listdir(fd_dir)
+        except OSError:
+            continue
+        for fd in fds:
+            try:
+                target = os.readlink(f"{fd_dir}/{fd}")
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in inodes:
+                inode = target[8:-1]
+                found.add(inode)
+                if inode not in owners:
+                    owners[inode] = (
+                        proc_pid, starts.get(proc_pid), f"{fd_dir}/{fd}", inode,
+                        proc_pid != pid and pgids.get(proc_pid) == want_pgid, want_pgid,
+                    )
+    return found, owners
+
+
+def _targeted_owned_fds(pid: int, start_time: int | None, want_pgid: int, inodes: set[str]):
+    seen: set[int] = set()
+    todo = [pid]
+    order: list[int] = []
+    while todo:
+        cur = todo.pop()
+        if cur in seen:
+            continue
+        seen.add(cur)
+        order.append(cur)
+        for child in _proc_tree_children(cur):
+            if child not in seen:
+                todo.append(child)
+    starts: dict[int, int | None] = {pid: start_time}
+    pgids: dict[int, int] = {pid: want_pgid}
+    for cur in order:
+        if cur == pid:
+            continue
+        starts[cur] = _proc_start_time(cur)
+        try:
+            pgids[cur] = os.getpgid(cur)
+        except OSError:
+            pass
+    found, owners = _fd_socket_owners(order, inodes, pid, want_pgid, starts, pgids)
+    return found, owners, starts, pgids
+
+
 def port_owned_by_process_group(port: int, pid: int, *, host: str | None = None) -> bool:
     """True when every conflicting listener on `port` belongs to the process tree we started as `pid`.
 
@@ -1069,54 +1142,36 @@ def port_owned_by_process_group(port: int, pid: int, *, host: str | None = None)
         want_pgid = os.getpgid(pid)
     except OSError:
         return False
-    children: dict[int, list[int]] = {}
-    starts: dict[int, int | None] = {pid: start_time}
-    pgids: dict[int, int] = {}
-    ours = {pid}
-    for entry in os.listdir("/proc"):
-        if not entry.isdigit():
-            continue
-        try:
-            with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
-                stat_fields = f.read().rsplit(")", 1)[1].split()
-            ppid, pgid = int(stat_fields[1]), int(stat_fields[2])
-            start = int(stat_fields[19])
-        except (OSError, IndexError, ValueError):
-            continue
-        entry_pid = int(entry)
-        starts[entry_pid] = start
-        pgids[entry_pid] = pgid
-        children.setdefault(ppid, []).append(entry_pid)
-        if pgid == want_pgid:
-            ours.add(entry_pid)
-    tree, todo = {pid}, [pid]
-    while todo:
-        for child in children.get(todo.pop(), ()):
-            if child not in tree:
-                tree.add(child)
-                todo.append(child)
-    ours |= tree
-    found: set[str] = set()
-    owners: dict[str, tuple] = {}
-    for proc_pid in ours:
-        fd_dir = f"/proc/{proc_pid}/fd"
-        try:
-            fds = os.listdir(fd_dir)
-        except OSError:
-            continue
-        for fd in fds:
-            try:
-                target = os.readlink(f"{fd_dir}/{fd}")
-            except OSError:
+    found, owners, starts, pgids = _targeted_owned_fds(pid, start_time, want_pgid, inodes)
+    if found != inodes:
+        children: dict[int, list[int]] = {}
+        starts = {pid: start_time}
+        pgids = {}
+        ours = {pid}
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
                 continue
-            if target.startswith("socket:[") and target[8:-1] in inodes:
-                inode = target[8:-1]
-                found.add(inode)
-                if inode not in owners:
-                    owners[inode] = (
-                        proc_pid, starts.get(proc_pid), f"{fd_dir}/{fd}", inode,
-                        proc_pid != pid and pgids.get(proc_pid) == want_pgid, want_pgid,
-                    )
+            try:
+                with open(f"/proc/{entry}/stat", "r", encoding="ascii", errors="replace") as f:
+                    stat_fields = f.read().rsplit(")", 1)[1].split()
+                ppid, pgid = int(stat_fields[1]), int(stat_fields[2])
+                start = int(stat_fields[19])
+            except (OSError, IndexError, ValueError):
+                continue
+            entry_pid = int(entry)
+            starts[entry_pid] = start
+            pgids[entry_pid] = pgid
+            children.setdefault(ppid, []).append(entry_pid)
+            if pgid == want_pgid:
+                ours.add(entry_pid)
+        tree, todo = {pid}, [pid]
+        while todo:
+            for child in children.get(todo.pop(), ()):
+                if child not in tree:
+                    tree.add(child)
+                    todo.append(child)
+        ours |= tree
+        found, owners = _fd_socket_owners(ours, inodes, pid, want_pgid, starts, pgids)
     ok = bool(found) and found == inodes
     if ok and start_time is not None:
         holders = tuple(owners[inode] for inode in sorted(inodes))
