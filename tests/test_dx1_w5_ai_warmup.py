@@ -83,60 +83,100 @@ def make_nai(m):
 
 
 class WarmupTests(unittest.TestCase):
-    def run_case(self, maker, post_status=200, post_delay=0.0, expect_posts=1):
+    def setUp(self):
+        self.thread_errors = []
+        hook = threading.excepthook
+        threading.excepthook = lambda a: self.thread_errors.append(a)
+        self.addCleanup(setattr, threading, "excepthook", hook)
+
+    def start(self, maker, post_status=200, post_delay=0.0):
         m = Mock(post_status, post_delay)
+        self.addCleanup(m.close)
         d, patches = maker(m)
-        with tempfile.TemporaryDirectory() as td, mock.patch.dict(
-                os.environ, {"XDG_RUNTIME_DIR": td, "XDG_CACHE_HOME": td}):
-            for p in patches:
-                p.start()
-            try:
-                t0 = time.monotonic()
-                self.assertEqual(d.ensure_llama("/m.gguf"), "")
-                took = time.monotonic() - t0
-                if post_delay:
-                    self.assertLess(took, post_delay)
-                if expect_posts:
-                    self.assertTrue(m.seen.wait(5))
-                self.assertEqual(d.ensure_llama("/m.gguf"), "")
-                self.assertEqual(d.ensure_llama("/m.gguf"), "")
-                time.sleep(0.2)
-                self.assertEqual(len(m.posts), expect_posts)
-                for body in m.posts:
-                    self.assertEqual(body["max_tokens"], 1)
-                    self.assertIs(body["cache_prompt"], True)
-                    self.assertIs(body["stream"], False)
-                    self.assertEqual(body["messages"][0]["role"], "system")
-            finally:
-                d.stop_llama()
-                for p in patches:
-                    p.stop()
-                m.close()
-        return m
+        td = tempfile.TemporaryDirectory()
+        self.addCleanup(td.cleanup)
+        env = mock.patch.dict(os.environ, {"XDG_RUNTIME_DIR": td.name, "XDG_CACHE_HOME": td.name})
+        env.start()
+        self.addCleanup(env.stop)
+        for p in patches:
+            p.start()
+            self.addCleanup(p.stop)
+        self.addCleanup(d.stop_llama)
+        return d, m
 
-    def test_writing_tools_single_warmup(self):
-        m = self.run_case(make_wt)
-        self.assertEqual(m.posts[0]["messages"][0]["content"], wt.COMMON_SYSTEM)
+    def settle(self, m, n):
+        deadline = time.monotonic() + (5 if n else 0)
+        while len(m.posts) < n and time.monotonic() < deadline:
+            time.sleep(0.02)
+        time.sleep(0.2)
 
-    def test_notif_ai_single_warmup(self):
-        m = self.run_case(make_nai)
-        self.assertEqual(m.posts[0]["messages"][0]["content"], nai.COMMON_SYSTEM)
+    def check_body(self, body, system):
+        self.assertEqual(body["max_tokens"], 1)
+        self.assertIs(body["cache_prompt"], True)
+        self.assertIs(body["stream"], False)
+        self.assertEqual(body["chat_template_kwargs"], {"enable_thinking": False})
+        self.assertEqual(body["messages"][0], {"role": "system", "content": system})
 
-    def test_warmup_does_not_block_return(self):
-        self.run_case(make_wt, post_delay=1.0)
-        self.run_case(make_nai, post_delay=1.0)
+    def test_hot_path_never_warms_up(self):
+        for maker in (make_wt, make_nai):
+            d, m = self.start(maker)
+            self.assertEqual(d.ensure_llama("/m.gguf"), "")
+            self.assertEqual(d.ensure_llama("/m.gguf"), "")
+            self.settle(m, 0)
+            self.assertEqual(m.posts, [])
 
-    def test_http_500_is_ignored(self):
-        self.run_case(make_wt, post_status=500)
-        self.run_case(make_nai, post_status=500)
+    def test_prewarm_fires_once_per_proc_and_again_after_restart(self):
+        for maker, system in ((make_wt, wt.COMMON_SYSTEM), (make_nai, nai.COMMON_SYSTEM)):
+            d, m = self.start(maker)
+            self.assertEqual(d.prewarm("/m.gguf"), "")
+            self.assertEqual(d.prewarm("/m.gguf"), "")      # already verified: reaches _warm_up, deduped there
+            d._warm_up()
+            self.settle(m, 1)
+            self.assertEqual(len(m.posts), 1)
+            self.check_body(m.posts[0], system)
+            d.stop_llama()
+            self.assertEqual(d.prewarm("/m.gguf"), "")
+            self.settle(m, 2)
+            self.assertEqual(len(m.posts), 2)
+        self.assertEqual(self.thread_errors, [])
+
+    def test_prewarm_does_not_block_return(self):
+        for maker in (make_wt, make_nai):
+            d, m = self.start(maker, post_delay=1.0)
+            t0 = time.monotonic()
+            self.assertEqual(d.prewarm("/m.gguf"), "")
+            self.assertLess(time.monotonic() - t0, 0.9)
+            self.assertTrue(m.seen.wait(5))
+
+    def test_http_500_is_ignored_and_real_requests_still_work(self):
+        for maker in (make_wt, make_nai):
+            d, m = self.start(maker, post_status=500)
+            self.assertEqual(d.prewarm("/m.gguf"), "")
+            self.settle(m, 1)
+            self.assertEqual(len(m.posts), 1)
+            self.assertEqual(d.ensure_llama("/m.gguf"), "")
+        self.assertEqual(self.thread_errors, [])
 
     def test_connection_error_is_ignored(self):
         for maker in (make_wt, make_nai):
-            d, _ = maker(Mock())
-            d.port, d.key = 1, "k"
-            d._warm_up()
-            time.sleep(0.2)
+            d, m = self.start(maker)
+            self.assertEqual(d.prewarm("/m.gguf"), "")
+            m.close()                                       # server gone: the warm-up must not raise
             d.stop_llama()
+            self.assertEqual(d.proc, None)
+            d.port = 1
+            d._warm_up()                                    # no proc: nothing to warm, no error
+        self.assertEqual(self.thread_errors, [])
+
+    def test_stopped_proc_is_not_warmed(self):
+        for maker in (make_wt, make_nai):
+            d, m = self.start(maker, post_delay=0.0)
+            d.ensure_llama("/m.gguf")
+            d._stopping = True
+            d._warm_up()
+            self.settle(m, 0)
+            self.assertEqual(m.posts, [])
+            d._stopping = False
 
 
 if __name__ == "__main__":

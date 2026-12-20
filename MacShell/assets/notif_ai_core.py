@@ -377,11 +377,16 @@ class NotifDaemon:
             p, self.proc = self.proc, None
             self.model = ""
             self._verified = False
+            self._warm_key = None
         # The keep-alive connection went to the server we are about to kill: drop it instead of reusing a dead socket.
         self._drop_model_conn()
         _core.terminate_group(p)
 
-    def ensure_llama(self, model: str) -> str:
+    def prewarm(self, model: str) -> str:
+        """Speculative start: also fires the background warm-up. Live requests call ensure_llama() without it."""
+        return self.ensure_llama(model, prewarm=True)
+
+    def ensure_llama(self, model: str, prewarm: bool = False) -> str:
         if self._stopping:              # a queued model job must not start a llama-server after stop_llama()
             return "stopping"
         with self._proc_guard():
@@ -389,12 +394,16 @@ class NotifDaemon:
                 return "stopping"
             if self.proc and self.proc.poll() is None and self.model == model:
                 if getattr(self, "_verified", False):
+                    if prewarm:
+                        self._warm_up()
                     return ""
                 if _core.port_owned_by_process_group(self.port, self.proc.pid, host="127.0.0.1"):
                     try:
                         status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                         if status == 200:
                             self._verified = True
+                            if prewarm:
+                                self._warm_up()
                             return ""
                     except Exception:
                         pass
@@ -438,7 +447,8 @@ class NotifDaemon:
                         status, _ = _core.http_json("127.0.0.1", self.port, "GET", "/health", None, self.key, 0.5)
                         if status == 200:
                             self._verified = True
-                            self._warm_up()
+                            if prewarm:
+                                self._warm_up()
                             return ""
                     except Exception:
                         pass
@@ -449,15 +459,19 @@ class NotifDaemon:
 
     def _warm_up(self) -> None:
         """One 1-token completion in the background so the first real request does not pay prefill/graph setup."""
-        port, key = self.port, self.key
-        if getattr(self, "_warmed_port", None) == port:
-            return
-        self._warmed_port = port
+        with self._proc_guard():
+            proc, port, key = self.proc, self.port, self.key
+            if proc is None or self._stopping or getattr(self, "_warm_key", None) == (proc, port):
+                return
+            self._warm_key = (proc, port)
         body = {"model": "macshell-notif-ai", "temperature": 0.0, "max_tokens": 1, "cache_prompt": True,
                 "stream": False, "messages": [{"role": "system", "content": COMMON_SYSTEM},
-                                              {"role": "user", "content": "."}]}
+                                              {"role": "user", "content": "."}],
+                "chat_template_kwargs": {"enable_thinking": False}}
 
         def run() -> None:
+            if self.proc is not proc or self._stopping:
+                return
             try:
                 _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
             except Exception:

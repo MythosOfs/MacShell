@@ -665,15 +665,22 @@ class Daemon:
             p, self.proc = self.proc, None
             self.model = ""
             self._verified = False
+            self._warm_key = None
         ka = getattr(self, "_ka", None)
         if ka is not None:
             ka.drop()
         _core.terminate_group(p)
         self._reset_shared()
 
-    def ensure_llama(self, model: str) -> str:
+    def prewarm(self, model: str) -> str:
+        """Speculative start: also fires the background warm-up. Live requests call ensure_llama() without it."""
+        return self.ensure_llama(model, prewarm=True)
+
+    def ensure_llama(self, model: str, prewarm: bool = False) -> str:
         if self._proc_alive() and self.model == model:
             if self._verified or (self._ours() and self._healthy()):
+                if prewarm:
+                    self._warm_up()
                 return ""
         self.stop_llama()
         import secrets
@@ -714,7 +721,8 @@ class Daemon:
                     self.stop_llama()
                     return "the local model port was taken by another process"
                 if self._healthy():
-                    self._warm_up()
+                    if prewarm:
+                        self._warm_up()
                     return ""
             time.sleep(delay)
             delay = _core.health_backoff_next(delay)
@@ -723,14 +731,18 @@ class Daemon:
 
     def _warm_up(self) -> None:
         """One 1-token completion in the background so the first real rewrite does not pay prefill/graph setup."""
-        port, key = self.port, self.key
-        if getattr(self, "_warmed_port", None) == port:
-            return
-        self._warmed_port = port
+        with self._proc_lock:
+            proc, port, key = self.proc, self.port, self.key
+            if proc is None or self._stopping or getattr(self, "_warm_key", None) == (proc, port):
+                return
+            self._warm_key = (proc, port)
         body = {**build_chat_body([{"role": "system", "content": COMMON_SYSTEM},
                                    {"role": "user", "content": "Text:\n."}], False), "max_tokens": 1}
 
         def run() -> None:
+            with self._proc_lock:
+                if self.proc is not proc or self._stopping:
+                    return
             try:
                 _core.http_json("127.0.0.1", port, "POST", "/v1/chat/completions", body, key, 30.0)
             except Exception:
