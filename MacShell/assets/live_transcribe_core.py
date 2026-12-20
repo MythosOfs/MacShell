@@ -1382,64 +1382,61 @@ def _frames_rms_accelerated(accel: Any, samples: Any, n_samples: int, frame_samp
 
 
 def _s16le_to_f32_accel() -> Any:
-    """Optional SIMD `s16le_to_f32` helper, feature-detected once via ai_core.vec_accel_candidates (None when absent)."""
+    """Optional SIMD `s16le_to_f32` helper, feature-detected once via ai_core.load_vec_accel_symbol (None when absent)."""
     if _S16LE_ACCEL:
         return _S16LE_ACCEL[0]
     fn = None
-    for cand in _load("ai_core").vec_accel_candidates(here=HERE):
-        if not cand or not os.path.isfile(cand):
-            continue
-        try:
-            c = _lazy("ctypes")
-            lib = c.CDLL(cand)
-            raw = getattr(lib, "s16le_to_f32", None)
-            if raw is None:
-                continue
-            raw.restype = None
-            raw.argtypes = [c.c_void_p, c.c_size_t, c.c_void_p]
+    try:
+        loaded = _load("ai_core").load_vec_accel_symbol(
+            "s16le_to_f32",
+            lambda c: [c.c_void_p, c.c_size_t, c.c_void_p],
+            lambda _c: None,
+            here=HERE,
+        )
+    except (OSError, AttributeError, ValueError, TypeError):
+        loaded = None
+    if loaded is not None:
+        raw, c, _lib = loaded
 
-            def _call(src: Any, n: int, dst: Any, _raw: Any = raw, _c: Any = c) -> None:
-                # A sliced memoryview must reach the bound of the slice, never its base object.
-                proto = _buffer_protocol(_c)
-                view = None
-                try:
-                    payload: Any = src
-                    if isinstance(payload, memoryview):
-                        try:
-                            if payload.format != "B":
-                                payload = payload.cast("B")
-                            if not payload.c_contiguous:
-                                payload = None
-                        except (TypeError, ValueError):
+        def _call(src: Any, n: int, dst: Any, _raw: Any = raw, _c: Any = c) -> None:
+            # A sliced memoryview must reach the bound of the slice, never its base object.
+            proto = _buffer_protocol(_c)
+            view = None
+            try:
+                payload: Any = src
+                if isinstance(payload, memoryview):
+                    try:
+                        if payload.format != "B":
+                            payload = payload.cast("B")
+                        if not payload.c_contiguous:
                             payload = None
-                    if isinstance(payload, bytes) or isinstance(payload, memoryview):
-                        # Read-only buffers go through PyObject_GetBuffer: the pointer is the address of
-                        # the live bytes, so no 1.92 MiB copy per 60 s chunk.
-                        if proto is not None:
-                            candidate = proto[0]()
+                    except (TypeError, ValueError):
+                        payload = None
+                if isinstance(payload, bytes) or isinstance(payload, memoryview):
+                    # Read-only buffers go through PyObject_GetBuffer: the pointer is the address of
+                    # the live bytes, so no 1.92 MiB copy per 60 s chunk.
+                    if proto is not None:
+                        candidate = proto[0]()
+                        acquired = False
+                        try:
+                            acquired = proto[1](payload, _c.byref(candidate), 0) == 0
+                        except BufferError:
                             acquired = False
-                            try:
-                                acquired = proto[1](payload, _c.byref(candidate), 0) == 0
-                            except BufferError:
-                                acquired = False
-                            if acquired:
-                                view = candidate
-                                _raw(_c.c_void_p(view.buf), n, dst)
-                                return
-                        data = payload if isinstance(payload, bytes) else payload.tobytes()
-                        _raw(_c.c_char_p(data), n, dst)
-                        return
-                    payload = payload if payload is not None else src
-                    anchor = _c.c_char.from_buffer(payload)
-                    _raw(_c.addressof(anchor), n, dst)
-                finally:
-                    if view is not None and proto is not None:
-                        proto[2](_c.byref(view))
+                        if acquired:
+                            view = candidate
+                            _raw(_c.c_void_p(view.buf), n, dst)
+                            return
+                    data = payload if isinstance(payload, bytes) else payload.tobytes()
+                    _raw(_c.c_char_p(data), n, dst)
+                    return
+                payload = payload if payload is not None else src
+                anchor = _c.c_char.from_buffer(payload)
+                _raw(_c.addressof(anchor), n, dst)
+            finally:
+                if view is not None and proto is not None:
+                    proto[2](_c.byref(view))
 
-            fn = _call
-            break
-        except (OSError, AttributeError, ValueError, TypeError):
-            continue
+        fn = _call
     _S16LE_ACCEL.append(fn)
     return fn
 
@@ -1449,21 +1446,18 @@ def _frames_rms_accel() -> Any:
     if _FRAMES_RMS_ACCEL:
         return _FRAMES_RMS_ACCEL[0]
     fn = None
-    for cand in _load("ai_core").vec_accel_candidates(here=HERE):
-        if not cand or not os.path.isfile(cand):
-            continue
-        try:
-            c = _lazy("ctypes")
-            lib = c.CDLL(cand)
-            raw = getattr(lib, "frames_rms_s16le", None)
-            if raw is None:
-                continue
-            raw.restype = c.c_size_t
-            raw.argtypes = [c.c_void_p, c.c_size_t, c.c_size_t, c.c_void_p]
-            fn = (raw, c)
-            break
-        except (OSError, AttributeError, ValueError, TypeError):
-            continue
+    try:
+        loaded = _load("ai_core").load_vec_accel_symbol(
+            "frames_rms_s16le",
+            lambda c: [c.c_void_p, c.c_size_t, c.c_size_t, c.c_void_p],
+            lambda c: c.c_size_t,
+            here=HERE,
+        )
+    except (OSError, AttributeError, ValueError, TypeError):
+        loaded = None
+    if loaded is not None:
+        raw, c, _lib = loaded
+        fn = (raw, c)
     _FRAMES_RMS_ACCEL.append(fn)
     return fn
 

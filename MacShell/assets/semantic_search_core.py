@@ -159,8 +159,6 @@ def _bigram_tokens_c(hay: str):
         return out.raw[:n].decode("ascii")
     except (AttributeError, TypeError, OverflowError, MemoryError, ValueError, OSError, UnicodeError):
         return None
-    except Exception:
-        return None
 
 
 def _bigram_tokens(hay: str) -> str:
@@ -2072,80 +2070,62 @@ def _vec_accel():
         candidates = vec_accel_candidates()
         if not any(os.path.isfile(p) for p in candidates) and _vec_accel_autobuild():
             candidates = vec_accel_candidates()
+        ai = _ai_core()
         ctypes = _lazy("ctypes")
-        last_error = ""
-        for path in candidates:
-            if not os.path.isfile(path):
-                continue
-            try:
-                lib = ctypes.CDLL(path)
-                fn = lib.dot_f32_batch
-            except (OSError, AttributeError) as exc:
-                detail = str(exc).strip() or "invalid ELF or missing dot_f32_batch"
-                last_error = f"{path}: {detail}"
-                continue
-            fn.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-            fn.restype = None
-            abi_ver = 1
-            try:
-                ver_fn = lib.vec_accel_abi_version
-                ver_fn.argtypes = []
-                ver_fn.restype = ctypes.c_uint32
-                abi_ver = int(ver_fn())
-            except AttributeError:
-                abi_ver = 1
-            isa_flags = 0
-            try:
-                isa_fn = lib.vec_accel_isa_flags
-                isa_fn.argtypes = []
-                isa_fn.restype = ctypes.c_uint32
-                isa_flags = int(isa_fn())
-            except AttributeError:
-                isa_flags = 0
-            i8 = None
-            try:
-                i8 = lib.dot_i8_batch
-                i8.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p]
-                i8.restype = None
-            except AttributeError:
-                i8 = None
-            topk = None
-            if abi_ver >= 2:
-                try:
-                    topk = lib.dot_i8_scaled_topk
-                    topk.argtypes = [
-                        ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
-                        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
-                        ctypes.c_void_p, ctypes.c_void_p,
-                    ]
-                    topk.restype = ctypes.c_size_t
-                except AttributeError:
-                    topk = None
-            scaled_batch = None
-            if abi_ver >= 3:
-                try:
-                    scaled_batch = lib.dot_i8_scaled_batch
-                    scaled_batch.argtypes = [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                                             ctypes.c_float, ctypes.c_size_t, ctypes.c_size_t,
-                                             ctypes.c_void_p]
-                    scaled_batch.restype = None
-                except AttributeError:
-                    scaled_batch = None
-            quant = None
-            try:
-                quant = lib.quantize_f32_to_i8_batch
-                quant.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
-                                  ctypes.c_void_p, ctypes.c_void_p]
-                quant.restype = None
-            except AttributeError:
-                quant = None
+        lib, path, abi_ver, isa_flags, last_error = ai.load_vec_accel_cdll(
+            candidates=candidates,
+            required_symbol="dot_f32_batch",
+        )
+        if lib is not None:
+            bound = ai.bind_vec_accel_symbols(
+                lib,
+                {
+                    "dot_f32_batch": (
+                        [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p],
+                        None,
+                        1,
+                    ),
+                    "dot_i8_batch": (
+                        [ctypes.c_void_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_int, ctypes.c_void_p],
+                        None,
+                        1,
+                    ),
+                    "dot_i8_scaled_topk": (
+                        [
+                            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_float,
+                            ctypes.c_size_t, ctypes.c_size_t, ctypes.c_size_t,
+                            ctypes.c_void_p, ctypes.c_void_p,
+                        ],
+                        ctypes.c_size_t,
+                        2,
+                    ),
+                    "dot_i8_scaled_batch": (
+                        [
+                            ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
+                            ctypes.c_float, ctypes.c_size_t, ctypes.c_size_t,
+                            ctypes.c_void_p,
+                        ],
+                        None,
+                        3,
+                    ),
+                    "quantize_f32_to_i8_batch": (
+                        [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_size_t,
+                         ctypes.c_void_p, ctypes.c_void_p],
+                        None,
+                        1,
+                    ),
+                },
+                abi_version=abi_ver,
+            )
             path_sig = _vec_accel_path_sig(path)
             cache.update(key=None, loaded=True, lib=lib, path=path, abi_version=abi_ver,
                          isa_flags=isa_flags, env=override, stat_ts=time.monotonic(),
                          path_sig=path_sig, load_error="",
-                         dot_f32_batch=fn, dot_i8_batch=i8,
-                         dot_i8_scaled_topk=topk, dot_i8_scaled_batch=scaled_batch,
-                         quantize_f32_to_i8_batch=quant)
+                         dot_f32_batch=bound["dot_f32_batch"],
+                         dot_i8_batch=bound["dot_i8_batch"],
+                         dot_i8_scaled_topk=bound["dot_i8_scaled_topk"],
+                         dot_i8_scaled_batch=bound["dot_i8_scaled_batch"],
+                         quantize_f32_to_i8_batch=bound["quantize_f32_to_i8_batch"])
             return cache
         cache.update(key=None, loaded=True, lib=None, path="", abi_version=0, isa_flags=0,
                      env=override, stat_ts=time.monotonic(), path_sig=None, load_error=last_error,

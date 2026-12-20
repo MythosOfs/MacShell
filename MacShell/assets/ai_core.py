@@ -1573,3 +1573,97 @@ def vec_accel_candidates(here: str | None = None) -> list[str]:
             seen.add(path)
             unique.append(path)
     return unique
+
+
+def load_vec_accel_cdll(
+    candidates: list[str] | None = None,
+    *,
+    here: str | None = None,
+    required_symbol: str | None = None,
+):
+    """Discover and dlopen `libvec_accel.so`, probing ABI v1..v3 metadata.
+
+    Returns `(lib, path, abi_version, isa_flags, last_error)`. When no candidate loads
+    (or none exposes `required_symbol`), returns `(None, "", 0, 0, last_error)`.
+    """
+    ctypes = lazy("ctypes")
+    paths = candidates if candidates is not None else vec_accel_candidates(here=here)
+    last_error = ""
+    for path in paths:
+        if not path or not os.path.isfile(path):
+            continue
+        try:
+            lib = ctypes.CDLL(path)
+            if required_symbol is not None:
+                getattr(lib, required_symbol)
+        except (OSError, AttributeError) as exc:
+            detail = str(exc).strip() or (
+                f"invalid ELF or missing {required_symbol}" if required_symbol else "invalid ELF"
+            )
+            last_error = f"{path}: {detail}"
+            continue
+        abi_ver = 1
+        try:
+            ver_fn = lib.vec_accel_abi_version
+            ver_fn.argtypes = []
+            ver_fn.restype = ctypes.c_uint32
+            abi_ver = int(ver_fn())
+        except AttributeError:
+            abi_ver = 1
+        isa_flags = 0
+        try:
+            isa_fn = lib.vec_accel_isa_flags
+            isa_fn.argtypes = []
+            isa_fn.restype = ctypes.c_uint32
+            isa_flags = int(isa_fn())
+        except AttributeError:
+            isa_flags = 0
+        return lib, path, abi_ver, isa_flags, ""
+    return None, "", 0, 0, last_error
+
+
+def bind_vec_accel_symbols(
+    lib,
+    specs: dict[str, tuple[list, object, int]],
+    abi_version: int = 1,
+) -> dict:
+    """Bind optional ctypes symbols from `lib` using `{name: (argtypes, restype, min_abi)}`."""
+    bound: dict = {}
+    for name, (argtypes, restype, min_abi) in specs.items():
+        if abi_version < min_abi:
+            bound[name] = None
+            continue
+        fn = getattr(lib, name, None)
+        if fn is None:
+            bound[name] = None
+            continue
+        fn.argtypes = argtypes
+        fn.restype = restype
+        bound[name] = fn
+    return bound
+
+
+def load_vec_accel_symbol(
+    symbol: str,
+    argtypes_fn,
+    restype_fn,
+    *,
+    here: str | None = None,
+    candidates: list[str] | None = None,
+    min_abi: int = 1,
+):
+    """Load `libvec_accel.so` and return `(bound_fn, ctypes_mod, lib)` or `None` if unavailable."""
+    ctypes = lazy("ctypes")
+    lib, _path, abi_ver, _isa, _err = load_vec_accel_cdll(
+        candidates=candidates,
+        here=here,
+        required_symbol=symbol,
+    )
+    if lib is None or abi_ver < min_abi:
+        return None
+    raw = getattr(lib, symbol, None)
+    if raw is None:
+        return None
+    raw.argtypes = argtypes_fn(ctypes)
+    raw.restype = restype_fn(ctypes)
+    return raw, ctypes, lib

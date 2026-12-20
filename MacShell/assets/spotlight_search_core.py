@@ -45,130 +45,47 @@ def dumps(value) -> str:
     return "[" + ",".join(dumps(v) for v in value) + "]"
 
 
-_VEC_ACCEL = {"key": None, "loaded": False, "lib": None, "functions": None}
-_VEC_ACCEL_LOCK = threading.Lock()
+_INDEX_CORE = None
 
 
-_AI_CORE = None
+def _index_core():
+    global _INDEX_CORE
+    if _INDEX_CORE is None:
+        import importlib.util
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "spotlight_index_core.py")
+        existing = sys.modules.get("macshell_spotlight_index_core")
+        if existing is not None and getattr(existing, "__file__", None) == path:
+            _INDEX_CORE = existing
+        else:
+            spec = importlib.util.spec_from_file_location("macshell_spotlight_index_core", path)
+            if spec is None or spec.loader is None:
+                raise RuntimeError("spotlight_index_core.py not found next to spotlight_search_core.py")
+            mod = importlib.util.module_from_spec(spec)
+            old = sys.dont_write_bytecode
+            sys.dont_write_bytecode = True
+            try:
+                spec.loader.exec_module(mod)
+            finally:
+                sys.dont_write_bytecode = old
+            sys.modules["macshell_spotlight_index_core"] = mod
+            _INDEX_CORE = mod
+    return _INDEX_CORE
 
 
 def _ai_core():
-    global _AI_CORE
-    if _AI_CORE is None:
-        try:
-            import importlib.util
-            path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ai_core.py")
-            existing = sys.modules.get("macshell_ai_core")
-            if existing is not None and getattr(existing, "__file__", None) == path:
-                _AI_CORE = existing
-            else:
-                spec = importlib.util.spec_from_file_location("macshell_ai_core", path)
-                if spec is None or spec.loader is None:
-                    raise RuntimeError("ai_core.py not found next to spotlight_search_core.py")
-                mod = importlib.util.module_from_spec(spec)
-                old = sys.dont_write_bytecode
-                sys.dont_write_bytecode = True
-                try:
-                    spec.loader.exec_module(mod)
-                finally:
-                    sys.dont_write_bytecode = old
-                sys.modules["macshell_ai_core"] = mod
-                _AI_CORE = mod
-        except (OSError, ImportError, RuntimeError):
-            return None
-    return _AI_CORE
+    return _index_core().ai_core()
 
 
 def _vec_accel_reset() -> None:
-    with _VEC_ACCEL_LOCK:
-        _VEC_ACCEL.update(key=None, loaded=False, lib=None, functions=None)
+    _index_core().vec_accel_reset()
 
 
 def _vec_accel():
-    cache = _VEC_ACCEL
-    with _VEC_ACCEL_LOCK:
-        ai = _ai_core()
-        if ai is None:
-            return None
-        override = ai.vec_accel_env()
-        if cache["loaded"] and cache["key"] == override:
-            return cache["functions"]
-        functions = None
-        lib = None
-        for path in ai.vec_accel_candidates():
-            if not os.path.isfile(path):
-                continue
-            try:
-                import ctypes
-                loaded = ctypes.CDLL(path)
-            except (OSError, ImportError):
-                continue
-            funcs = {}
-            fn = getattr(loaded, "intersect_u32_sorted", None)
-            if fn is not None:
-                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p,
-                               ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
-                fn.restype = ctypes.c_size_t
-                funcs["intersect_u32_sorted"] = fn
-            fn = getattr(loaded, "extract_ascii_trigrams_u32", None)
-            if fn is not None:
-                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
-                fn.restype = ctypes.c_size_t
-                funcs["extract_ascii_trigrams_u32"] = fn
-            fn = getattr(loaded, "build_trigram_csr_ascii", None)
-            if fn is not None:
-                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t,
-                               ctypes.c_void_p, ctypes.c_void_p, ctypes.c_void_p,
-                               ctypes.c_size_t, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_void_p]
-                fn.restype = ctypes.c_int
-                funcs["build_trigram_csr_ascii"] = fn
-            fn = getattr(loaded, "bigram_tokens_ascii", None)
-            if fn is not None:
-                fn.argtypes = [ctypes.c_void_p, ctypes.c_size_t, ctypes.c_void_p, ctypes.c_size_t]
-                fn.restype = ctypes.c_size_t
-                funcs["bigram_tokens_ascii"] = fn
-            lib = loaded
-            functions = funcs
-            break
-        cache.update(key=override, loaded=True, lib=lib, functions=functions)
-        return functions
+    return _index_core().vec_accel()
 
 
 def _ascii_trigram_keys(low: str) -> set[str]:
-    if len(low) < 3:
-        return set()
-    funcs = _vec_accel() if len(low) >= 512 else None
-    fn = funcs.get("extract_ascii_trigrams_u32") if funcs else None
-    if fn is not None:
-        try:
-            raw = low.encode("ascii")
-        except UnicodeEncodeError:
-            raw = None
-        if raw is not None:
-            import ctypes
-            src = ctypes.create_string_buffer(raw, len(raw))
-            cap = min(len(raw) - 2, 65536)
-            if cap > 0:
-                out = array("I", [0]) * cap
-                out_anchor = ctypes.c_char.from_buffer(out)
-                n = int(fn(ctypes.c_void_p(ctypes.addressof(src)), len(raw),
-                           ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
-                size_max = (1 << (8 * ctypes.sizeof(ctypes.c_size_t))) - 1
-                if n != size_max:
-                    if n > cap:
-                        cap = min(n, 1 << 21)
-                        out = array("I", [0]) * cap
-                        out_anchor = ctypes.c_char.from_buffer(out)
-                        n = int(fn(ctypes.c_void_p(ctypes.addressof(src)), len(raw),
-                                   ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
-                    if n != size_max and n <= cap:
-                        keys = set()
-                        add = keys.add
-                        for i in range(n):
-                            code = out[i]
-                            add(chr(code >> 14) + chr((code >> 7) & 127) + chr(code & 127))
-                        return keys
-    return {low[i:i + 3] for i in range(len(low) - 2)}
+    return _index_core().ascii_trigram_keys(low, get_accel=_vec_accel)
 
 
 _WHICH_CACHE: dict[tuple[str, str], str] = {}
@@ -320,14 +237,7 @@ def _total_ram_bytes(text_bytes: int, posting_count: int, num_trigrams: int) -> 
 
 def _posting_add(bucket: array, idx: int) -> bool:
     """Insert idx into sorted array('I') without duplicates. Return True if newly inserted."""
-    if not bucket or idx > bucket[-1]:
-        bucket.append(idx)
-        return True
-    pos = bisect_left(bucket, idx)
-    if pos < len(bucket) and bucket[pos] == idx:
-        return False
-    bucket.insert(pos, idx)
-    return True
+    return _index_core().posting_add(bucket, idx)
 
 
 def _name_trigrams(name_low: str) -> set[str]:
@@ -512,90 +422,7 @@ def _posting_discard(bucket: array, idx: int) -> tuple[bool, bool]:
 
 
 def _intersect_sorted_arrays(lists: list) -> list[int] | array:
-    if not lists:
-        return []
-    lists.sort(key=len)
-    first = lists[0]
-    if len(lists) == 1:
-        return first
-    funcs = _vec_accel()
-    fn = funcs.get("intersect_u32_sorted") if funcs else None
-    if fn is not None and all(isinstance(b, array) and b.typecode == "I" for b in lists):
-        import ctypes
-        cand = first
-        for bucket in lists[1:]:
-            if not cand or not bucket:
-                return []
-            if cand is bucket:
-                continue
-            cap = min(len(cand), len(bucket))
-            out = array("I", [0]) * cap
-            cand_anchor = ctypes.c_char.from_buffer(cand)
-            bucket_anchor = ctypes.c_char.from_buffer(bucket)
-            out_anchor = ctypes.c_char.from_buffer(out)
-            n = int(fn(ctypes.c_void_p(ctypes.addressof(cand_anchor)), len(cand),
-                       ctypes.c_void_p(ctypes.addressof(bucket_anchor)), len(bucket),
-                       ctypes.c_void_p(ctypes.addressof(out_anchor)), cap))
-            if n <= 0:
-                return []
-            cand = out if n == cap else out[:n]
-        return cand
-    cand = list(first)
-    cand_is_first = True
-    bl = bisect_left
-    for bucket in lists[1:]:
-        blen = len(bucket)
-        clen = len(cand)
-        if clen == 0 or blen == 0:
-            return []
-        small = clen if clen < blen else blen
-        large = blen if clen < blen else clen
-        if small >= 512 and large < small * 8:
-            if cand_is_first and clen == blen and bucket == first:
-                continue
-            a1 = set(cand)
-            a1.intersection_update(bucket)
-            cand = sorted(a1)
-            cand_is_first = False
-        elif clen * 8 < blen:
-            nxt: list[int] = []
-            append = nxt.append
-            lo = 0
-            for x in cand:
-                pos = bl(bucket, x, lo, blen)
-                if pos < blen:
-                    if bucket[pos] == x:
-                        append(x)
-                        lo = pos + 1
-                    else:
-                        lo = pos
-                else:
-                    break
-            cand = nxt
-            cand_is_first = False
-        else:
-            nxt = []
-            append = nxt.append
-            i = 0
-            j = 0
-            a = cand
-            b = bucket
-            while i < clen and j < blen:
-                x = a[i]
-                y = b[j]
-                if x == y:
-                    append(x)
-                    i += 1
-                    j += 1
-                elif x < y:
-                    i += 1
-                else:
-                    j += 1
-            cand = nxt
-            cand_is_first = False
-        if not cand:
-            return []
-    return cand
+    return _index_core().intersect_sorted_arrays(lists, get_accel=_vec_accel)
 
 
 def _safe_req_id(val):
@@ -965,77 +792,23 @@ def _decode_snapshot_trigrams(stored: tuple, n_text: int) -> dict[str, array]:
 
 
 def _snapshot_cache_dir() -> str | None:
-    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
-    directory = os.path.join(base, "macshell", "spotlight")
-    try:
-        os.makedirs(directory, mode=0o700, exist_ok=True)
-        try:
-            if stat.S_IMODE(os.stat(directory).st_mode) != 0o700:
-                os.chmod(directory, 0o700)
-        except OSError:
-            pass
-        return directory
-    except OSError:
-        return None
+    return _index_core().snapshot_cache_dir()
 
 
 def _snapshot_path(prefix: str, key: bytes) -> str | None:
-    import hashlib
-    directory = _snapshot_cache_dir()
-    if directory is None:
-        return None
-    return os.path.join(directory, prefix + "-" + hashlib.sha256(key).hexdigest()[:24] + ".snap")
+    return _index_core().snapshot_path(prefix, key)
 
 
 def _encode_snapshot_dirs(dir_mtimes: dict[str, int]) -> bytes:
-    parts = [struct.pack("<I", len(dir_mtimes))]
-    for d, mt_ns in dir_mtimes.items():
-        raw = d.encode("utf-8", errors="surrogatepass")
-        parts.append(struct.pack("<Iq", len(raw), int(mt_ns)))
-        parts.append(raw)
-    return b"".join(parts)
+    return _index_core().encode_snapshot_dirs(dir_mtimes)
 
 
 def _decode_snapshot_dirs(blob: bytes) -> dict[str, int]:
-    mv = memoryview(blob)
-    end = len(mv)
-    if end < 4:
-        raise ValueError("snapshot dir block truncated")
-    (count,) = struct.unpack_from("<I", mv, 0)
-    if count > 200000:
-        raise ValueError("snapshot dir count invalid")
-    off = 4
-    out: dict[str, int] = {}
-    for _ in range(count):
-        if off + 12 > end:
-            raise ValueError("snapshot dir entry truncated")
-        name_len, mt_ns = struct.unpack_from("<Iq", mv, off)
-        off += 12
-        if name_len > 65536 or off + name_len > end:
-            raise ValueError("snapshot dir name invalid")
-        try:
-            name = bytes(mv[off:off + name_len]).decode("utf-8", errors="surrogatepass")
-        except UnicodeDecodeError:
-            raise ValueError("snapshot dir name decode invalid")
-        off += name_len
-        out[name] = mt_ns
-    if off != end:
-        raise ValueError("snapshot dir block trailing bytes")
-    return out
+    return _index_core().decode_snapshot_dirs(blob)
 
 
 def _snapshot_dirty_dirs(dir_mtimes: dict[str, int]) -> tuple[list[str], int]:
-    dirty: list[str] = []
-    for d, old_mt in dir_mtimes.items():
-        try:
-            changed = os.stat(d).st_mtime_ns != old_mt
-        except OSError:
-            changed = True
-        if changed:
-            dirty.append(d)
-            if len(dirty) > _SNAP_MAX_DIRTY_DIRS:
-                return dirty, len(dirty)
-    return dirty, len(dirty)
+    return _index_core().snapshot_dirty_dirs(dir_mtimes, _SNAP_MAX_DIRTY_DIRS)
 
 
 def _save_search_snapshot(root: str, idx: dict) -> None:
@@ -1108,10 +881,7 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
 
 
 def _discard_corrupt_snapshot(path: str) -> None:
-    try:
-        os.unlink(path)
-    except OSError:
-        pass
+    _index_core().discard_corrupt_snapshot(path)
 
 
 def _load_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:

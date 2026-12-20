@@ -338,7 +338,7 @@ class MacShellHeadlessE2E(unittest.TestCase):
         _copy_tree(ROOT / "MacShell", proj, keep_suffixes=(".qml", ".js", ".frag", ".qsb"),
                    keep_rel=("assets/about-info.sh", "assets/image-dims.py", "assets/spotlight-search.py",
                              "assets/spotlight_search_core.py", "assets/spotlight-providers.py",
-                             "assets/spotlight_providers_core.py"),
+                             "assets/spotlight_providers_core.py", "assets/spotlight_index_core.py"),
                    skip=("MacBar.qml", "shell.qml"))
         for qml in ("ClockApp.qml", "QuickLook.qml", "AboutApp.qml", "CaptureSuite.qml", "WindowDecor.qml"):
             p = proj / qml
@@ -431,7 +431,7 @@ class MacShellHeadlessE2E(unittest.TestCase):
         _copy_tree(ROOT / "MacShell", proj, keep_suffixes=(".qml", ".js", ".frag", ".qsb"),
                    keep_rel=("assets/about-info.sh", "assets/image-dims.py", "assets/spotlight-search.py",
                              "assets/spotlight_search_core.py", "assets/spotlight-providers.py",
-                             "assets/spotlight_providers_core.py"),
+                             "assets/spotlight_providers_core.py", "assets/spotlight_index_core.py"),
                    skip=("MacBar.qml", "shell.qml"))
         for qml in ("WindowMgmt.qml", "MissionControl.qml"):
             p = proj / qml

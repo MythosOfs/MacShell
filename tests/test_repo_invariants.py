@@ -6444,6 +6444,218 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(cands[6], "/opt/assets/libvec_dot.so")
         self.assertEqual(len(cands), len(set(cands)))
 
+    def test_single_canonical_spotlight_index_helpers(self):
+        """Item 588 #2, #7, #10: Spotlight snapshot-delta, sorted intersection, and trigram helpers live in spotlight_index_core.py.
+
+        `spotlight_providers_core.py` and `spotlight_search_core.py` previously duplicated ~400 lines
+        of snapshot dir encoding/decoding/dirty checks, `_intersect_sorted_arrays`, `_ascii_trigram_keys`,
+        `_posting_add`, `_snapshot_cache_dir`, `_snapshot_path`, `_discard_corrupt_snapshot`, and
+        an unused `bigram_tokens_ascii` binding. Thin 1-statement delegators remain allowed for test compatibility.
+        """
+        from array import array
+        import importlib.util
+        import tempfile
+
+        canon_rel = "MacShell/assets/spotlight_index_core.py"
+        canon_path = ROOT / canon_rel
+        offenders: list[str] = []
+        if not canon_path.is_file():
+            offenders.append(f"missing canonical module: {canon_rel}")
+
+        shared_names = {
+            "_encode_snapshot_dirs",
+            "_decode_snapshot_dirs",
+            "_snapshot_dirty_dirs",
+            "_intersect_sorted_arrays",
+            "_ascii_trigram_keys",
+            "_posting_add",
+            "_snapshot_cache_dir",
+            "_snapshot_path",
+            "_discard_corrupt_snapshot",
+        }
+
+        def _is_thin_index_delegator(fn: ast.FunctionDef) -> bool:
+            body = [
+                s for s in fn.body
+                if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))
+            ]
+            if len(body) != 1 or not isinstance(body[0], (ast.Return, ast.Expr)):
+                return False
+            src_seg = ast.unparse(body[0])
+            return "_index_core()" in src_seg
+
+        for rel in (
+            "MacShell/assets/spotlight_providers_core.py",
+            "MacShell/assets/spotlight_search_core.py",
+        ):
+            src = _read_repo_text(ROOT / rel)
+            if "bigram_tokens_ascii" in src:
+                offenders.append(f"{rel}: unused bigram_tokens_ascii binding must be removed from Spotlight")
+            tree = ast.parse(src, filename=rel)
+            for node in tree.body:
+                if isinstance(node, ast.FunctionDef) and node.name in shared_names:
+                    if not _is_thin_index_delegator(node):
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate implementation of {node.name} (delegate to {canon_rel})"
+                        )
+                if isinstance(node, ast.FunctionDef) and node.name in ("_ai_core", "_vec_accel", "_vec_accel_reset"):
+                    if not _is_thin_index_delegator(node):
+                        offenders.append(
+                            f"{rel}:{node.lineno}: duplicate implementation of {node.name} (delegate to {canon_rel})"
+                        )
+
+        if canon_path.is_file():
+            canon_src = _read_repo_text(canon_path)
+            if "bigram_tokens_ascii" in canon_src:
+                offenders.append(f"{canon_rel}: unused bigram_tokens_ascii binding must not exist in Spotlight")
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} duplicated Spotlight index helper(s):\n" + "\n".join(offenders),
+        )
+
+        spec = importlib.util.spec_from_file_location("_inv_spotlight_index_core", str(canon_path))
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        for attr in (
+            "ai_core",
+            "vec_accel",
+            "vec_accel_reset",
+            "ascii_trigram_keys",
+            "intersect_sorted_arrays",
+            "posting_add",
+            "snapshot_cache_dir",
+            "snapshot_path",
+            "discard_corrupt_snapshot",
+            "encode_snapshot_dirs",
+            "decode_snapshot_dirs",
+            "snapshot_dirty_dirs",
+        ):
+            self.assertTrue(hasattr(mod, attr), f"{canon_rel} must export {attr}")
+
+        # Behavioral roundtrip + edge cases
+        sample = {"/tmp/a": 123456789, "/tmp/b/c": 987654321}
+        self.assertEqual(mod.decode_snapshot_dirs(mod.encode_snapshot_dirs(sample)), sample)
+        with self.assertRaises(ValueError):
+            mod.decode_snapshot_dirs(b"\x01\x00")
+        self.assertEqual(list(mod.intersect_sorted_arrays([])), [])
+        self.assertEqual(
+            list(mod.intersect_sorted_arrays([array("I", [1, 3, 5, 7]), array("I", [2, 3, 7, 9])])),
+            [3, 7],
+        )
+        self.assertEqual(mod.ascii_trigram_keys("ab"), set())
+        self.assertEqual(mod.ascii_trigram_keys("abcd"), {"abc", "bcd"})
+        with tempfile.TemporaryDirectory(prefix="inv-snap-dir-") as td:
+            st_ns = os.stat(td).st_mtime_ns
+            dirty, count = mod.snapshot_dirty_dirs({td: st_ns, os.path.join(td, "missing"): 1})
+            self.assertEqual(count, 1)
+            self.assertEqual(dirty, [os.path.join(td, "missing")])
+
+    def test_single_canonical_vec_accel_loader(self):
+        """Item 588 #10: libvec_accel.so CDLL loading and ABI symbol binding must go through ai_core.py.
+
+        Bans local `ctypes.CDLL` loaders for `vec_accel` across Spotlight, semantic search, and
+        live transcribe cores, and bans redundant consecutive `return None` except blocks in
+        `semantic_search_core._bigram_tokens_c`.
+        """
+        import importlib.util
+        import tempfile
+        import types
+
+        canon_rel = "MacShell/assets/ai_core.py"
+        offenders: list[str] = []
+
+        vec_markers = (
+            "vec_accel",
+            "dot_f32_batch",
+            "intersect_u32_sorted",
+            "extract_ascii_trigrams_u32",
+            "build_trigram_csr_ascii",
+            "s16le_to_f32",
+            "frames_rms_s16le",
+        )
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py") or rel == canon_rel:
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            src = _read_repo_text(path)
+            if "CDLL" not in src:
+                continue
+            tree = ast.parse(src, filename=rel)
+            for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+                fn_src = ast.get_source_segment(src, fn) or ""
+                if "CDLL(" not in fn_src:
+                    continue
+                if any(marker in fn_src or marker in fn.name for marker in vec_markers):
+                    offenders.append(
+                        f"{rel}:{fn.lineno}: local CDLL loader for vec_accel in {fn.name} (use {canon_rel}.load_vec_accel_cdll / load_vec_accel_symbol)"
+                    )
+
+        # Verify no redundant consecutive `except ...: return None` + `except Exception: return None`
+        sem_path = ROOT / "MacShell" / "assets" / "semantic_search_core.py"
+        sem_src = _read_repo_text(sem_path)
+        sem_tree = ast.parse(sem_src, filename=str(sem_path))
+        for node in ast.walk(sem_tree):
+            if isinstance(node, ast.Try) and len(node.handlers) >= 2:
+                for h1, h2 in zip(node.handlers, node.handlers[1:]):
+                    if (
+                        isinstance(h2.type, ast.Name)
+                        and h2.type.id == "Exception"
+                        and ast.dump(ast.Module(body=h1.body, type_ignores=[]))
+                        == ast.dump(ast.Module(body=h2.body, type_ignores=[]))
+                    ):
+                        offenders.append(
+                            f"MacShell/assets/semantic_search_core.py:{h2.lineno}: redundant catch-all except Exception with identical body"
+                        )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} fragmented vec_accel loader / redundant-except issue(s):\n" + "\n".join(offenders),
+        )
+
+        spec = importlib.util.spec_from_file_location("_inv_ai_vec_loader", str(ROOT / canon_rel))
+        ai_core = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(ai_core)
+        for attr in ("load_vec_accel_cdll", "bind_vec_accel_symbols", "load_vec_accel_symbol"):
+            self.assertTrue(hasattr(ai_core, attr), f"{canon_rel} must export {attr}")
+
+        # Behavioral checks: missing file, corrupt ELF error reporting, and ABI version gating.
+        lib, path, abi, isa, err = ai_core.load_vec_accel_cdll(candidates=["/nonexistent/libvec_accel.so"])
+        self.assertIsNone(lib)
+        self.assertEqual((path, abi, isa, err), ("", 0, 0, ""))
+
+        with tempfile.TemporaryDirectory(prefix="inv-vec-corrupt-") as td:
+            bad = Path(td) / "corrupt.so"
+            bad.write_bytes(b"not-an-elf")
+            lib, path, abi, isa, err = ai_core.load_vec_accel_cdll(candidates=[str(bad)])
+            self.assertIsNone(lib)
+            self.assertIn(str(bad), err)
+
+        fake_fn = types.SimpleNamespace(argtypes=None, restype=None)
+        fake_v3 = types.SimpleNamespace(argtypes=None, restype=None)
+        fake_lib = types.SimpleNamespace(fn_v1=fake_fn, fn_v3=fake_v3)
+        bound_v1 = ai_core.bind_vec_accel_symbols(
+            fake_lib,
+            {"fn_v1": ([], None, 1), "fn_v3": ([], None, 3), "missing": ([], None, 1)},
+            abi_version=1,
+        )
+        self.assertIs(bound_v1["fn_v1"], fake_fn)
+        self.assertIsNone(bound_v1["fn_v3"])
+        self.assertIsNone(bound_v1["missing"])
+        bound_v3 = ai_core.bind_vec_accel_symbols(
+            fake_lib,
+            {"fn_v1": ([], None, 1), "fn_v3": ([], None, 3)},
+            abi_version=3,
+        )
+        self.assertIs(bound_v3["fn_v3"], fake_v3)
+
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
         """Every `# noqa` in shipped MacShell/assets/*.py and every `# shellcheck disable=` in shell scripts
         must state why; file-wide `# shellcheck disable=` headers and `#!/bin/sh` SC3xxx suppressions are banned.
