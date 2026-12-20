@@ -78,22 +78,12 @@ def _get(name):
 
 
 def _runtime_dir():
-    """ai_core.runtime_dir() without compiling ai_core, so `status`/`stop` stay a socket lookup."""
-    rd = os.environ.get("XDG_RUNTIME_DIR")
-    if rd:
-        return rd
-    uid = os.getuid()
-    run_user = "/run/user/%d" % uid
-    try:
-        st = os.lstat(run_user)
-        import stat
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == uid and not stat.S_IMODE(st.st_mode) & 0o077:
-            return run_user
-    except OSError:
-        pass
-    state = os.environ.get("XDG_STATE_HOME") or os.path.join(
-        os.environ.get("HOME") or os.path.expanduser("~"), ".local", "state")
-    return os.path.join(state, "macshell", "run")
+    """Delegate to zero-dep _launcher_boot.runtime_dir() so `status`/`stop` never compile ai_core."""
+    path = os.path.join(HERE, "_launcher_boot.py")
+    ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+    with open(path, "r", encoding="utf-8") as fh:
+        exec(compile(fh.read(), path, "exec"), ns)
+    return ns["runtime_dir"]()
 
 
 def _sock_path():

@@ -47,20 +47,22 @@ def config_home() -> str:
     return os.environ.get("XDG_CONFIG_HOME") or os.path.join(home(), ".config")
 
 
+_LAUNCHER_BOOT = None
+
+
+def _launcher_boot():
+    global _LAUNCHER_BOOT
+    if _LAUNCHER_BOOT is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_launcher_boot.py")
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _LAUNCHER_BOOT = ns
+    return _LAUNCHER_BOOT
+
+
 def runtime_dir() -> str:
-    xdg = os.environ.get("XDG_RUNTIME_DIR")
-    if xdg:
-        return xdg
-    run_user = f"/run/user/{os.getuid()}"
-    try:
-        st = os.lstat(run_user)
-        stat = lazy("stat")
-        if stat.S_ISDIR(st.st_mode) and st.st_uid == os.getuid() and (stat.S_IMODE(st.st_mode) & 0o077) == 0:
-            return run_user
-    except OSError:
-        pass
-    state = os.environ.get("XDG_STATE_HOME") or os.path.join(home(), ".local", "state")
-    return os.path.join(state, "macshell", "run")
+    return _launcher_boot()["runtime_dir"]()
 
 
 def ensure_runtime_dir(path=None) -> str:

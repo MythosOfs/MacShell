@@ -727,20 +727,22 @@ def read_window_xattrs(path):
     return values[0], values[1]
 
 
+_TAG_MOD = None
+
+
+def _tag_mod():
+    global _TAG_MOD
+    if _TAG_MOD is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_screenshot_tag.py")
+        ns = {"__name__": "macshell_screenshot_tag", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _TAG_MOD = ns
+    return _TAG_MOD
+
+
 def write_window_xattrs(path, window_class, window_title):
-    if not hasattr(os, "setxattr"):
-        return False
-    wrote = False
-    for attr, value in ((XATTR_WINDOW_CLASS, window_class), (XATTR_WINDOW_TITLE, window_title)):
-        text = clean_text(value, 240)
-        if not text:
-            continue
-        try:
-            os.setxattr(path, attr, text.encode("utf-8"), follow_symlinks=False)
-            wrote = True
-        except OSError:
-            return False
-    return wrote
+    return _tag_mod()["write_window_xattrs"](path, window_class, window_title)
 
 
 def browser_display_name(window_class):
@@ -908,138 +910,23 @@ def prepend_app(app, title):
 
 
 def monitor_contains(monitor, cx, cy):
-    scale = float(monitor.get("scale") or 1) or 1.0
-    width = float(monitor.get("width") or 0) / scale
-    height = float(monitor.get("height") or 0) / scale
-    if int(monitor.get("transform") or 0) % 2 == 1:
-        width, height = height, width
-    mx = float(monitor.get("x") or 0)
-    my = float(monitor.get("y") or 0)
-    return mx <= cx < mx + width and my <= cy < my + height
+    return _tag_mod()["monitor_contains"](monitor, cx, cy)
 
 
 def pick_window_at(cx, cy, monitors, clients, monitor_name="", active_ws_id=None):
-    chosen_mon = None
-    if monitor_name:
-        for mon in monitors:
-            if mon.get("name") == monitor_name:
-                chosen_mon = mon
-                break
-        if chosen_mon is not None:
-            cx = float(chosen_mon.get("x") or 0) + cx
-            cy = float(chosen_mon.get("y") or 0) + cy
-    if chosen_mon is None:
-        for mon in monitors:
-            if monitor_contains(mon, cx, cy):
-                chosen_mon = mon
-                break
-
-    allowed_ws = set()
-    special_ws = 0
-    if chosen_mon is not None:
-        active_id = (chosen_mon.get("activeWorkspace") or {}).get("id")
-        if active_id is not None:
-            allowed_ws.add(active_id)
-        special_id = (chosen_mon.get("specialWorkspace") or {}).get("id") or 0
-        if special_id:
-            special_ws = special_id
-            allowed_ws.add(special_id)
-    elif active_ws_id is not None:
-        allowed_ws.add(active_ws_id)
-    elif monitors:
-        for mon in monitors:
-            active_id = (mon.get("activeWorkspace") or {}).get("id")
-            if active_id is not None:
-                allowed_ws.add(active_id)
-
-    candidates = []
-    for client in clients:
-        if not client.get("mapped", True) or client.get("hidden", False):
-            continue
-        if client.get("visible") is False:
-            continue
-        ws_id = (client.get("workspace") or {}).get("id")
-        if allowed_ws and ws_id not in allowed_ws:
-            continue
-        at = client.get("at") or ()
-        size = client.get("size") or ()
-        if len(at) != 2 or len(size) != 2:
-            continue
-        x, y = float(at[0]), float(at[1])
-        w, h = float(size[0]), float(size[1])
-        if w > 0 and h > 0 and x <= cx < x + w and y <= cy < y + h:
-            candidates.append(client)
-
-    if not candidates:
-        return "", ""
-
-    def z_key(client):
-        ws_id = (client.get("workspace") or {}).get("id", 0)
-        fh = client.get("focusHistoryID", -1)
-        return (
-            0 if (special_ws and ws_id == special_ws) else 1,
-            0 if client.get("pinned") else 1,
-            0 if (int(client.get("fullscreen") or 0) & 2) != 0 else 1,
-            0 if client.get("floating") else 1,
-            fh if isinstance(fh, int) and fh >= 0 else 10**9,
-        )
-
-    winner = min(candidates, key=z_key)
-    return clean_text(winner.get("class"), 240), clean_text(winner.get("title"), 240)
+    return _tag_mod()["pick_window_at"](
+        cx, cy, monitors, clients, monitor_name=monitor_name, active_ws_id=active_ws_id
+    )
 
 
 def hyprctl_json(command):
-    sub = _mod("subprocess")
-    try:
-        result = sub.run(["hyprctl", "-j", command], capture_output=True, text=True, timeout=2, check=False)
-    except (OSError, sub.SubprocessError):
-        return None
-    if result.returncode != 0 or not result.stdout.strip():
-        return None
-    try:
-        return _mod("json").loads(result.stdout)
-    except ValueError:
-        return None
+    return _tag_mod()["hyprctl_json"](command)
 
 
 def resolve_hyprland_window(mode, arg1="", arg2="", arg3=""):
-    if mode == "screen":
-        active = _h("hyprctl_json")("activewindow")
-        if isinstance(active, dict) and (active.get("address") or active.get("class")):
-            return clean_text(active.get("class"), 240), clean_text(active.get("title"), 240)
-        return "", ""
-    if mode == "window":
-        if arg1:
-            clients = _h("hyprctl_json")("clients")
-            if isinstance(clients, list):
-                for client in clients:
-                    if client.get("address") == arg1:
-                        return clean_text(client.get("class"), 240), clean_text(client.get("title"), 240)
-        return clean_text(arg2, 240), clean_text(arg3, 240)
-    if mode == "region":
-        try:
-            lx, ly = float(arg2), float(arg3)
-        except ValueError:
-            return "", ""
-        monitors = _h("hyprctl_json")("monitors") or []
-        clients = _h("hyprctl_json")("clients") or []
-        if not isinstance(monitors, list) or not isinstance(clients, list):
-            return "", ""
-        return _h("pick_window_at")(lx, ly, monitors, clients, monitor_name=arg1)
-    if mode == "geom":
-        match = _rx("GEOM_PATTERN").match(arg1 or "")
-        if not match:
-            return "", ""
-        x, y, w, h = map(float, match.groups())
-        cx, cy = x + w / 2.0, y + h / 2.0
-        monitors = _h("hyprctl_json")("monitors") or []
-        clients = _h("hyprctl_json")("clients") or []
-        if not isinstance(monitors, list) or not isinstance(clients, list):
-            return "", ""
-        active_ws = _h("hyprctl_json")("activeworkspace")
-        active_ws_id = active_ws.get("id") if isinstance(active_ws, dict) else None
-        return _h("pick_window_at")(cx, cy, monitors, clients, active_ws_id=active_ws_id)
-    return "", ""
+    return _tag_mod()["resolve_hyprland_window"](
+        mode, arg1, arg2, arg3, hyprctl=_h("hyprctl_json"), pick_window=_h("pick_window_at")
+    )
 
 
 def rename_capture(path, stamp, title, since_ms):

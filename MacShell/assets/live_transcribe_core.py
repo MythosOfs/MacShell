@@ -146,65 +146,30 @@ SAMPLE_RATE = 16000
 SAMPLE_FORMAT = "s16"
 
 
+_TP = _load("_transcribe_paths")
+
+
 def _which(name: str) -> str:
-    """Full path of a command on PATH, or ''. `status` runs once a second while recording and looks up three
-    commands at import: a plain PATH scan instead of the shutil import (6 ms of its 27 ms)."""
-    for d in (os.environ.get("PATH") or os.defpath).split(os.pathsep):
-        p = os.path.join(d, name)
-        if d and os.path.isfile(p) and os.access(p, os.X_OK):
-            return p
-    return ""
+    """Full path of a command on PATH, or '' (delegated to shared _transcribe_paths)."""
+    return _TP.which(name)
 
 
 def _first_existing(*candidates: str) -> str:
-    for c in candidates:
-        if c and os.path.exists(c):
-            return c
-    return ""
+    return _TP.first_existing(*candidates)
 
 
 def _env_or(name: str, default: str) -> str:
-    value = os.environ.get(name, "")
-    return value if value else default
+    return _TP.env_or(name, default)
 
 
 def _discover_transcribe_bin(home: str | None = None, env: dict | None = None) -> str:
     """Resolve transcribe-cli: explicit env > r3 fast build > stock build > PATH."""
-    e = os.environ if env is None else env
-    h = HOME if home is None else home
-    override = e.get("MACSHELL_TRANSCRIBE_BIN", "")
-    if override:
-        return override
-    return _first_existing(
-        os.path.join(h, "models", "macshell-ai-bench", "r3", "builds", "transcribe-fast", "bin", "transcribe-cli"),
-        os.path.join(h, "models", "macshell-ai-bench", "tools", "transcribe.cpp", "build", "bin", "transcribe-cli"),
-        _which("transcribe-cli"),
-    )
+    return _TP.discover_transcribe_bin(home=HOME if home is None else home, env=env)
 
 
 TRANSCRIBE_BIN = _discover_transcribe_bin()
-TRANSCRIBE_MODEL = _env_or(
-    "MACSHELL_TRANSCRIBE_MODEL",
-    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["stt"]),
-)
-TRANSCRIBE_NANO_MODEL = _env_or(
-    "MACSHELL_TRANSCRIBE_NANO_MODEL",
-    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["stt_speed"]),
-)
-SUMMARY_BIN = _env_or(
-    "MACSHELL_SUMMARY_BIN",
-    _first_existing(
-        _which("llama-completion"),
-        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "llama.cpp", "build", "bin", "llama-completion"),
-        os.path.join(HOME, "models", "qwen4-35b-a3b", "hill-climb", "upstream-master", "llama-b12977", "llama-completion"),
-        os.path.join(HOME, "models", "macshell-ai-bench", "tools", "llama.cpp", "build", "bin", "llama-cli"),
-        _which("llama-cli"),
-    ),
-)
-SUMMARY_MODEL = _env_or(
-    "MACSHELL_SUMMARY_MODEL",
-    os.path.join(HOME, "models", AI_RUNTIME.DEFAULT_MODELS["text"]),
-)
+TRANSCRIBE_MODEL, TRANSCRIBE_NANO_MODEL, SUMMARY_MODEL = _TP.default_model_paths(AI_RUNTIME, home=HOME)
+SUMMARY_BIN = _TP.discover_summary_bin(home=HOME)
 
 DEFAULT_SUMMARY_PROMPT = (
     "Fasse das folgende Transkript in 3 bis 6 knappen Stichpunkten zusammen. "
@@ -3054,26 +3019,7 @@ class Recorder:
 
 def idle_status() -> dict[str, Any]:
     """Lightweight status payload for a not-running daemon without locks, conditions, or worker clients."""
-    out = {
-        "ok": True,
-        "state": "idle",
-        "recording": False,
-        "seconds": 0,
-        "transcript": "",
-        "summary": "",
-        "file": "",
-        "source": "mic",
-        "mode": "note",
-        "language": "auto",
-        "nano": False,
-        "sttProfile": AI_RUNTIME.stt_profile(),
-        "hybrid": False,
-        "autoPaste": False,
-        "error": "",
-        "dir": str(TRANSCRIPT_DIR),
-    }
-    out.update(availability())
-    return out
+    return _TP.idle_status_payload(AI_RUNTIME, transcript_dir=str(TRANSCRIPT_DIR), availability=availability())
 
 
 class Daemon:

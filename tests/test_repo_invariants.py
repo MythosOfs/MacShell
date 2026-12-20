@@ -6656,6 +6656,245 @@ class RepoInvariantsTest(unittest.TestCase):
         )
         self.assertIs(bound_v3["fn_v3"], fake_v3)
 
+    def test_single_canonical_launcher_bootstrap(self):
+        """Item 588 #8: `_runtime_dir()` and `_stdin_waiting()` must live in `_launcher_boot.py`.
+
+        Bans local re-implementations of XDG_RUNTIME_DIR/run-user resolution or FIONREAD (`0x541B`)
+        checks in `MacShell/assets/*.py` outside `_launcher_boot.py` (thin delegators allowed), and
+        verifies `_launcher_boot.py` has zero heavy top-level imports so launcher cold-start stays flat.
+        """
+        import importlib.util
+        import tempfile
+
+        canon_rel = "MacShell/assets/_launcher_boot.py"
+        canon_path = ROOT / canon_rel
+        offenders: list[str] = []
+
+        heavy_top = {
+            "os", "subprocess", "json", "ctypes", "sqlite3", "threading", "importlib",
+            "re", "shutil", "pathlib", "urllib", "socket", "http", "ai_core", "ai_runtime",
+        }
+        if not canon_path.is_file():
+            offenders.append(f"{canon_rel}: canonical zero-dep launcher bootstrap module missing")
+        else:
+            canon_tree = ast.parse(_read_repo_text(canon_path), filename=canon_rel)
+            for node in canon_tree.body:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        if top in heavy_top:
+                            offenders.append(f"{canon_rel}:{node.lineno}: heavy top-level import {alias.name!r}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".", 1)[0]
+                    if top in heavy_top:
+                        offenders.append(f"{canon_rel}:{node.lineno}: heavy top-level import from {node.module!r}")
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell/assets",
+        ):
+            if not rel.endswith(".py") or rel == canon_rel:
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            src = _read_repo_text(path)
+            tree = ast.parse(src, filename=rel)
+            for fn in [n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef)]:
+                if fn.name not in ("_runtime_dir", "runtime_dir", "_stdin_waiting", "stdin_waiting"):
+                    continue
+                fn_src = ast.get_source_segment(src, fn) or ""
+                if (
+                    "/run/user/" in fn_src
+                    or "0x541B" in fn_src
+                    or "0x541b" in fn_src
+                    or "ioctl(" in fn_src
+                    or ("XDG_RUNTIME_DIR" in fn_src and "XDG_STATE_HOME" in fn_src)
+                ):
+                    offenders.append(
+                        f"{rel}:{fn.lineno}: duplicate {fn.name}() implementation (delegate to {canon_rel})"
+                    )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} duplicate launcher bootstrap helper(s):\n" + "\n".join(offenders),
+        )
+
+        spec = importlib.util.spec_from_file_location("_inv_launcher_boot", str(canon_path))
+        boot = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(boot)
+        self.assertTrue(callable(getattr(boot, "runtime_dir", None)))
+        self.assertTrue(callable(getattr(boot, "stdin_waiting", None)))
+
+        # Behavioral checks: runtime_dir respects XDG_RUNTIME_DIR and never falls back to /tmp.
+        with tempfile.TemporaryDirectory(prefix="inv-boot-rt-") as td:
+            old_env = dict(os.environ)
+            try:
+                os.environ["XDG_RUNTIME_DIR"] = td
+                self.assertEqual(boot.runtime_dir(), td)
+                os.environ.pop("XDG_RUNTIME_DIR", None)
+                os.environ["XDG_STATE_HOME"] = td
+                rd = boot.runtime_dir()
+                self.assertFalse(rd.startswith("/tmp/"), f"runtime_dir fell back to /tmp: {rd}")
+                self.assertTrue(rd.startswith("/run/user/") or rd == os.path.join(td, "macshell", "run"))
+            finally:
+                os.environ.clear()
+                os.environ.update(old_env)
+
+        # stdin_waiting: pipe with queued byte -> True, closed write-end (EOF) -> False.
+        r_fd, w_fd = os.pipe()
+        try:
+            self.assertFalse(boot.stdin_waiting(r_fd))
+            os.write(w_fd, b"x")
+            self.assertTrue(boot.stdin_waiting(r_fd))
+            os.read(r_fd, 1)
+            os.close(w_fd)
+            w_fd = -1
+            self.assertFalse(boot.stdin_waiting(r_fd))
+        finally:
+            os.close(r_fd)
+            if w_fd >= 0:
+                os.close(w_fd)
+
+    def test_launcher_fast_path_single_source_of_truth(self):
+        """Item 588 #9: launcher fast paths must share canonical lightweight helpers with their cores.
+
+        - `live-transcribe.py` and `live_transcribe_core.py` share `_transcribe_paths.py` + `ai_runtime.py`
+          (no mirrored `DEFAULT_MODELS`, `_stt_profile`, or binary candidate path lists in the launcher).
+        - `screenshot-search.py` and `screenshot_search_core.py` share `_screenshot_tag.py`
+          (no mirrored `_ATTRS`, `_GEOM`, `_hyprctl`, `_hit`, `_pick`, `_resolve`, or xattr loop).
+        """
+        import importlib.util
+
+        tp_rel = "MacShell/assets/_transcribe_paths.py"
+        st_rel = "MacShell/assets/_screenshot_tag.py"
+        tp_path = ROOT / tp_rel
+        st_path = ROOT / st_rel
+        offenders: list[str] = []
+
+        heavy_top = {
+            "subprocess", "json", "ctypes", "sqlite3", "threading", "importlib",
+            "re", "shutil", "pathlib", "urllib", "socket", "http", "ai_core", "ai_runtime",
+        }
+        for rel, path, ban_os in ((tp_rel, tp_path, True), (st_rel, st_path, True)):
+            if not path.is_file():
+                offenders.append(f"{rel}: canonical shared fast-path helper module missing")
+                continue
+            tree = ast.parse(_read_repo_text(path), filename=rel)
+            banned = heavy_top | ({"os"} if ban_os else set())
+            for node in tree.body:
+                if isinstance(node, ast.Import):
+                    for alias in node.names:
+                        top = alias.name.split(".", 1)[0]
+                        if top in banned:
+                            offenders.append(f"{rel}:{node.lineno}: heavy top-level import {alias.name!r}")
+                elif isinstance(node, ast.ImportFrom) and node.module:
+                    top = node.module.split(".", 1)[0]
+                    if top in banned:
+                        offenders.append(f"{rel}:{node.lineno}: heavy top-level import from {node.module!r}")
+
+        # 9A: live-transcribe.py & live_transcribe_core.py must not mirror each other or ai_runtime.py.
+        lt_rel = "MacShell/assets/live-transcribe.py"
+        lt_src = _read_repo_text(ROOT / lt_rel)
+        lt_tree = ast.parse(lt_src, filename=lt_rel)
+        for node in lt_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id == "DEFAULT_MODELS":
+                        offenders.append(f"{lt_rel}:{node.lineno}: mirrored DEFAULT_MODELS dict (use ai_runtime.DEFAULT_MODELS)")
+            elif isinstance(node, ast.FunctionDef) and node.name in (
+                "_config_settings", "_stt_profile", "_which", "_first_existing", "_model_path",
+            ):
+                offenders.append(f"{lt_rel}:{node.lineno}: mirrored helper {node.name}() (use _transcribe_paths / ai_runtime)")
+        for marker in ("transcribe-cli", "llama-b12977", "llama-completion", "cohere-transcribe-2.0"):
+            if marker in lt_src:
+                offenders.append(f"{lt_rel}: duplicated binary/model path literal {marker!r} (use _transcribe_paths)")
+
+        lt_core_rel = "MacShell/assets/live_transcribe_core.py"
+        lt_core_src = _read_repo_text(ROOT / lt_core_rel)
+        for marker in ("llama-b12977", '"transcribe-fast", "bin"'):
+            if marker in lt_core_src:
+                offenders.append(
+                    f"{lt_core_rel}: duplicated binary candidate literal {marker!r} (delegate to {tp_rel})"
+                )
+
+        # 9B: screenshot-search.py & screenshot_search_core.py must share _screenshot_tag.py.
+        ss_rel = "MacShell/assets/screenshot-search.py"
+        ss_src = _read_repo_text(ROOT / ss_rel)
+        ss_tree = ast.parse(ss_src, filename=ss_rel)
+        for node in ss_tree.body:
+            if isinstance(node, ast.Assign):
+                for tgt in node.targets:
+                    if isinstance(tgt, ast.Name) and tgt.id in ("_ATTRS", "_GEOM"):
+                        offenders.append(f"{ss_rel}:{node.lineno}: mirrored constant {tgt.id} (use {st_rel})")
+            elif isinstance(node, ast.FunctionDef) and node.name in (
+                "_hyprctl", "_hit", "_pick", "_resolve", "_child_env", "_clean",
+            ):
+                offenders.append(f"{ss_rel}:{node.lineno}: mirrored tagging helper {node.name}() (use {st_rel})")
+        for marker in ("user.macshell.window_class", "posix_spawnp", "setxattr"):
+            if marker in ss_src:
+                offenders.append(f"{ss_rel}: duplicated tagging logic {marker!r} (use {st_rel})")
+
+        ss_core_rel = "MacShell/assets/screenshot_search_core.py"
+        ss_core_src = _read_repo_text(ROOT / ss_core_rel)
+        ss_core_tree = ast.parse(ss_core_src, filename=ss_core_rel)
+        for node in ss_core_tree.body:
+            if isinstance(node, ast.FunctionDef) and node.name in (
+                "monitor_contains", "pick_window_at", "resolve_hyprland_window", "write_window_xattrs",
+            ):
+                non_doc = [
+                    s for s in node.body
+                    if not (isinstance(s, ast.Expr) and isinstance(s.value, ast.Constant) and isinstance(s.value.value, str))
+                ]
+                fn_src = ast.get_source_segment(ss_core_src, node) or ""
+                if len(non_doc) > 2 or "_tag_mod" not in fn_src:
+                    offenders.append(
+                        f"{ss_core_rel}:{node.lineno}: duplicate implementation of {node.name}() (delegate to {st_rel})"
+                    )
+
+        self.assertEqual(
+            offenders,
+            [],
+            f"Found {len(offenders)} launcher fast-path duplication issue(s):\n" + "\n".join(offenders),
+        )
+
+        # Behavioral parity checks on canonical modules.
+        spec_st = importlib.util.spec_from_file_location("_inv_screenshot_tag", str(st_path))
+        st_mod = importlib.util.module_from_spec(spec_st)
+        spec_st.loader.exec_module(st_mod)
+        monitors = [
+            {"name": "DP-1", "x": 0, "y": 0, "width": 2560, "height": 1440, "scale": 1,
+             "activeWorkspace": {"id": 1}, "specialWorkspace": {"id": 0}},
+        ]
+        clients = [
+            {"address": "0x1", "mapped": True, "hidden": False, "visible": True, "floating": False,
+             "focusHistoryID": 2, "workspace": {"id": 1}, "at": [0, 0], "size": [2560, 1440],
+             "class": "kitty", "title": "shell"},
+            {"address": "0x2", "mapped": True, "hidden": False, "visible": True, "floating": True,
+             "focusHistoryID": 1, "workspace": {"id": 1}, "at": [100, 100], "size": [800, 600],
+             "class": "helium", "title": "GitHub"},
+        ]
+        self.assertTrue(st_mod.monitor_contains(monitors[0], 500, 500))
+        self.assertFalse(st_mod.monitor_contains(monitors[0], 3000, 500))
+        self.assertEqual(st_mod.pick_window_at(200, 200, monitors, clients, monitor_name="DP-1"), ("helium", "GitHub"))
+        self.assertEqual(st_mod.pick_window_at(2000, 1000, monitors, clients, monitor_name="DP-1"), ("kitty", "shell"))
+
+        spec_tp = importlib.util.spec_from_file_location("_inv_transcribe_paths", str(tp_path))
+        tp_mod = importlib.util.module_from_spec(spec_tp)
+        spec_tp.loader.exec_module(tp_mod)
+        spec_rt = importlib.util.spec_from_file_location(
+            "_inv_ai_runtime", str(ROOT / "MacShell" / "assets" / "ai_runtime.py")
+        )
+        rt_mod = importlib.util.module_from_spec(spec_rt)
+        spec_rt.loader.exec_module(rt_mod)
+        fast = tp_mod.idle_status_fast()
+        self.assertEqual(rt_mod.DEFAULT_MODELS, tp_mod.DEFAULT_MODELS)
+        self.assertEqual(fast["state"], "idle")
+        self.assertFalse(fast["running"])
+        self.assertIn("sttProfile", fast)
+        self.assertIn("summaryModel", fast)
+
     def test_no_unmotivated_noqa_or_posix_bashism_suppression(self):
         """Every `# noqa` in shipped MacShell/assets/*.py and every `# shellcheck disable=` in shell scripts
         must state why; file-wide `# shellcheck disable=` headers and `#!/bin/sh` SC3xxx suppressions are banned.

@@ -15,19 +15,16 @@ ROLE_VISION = "vision"
 ROLE_EMBED = "embedding"
 ROLE_STT = "stt"
 
-DEFAULT_MODELS = {
-    "text": "macshell-ai-bench/r2/text/Qwen3-4B-Instruct-2507-Q4_K_M.gguf",
-    "text_speed": "macshell-ai-bench/r2/text/Qwen3.5-2B-Q4_K_M.gguf",
-    "text_mtp": "gemma-4-E2B-it/gemma-4-E2B-it-Q4_0.gguf",
-    "vision": "macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.gguf",
-    "vision_mmproj": "macshell-ai-bench/vision/mmproj-Qwen3VL-2B-Instruct-Q8_0.gguf",
-    "vision_quality": "macshell-ai-bench/r2/vision/Qwen3VL-4B-Instruct-Q4_K_M.gguf",
-    "vision_quality_mmproj": "macshell-ai-bench/r2/vision/mmproj-Qwen3VL-4B-Instruct-Q8_0.gguf",
-    "embedding": "macshell-ai-bench/r2/embed/jina-embeddings-v2-base-de-Q8_0.gguf",
-    "embedding_fallback": "macshell-ai-bench/embed/embeddinggemma-300m-Q8_0.gguf",
-    "stt": "macshell-ai-bench/stt/cohere-transcribe-2.0-Q4_K_M.gguf",
-    "stt_speed": "macshell-ai-bench/stt/cohere-transcribe-2.0-nano-Q8_0.gguf",
-}
+def _load_transcribe_paths() -> dict:
+    path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_transcribe_paths.py")
+    ns = {"__name__": "macshell_transcribe_paths", "__file__": path, "__package__": None}
+    with open(path, "r", encoding="utf-8") as fh:
+        exec(compile(fh.read(), path, "exec"), ns)
+    return ns
+
+
+_TRANSCRIBE_PATHS = _load_transcribe_paths()
+DEFAULT_MODELS = _TRANSCRIBE_PATHS["DEFAULT_MODELS"]
 
 # Stage-2 winners and their measured role. role=key into DEFAULT_MODELS.
 CATALOG = (
@@ -193,16 +190,10 @@ def stt_native_threads(nano: bool = False) -> int:
 
 def stt_profile() -> str:
     """Active STT model routing profile: 'hybrid' (default), 'stt_stream_fast', or 'quality'."""
-    raw = _str("sttProfile", "MACSHELL_STT_PROFILE", "").lower()
-    if raw in ("fast", "stt_stream_fast", "stream_fast"):
-        return "stt_stream_fast"
-    if raw in ("quality", "q4"):
-        return "quality"
-    if raw in ("hybrid", "dual"):
-        return "hybrid"
-    if _bool("sttStreamFast", "MACSHELL_STT_STREAM_FAST", False):
-        return "stt_stream_fast"
-    return "hybrid"
+    return _TRANSCRIBE_PATHS["parse_stt_profile"](
+        _str("sttProfile", "MACSHELL_STT_PROFILE", ""),
+        _bool("sttStreamFast", "MACSHELL_STT_STREAM_FAST", False),
+    )
 
 
 def stt_stream_fast() -> bool:

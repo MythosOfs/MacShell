@@ -39,17 +39,11 @@ def __getattr__(name: str):
 
 
 def _stdin_waiting() -> bool:
-    """True when stdin holds bytes to serve, False when a readable stdin is simply at EOF.
-
-    FIONREAD (Linux TIOCINQ) is the only way to tell the two apart without consuming a request that the
-    client loop below has to read from this same fd.
-    """
-    import fcntl
-    try:
-        pending = fcntl.ioctl(0, 0x541B, b"\0\0\0\0")
-    except OSError:
-        return True
-    return int.from_bytes(pending, "little") > 0
+    path = os.path.join(_HERE, "_launcher_boot.py")
+    ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+    with open(path, "r", encoding="utf-8") as fh:
+        exec(compile(fh.read(), path, "exec"), ns)
+    return ns["stdin_waiting"]()
 
 
 def main(argv: list[str]) -> int:
