@@ -124,39 +124,47 @@ def request_read_deadline(default: float = 5.0) -> float:
     return default
 
 
-def bind_unix_listener(sock_path, backlog: int = 64, mode: int = 0o600):
+def _bind_lock():
+    threading = lazy("threading")
+    return _MODS.setdefault("__bind_lock", threading.Lock())
+
+
+def bind_unix_listener(sock_path, backlog: int = 64, mode: int = 0o600, nonblocking: bool = False):
     """Atomic bind: bind(tmp) -> chmod(0600) -> listen(64) -> replace(sock), returning (srv, bound_inode)."""
     socket = lazy("socket")
     path = os.fspath(sock_path)
-    tmp = path + ".tmp"
-    srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    try:
+    tmp = f"{path}.{os.getpid()}.tmp"
+    if len(tmp.encode("utf-8")) > 100:
+        tmp = f"{path}.t{os.getpid() & 0xFFFF:x}"
+    if len(tmp.encode("utf-8")) > 107:
+        raise OSError("unix socket path too long")
+    with _bind_lock():
+        srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         try:
-            os.unlink(tmp)
+            old = os.umask(0o177)
+            try:
+                srv.bind(tmp)
+            finally:
+                os.umask(old)
+            os.chmod(tmp, mode)
+            srv.listen(backlog)
+            if nonblocking:
+                srv.setblocking(False)
+            os.replace(tmp, path)
+        except BaseException:
+            try:
+                srv.close()
+            except OSError:
+                pass
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+            raise
+        try:
+            bound_inode = os.stat(path).st_ino
         except OSError:
-            pass
-        old = os.umask(0o177)
-        try:
-            srv.bind(tmp)
-        finally:
-            os.umask(old)
-        os.chmod(tmp, mode)
-        srv.listen(backlog)
-        os.replace(tmp, path)
-    except BaseException:
-        try:
-            srv.close()
-        except OSError:
-            pass
-        try:
-            os.unlink(tmp)
-        except OSError:
-            pass
-        raise
-    try:
-        bound_inode = os.stat(path).st_ino
-    except OSError:
-        bound_inode = None
+            bound_inode = None
     return srv, bound_inode
 
 
@@ -343,8 +351,8 @@ def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
         s.settimeout(max(0.05, deadline - time.monotonic()))
         s.connect(sock_path)
         s.sendall(payload)
-        buf = b""
-        while b"\n" not in buf:
+        buf = bytearray()
+        while True:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
                 raise TimeoutError("socket_request timed out")
@@ -352,10 +360,14 @@ def socket_request(sock_path: str, payload: bytes, timeout: float) -> bytes:
             chunk = s.recv(65536)
             if not chunk:
                 break
-            buf += chunk
+            if len(chunk) > NDJSON_MAX_LINE - len(buf):
+                raise ValueError("NDJSON reply exceeds the 4 MiB cap")
+            buf.extend(chunk)
             if len(buf) > NDJSON_MAX_LINE:
                 raise ValueError("NDJSON reply exceeds the 4 MiB cap")
-        return buf
+            if b"\n" in chunk:
+                break
+        return bytes(buf)
     finally:
         s.close()
 
@@ -545,7 +557,7 @@ def shell_config_path() -> str:
     return os.path.join(config_home(), "macbar", "spotlight-content.json")
 
 
-_SHELL_CONFIG_CACHE: list = [None, None]     # [stat key, parsed defaults-merged config]
+_SHELL_CONFIG_CACHE = None                   # (stat key, parsed defaults-merged config)
 _SHELL_CONFIG_LOCK = None
 
 
@@ -557,6 +569,7 @@ def _shell_config_copy(cfg: dict) -> dict:
 
 def load_shell_config() -> dict:
     """Parsed spotlight-content.json, stat-cached per (path, ino, size, mtime_ns); callers get a copy."""
+    global _SHELL_CONFIG_LOCK, _SHELL_CONFIG_CACHE
     path = shell_config_path()
     try:
         st = os.stat(path)
@@ -564,8 +577,9 @@ def load_shell_config() -> dict:
         key, raw = None, {}
     else:
         key = (path, st.st_ino, st.st_size, st.st_mtime_ns)
-        if _SHELL_CONFIG_CACHE[0] == key and _SHELL_CONFIG_CACHE[1] is not None:
-            return _shell_config_copy(_SHELL_CONFIG_CACHE[1])
+        cached = _SHELL_CONFIG_CACHE
+        if cached is not None and cached[0] == key:
+            return _shell_config_copy(cached[1])
         raw = json_load(path, {})
     cfg = dict(SHELL_DEFAULTS)
     if isinstance(raw, dict):
@@ -577,11 +591,10 @@ def load_shell_config() -> dict:
     cfg["notifAiIdleSec"] = max(15, min(3600, int(cfg["notifAiIdleSec"])))
     cfg["contentDirs"] = [d for d in cfg["contentDirs"] if isinstance(d, str) and d.strip()][:8]
     if key is not None:
-        global _SHELL_CONFIG_LOCK
         if _SHELL_CONFIG_LOCK is None:
             _SHELL_CONFIG_LOCK = lazy("threading").Lock()
         with _SHELL_CONFIG_LOCK:
-            _SHELL_CONFIG_CACHE[:] = [key, dict(cfg)]
+            _SHELL_CONFIG_CACHE = (key, dict(cfg))
     return _shell_config_copy(cfg)
 
 
@@ -644,7 +657,7 @@ def model_root() -> str:
 
 
 def _is_chat_gguf(path: str) -> bool:
-    """False for router, embedding, vision and STT GGUFs that share ~/models with the chat models (AI-BUG-010)."""
+    """False for router, embedding, vision and STT GGUFs that share ~/models with the chat models."""
     p = path.lower()
     tokens = ("shell-ai-tiny", "phase2d_orpo", "/router", "router-", "-router",
               "/embed/", "embedding", "e5-small", "bge-m3", "jina", "qwen3-embedding",
@@ -848,8 +861,11 @@ def _proc_start_time(pid: int) -> int | None:
             return None
     if not data:
         return None
+    rparen = data.rfind(b")")
+    if rparen < 0:
+        return None
     try:
-        fields = data[data.rfind(b")") + 2:].split(maxsplit=20)
+        fields = data[rparen + 2:].split(maxsplit=20)
         return int(fields[19])          # field 22: starttime tick, guards against PID reuse
     except (IndexError, ValueError):
         return None
@@ -958,8 +974,8 @@ def port_owned_by_process_group(port: int, pid: int, *, host: str | None = None)
     or a foreign listener on another bind address is always rejected. The optional `host` scopes the check to the
     addresses that can conflict with a bind on that host.
     """
-    # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here
-    # (AI2-BUG-008). The same holds for a negative pid or a bool accidentally passed as int.
+    # os.getpgid(0) returns the caller's own process group instead of raising, so pid=0 must be rejected here.
+    # The same holds for a negative pid or a bool accidentally passed as int.
     if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 0:
         return False
     start_time = _proc_start_time(pid)
@@ -1078,13 +1094,57 @@ class _GuardDone:
                 pass
 
 
+_GUARD_HEAP: list = []
+_GUARD_SEQ = 0
+_GUARD_THREAD_STARTED = False
+
+
+def _guard_cond():
+    threading = lazy("threading")
+    return _MODS.setdefault("__guard_cond", threading.Condition())
+
+
+def _guard_loop(cond) -> None:
+    heap = _GUARD_HEAP
+    while True:
+        with cond:
+            while not heap:
+                cond.wait()
+            now = time.monotonic()
+            top = heap[0]
+            if top[2].is_set():
+                lazy("heapq").heappop(heap)
+                continue
+            if top[0] > now:
+                cond.wait(top[0] - now)
+                continue
+            lazy("heapq").heappop(heap)
+            done, shutdown = top[2], top[3]
+        if not done.is_set():
+            shutdown()
+
+
+def _guard_schedule(deadline: float, done, shutdown) -> None:
+    global _GUARD_SEQ, _GUARD_THREAD_STARTED
+    threading = lazy("threading")
+    heapq = lazy("heapq")
+    cond = _guard_cond()
+    with cond:
+        if not _GUARD_THREAD_STARTED:
+            _GUARD_THREAD_STARTED = True
+            threading.Thread(target=_guard_loop, args=(cond,), daemon=True).start()
+        _GUARD_SEQ += 1
+        heapq.heappush(_GUARD_HEAP, [deadline, _GUARD_SEQ, done, shutdown])
+        cond.notify()
+
+
 def stream_guard(sock, cancel, deadline: float):
     """Shut `sock` down once `cancel` is set or the monotonic `deadline` passes; set the returned handle when done.
 
     CancelGate events support synchronous watchers: a cancel shuts the socket down from the canceling thread with
-    zero polling wakeups. A plain threading.Event falls back to a bounded wait; the deadline is a single
-    Event.wait(remaining) in a daemon thread, so idle streams do not wake up 20 times per second. A cancel already
-    set before registration aborts immediately, and setting the returned handle makes the watcher thread exit
+    zero polling wakeups. Callback events and deadline-only guards share one lazily-started deadline-heap daemon
+    thread (0 Hz idle, no per-request thread creation). A plain threading.Event falls back to a bounded wait. A
+    cancel already set before registration aborts immediately, and setting the returned handle retires the guard
     promptly even with a far-future deadline.
     """
     threading = lazy("threading")
@@ -1110,16 +1170,12 @@ def stream_guard(sock, cancel, deadline: float):
     pre_cancelled = cancel is not None and cancel.is_set()
     if pre_cancelled:
         shutdown()
+        return done
+    if use_callback or cancel is None:
+        _guard_schedule(deadline, done, shutdown)
+        return done
 
     def watch() -> None:
-        if pre_cancelled:
-            shutdown()
-            return
-        remaining = max(0.0, deadline - time.monotonic())
-        if use_callback or cancel is None:
-            if not done.wait(remaining) and not done.is_set():
-                shutdown()
-            return
         delay = 0.01
         while not done.is_set():
             rem = deadline - time.monotonic()

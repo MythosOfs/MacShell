@@ -70,28 +70,31 @@ def _config_path() -> str:
     return os.path.join(base, "macbar", "ai-runtime.json")
 
 
-_SETTINGS: list = [None, {}]           # [(path, inode, size, mtime_ns) of the parsed file, its settings]
+_SETTINGS = None                       # ((path, inode, size, mtime_ns), parsed settings)
 
 
 def settings() -> dict:
     """The parsed ai-runtime.json. One flag build reads ~7 values; a stat decides whether the file changed, so it is
     opened and parsed once per change instead of once per value. Callers must not mutate the returned dict."""
+    global _SETTINGS
     path = _config_path()
     try:
         st = os.stat(path)
     except OSError:
         return {}
     key = (path, st.st_ino, st.st_size, st.st_mtime_ns)
-    if _SETTINGS[0] == key:
-        return _SETTINGS[1]
+    cached = _SETTINGS
+    if cached is not None and cached[0] == key:
+        return cached[1]
     try:
         import json
         with open(path, "r", encoding="utf-8") as f:
             raw = json.load(f)
     except (OSError, ValueError):
         return {}
-    _SETTINGS[:] = [key, raw if isinstance(raw, dict) else {}]
-    return _SETTINGS[1]
+    value = raw if isinstance(raw, dict) else {}
+    _SETTINGS = (key, value)
+    return value
 
 
 def _value(key: str, env: str, default):
@@ -146,7 +149,7 @@ STT_PROFILES = ("hybrid", "stt_stream_fast", "quality")
 
 
 def stt_native_threads(nano: bool = False) -> int:
-    """In-process libtranscribe.so thread default (AI4-PERF-005).
+    """In-process libtranscribe.so thread default.
 
     Phase-1 thread sweep: Nano Q8 hits 47.1 ms at t=12 (-21.1% vs t=8), while Q4 hits an
     oversubscription cliff at t=16 (607.1 ms), so Q4 stays capped at 12 (never 16).
@@ -252,7 +255,7 @@ SPEC_TYPES = ("ngram-mod", "ngram-simple", "ngram-map-k", "ngram-cache")
 
 
 def text_spec_type() -> str:
-    """AI3-PERF-003: llama-server speculative type for GPU text servers without an MTP draft.
+    """llama-server speculative type for GPU text servers without an MTP draft.
 
     Returns "" when explicitly disabled ("none"/"off"), else a whitelisted type (default ngram-mod)."""
     raw = _str("spec_type", "MACSHELL_AI_SPEC_TYPE", "ngram-mod").lower()

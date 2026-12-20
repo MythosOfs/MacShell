@@ -64,18 +64,29 @@ class NdjsonClient:
         #            connect, seen_any, retry_empty_eof, retried]
         self._streams: dict = {}
         self._broken = False
+        self._auto_flush = True
 
     def write(self, obj: dict):
         if self._broken:
             return 0
         try:
             sys.stdout.write(_dumps(obj) + "\n")
-            sys.stdout.flush()
+            if self._auto_flush:
+                sys.stdout.flush()
             return 0
         except (BrokenPipeError, OSError):
             self._broken = True
             _mute_stdout()
             return 0
+
+    def _flush(self) -> None:
+        if self._broken:
+            return
+        try:
+            sys.stdout.flush()
+        except (BrokenPipeError, OSError):
+            self._broken = True
+            _mute_stdout()
 
     def open(self, connect, req_id, final: str, failure: dict, timeout: float,
              retry_empty_eof: bool = False) -> None:
@@ -90,7 +101,7 @@ class NdjsonClient:
         except (OSError, ValueError):
             self.write({**failure, "type": final, "id": req_id})
             return
-        self._streams[sock] = [b"", req_id, final, failure, timeout, time.monotonic() + timeout,
+        self._streams[sock] = [bytearray(), req_id, final, failure, timeout, time.monotonic() + timeout,
                                connect, False, bool(retry_empty_eof), False]
 
     def drop(self, final: str) -> bool:
@@ -107,20 +118,44 @@ class NdjsonClient:
         self.write({**(reply if isinstance(reply, dict) else st[3]), "type": st[2], "id": st[1]})
 
     def _pump(self, sock) -> None:
+        old_auto_flush = self._auto_flush
+        self._auto_flush = False
+        try:
+            self._pump_stream(sock)
+        finally:
+            self._auto_flush = old_auto_flush
+
+    def _pump_stream(self, sock) -> None:
         st = self._streams[sock]
         old_deadline = st[5]
         try:
             chunk = sock.recv(65536)
+        except (BlockingIOError, InterruptedError):
+            return
         except OSError:
             chunk = b""
         if chunk and len(st) > 7:
             st[7] = True                     # any byte arrived: no longer an empty EOF
-        st[0] += chunk
+        buf = st[0]
+        if not isinstance(buf, bytearray):
+            buf = bytearray(buf)
+            st[0] = buf
+        if chunk:
+            buf.extend(chunk)
         st[5] = self._now() + st[4]
-        while b"\n" in st[0]:
-            line, st[0] = st[0].split(b"\n", 1)
+        pos = 0
+        wrote = False
+        while True:
+            idx = buf.find(b"\n", pos)
+            if idx < 0:
+                break
+            line = bytes(buf[pos:idx])
+            pos = idx + 1
             if len(line) > MAX_LINE:
+                if pos:
+                    del buf[:pos]
                 self._finish(sock, None)
+                self._flush()
                 return
             if not line.strip():
                 continue
@@ -130,11 +165,20 @@ class NdjsonClient:
                 obj = None
             if isinstance(obj, dict) and obj.get("type") not in (None, "done"):
                 self.write({**obj, "id": st[1]})
+                wrote = True
                 continue
+            if pos:
+                del buf[:pos]
             self._finish(sock, obj)
+            self._flush()
             return
-        if len(st[0]) > MAX_LINE:
+        if pos:
+            del buf[:pos]
+        if wrote:
+            self._flush()
+        if len(buf) > MAX_LINE:
             self._finish(sock, None)
+            self._flush()
             return
         if not chunk:
             if len(st) > 8 and st[8] and not st[7] and not st[9]:
@@ -145,13 +189,15 @@ class NdjsonClient:
                     new_sock = st[6]()
                 except (OSError, ValueError):
                     self.write({**st[3], "type": st[2], "id": st[1]})
+                    self._flush()
                     return
                 now = self._now()
                 remaining = max(0.0, old_deadline - now)
-                self._streams[new_sock] = [b"", st[1], st[2], st[3], st[4], now + remaining,
+                self._streams[new_sock] = [bytearray(), st[1], st[2], st[3], st[4], now + remaining,
                                            st[6], False, st[8], True]
                 return
             self._finish(sock, None)
+            self._flush()
 
     @staticmethod
     def _now() -> float:
@@ -192,7 +238,26 @@ class NdjsonClient:
                 wake = quiet_since + idle
                 if now >= wake:
                     return 0
-            ready, _, _ = select.select([0, *self._streams], [], [], max(0.0, wake - now))
+            timeout = max(0.0, wake - now)
+            ready = None
+            if hasattr(select, "poll"):
+                poller = select.poll()
+                src_by_fd = {0: 0}
+                poller.register(0, select.POLLIN)
+                for sock in self._streams:
+                    try:
+                        fileno = sock.fileno()
+                    except (OSError, ValueError, AttributeError):
+                        continue
+                    if fileno < 0 or fileno in src_by_fd:
+                        continue
+                    src_by_fd[fileno] = sock
+                    poller.register(fileno, select.POLLIN)
+                mask = select.POLLIN | select.POLLHUP | select.POLLERR | select.POLLNVAL
+                ready = [src_by_fd[fd] for fd, ev in poller.poll(int(timeout * 1000))
+                         if ev & mask and fd in src_by_fd]
+            if ready is None:
+                ready, _, _ = select.select([0, *self._streams], [], [], timeout)
             if ready:
                 quiet_since = time.monotonic()
             for src in ready:

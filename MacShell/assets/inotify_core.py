@@ -10,6 +10,7 @@ from __future__ import annotations
 import errno
 import os
 import struct
+import threading
 
 IN_MODIFY = 0x00000002
 IN_ATTRIB = 0x00000004
@@ -38,33 +39,41 @@ IN_SOCKET_DIR_MASK = IN_ATTRIB | IN_MOVED_FROM | IN_MOVED_TO | IN_CREATE | IN_DE
 _EVENT_STRUCT = struct.Struct("=iIII")
 _UNSET = object()
 _LIBC_FUNCS = _UNSET
+_LIBC_LOCK = threading.Lock()
 
 
 def _load_libc():
-    """Return cached `(inotify_init1, inotify_add_watch)` ctypes callables or `(None, None)`."""
+    """Return cached `(inotify_init1, inotify_add_watch, inotify_rm_watch)` callables or Nones."""
     global _LIBC_FUNCS
     if _LIBC_FUNCS is not _UNSET:
         return _LIBC_FUNCS
-    try:
-        import ctypes
-        libc = ctypes.CDLL(None, use_errno=True)
-        if not (hasattr(libc, "inotify_init1") and hasattr(libc, "inotify_add_watch")):
-            libc = ctypes.CDLL("libc.so.6", use_errno=True)
-        init1 = libc.inotify_init1
-        init1.argtypes = [ctypes.c_int]
-        init1.restype = ctypes.c_int
-        add_watch_fn = libc.inotify_add_watch
-        add_watch_fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
-        add_watch_fn.restype = ctypes.c_int
-        _LIBC_FUNCS = (init1, add_watch_fn)
-    except Exception:  # noqa: BLE001 - non-Linux or missing libc falls back cleanly to -1
-        _LIBC_FUNCS = (None, None)
-    return _LIBC_FUNCS
+    with _LIBC_LOCK:
+        if _LIBC_FUNCS is not _UNSET:
+            return _LIBC_FUNCS
+        try:
+            import ctypes
+            libc = ctypes.CDLL(None, use_errno=True)
+            if not (hasattr(libc, "inotify_init1") and hasattr(libc, "inotify_add_watch")):
+                libc = ctypes.CDLL("libc.so.6", use_errno=True)
+            init1 = libc.inotify_init1
+            init1.argtypes = [ctypes.c_int]
+            init1.restype = ctypes.c_int
+            add_watch_fn = libc.inotify_add_watch
+            add_watch_fn.argtypes = [ctypes.c_int, ctypes.c_char_p, ctypes.c_uint32]
+            add_watch_fn.restype = ctypes.c_int
+            rm_watch_fn = getattr(libc, "inotify_rm_watch", None)
+            if rm_watch_fn is not None:
+                rm_watch_fn.argtypes = [ctypes.c_int, ctypes.c_int]
+                rm_watch_fn.restype = ctypes.c_int
+            _LIBC_FUNCS = (init1, add_watch_fn, rm_watch_fn)
+        except Exception:  # noqa: BLE001 - non-Linux or missing libc falls back cleanly to -1
+            _LIBC_FUNCS = (None, None, None)
+        return _LIBC_FUNCS
 
 
 def init(flags: int = IN_NONBLOCK | IN_CLOEXEC) -> int:
     """Create a non-blocking CLOEXEC inotify fd, or return -1 when unavailable."""
-    init1, _ = _load_libc()
+    init1, _, _ = _load_libc()
     if init1 is None:
         return -1
     try:
@@ -78,7 +87,7 @@ def add_watch(fd: int, path, mask: int = IN_WATCH_MASK) -> int:
     """Add a watch on `path` for `mask` to an existing inotify fd; returns wd >= 0 or -1."""
     if fd is None or fd < 0:
         return -1
-    _, add_watch_fn = _load_libc()
+    _, add_watch_fn, _ = _load_libc()
     if add_watch_fn is None:
         return -1
     try:
@@ -102,19 +111,35 @@ def watch_dir(path, mask: int = IN_SOCKET_DIR_MASK) -> int:
     return fd
 
 
-def drain(fd: int) -> None:
-    """Discard all queued bytes on a non-blocking inotify fd (for wakeup-only watchers)."""
+def drain(fd: int) -> bool:
+    """Discard all queued bytes on a non-blocking inotify fd (for wakeup-only watchers).
+
+    Returns True on a normal drain to EAGAIN/EWOULDBLOCK and False on EBADF or a hard OSError.
+    """
     if fd is None or fd < 0:
-        return
+        return False
     while True:
         try:
             data = os.read(fd, 4096)
         except InterruptedError:
             continue
-        except (BlockingIOError, OSError):
-            return
+        except OSError as err:
+            return err.errno in (errno.EAGAIN, errno.EWOULDBLOCK)
         if not data:
-            return
+            return True
+
+
+def rm_watch(fd: int, wd: int) -> bool:
+    """Remove watch descriptor `wd` from inotify fd; returns True when the kernel accepted it."""
+    if fd is None or fd < 0 or wd is None or wd < 0:
+        return False
+    _, _, rm_watch_fn = _load_libc()
+    if rm_watch_fn is None:
+        return False
+    try:
+        return int(rm_watch_fn(fd, wd)) == 0
+    except Exception:  # noqa: BLE001 - ctypes failure degrades to unavailable (False)
+        return False
 
 
 def read_events(fd: int) -> list[tuple[int, int, bytes]] | None:
