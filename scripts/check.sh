@@ -141,6 +141,8 @@ is_quiet_job() {
         py-test_ai6_wave1_notif_fifo.py|\
         py-test_ai6_wave3_shell_ai.py|\
         py-test_ai6_wave7_spotlight_perf.py|\
+        py-test_ai8_wave2_semantic_simd.py|\
+        py-test_ai8_wave3_spotlight_perf_safety.py|\
         py-test_r4_e2e_headless.py) return 0 ;;
     esac
     return 1

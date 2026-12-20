@@ -273,6 +273,8 @@ wait "$bg_cleaner" || true
         required_quiet = (
             "py-test_ai6_wave7_spotlight_perf.py",
             "py-test_ai6_wave1_notif_fifo.py",
+            "py-test_ai8_wave2_semantic_simd.py",
+            "py-test_ai8_wave3_spotlight_perf_safety.py",
             "node-test_ai6_wave8_qml_clients.mjs",
         )
         for job in required_quiet:
