@@ -140,6 +140,7 @@ SCAN_TOP_LEVEL = (
     "install.sh",
     "MacGreeter",
     "MacInstaller",
+    "MacPreview",
     "MacLock",
     "MacShell",
     "scripts",
