@@ -87,6 +87,7 @@ start_app() {
     sleep 1.2
     hyprctl dismissnotify > /dev/null 2>&1 || true
     hyprctl dispatch movecursor 2540 1430 > /dev/null 2>&1 || true
+    expect "window floats at 760x620 ($tag)" "$(python3 -I -c 'import json,sys; c=json.loads(sys.argv[1] or "{}"); print(1 if c.get("size") == [760, 620] else 0)' "$(window_json)")" 1
 }
 stop_app() {
     if [ -n "$QP" ] && kill -0 "$QP" 2> /dev/null; then

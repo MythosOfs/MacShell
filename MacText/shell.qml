@@ -12,6 +12,8 @@ Scope {
 
     readonly property string home: Quickshell.env("HOME") || ""
     readonly property string helper: Quickshell.shellDir + "/file-io.py"
+    readonly property int defaultWidth: 760
+    readonly property int defaultHeight: 620
     readonly property string prefsPath: home + "/.config/macshell/mactext.json"
     readonly property string settingsPath: home + "/.config/macbar/settings.json"
     readonly property string shaderUrl: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
@@ -208,6 +210,7 @@ Scope {
     property int curCol: 1
     property string menuKind: ""
     property string tipText: ""
+    function hlx(expr) { Quickshell.execDetached(["hyprctl", "dispatch", expr]); }
     function showTip(t) { root.tipText = t || ""; tipTimer.restart(); }
     function hideTip() { root.tipText = ""; }
     Timer { id: tipTimer; interval: 1800; onTriggered: root.tipText = "" }
@@ -215,6 +218,11 @@ Scope {
     property string saveText: ""
 
     readonly property bool readOnly: fileMode === "readonly"
+    readonly property bool guardVisible: root.fileMode === "readonly" && !root.errorOpen
+    readonly property int bannerTop: 56
+    readonly property int bannerStep: 44
+    readonly property int bannerCount: (root.externalChanged ? 1 : 0) + (root.guardVisible ? 1 : 0)
+    readonly property int editorTopOffset: 60 + root.bannerCount * root.bannerStep
     readonly property string windowTitle: (root.dirty ? "• " : "") + root.docName + " — MacText"
 
     function baseName(p) {
@@ -710,8 +718,8 @@ Scope {
     Window {
         id: win
         title: root.windowTitle
-        width: 760
-        height: 620
+        width: root.defaultWidth
+        height: root.defaultHeight
         minimumWidth: 420
         minimumHeight: 300
         visible: true
@@ -731,15 +739,15 @@ Scope {
             interval: 60
             repeat: true
             onTriggered: {
-                var sel = 'window = "title:^(' + String(win.title).replace(/[.*+?^${}()|[\]\\]/g, "\\$&") + ')$"';
+                var sel = 'window = "title:^(' + String(win.title) + ')$"';
                 try {
-                    Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
-                    Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
-                    Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
-                    Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "18", ' + sel + ' })');
+                    root.hlx('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
+                    root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
+                    root.hlx('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
+                    root.hlx('hl.dsp.window.set_prop({ prop = "rounding", value = "18", ' + sel + ' })');
                     if (win.floatTries >= 2) {
-                        Hyprland.dispatch('hl.dsp.window.resize({ x = ' + win.width + ', y = ' + win.height + ', "exact", ' + sel + ' })');
-                        Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+                        root.hlx('hl.dsp.window.resize({ x = ' + root.defaultWidth + ', y = ' + root.defaultHeight + ', "exact", ' + sel + ' })');
+                        root.hlx('hl.dsp.window.center({ ' + sel + ' })');
                     }
                 } catch (e) { }
                 if (++win.floatTries >= 12) stop();
@@ -802,7 +810,7 @@ Scope {
                 anchors.bottom: statusBar.top
                 anchors.leftMargin: 0
                 anchors.rightMargin: 0
-                anchors.topMargin: 60
+                anchors.topMargin: root.editorTopOffset
                 anchors.bottomMargin: 10
                 visible: !root.errorOpen
                 pal: root.pal
@@ -850,30 +858,33 @@ Scope {
                     onActiveChanged: if (active) win.startSystemMove()
                 }
 
-                Row {
+                Item {
                     id: lights
                     x: 14
                     width: 55
+                    height: 13
                     anchors.verticalCenter: parent.verticalCenter
-                    spacing: 8
-                    Repeater {
-                        model: [
-                            { key: "close", c: root.pal.tlClose, g: "×" },
-                            { key: "min", c: root.pal.tlMin, g: "−" },
-                            { key: "max", c: root.pal.tlMax, g: "↗" }
-                        ]
-                        delegate: Rectangle {
-                            required property var modelData
-                            width: 13
-                            height: 13
-                            radius: 6.5
-                            color: (win.active || lightsMa.containsMouse) ? modelData.c : root.pal.tlOff
-                            border.width: 1
-                            border.color: (win.active || lightsMa.containsMouse) ? Qt.darker(modelData.c, 1.12) : "transparent"
-                            TLGlyph {
-                                anchors.fill: parent
-                                kind: parent.modelData.g
-                                opacity: lightsMa.containsMouse ? 1 : 0
+                    Row {
+                        spacing: 8
+                        Repeater {
+                            model: [
+                                { key: "close", c: root.pal.tlClose, g: "×" },
+                                { key: "min", c: root.pal.tlMin, g: "−" },
+                                { key: "max", c: root.pal.tlMax, g: "↗" }
+                            ]
+                            delegate: Rectangle {
+                                required property var modelData
+                                width: 13
+                                height: 13
+                                radius: 6.5
+                                color: (win.active || lightsMa.containsMouse) ? modelData.c : root.pal.tlOff
+                                border.width: 1
+                                border.color: (win.active || lightsMa.containsMouse) ? Qt.darker(modelData.c, 1.12) : "transparent"
+                                TLGlyph {
+                                    anchors.fill: parent
+                                    kind: parent.modelData.g
+                                    opacity: lightsMa.containsMouse ? 1 : 0
+                                }
                             }
                         }
                     }
@@ -996,7 +1007,7 @@ Scope {
                 id: externalBanner
                 visible: root.externalChanged
                 x: 10
-                y: 56
+                y: root.bannerTop
                 width: parent.width - 20
                 height: 36
                 radius: 12
@@ -1025,9 +1036,9 @@ Scope {
             // read-only / large-file banner
             Rectangle {
                 id: guardBanner
-                visible: root.fileMode === "readonly" && !root.errorOpen
+                visible: root.guardVisible
                 x: 10
-                y: root.externalChanged ? 98 : 56
+                y: root.bannerTop + (root.externalChanged ? root.bannerStep : 0)
                 width: parent.width - 20
                 height: 36
                 radius: 12
@@ -1069,7 +1080,7 @@ Scope {
                 opacity: root.findOpen ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 x: (parent.width - width) / 2
-                y: 56 + (root.externalChanged ? 44 : 0) + (guardBanner.visible ? 44 : 0)
+                y: root.editorTopOffset - 4
                 Behavior on y { NumberAnimation { duration: 160; easing.type: Easing.OutCubic } }
                 z: 30
                 pal: root.pal
