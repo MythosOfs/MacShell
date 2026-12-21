@@ -40,15 +40,21 @@ def vision_state():
         return [0, 0]
     if not 0 < port <= 65535:
         return [0, 0]
-    import socket
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.settimeout(0.01)
-        listening = 1 if probe.connect_ex(("127.0.0.1", port)) == 0 else 0
-    except OSError:
-        listening = 0
-    finally:
-        probe.close()
+    # Passive: connecting would activate the systemd socket and load the vision model.
+    listening = 0
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as fh:
+                next(fh, None)
+                for line in fh:
+                    parts = line.split()
+                    if len(parts) > 3 and parts[3] == "0A" and int(parts[1].rsplit(":", 1)[1], 16) == port:
+                        listening = 1
+                        break
+        except (OSError, ValueError, IndexError):
+            continue
+        if listening:
+            break
     return [port, listening]
 
 
@@ -73,7 +79,7 @@ def signature(home, folder):
                 continue
             if stat.S_ISREG(info.st_mode) and 0 < info.st_size <= 16 * 1024 * 1024:
                 # No ctime, like the indexer's file_stamp: tagging a capture with its window xattrs bumps ctime only.
-                files.append([full, f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"])
+                files.append([full, f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"])
     tools = []
     boot_which = None
     boot_path = os.path.join(HERE, "_launcher_boot.py")

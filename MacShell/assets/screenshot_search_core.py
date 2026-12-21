@@ -506,8 +506,9 @@ def desktop_folder():
 
 def file_stamp(info):
     # No st_ctime_ns: setting our own window xattrs bumps ctime and would make every tagged capture look "changed"
-    # and re-index/re-OCR it. Device, inode, size and mtime are enough to detect a real replacement.
-    return f"{info.st_dev}:{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
+    # and re-index/re-OCR it. No st_dev either: btrfs hands out a new device number on every boot, which made every
+    # stored stamp look stale. Inode, size and mtime are enough to detect a real replacement.
+    return f"{info.st_ino}:{info.st_size}:{info.st_mtime_ns}"
 
 
 def _screenshot_source_dirs(folder):
@@ -1775,7 +1776,15 @@ def _unpack_media_result(media):
     return vision, pending, {"wrote": count("wrote"), "described": count("described")}
 
 
+def _migrate_legacy_stamps(db):
+    # Old stamps were dev:inode:size:mtime (3 colons); dropping the device keeps the OCR/vision rows.
+    with db:
+        db.execute("""UPDATE shots_meta SET stamp = substr(stamp, instr(stamp, ':') + 1)
+                      WHERE length(stamp) - length(replace(stamp, ':', '')) = 3""")
+
+
 def _full_index(db, folder, port, rename_since_ms):
+    _migrate_legacy_stamps(db)
     files = {path: (stamp, mtime) for path, stamp, mtime in _h("screenshot_files")(folder)}
     existing = db.execute("SELECT id, path, stamp FROM shots_meta").fetchall()
     to_delete = []
