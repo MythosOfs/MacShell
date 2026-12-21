@@ -83,6 +83,12 @@ function neighbor(files, current, delta) {
     return files[j];
 }
 
+function cliFileCommand() {
+    return "tr '\\0' '\\n' < \"/proc/$PPID/cmdline\" | while IFS= read -r a; do "
+        + "case \"$a\" in */shell.qml|qs|quickshell|*/qs|*/quickshell|-*) ;; "
+        + "*) if [ -f \"$a\" ]; then printf \"%s\\n\" \"$a\"; fi ;; esac; done | tail -n 1";
+}
+
 function urlToPath(url) {
     var s = String(url || "");
     if (s.indexOf("file://") === 0) s = s.slice(7);
@@ -101,6 +107,6 @@ if (typeof module !== "undefined") {
         IMAGE_EXTS: IMAGE_EXTS, extOf: extOf, isImageFile: isImageFile, fileName: fileName,
         folderOf: folderOf, baseName: baseName, joinPath: joinPath, sortNames: sortNames,
         listFromOutput: listFromOutput, indexOfPath: indexOfPath, neighbor: neighbor,
-        urlToPath: urlToPath, pathToUrl: pathToUrl
+        cliFileCommand: cliFileCommand, urlToPath: urlToPath, pathToUrl: pathToUrl
     };
 }

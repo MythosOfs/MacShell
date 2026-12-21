@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "MacPreview"
 FILES = [
     "shell.qml", "PreviewCanvas.qml", "PreviewToolbar.qml", "ZoomPill.qml",
-    "InfoPopover.qml", "zoom_math.js", "folder_images.js", "exif-info.py", "README.md",
+    "InfoPopover.qml", "zoom_math.js", "folder_images.js", "exif-info.py", "trash-uri.py", "README.md",
 ]
 QML = ["shell.qml", "PreviewCanvas.qml", "PreviewToolbar.qml", "ZoomPill.qml", "InfoPopover.qml"]
 
@@ -102,8 +102,78 @@ class MacPreviewStatic(unittest.TestCase):
         self.assertNotIn("ydotool", s)
         self.assertNotIn("urllib", s)
         self.assertIn('["gio", "trash", trashTarget]', s)
+        self.assertIn('["gio", "trash", "--restore", root.trashUri]', s)
+        self.assertIn("trash-uri.py", s)
         self.assertIn('\\"$1\\"', s)
         self.assertNotIn("shell=True", s)
+        self.assertNotIn("/proc/self/cmdline", s)
+        self.assertIn("FolderImages.cliFileCommand()", s)
+
+    def test_cmdline_parser_picks_existing_file_argument(self):
+        js = self.read("folder_images.js")
+        self.assertIn("/proc/$PPID/cmdline", js)
+        self.assertNotIn("/proc/self/cmdline", js)
+        self.assertNotIn("<(", js)
+        with tempfile.TemporaryDirectory() as td:
+            img = Path(td) / "photo with space.png"
+            img.write_bytes(b"png")
+            cmd = subprocess.check_output(
+                ["node", "-e", "const F=require('./MacPreview/folder_images.js'); process.stdout.write(F.cliFileCommand())"],
+                cwd=str(ROOT), text=True)
+            parent = ("import subprocess,sys; "
+                      "r=subprocess.run(['sh','-c',sys.argv[1]],capture_output=True,text=True); "
+                      "sys.stdout.write(r.stdout); sys.exit(r.returncode)")
+            r = subprocess.run(["python3", "-I", "-c", parent, cmd, str(img)], capture_output=True, text=True)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(r.stdout.strip(), str(img))
+            s = self.read("shell.qml")
+            self.assertIn('Quickshell.env("MACPREVIEW_FILE")', s)
+            self.assertIn("else cmdlineProc.running = true", s)
+
+    def test_trash_find_and_restore_black_box(self):
+        helper = APP / "trash-uri.py"
+        with tempfile.TemporaryDirectory() as td:
+            home = Path(td) / "home"
+            data = home / ".local" / "share"
+            files = Path(td) / "files"
+            data.mkdir(parents=True)
+            files.mkdir()
+            img = files / "undo me.png"
+            payload = b"\x89PNG\r\n\x1a\nundo-content-123"
+            img.write_bytes(payload)
+            env = dict(os.environ, HOME=str(home), XDG_DATA_HOME=str(data),
+                       XDG_CONFIG_HOME=str(home / ".config"),
+                       DBUS_SESSION_BUS_ADDRESS="unix:path=/nonexistent-macpreview-bus")
+            r = subprocess.run(["gio", "trash", str(img)], capture_output=True, text=True, env=env)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertFalse(img.exists())
+            f = subprocess.run(["python3", "-B", str(helper), "find", str(img)], capture_output=True, text=True, env=env)
+            self.assertEqual(f.returncode, 0, f.stdout + f.stderr)
+            uri = f.stdout.strip()
+            self.assertTrue(uri.startswith("trash:///"), uri)
+            self.assertIn("undo%20me.png", uri)
+            g = subprocess.run(["gio", "trash", "--restore", uri], capture_output=True, text=True, env=env)
+            if g.returncode != 0 or not img.exists():
+                rr = subprocess.run(["python3", "-B", str(helper), "restore", str(img)], capture_output=True, text=True, env=env)
+                self.assertEqual(rr.returncode, 0, rr.stdout + rr.stderr)
+            self.assertTrue(img.exists())
+            self.assertEqual(img.read_bytes(), payload)
+            info_files = list((data / "Trash" / "info").glob("*.trashinfo"))
+            self.assertEqual(info_files, [])
+            img2 = files / "direct.png"
+            payload2 = b"direct-restore-content"
+            img2.write_bytes(payload2)
+            r2 = subprocess.run(["gio", "trash", str(img2)], capture_output=True, text=True, env=env)
+            self.assertEqual(r2.returncode, 0, r2.stderr)
+            f2 = subprocess.run(["python3", "-B", str(helper), "find", str(img2)], capture_output=True, text=True, env=env)
+            self.assertEqual(f2.returncode, 0, f2.stdout + f2.stderr)
+            self.assertTrue(f2.stdout.strip().startswith("trash:///"))
+            rr2 = subprocess.run(["python3", "-B", str(helper), "restore", str(img2)], capture_output=True, text=True, env=env)
+            self.assertEqual(rr2.returncode, 0, rr2.stdout + rr2.stderr)
+            self.assertTrue(img2.exists())
+            self.assertEqual(img2.read_bytes(), payload2)
+            missing = subprocess.run(["python3", "-B", str(helper), "find", str(files / "nope.png")], capture_output=True, text=True, env=env)
+            self.assertNotEqual(missing.returncode, 0)
 
     def test_exif_helper_png_jpeg_and_errors(self):
         try:

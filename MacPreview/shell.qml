@@ -13,6 +13,7 @@ Scope {
 
     readonly property string home: Quickshell.env("HOME") || ""
     readonly property string exifScript: decodeURIComponent(Qt.resolvedUrl("exif-info.py").toString().replace("file://", ""))
+    readonly property string trashScript: decodeURIComponent(Qt.resolvedUrl("trash-uri.py").toString().replace("file://", ""))
 
     property bool darkMode: true
     property color accent: "#0A84FF"
@@ -42,7 +43,7 @@ Scope {
         readonly property color accent: root.accent
         readonly property string fam: root.fam
         readonly property color bg: dark ? "#1c1c1ec7" : "#f2f2f7c7"
-        readonly property color glassBase: dark ? "#2B2B2D" : "#FFFFFF"
+        readonly property color glassBase: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.58) : Qt.rgba(1, 1, 1, 0.55)
         readonly property color fg: dark ? "#F5F5F7" : "#1D1D1F"
         readonly property color subFg: dark ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
         readonly property color rim: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)
@@ -57,7 +58,7 @@ Scope {
         readonly property color hover: dark ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.05)
         readonly property color buttonPressed: dark ? Qt.rgba(1, 1, 1, 0.24) : "#E4E4E7"
         readonly property color buttonActive: dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.08)
-        readonly property color card: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.72) : Qt.rgba(0.98, 0.98, 0.99, 0.78)
+        readonly property color card: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.52) : Qt.rgba(1, 1, 1, 0.46)
         readonly property color cardBorder: dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.10)
         readonly property color danger: "#FF453A"
         readonly property color good: "#30D158"
@@ -177,10 +178,6 @@ Scope {
         if (p.charAt(0) !== "/") return;
         filePath = p;
         fileName = FolderImages.fileName(p) || "Preview";
-        imageSource = FolderImages.pathToUrl(p);
-        var ext = FolderImages.extOf(p);
-        animated = ext === "gif" || ext === "webp";
-        showChecker = ["png", "webp", "gif", "svg", "ico", "avif", "tiff", "tif"].indexOf(ext) >= 0;
         status = "loading";
         errorMsg = "";
         paused = false;
@@ -189,6 +186,11 @@ Scope {
         infoError = "";
         loadingSlow = false;
         loadDelay.restart();
+        imageSource = "";
+        var ext = FolderImages.extOf(p);
+        animated = ext === "gif" || ext === "webp";
+        showChecker = ["png", "webp", "gif", "svg", "ico", "avif", "tiff", "tif"].indexOf(ext) >= 0;
+        imageSource = FolderImages.pathToUrl(p);
         var dir = FolderImages.folderOf(p);
         if (dir !== folderDir || folderFiles.length === 0) listFolder(dir);
         else folderIndex = FolderImages.indexOfPath(folderFiles, p);
@@ -213,6 +215,7 @@ Scope {
     }
 
     function onImageLoaded(w, h) {
+        if (status !== "loading") return;
         var ww = w > 0 ? w : 1;
         var hh = h > 0 ? h : 1;
         imageWidth = ww;
@@ -267,11 +270,30 @@ Scope {
     }
 
     property string trashTarget: ""
+    property string trashUri: ""
+    property string trashOut: ""
 
     function undoTrash() {
         if (!undoPath) return;
-        undoProc.command = ["gio", "trash", "--restore", undoPath];
-        undoProc.running = true;
+        trashOut = "";
+        trashUri = "";
+        uriProc.command = ["python3", "-B", root.trashScript, "find", root.undoPath];
+        uriProc.running = true;
+    }
+
+    function restoreDirect() {
+        if (!undoPath) return;
+        directRestoreProc.command = ["python3", "-B", root.trashScript, "restore", root.undoPath];
+        directRestoreProc.running = true;
+    }
+
+    function finishRestore() {
+        var p = undoPath;
+        undoPath = "";
+        trashUri = "";
+        folderDir = "";
+        showToast(tr("Restored"), false);
+        if (p !== "") openFile(p);
     }
 
     function toggleFullscreen() {
@@ -309,7 +331,7 @@ Scope {
 
     Process {
         id: cmdlineProc
-        command: ["sh", "-c", "while IFS= read -r a; do case \"$a\" in */shell.qml|qs|quickshell|-*) ;; *) [ -f \"$a\" ] && last=\"$a\" ;; esac; done < <(tr '\\0' '\\n' < /proc/self/cmdline); printf '%s\\n' \"$last\""]
+        command: ["sh", "-c", FolderImages.cliFileCommand()]
         stdout: SplitParser {
             onRead: d => {
                 var l = d.trim();
@@ -372,16 +394,35 @@ Scope {
     }
 
     Process {
+        id: uriProc
+        stdout: SplitParser {
+            onRead: d => root.trashOut += d
+        }
+        onExited: (code, status) => {
+            var uri = root.trashOut.trim();
+            if (code === 0 && uri.indexOf("trash:///") === 0) {
+                root.trashUri = uri;
+                undoProc.command = ["gio", "trash", "--restore", root.trashUri];
+                undoProc.running = true;
+            } else {
+                root.restoreDirect();
+            }
+        }
+    }
+
+    Process {
         id: undoProc
         onExited: (code, status) => {
-            if (code === 0) {
-                var p = root.undoPath;
-                root.undoPath = "";
-                root.showToast(root.tr("Restored"), false);
-                if (p !== "") root.openFile(p);
-            } else {
-                root.showToast(root.tr("Delete failed"), false);
-            }
+            if (code === 0) root.finishRestore();
+            else root.restoreDirect();
+        }
+    }
+
+    Process {
+        id: directRestoreProc
+        onExited: (code, status) => {
+            if (code === 0) root.finishRestore();
+            else root.showToast(root.tr("Delete failed"), false);
         }
     }
 

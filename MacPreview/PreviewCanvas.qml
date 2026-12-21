@@ -239,9 +239,10 @@ Item {
             fillMode: Image.Stretch
             paused: canvas.paused
             onStatusChanged: {
-                if (status === AnimatedImage.Ready) canvas.loaded(implicitWidth, implicitHeight);
-                else if (status === AnimatedImage.Error) canvas.failed();
+                if (status === Image.Ready) canvas.loaded(implicitWidth, implicitHeight);
+                else if (status === Image.Error) canvas.failed();
             }
+            Component.onCompleted: if (status === Image.Ready) canvas.loaded(implicitWidth, implicitHeight)
         }
     }
 

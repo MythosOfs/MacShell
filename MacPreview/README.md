@@ -28,6 +28,7 @@ Closing the window quits the process (`Qt.quit()`); nothing stays in the backgro
 - `PreviewToolbar.qml`, `ZoomPill.qml`, `InfoPopover.qml` — glass chrome.
 - `zoom_math.js`, `folder_images.js` — pure logic tested with Node.
 - `exif-info.py` — local Pillow/exiv2 metadata helper (JSON, no network).
+- `trash-uri.py` — resolves the freedesktop `trash://` URI for an original path and restores directly when `gio` has no trash daemon.
 
 ## Tests
 

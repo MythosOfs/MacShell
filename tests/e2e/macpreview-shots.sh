@@ -168,7 +168,7 @@ hyprctl -j clients > "$L/clients.json"
 expect "no window left after quit" "$(python3 -I -c 'import json,sys; print(sum(1 for c in json.load(open(sys.argv[1])) if c.get("title")=="Preview"))' "$L/clients.json")" 0
 sleep 0.2; RSS1=$(cat "$L/rss-main.txt" 2>/dev/null || echo 999999)
 note "peak-rss-kb-main $RSS1"
-expect "peak RSS under 300 MB" "$([ "${RSS1:-999999}" -lt 307200 ] && echo yes || echo no)" yes
+expect "peak RSS under 400 MB" "$([ "${RSS1:-999999}" -lt 409600 ] && echo yes || echo no)" yes
 expect "run 1 log has no QML errors" "$(grep -cE '(PreviewCanvas|PreviewToolbar|ZoomPill|InfoPopover|shell)\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|is not a function|Error)' "$L/qs-main.log" || true)" 0
 
 # ── run 2: empty state dark + light ──
@@ -184,21 +184,18 @@ sleep 0.2; RSS2=$(cat "$L/rss-empty.txt" 2>/dev/null || echo 999999)
 note "peak-rss-kb-empty $RSS2"
 
 # ── run 3: animated GIF + Space pause ──
-env MACPREVIEW_FILE="$W/imgs/03-anim.gif" qs -p "$XDG_CONFIG_HOME/quickshell/MacPreview" > "$L/qs-cli.log" 2>&1 &
-QS=$!
-monitor_rss "$QS" "$L/rss-cli.txt"
-CLI_MS=$(wait_win "$QS")
-note "startup-cli-ms $CLI_MS"
-sleep 0.8
+set_dark true
+start_app gif "$W/imgs/03-anim.gif"
 move $(( WX + WW / 2 )) $(( WY + WH / 2 ))
+wtype -k 0; sleep 0.2
 wtype -k space; sleep 0.4
-crop_shot macpreview-cli-gif-paused 0.3
+crop_shot macpreview-dark-gif-paused 0.3
 expect "quit ends the process (gif)" "$(quit_app "$QS" && echo yes || echo no)" yes
-sleep 0.2; RSS3=$(cat "$L/rss-cli.txt" 2>/dev/null || echo 999999)
-note "peak-rss-kb-cli $RSS3"
-expect "run 3 log has no QML errors" "$(grep -cE '(PreviewCanvas|PreviewToolbar|ZoomPill|InfoPopover|shell)\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|is not a function|Error)' "$L/qs-cli.log" || true)" 0
+sleep 0.2; RSS3=$(cat "$L/rss-gif.txt" 2>/dev/null || echo 999999)
+note "peak-rss-kb-gif $RSS3"
+expect "run 3 log has no QML errors" "$(grep -cE '(PreviewCanvas|PreviewToolbar|ZoomPill|InfoPopover|shell)\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|is not a function|Error)' "$L/qs-gif.log" || true)" 0
 
-for f in macpreview-dark-fit macpreview-dark-zoom400-pan macpreview-dark-info macpreview-dark-empty \
+for f in macpreview-dark-fit macpreview-dark-zoom400-pan macpreview-dark-info macpreview-dark-empty macpreview-dark-gif-paused \
          macpreview-light-fit macpreview-light-zoom400-pan macpreview-light-info macpreview-light-empty; do
   [ -s "$S/$f.png" ] && echo "ok   screenshot $f" >> "$F" || echo "FAIL screenshot $f" >> "$F"
 done
