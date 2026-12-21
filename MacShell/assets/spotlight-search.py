@@ -14,9 +14,10 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CORE_PATH = os.path.join(_HERE, "spotlight_search_core.py")
 _CORE_MOD = None
+_CORE_LOCK = None
 
 
-def _load_core_mod():
+def _load_core_mod_locked():
     global _CORE_MOD
     if _CORE_MOD is None:
         import importlib.util
@@ -32,6 +33,20 @@ def _load_core_mod():
             sys.dont_write_bytecode = old
         _CORE_MOD = mod
     return _CORE_MOD
+
+
+def _load_core_mod():
+    if _CORE_LOCK is not None:
+        with _CORE_LOCK:
+            return _load_core_mod_locked()
+    return _load_core_mod_locked()
+
+
+def _warm_client_core() -> None:
+    try:
+        _load_core_mod().warm_client()
+    except Exception:
+        pass
 
 
 def __getattr__(name: str):
@@ -53,7 +68,10 @@ def main(argv: list[str]) -> int:
             sys.stdout.flush()
         except (BrokenPipeError, OSError):
             return 0
-        # AI5-PERF-004: wait for real stdin data before importing the heavy core module (0 core RAM idle).
+        import threading
+        global _CORE_LOCK
+        _CORE_LOCK = threading.Lock()
+        threading.Thread(target=_warm_client_core, name="spotlight-client-warm", daemon=True).start()
         timeout = 600.0
         for key in ("MACSHELL_SPOTLIGHT_SEARCH_CLIENT_IDLE", "MACSHELL_SPOTLIGHT_CLIENT_IDLE", "MACSHELL_CLIENT_IDLE"):
             raw = os.environ.get(key)

@@ -188,8 +188,10 @@ def intersect_sorted_arrays(lists: list, *, get_accel=None) -> list[int] | array
     first = lists[0]
     if len(lists) == 1:
         return first
-    accel_fn = get_accel if get_accel is not None else vec_accel
-    funcs = accel_fn()
+    funcs = None
+    if sum(len(b) for b in lists) >= 50000:
+        accel_fn = get_accel if get_accel is not None else vec_accel
+        funcs = accel_fn()
     fn = funcs.get("intersect_u32_sorted") if funcs else None
     if fn is not None and all(isinstance(b, array) and b.typecode == "I" for b in lists):
         import ctypes

@@ -301,9 +301,23 @@ def _reindex_entry_name(idx: dict, eidx: int, old_name: str, new_name: str) -> N
 
 
 def _entry_trigram_index(idx: dict) -> dict[str, array]:
-    """Basename trigram postings, warmed in the background for snapshots; built on demand otherwise."""
-    entry_trigrams = idx.get("entry_trigrams")
-    if entry_trigrams is None:
+    """Basename trigram postings, warmed in the background; wait for or build them on demand."""
+    while True:
+        with _INDEX_LOCK:
+            entry_trigrams = idx.get("entry_trigrams")
+            if entry_trigrams is not None:
+                return entry_trigrams
+            thread = idx.get("_warm_thread")
+            done = idx.get("_warm_done")
+            waiting = (thread is not None and done is not None and thread.is_alive()
+                       and not done.is_set() and not _INDEX_STOP)
+        if not waiting:
+            break
+        done.wait()
+    with _INDEX_LOCK:
+        entry_trigrams = idx.get("entry_trigrams")
+        if entry_trigrams is not None:
+            return entry_trigrams
         entry_trigrams = {}
         count = 0
         for eidx, item in enumerate(idx["entries"]):
@@ -312,41 +326,45 @@ def _entry_trigram_index(idx: dict) -> dict[str, array]:
         idx["entry_trigrams"] = entry_trigrams
         idx["entry_posting_count"] = count
         idx["ram_bytes"] = _index_ram_bytes(idx)
-    return entry_trigrams
+        return entry_trigrams
 
 
-def _warm_entry_trigrams_run(idx: dict, stop_ev: threading.Event, gate: threading.Event) -> None:
-    gate.wait(0.05)
-    while not stop_ev.is_set() and not _INDEX_STOP:
-        with _INDEX_LOCK:
-            if idx.get("entry_trigrams") is not None:
-                return
-            entries = list(idx["entries"])
-            version = idx.get("entry_version", 0)
-        trigrams: dict[str, array] = {}
-        count = 0
-        restarted = False
-        for eidx, item in enumerate(entries):
-            if (eidx & 255) == 0:
-                with _INDEX_LOCK:
-                    if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
-                        return
-                    if idx.get("entry_version", 0) != version:
-                        restarted = True
-                        break
-            if item is not None:
-                count += _index_name_trigrams(trigrams, item[5], eidx)
-        if restarted:
-            continue
-        with _INDEX_LOCK:
-            if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
-                return
-            if idx.get("entry_version", 0) != version:
+def _warm_entry_trigrams_run(idx: dict, stop_ev: threading.Event, gate: threading.Event,
+                             done_ev: threading.Event) -> None:
+    try:
+        gate.wait(0.05)
+        while not stop_ev.is_set() and not _INDEX_STOP:
+            with _INDEX_LOCK:
+                if idx.get("entry_trigrams") is not None:
+                    return
+                entries = list(idx["entries"])
+                version = idx.get("entry_version", 0)
+            trigrams: dict[str, array] = {}
+            count = 0
+            restarted = False
+            for eidx, item in enumerate(entries):
+                if (eidx & 255) == 0:
+                    with _INDEX_LOCK:
+                        if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
+                            return
+                        if idx.get("entry_version", 0) != version:
+                            restarted = True
+                            break
+                if item is not None:
+                    count += _index_name_trigrams(trigrams, item[5], eidx)
+            if restarted:
                 continue
-            idx["entry_trigrams"] = trigrams
-            idx["entry_posting_count"] = count
-            idx["ram_bytes"] = _index_ram_bytes(idx)
-            return
+            with _INDEX_LOCK:
+                if stop_ev.is_set() or _INDEX_STOP or idx.get("entry_trigrams") is not None:
+                    return
+                if idx.get("entry_version", 0) != version:
+                    continue
+                idx["entry_trigrams"] = trigrams
+                idx["entry_posting_count"] = count
+                idx["ram_bytes"] = _index_ram_bytes(idx)
+                return
+    finally:
+        done_ev.set()
 
 
 def _start_entry_trigram_warm(idx: dict) -> None:
@@ -360,8 +378,11 @@ def _start_entry_trigram_warm(idx: dict) -> None:
             return
         stop_ev = threading.Event()
         gate = threading.Event()
+        done_ev = threading.Event()
         idx["_warm_stop"] = stop_ev
-        thread = threading.Thread(target=_warm_entry_trigrams_run, args=(idx, stop_ev, gate),
+        idx["_warm_done"] = done_ev
+        thread = threading.Thread(target=_warm_entry_trigrams_run,
+                                  args=(idx, stop_ev, gate, done_ev),
                                   name="spotlight-entry-trigrams", daemon=True)
         # published only once started: a concurrent close joins it without holding the lock
         thread.start()
@@ -436,7 +457,11 @@ INDEX_MAX_RAM_BYTES = 64 * 1024 * 1024
 INDEX_MAX_ROOTS = 4
 INOTIFY_FALLBACK_INTERVAL = 2.0
 INOTIFY_FALLBACK_MIN_FILES = 64
-INDEX_BUILD_WAIT = 0.08
+INDEX_BUILD_WAIT = 0.0
+FALLBACK_BUILD_DEADLINE = 0.005
+FALLBACK_BUILD_MAX_ENTRIES = 64
+# Give an immediate first keystroke the GIL before the background crawl starts.
+_INDEX_BUILD_START_DELAY = 0.015
 
 _INDEX_ENABLED = False
 _INDEX_LOCK = threading.Lock()
@@ -1502,6 +1527,7 @@ def _start_index_build(root: str) -> threading.Event | None:
 
     def _run() -> None:
         try:
+            time.sleep(_INDEX_BUILD_START_DELAY)
             idx = _build_root_index(root)
             if _INDEX_STOP:
                 _close_root_inotify(idx)
@@ -1766,14 +1792,18 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
     results: list[dict] = []
     seen: set[str] = set()
     rg_roots: list[str] | None = None
+    entry_trigrams = _entry_trigram_index(idx) if len(ql) >= 3 and "entry_trigrams" in idx else None
     with _INDEX_LOCK:
         # Bounded top-``cap`` heap over the full entry scan. No early break: a
         # prefix/newest hit behind entry #200 must still win over a weak match at #1.
         # Store slim tuples; only build result dicts for the final winners.
         idx_entries = idx["entries"]
         items: list = idx_entries
-        if len(ql) >= 3 and "entry_trigrams" in idx:
-            items = _basename_trigram_entries(_entry_trigram_index(idx), idx_entries, ql)
+        if entry_trigrams is not None:
+            current = idx.get("entry_trigrams")
+            if current is not None:
+                entry_trigrams = current
+            items = _basename_trigram_entries(entry_trigrams, idx_entries, ql)
         heappush = heapq.heappush
         heapreplace = heapq.heapreplace
         top: list[tuple[int, float, int, str, bool, int]] = []
@@ -1839,6 +1869,7 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     if not os.path.exists(root):
         return []
 
+    build_pending = False
     if _INDEX_ENABLED and _INDEX_LOCK is not None:
         need_sync_rebuild = False
         active_entries = 0
@@ -1869,7 +1900,11 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
             return _search_indexed(search_idx, q, ql, limit)
 
         def _wait_build(ev: threading.Event | None) -> dict | None:
-            if ev is None or not ev.wait(INDEX_BUILD_WAIT):
+            nonlocal build_pending
+            if ev is None:
+                return None
+            if not ev.wait(INDEX_BUILD_WAIT):
+                build_pending = True
                 return None
             with _INDEX_LOCK:
                 ready = _ROOT_INDEXES.get(root)
@@ -1913,7 +1948,7 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         if path_str in seen or len(results) >= cap:
             return
         seen.add(path_str)
-        sz, mt = safe_stat(path_str)
+        sz, mt = (0, 0.0) if build_pending else safe_stat(path_str)
         results.append({
             "path": path_str,
             "isDir": is_dir,
@@ -1926,11 +1961,15 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     scan_roots = _scan_roots_for(root)
     scandir = os.scandir
     skip_dirs = SKIP_DIRS
-    deadline = time.monotonic() + 1.5
+    deadline = time.monotonic() + (FALLBACK_BUILD_DEADLINE if build_pending else 1.5)
+    max_entries = FALLBACK_BUILD_MAX_ENTRIES if build_pending else 0
+    seen_entries = 0
     stack = [(base, 0) for base in reversed(scan_roots)]
     stack_pop = stack.pop
     stack_extend = stack.extend
     while stack and len(results) < cap and time.monotonic() <= deadline:
+        if max_entries and seen_entries >= max_entries:
+            break
         dirpath, depth = stack_pop()
         dir_hits: list[tuple[str, str, int]] = []
         file_hits: list[tuple[str, str, int]] = []
@@ -1938,6 +1977,11 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         try:
             with scandir(dirpath) as it:
                 for entry in it:
+                    seen_entries += 1
+                    if max_entries and seen_entries > max_entries:
+                        break
+                    if time.monotonic() > deadline:
+                        break
                     name = entry.name
                     if name[0] == ".":
                         continue
@@ -2076,6 +2120,30 @@ def _handle_client_request(req: dict) -> tuple[dict, bool]:
 _IDLE_TRIM_AFTER = 20.0
 
 
+def warm_client() -> None:
+    global _INDEX_ENABLED, _INDEX_STOP
+    _INDEX_ENABLED = True
+    _INDEX_STOP = False
+    root = os.path.expanduser("~")
+    ev = _start_index_build(root)
+    if ev is None:
+        return
+    ev.wait()
+    if _INDEX_STOP:
+        return
+    with _INDEX_LOCK:
+        idx = _ROOT_INDEXES.get(root)
+    if idx is not None:
+        if idx.get("entry_trigrams") is None:
+            _start_entry_trigram_warm(idx)
+        with _INDEX_LOCK:
+            done = idx.get("_warm_done")
+            thread = idx.get("_warm_thread")
+        if done is not None and thread is not None and thread.is_alive():
+            done.wait(2.0)
+    gc.collect()
+
+
 def client_loop(*, already_ready: bool = False) -> int:
     """Persistent stdin/stdout NDJSON client: eliminates per-keystroke/preview Python forks."""
     def write_line(text: str) -> bool:
@@ -2101,7 +2169,11 @@ def client_loop(*, already_ready: bool = False) -> int:
     dropping = False
     quiet_since = time.monotonic()
     trimmed = False
-    _start_index_build(os.path.expanduser("~"))
+    home_root = os.path.expanduser("~")
+    with _INDEX_LOCK:
+        home_indexed = home_root in _ROOT_INDEXES
+    if not home_indexed:
+        _start_index_build(home_root)
     try:
         while True:
             rem = quiet_since + idle - time.monotonic()
