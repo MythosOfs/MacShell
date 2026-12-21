@@ -163,10 +163,14 @@ Item {
         Rectangle {
             anchors.fill: parent
             gradient: Gradient {
-                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.22) }
-                GradientStop { position: 0.35; color: Qt.rgba(0, 0, 0, 0.0) }
-                GradientStop { position: 0.72; color: Qt.rgba(0, 0, 0, 0.0) }
-                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.30) }
+                GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.58) }
+                GradientStop { position: 0.08; color: Qt.rgba(0, 0, 0, 0.50) }
+                GradientStop { position: 0.32; color: Qt.rgba(0, 0, 0, 0.0) }
+                GradientStop { position: 0.66; color: Qt.rgba(0, 0, 0, 0.0) }
+                GradientStop { position: 0.80; color: Qt.rgba(0, 0, 0, 0.30) }
+                GradientStop { position: 0.87; color: Qt.rgba(0, 0, 0, 0.55) }
+                GradientStop { position: 0.95; color: Qt.rgba(0, 0, 0, 0.56) }
+                GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.60) }
             }
         }
     }
@@ -243,6 +247,8 @@ Item {
         spacing: 12 * ls.u
         opacity: ls.shown && !ls.leaving ? 0.95 : 0
         Behavior on opacity { NumberAnimation { duration: 650; easing.type: Easing.OutQuint } }
+        layer.enabled: ls.shown && !ls.leaving
+        layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.5; shadowVerticalOffset: 1 }
 
         Glyph {
             anchors.verticalCenter: parent.verticalCenter
@@ -284,7 +290,7 @@ Item {
                     width: parent.width - 3 * ls.u; height: parent.height
                     radius: 4 * ls.u
                     color: "transparent"
-                    border.width: 1.2; border.color: Qt.rgba(1, 1, 1, 0.55)
+                    border.width: 1.2; border.color: Qt.rgba(1, 1, 1, 0.8)
                     Rectangle {
                         x: 2 * ls.u; y: 2 * ls.u
                         height: parent.height - 4 * ls.u
@@ -296,7 +302,7 @@ Item {
                 Rectangle {
                     x: batBody.width + 1 * ls.u; anchors.verticalCenter: batBody.verticalCenter
                     width: 1.6 * ls.u; height: 4.5 * ls.u; radius: 1
-                    color: Qt.rgba(1, 1, 1, 0.55)
+                    color: Qt.rgba(1, 1, 1, 0.8)
                 }
             }
         }
@@ -1691,7 +1697,7 @@ Item {
             text: ls.st.userName
             color: "white"; font.family: ls.fam; font.pixelSize: 15 * ls.u; font.weight: Font.DemiBold
             layer.enabled: true
-            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.5; shadowOpacity: 0.3; shadowVerticalOffset: 1 }
+            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.45; shadowVerticalOffset: 1 }
         }
 
         // password pill
@@ -1744,7 +1750,11 @@ Item {
             Glass {
                 anchors.fill: parent
                 src: glassTex; frame: ls
-                cornerR: height / 2; thickness: 18; tint: 0.50; shadowAmt: 0.4
+                cornerR: height / 2; thickness: 18; tint: 0.58; shadowAmt: 0.4
+            }
+            Rectangle {
+                anchors.fill: parent; radius: height / 2
+                color: Qt.rgba(0, 0, 0, 0.28)
             }
             Rectangle {
                 anchors.fill: parent; radius: height / 2; color: "transparent"
@@ -1771,7 +1781,7 @@ Item {
                 anchors.left: parent.left; anchors.leftMargin: 16 * ls.u
                 anchors.verticalCenter: parent.verticalCenter
                 text: I18n.tr("Enter Password")
-                color: Qt.rgba(1, 1, 1, 0.62)
+                color: Qt.rgba(1, 1, 1, 0.88)
                 font.family: ls.fam; font.pixelSize: 14 * ls.u
                 opacity: ls.st.passLen === 0 ? 1 : 0
                 Behavior on opacity { NumberAnimation { duration: 140 } }
@@ -1918,7 +1928,7 @@ Item {
                   : (ls.st.busy ? I18n.tr("Authenticating…")
                      : (ls.st.capsLock ? I18n.tr("Caps Lock is on")
                         : I18n.tr("Enter your password to unlock")))
-            color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : Qt.rgba(1, 1, 1, 0.62)
+            color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : Qt.rgba(1, 1, 1, 0.92)
             font.family: ls.fam; font.pixelSize: 12 * ls.u
             opacity: ls.st.engaged || ls.st.message !== "" || ls.st.capsLock ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -1931,7 +1941,7 @@ Item {
                 radius: height / 2
                 color: "black"
                 z: -1
-                opacity: ls.st.message !== "" ? 0.7 : 0
+                opacity: ls.st.message !== "" ? 0.7 : (ls.st.engaged || ls.st.capsLock ? 0.38 : 0)
                 visible: opacity > 0.01
                 Behavior on opacity { NumberAnimation { duration: 240 } }
             }
