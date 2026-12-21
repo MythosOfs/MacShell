@@ -34,10 +34,11 @@ function assertSealed(loader, ids) {
 // ── R4-1: Spotlight (external SpotlightPanel.qml) ──
 const spot = loaderBlock("spotUi");
 const spotPanel = read("SpotlightPanel");
-assert.match(spot.text, /active: ui\.pop === "spot" \|\| spotWin\.spotEver/, "Spotlight is not loaded on open / kept afterwards");
+assert.ok(bar.slice(spot.open - 7, spot.open) === "Overlay", "spotUi is not an OverlayLoader");
+assert.match(spot.text, /open: ui\.pop === "spot"\n/, "Spotlight is not loaded on open");
 assert.match(spot.text, /^Loader \{\n\s*id: spotUi\n[\s\S]*?Component\.onCompleted: spotUi\.setSource\(Qt\.resolvedUrl\("SpotlightPanel\.qml"\), \{/, "Spotlight tree is not the external SpotlightPanel file loaded by URL");
 assert.doesNotMatch(bar, /\bSpotlightPanel \{/, "SpotlightPanel must not be instantiated statically (compiled at startup)");
-assert.match(bar, /onOpenishChanged: \{[^}]*else spotEver = true;/, "spotEver is not latched on the first open");
+assert.match(bar, /component OverlayLoader: Loader \{[\s\S]*?Timer \{ id: overlayIdleT; interval: 45000; onTriggered: if \(!overlayLoader\.open\) \{ overlayLoader\.active = false; gc\(\); \} \}/, "Spotlight is not dropped 45 s after it closed");
 assert.match(spotPanel, /id: spotRoot/, "SpotlightPanel.qml has no spotRoot id");
 // first open: ui.onPopChanged ran before the tree existed, so the tree kicks the search focus itself
 assert.match(spotPanel, /Component\.onCompleted: if \(uiCtx\.pop === "spot"\) spFocusTimer\.restart\(\)/, "first open loses search focus");

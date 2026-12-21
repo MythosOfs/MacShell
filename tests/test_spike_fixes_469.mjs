@@ -8,7 +8,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml");
+const bar = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml");
 const settings = Object.values(loadSources()).join("\n");
 const mc = read("MacShell/MissionControl.qml");
 

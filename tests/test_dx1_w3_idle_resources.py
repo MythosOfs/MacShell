@@ -404,8 +404,10 @@ class GlassAndDesktop(unittest.TestCase):
         self.assertIn("readonly property bool enabled: dock ? dock.desktopIcons : true", dk)
         bd = dk[dk.index("id: desktopGlassBackdrop"):dk.index("// ── the one pointer handler")]
         self.assertRegex(bd, r"source: w\.glassNeeded && ")              # no wallpaper texture until a menu or sheet shows
-        self.assertIn("live: !!root.dock && root.dock.glassLive && dctx.open", bd)
-        self.assertIn("paused: !w.glassNeeded", bd)
+        ov = (SHELL / "DesktopContextOverlay.qml").read_text(encoding="utf-8")
+        ov = ov[ov.index("id: ctxGlassBackdrop"):ov.index("DockGlassPanel {")]
+        self.assertIn("live: !!ov.app.dock && ov.app.dock.glassLive && ov.ctx.open", ov)
+        self.assertIn("paused: !ov.glassNeeded", ov)
 
 
 if __name__ == "__main__":

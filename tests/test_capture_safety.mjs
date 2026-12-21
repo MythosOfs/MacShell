@@ -8,7 +8,7 @@ const safeCapQml = read("../MacShell/SafeCapture.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/shell.qml");
 const dockQml = read("../MacShell/MacDock.qml");
-const barQml = read("../MacShell/MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
+const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
 const backdropQml = read("../MacShell/Backdrop.qml");
 const backdropPoolQml = read("../MacShell/BackdropPool.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");

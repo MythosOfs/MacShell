@@ -77,7 +77,6 @@ import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "MenuBar.js" as MenuBar
 import "Spotlight.js" as Spotlight
-import "OsdKinds.js" as OsdKinds
 import "shared"
 
 Scope {
@@ -117,6 +116,16 @@ Scope {
         active: false
         onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
         Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) popLoader.active = false }
+    }
+    // overlay (window switcher, wallpaper picker, OSD, Spotlight UI, notification popups): built while open, dropped 45 s after
+    // it closed (cancelled by reopening), then the JS heap is collected so the dropped tree's memory goes back as well
+    component OverlayLoader: Loader {
+        id: overlayLoader
+        property bool open: false
+        active: false
+        onOpenChanged: if (open) { overlayIdleT.stop(); active = true; } else if (active) overlayIdleT.restart()
+        Component.onCompleted: if (open) active = true
+        Timer { id: overlayIdleT; interval: 45000; onTriggered: if (!overlayLoader.open) { overlayLoader.active = false; gc(); } }
     }
     // geometry of a PopLoader's popover under the id NotificationPopups looks up (menuPop, cal, trayPop, kbPop)
     component PopGeom: QtObject {
@@ -2474,18 +2483,14 @@ Scope {
                     PopGeom { id: cal; it: calL.item }
                     PopGeom { id: trayPop; it: trayPopL.item }
                     PopGeom { id: kbPop; it: kbPopL.item }
-                    NotificationPopups {
-                        id: toastArea
-                        barRef: screenRoot.barRef
-                        uiRef: ui
-                        clockRef: barClock
-                        perScreenRef: perScreen
-                        batPopLoader: batPopL
-                        ccLoader: ccL
-                        volPopLoader: volPopL
-                        wifiPopLoader: wifiPopL
-                        wxPopLoader: wxPopL
+                    // built when a notification shows on this screen, dropped 45 s after the last one went
+                    OverlayLoader {
+                        id: toastL
+                        z: 12
+                        open: ui.toastsShown && barRef.notificationsEnabled
+                        Component.onCompleted: toastL.setSource(Qt.resolvedUrl("NotificationPopups.qml"), { barRef: screenRoot.barRef, uiRef: ui, clockRef: barClock, perScreenRef: perScreen, batPopLoader: batPopL, ccLoader: ccL, volPopLoader: volPopL, wifiPopLoader: wifiPopL, wxPopLoader: wxPopL })
                     }
+                    PopGeom { id: toastArea; it: toastL.item }      // the popups' geometry (mask, glassRect, anyVisible) while they are loaded
 
                     // ═════════ notification centre (bell) r ═════════
                     PopLoader {
@@ -2747,662 +2752,24 @@ Scope {
             }
 
             // ═════════ Window switcher (ALT + TAB) lives in its OWN layer (namespace "macswitch") ═════════
-            Loader {
-                // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
-                active: barRef.swOpen || barRef.swEver
-                sourceComponent: PanelWindow {
-                id: swWin
-                screen: perScreen.modelData
-                readonly property var panel: barRef.loaderItem(swPanelL)
-                readonly property bool shown: (barRef.swOpen && ui.toastScreen) || (!!panel && panel.opacity > 0)
-                property bool countedPop: false
-                function syncPopCount() {
-                    if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; }
-                    else if (!shown && countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                }
-                visible: shown
-                onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is open
-                Component.onCompleted: syncPopCount()
-                Component.onDestruction: if (countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                anchors { left: true; right: true; top: true; bottom: true }
-                color: "transparent"
-                exclusionMode: ExclusionMode.Ignore
-
-                WlrLayershell.namespace: "macswitch"
-                WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: (barRef.swOpen && ui.toastScreen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-
-                Item {
-                    id: swRoot
-                    anchors.fill: parent
-                    focus: true
-
-                    // releasing ALT switches to the selected app; TAB / SHIFT+TAB / arrows cycle; ESC cancels
-                    Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Tab || event.key === Qt.Key_Right) { barRef.swNext(1); event.accepted = true; }
-                        else if (event.key === Qt.Key_Backtab || event.key === Qt.Key_Left) { barRef.swNext(-1); event.accepted = true; }
-                        else if (event.key === Qt.Key_Escape) { barRef.swCancel(); event.accepted = true; }
-                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) { barRef.swCommit(); event.accepted = true; }
-                    }
-                    Keys.onReleased: event => {
-                        if (event.key === Qt.Key_Alt && !event.isAutoRepeat) { barRef.swCommit(); event.accepted = true; }
-                    }
-
-                    Loader {
-                        id: swBackdrop
-                        active: barRef.backdropLoaded
-                        sourceComponent: backdropComp
-                        onLoaded: { var it = barRef.loaderItem(swBackdrop); it.regionOnly = true;
-                                    it.hostShown = Qt.binding(function () { return swWin.visible; });
-                                    it.needed = Qt.binding(function () { return swWin.visible; });
-                                    it.region = Qt.binding(function () { var p = swWin.panel; return p ? Qt.rect(p.x - 96, p.y - 96, p.width + 192, p.height + 192) : Qt.rect(0, 0, 0, 0); }); }
-                    }
-                    MouseArea { anchors.fill: parent; onPressed: barRef.swCommit() }      // a click anywhere switches to the selected app
-
-                    Loader {
-                        id: swPanelL
-                        Component.onCompleted: swPanelL.setSource(Qt.resolvedUrl("WindowSwitcherPanel.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, swRootRef: swRoot, swBackdropRef: swBackdrop })
-                    }
-                }
-                }
+            OverlayLoader {
+                id: swWinL
+                open: barRef.swOpen
+                Component.onCompleted: swWinL.setSource(Qt.resolvedUrl("WindowSwitcherWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
             }
 
             // ═════════ Wallpaper picker (CTRL + ALT + W) lives in its OWN layer (namespace "macwall") ═════════
-            Loader {
-                // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
-                active: barRef.wpOpen || barRef.wpEver
-                sourceComponent: PanelWindow {
-                id: wpWin
-                screen: perScreen.modelData
-                readonly property bool shown: (barRef.wpOpen && ui.toastScreen) || wpPanel.opacity > 0
-                property bool countedPop: false
-                function syncPopCount() {
-                    if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; }
-                    else if (!shown && countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                }
-                visible: shown
-                onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is open
-                Component.onCompleted: syncPopCount()
-                Component.onDestruction: if (countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                anchors { left: true; right: true; top: true; bottom: true }
-                color: "transparent"
-                exclusionMode: ExclusionMode.Ignore
-
-                WlrLayershell.namespace: "macwall"
-                WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: (barRef.wpOpen && ui.toastScreen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-
-                Item {
-                    id: wpRoot
-                    anchors.fill: parent
-                    focus: true
-                    Component.onCompleted: if (barRef.wpOpen) { wpGrid.currentIndex = 0; wpGrid.forceActiveFocus(); }
-                    Keys.onEscapePressed: event => { if (barRef.wpQuery !== "") barRef.wpQuery = ""; else barRef.wpOpen = false; event.accepted = true; }
-                    Connections {
-                        target: barRef
-                        function onWpOpenChanged() { if (barRef.wpOpen) { barRef.wpQuery = ""; wpGrid.currentIndex = 0; wpGrid.forceActiveFocus(); } }
-                        function onWpQueryChanged() {
-                            if (wpSearch.text !== barRef.wpQuery) wpSearch.text = barRef.wpQuery;
-                            wpGrid.currentIndex = 0;
-                            wpGrid.positionViewAtBeginning();
-                        }
-                    }
-
-                    Loader {
-                        id: wpBackdrop
-                        active: barRef.backdropLoaded
-                        sourceComponent: backdropComp
-                        onLoaded: { var it = barRef.loaderItem(wpBackdrop); it.regionOnly = true;
-                                    it.hostShown = Qt.binding(function () { return wpWin.visible; });
-                                    it.needed = Qt.binding(function () { return wpWin.visible; });
-                                    it.region = Qt.binding(function () { return Qt.rect(wpPanel.x - 96, wpPanel.y - 96, wpPanel.width + 192, wpPanel.height + 192); }); }
-                    }
-                    MouseArea { anchors.fill: parent; onPressed: barRef.wpOpen = false }      // click outside closes
-
-                    Item {
-                        id: wpPanel
-                        z: 10
-                        width: Math.min(980, wpRoot.width - 120)
-                        height: Math.min(640, wpRoot.height - 160)
-                        x: Math.round((wpRoot.width - width) / 2)
-                        y: Math.round((wpRoot.height - height) / 2)
-                        opacity: (barRef.wpOpen && ui.toastScreen) ? 1 : 0
-                        visible: opacity > 0
-                        scale: (barRef.wpOpen && ui.toastScreen) ? 1 : 0.96
-                        transformOrigin: Item.Center
-                        Behavior on opacity { NumberAnimation { duration: 120 } }
-                        Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
-
-                        LGlass {
-                            barCtx: barRef
-                            anchors.fill: parent
-                            backdrop: barRef.loaderItem(wpBackdrop)
-                            shaderUrl: barRef.glassShaderUrl
-                            liquid: barRef.liquidActive
-                            dark: barRef.effDark
-                            bx: wpPanel.x; by: wpPanel.y
-                            cornerR: 28
-                            tint: barRef.glassOpacity
-                            thickness: 22
-                            strength: 0.75 * barRef.glassLiquid
-                            rim: barRef.glassRim
-                            grain: barRef.glassGrain
-                            blur: barRef.wpBlur
-                            debug: barRef.glassDebug
-                            onShaderError: barRef.glassState = "failed"
-                            rimTint: 1
-                            ringW: 1.4
-                        }
-                        MenuBorder {
-                            z: 2
-                            anchors.fill: parent
-                            cornerR: 28
-                            dark: barRef.effDark
-                            tint: barRef.menuBorderColor
-                        }
-
-                        // ── header: title, folder path, Choose… ──
-                        Item {
-                            id: wpHead
-                            x: 22; y: 14
-                            width: parent.width - 44; height: 34
-                            Text {
-                                id: wpTitle
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: I18n.tr("Wallpapers")
-                                color: barPal.fg
-                                font.family: barRef.fontForWeight(Font.DemiBold, barPal.fam); font.pixelSize: 15; font.weight: Font.DemiBold
-                            }
-                            Rectangle {
-                                id: wpChoose
-                                anchors.right: parent.right
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 84; height: 30; radius: 10
-                                color: wpChooseMa.containsMouse ? barPal.btnHover : barPal.btnOff
-                                Text { anchors.centerIn: parent; text: I18n.tr("Choose\u2026"); color: barPal.fg; font.family: barRef.fontForWeight(Font.Medium, barPal.fam); font.pixelSize: 12; font.weight: Font.Medium }
-                                MouseArea { id: wpChooseMa; anchors.fill: parent; hoverEnabled: true; onClicked: barRef.wpPickFolder() }
-                            }
-                            Rectangle {
-                                anchors.left: wpTitle.right; anchors.leftMargin: 18
-                                anchors.right: wpChoose.left; anchors.rightMargin: 10
-                                anchors.verticalCenter: parent.verticalCenter
-                                height: 30; radius: 10
-                                color: barPal.tile
-                                border.width: 1
-                                border.color: dirInput.activeFocus ? barPal.accent : barPal.tileBorder
-                                TextInput {
-                                    id: dirInput
-                                    anchors.fill: parent
-                                    anchors.leftMargin: 10; anchors.rightMargin: 10
-                                    verticalAlignment: TextInput.AlignVCenter
-                                    clip: true
-                                    selectByMouse: true
-                                    color: barPal.fg
-                                    selectionColor: barPal.accent
-                                    font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 12
-                                    text: barRef.wpDirEff
-                                    onAccepted: { barRef.wpSetDir(text); wpGrid.forceActiveFocus(); }
-                                    Connections { target: barRef; function onWpDirEffChanged() { dirInput.text = barRef.wpDirEff; } }
-                                }
-                            }
-                        }
-                        // ── search + status ──
-                        Rectangle {
-                            id: wpSearchBox
-                            x: 22; y: 54
-                            width: Math.min(260, parent.width * 0.4); height: 28; radius: 10
-                            color: barPal.tile
-                            border.width: 1
-                            border.color: wpSearch.activeFocus ? barPal.accent : barPal.tileBorder
-                            Glyph { x: 9; anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: "search"; color: barPal.fg2 }
-                            TextInput {
-                                id: wpSearch
-                                anchors.fill: parent
-                                anchors.leftMargin: 30; anchors.rightMargin: 26
-                                verticalAlignment: TextInput.AlignVCenter
-                                clip: true
-                                selectByMouse: true
-                                color: barPal.fg
-                                selectionColor: barPal.accent
-                                font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 12
-                                onTextChanged: if (barRef.wpQuery !== text) barRef.wpQuery = text
-                                Keys.onDownPressed: wpGrid.forceActiveFocus()
-                                Keys.onReturnPressed: {
-                                    if (barRef.wpShown.length > 0) { barRef.wpApply(barRef.wpShown[Math.max(0, wpGrid.currentIndex)].path); barRef.wpOpen = false; }
-                                }
-                                Text {
-                                    visible: wpSearch.text === "" && !wpSearch.activeFocus
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    text: I18n.tr("Search")
-                                    color: barPal.fg3
-                                    font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 12
-                                }
-                            }
-                            Rectangle {
-                                visible: barRef.wpQuery !== ""
-                                anchors.right: parent.right; anchors.rightMargin: 6
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 16; height: 16; radius: 8
-                                color: barPal.btnOff
-                                Text { anchors.centerIn: parent; text: "\u00d7"; color: barPal.fg; font.family: Fonts.forWeight(Font.Normal, barPal.fam); font.pixelSize: 12 }
-                                MouseArea { anchors.fill: parent; onClicked: { barRef.wpQuery = ""; wpGrid.forceActiveFocus(); } }
-                            }
-                        }
-                        Text {
-                            id: wpSub
-                            anchors.left: wpSearchBox.right; anchors.leftMargin: 14
-                            anchors.right: parent.right; anchors.rightMargin: 22
-                            y: 54; height: 28
-                            verticalAlignment: Text.AlignVCenter
-                            elide: Text.ElideRight
-                            text: barRef.wpStatus !== "" ? barRef.wpStatus
-                                  : ((barRef.wpShown.length === 1 ? I18n.tr("%1 image") : I18n.tr("%1 images")).arg(barRef.wpShown.length)
-                                     + ((barRef.wallpaperFavs || []).length > 0 ? "  \u00b7  " + I18n.tr("\u2605 first") : "")
-                                     + "  \u00b7  " + I18n.tr("Type to search, Enter apply, Space favourite"))
-                            color: barPal.fg3
-                            font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 11
-                        }
-
-                        // ── grid ──
-                        GridView {
-                            id: wpGrid
-                            x: 16; y: 94
-                            width: parent.width - 38; height: parent.height - 94 - 14
-                            clip: true
-                            readonly property int cols: Math.max(2, Math.floor(width / 210))
-                            cellWidth: Math.floor(width / cols)
-                            cellHeight: Math.round(cellWidth * 0.64)
-                            model: barRef.wpShown
-                            currentIndex: 0
-                            keyNavigationEnabled: true
-                            highlightMoveDuration: 0
-                            Keys.onPressed: event => {
-                                var ok = currentIndex >= 0 && currentIndex < barRef.wpShown.length;
-                                if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && ok) {
-                                    barRef.wpApply(barRef.wpShown[currentIndex].path); barRef.wpOpen = false; event.accepted = true;
-                                } else if (event.key === Qt.Key_Space && ok) {
-                                    barRef.wpToggleFav(barRef.wpShown[currentIndex].path); event.accepted = true;
-                                } else if (event.key === Qt.Key_Slash || (event.text.length === 1 && event.text > " " && event.text !== "\u007f"
-                                           && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
-                                    // typing anywhere starts a search
-                                    wpSearch.forceActiveFocus();
-                                    if (event.key !== Qt.Key_Slash) barRef.wpQuery += event.text;
-                                    wpSearch.cursorPosition = wpSearch.length;
-                                    event.accepted = true;
-                                }
-                            }
-
-                            delegate: Item {
-                                id: wc
-                                required property int index
-                                required property var modelData
-                                width: wpGrid.cellWidth; height: wpGrid.cellHeight
-                                readonly property bool sel: wpGrid.currentIndex === index
-                                readonly property bool cur: modelData.video ? barRef.wallpaperVideo === modelData.path
-                                                                            : (barRef.wallpaperVideo === "" && barRef.wallpaperPath === modelData.path)
-                                Item {
-                                    id: wcBox
-                                    anchors.fill: parent
-                                    anchors.margins: 5
-                                    Item {
-                                        anchors.fill: parent
-                                        // Lightweight rounded thumbnail: a single ShaderEffect samples the decoded image
-                                        // and discards the corners, instead of an offscreen layer + MultiEffect mask per tile.
-                                        Rectangle { anchors.fill: parent; radius: 12; color: barPal.btnOff }
-                                        Image {
-                                            id: wpTileImg
-                                            anchors.fill: parent
-                                            source: FileUrl.fromPath(wc.modelData.video ? wc.modelData.thumb : wc.modelData.path)
-                                            sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
-                                            fillMode: Image.PreserveAspectCrop
-                                            asynchronous: true
-                                            cache: false
-                                            smooth: true
-                                            // live: false only re-renders on scheduleUpdate(): trigger it when the async decode
-                                            // finishes, when the delegate recycles (source swap) and when the tile is resized.
-                                            onStatusChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            onSourceChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            onPaintedWidthChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            onPaintedHeightChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            onWidthChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            onHeightChanged: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                            Component.onCompleted: if (status === Image.Ready) wpTileTex.scheduleUpdate()
-                                        }
-                                        // Qt 6 no longer supplies a texture for an invisible Image used as a ShaderEffect
-                                        // source, so the (visible) Image is rendered once into a hidden FBO. live: false keeps
-                                        // it to one pass per load: cheaper than the old layer + MultiEffect mask per tile.
-                                        ShaderEffectSource {
-                                            id: wpTileTex
-                                            sourceItem: wpTileImg
-                                            hideSource: true
-                                            live: false
-                                            smooth: true
-                                        }
-                                        ShaderEffect {
-                                            anchors.fill: parent
-                                            property variant source: wpTileTex
-                                            property vector2d itemSize: Qt.vector2d(width, height)
-                                            property real radius: 12
-                                            property real texAspect: width / Math.max(1, height)
-                                            fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
-                                        }
-                                        Rectangle {
-                                            anchors.left: parent.left; anchors.right: parent.right; anchors.bottom: parent.bottom
-                                            height: 26
-                                            topLeftRadius: 0; topRightRadius: 0; bottomLeftRadius: 12; bottomRightRadius: 12
-                                            color: Qt.rgba(0, 0, 0, 0.5)
-                                            opacity: (wc.sel || wcMa.containsMouse) ? 1 : 0
-                                            Behavior on opacity { NumberAnimation { duration: 120 } }
-                                            Text {
-                                                anchors.fill: parent
-                                                anchors.leftMargin: 10; anchors.rightMargin: 36
-                                                verticalAlignment: Text.AlignVCenter
-                                                elide: Text.ElideRight
-                                                text: wc.modelData.name
-                                                color: "white"
-                                                font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 11
-                                            }
-                                        }
-                                        // animated wallpaper: its looping preview plays while hovered or selected
-                                        Loader {
-                                            anchors.fill: parent
-                                            active: wc.modelData.video && wc.modelData.preview !== "" && (wcMa.containsMouse || wc.sel) && barRef.wpOpen
-                                            sourceComponent: Item {
-                                                anchors.fill: parent
-                                                AnimatedImage {
-                                                    id: wpTilePreview
-                                                    anchors.fill: parent
-                                                    source: FileUrl.fromPath(wc.modelData.preview)
-                                                    sourceSize.width: Math.max(1, Math.round(wcBox.width * Math.max(1, Screen.devicePixelRatio)))
-                                                    fillMode: Image.PreserveAspectCrop
-                                                    asynchronous: true
-                                                    cache: false
-                                                    playing: true
-                                                }
-                                                // live while the picker is on screen because the preview animates; the Loader only exists
-                                                // for the one hovered/selected tile, so this is at most one FBO at a time.
-                                                ShaderEffectSource {
-                                                    id: wpTilePreviewTex
-                                                    sourceItem: wpTilePreview
-                                                    hideSource: true
-                                                    live: wpWin.visible
-                                                    smooth: true
-                                                }
-                                                ShaderEffect {
-                                                    anchors.fill: parent
-                                                    property variant source: wpTilePreviewTex
-                                                    property vector2d itemSize: Qt.vector2d(width, height)
-                                                    property real radius: 12
-                                                    property real texAspect: width / Math.max(1, height)
-                                                    fragmentShader: Qt.resolvedUrl("wpclip.frag.qsb")
-                                                }
-                                            }
-                                        }
-                                        Rectangle {
-                                            visible: wc.modelData.video
-                                            x: 8; y: 8
-                                            width: wcBadge.implicitWidth + 14; height: 20; radius: 10
-                                            color: Qt.rgba(0, 0, 0, 0.5)
-                                            Text {
-                                                id: wcBadge
-                                                anchors.centerIn: parent
-                                                text: I18n.tr("\u25B6  Animated")
-                                                color: "white"
-                                                font.family: barRef.fontForWeight(Font.DemiBold, barPal.fam); font.pixelSize: 10; font.weight: Font.DemiBold
-                                            }
-                                        }
-                                    }
-                                    // selection / current-wallpaper ring
-                                    Rectangle {
-                                        anchors.fill: parent
-                                        radius: 12
-                                        color: "transparent"
-                                        border.width: wc.sel ? 3 : (wc.cur ? 2 : 0)
-                                        border.color: wc.sel ? barPal.accent : "white"
-                                    }
-                                    MouseArea {
-                                        id: wcMa
-                                        anchors.fill: parent
-                                        hoverEnabled: true
-                                        onPositionChanged: wpGrid.currentIndex = wc.index      // real mouse movement only, so the keyboard keeps control
-                                        onClicked: { barRef.wpApply(wc.modelData.path); barRef.wpOpen = false; }
-                                    }
-                                    // favourite star
-                                    Rectangle {
-                                        anchors.right: parent.right; anchors.top: parent.top
-                                        anchors.margins: 7
-                                        width: 26; height: 26; radius: 13
-                                        visible: wc.modelData.fav || wcMa.containsMouse || wcStarMa.containsMouse
-                                        color: Qt.rgba(0, 0, 0, wcStarMa.containsMouse ? 0.62 : 0.45)
-                                        Text {
-                                            anchors.centerIn: parent
-                                            text: wc.modelData.fav ? "\u2605" : "\u2606"
-                                            color: wc.modelData.fav ? "#ffd60a" : "white"
-                                            font.family: Fonts.forWeight(Font.Normal, barPal.fam); font.pixelSize: 15
-                                        }
-                                        MouseArea {
-                                            id: wcStarMa
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onClicked: barRef.wpToggleFav(wc.modelData.path)
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                        // ── scrollbar ──
-                        Item {
-                            id: wpTrack
-                            visible: wpGrid.contentHeight > wpGrid.height + 1
-                            x: parent.width - 16; y: wpGrid.y + 2
-                            width: 10; height: wpGrid.height - 4
-                            readonly property real ratio: Math.min(1, wpGrid.visibleArea.heightRatio)
-                            readonly property real thumbH: Math.max(32, ratio * height)
-                            readonly property real maxY: Math.max(1, height - thumbH)
-                            Rectangle { anchors.horizontalCenter: parent.horizontalCenter; width: 4; height: parent.height; radius: 2; color: barPal.track; opacity: 0.6 }
-                            MouseArea {                      // click the track to jump
-                                anchors.fill: parent
-                                onPressed: mouse => wpTrack.jumpTo(mouse.y - wpTrack.thumbH / 2)
-                            }
-                            function jumpTo(ty) {
-                                var f = Math.max(0, Math.min(1, ty / wpTrack.maxY));
-                                wpGrid.contentY = wpGrid.originY + f * Math.max(0, wpGrid.contentHeight - wpGrid.height);
-                            }
-                            Rectangle {
-                                id: wpThumb
-                                anchors.horizontalCenter: parent.horizontalCenter
-                                width: wpThumbMa.containsMouse || wpThumbMa.drag.active ? 7 : 5
-                                height: wpTrack.thumbH
-                                radius: width / 2
-                                color: wpThumbMa.drag.active ? barPal.fg2 : barPal.fg3
-                                Behavior on width { NumberAnimation { duration: 100 } }
-                                Binding {
-                                    target: wpThumb; property: "y"
-                                    when: !wpThumbMa.drag.active
-                                    value: (1 - wpTrack.ratio) > 0.0001 ? Math.max(0, Math.min(wpTrack.maxY, wpGrid.visibleArea.yPosition / (1 - wpTrack.ratio) * wpTrack.maxY)) : 0
-                                }
-                                MouseArea {
-                                    id: wpThumbMa
-                                    anchors.fill: parent
-                                    anchors.margins: -4
-                                    hoverEnabled: true
-                                    drag.target: wpThumb
-                                    drag.axis: Drag.YAxis
-                                    drag.minimumY: 0
-                                    drag.maximumY: wpTrack.maxY
-                                    onPositionChanged: if (drag.active) wpTrack.jumpTo(wpThumb.y)
-                                }
-                            }
-                        }
-                        Text {
-                            visible: barRef.wpShown.length === 0
-                            anchors.centerIn: parent
-                            width: parent.width - 80
-                            horizontalAlignment: Text.AlignHCenter
-                            wrapMode: Text.WordWrap
-                            text: barRef.wpQuery !== "" ? I18n.tr("No wallpapers match \u201c") + barRef.wpQuery + "\u201d"
-                                  : I18n.tr("No images in ") + barRef.wpDirEff + I18n.tr("\nDrop some in, or pick another folder with Choose\u2026")
-                            color: barPal.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, barPal.fam); font.pixelSize: 13
-                        }
-                    }
-                }
-                }
+            OverlayLoader {
+                id: wpWinL
+                open: barRef.wpOpen
+                Component.onCompleted: wpWinL.setSource(Qt.resolvedUrl("WallpaperPickerWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPanelPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
             }
 
             // ═════════ Volume / brightness popup lives in its OWN Overlay layer (namespace "macosd") ═════════
-            // The bar is on the Top layer, which sits UNDER fullscreen windows, so an OSD drawn inside it was hidden by them. Only
-            // the Overlay layer shows above a fullscreen window, and the bar itself must not go there, hence a window of its own.
-            // Hyprland: `layerrule = noanim, macosd` keeps its fade clean.
-            Loader {
-                // created on first use and kept afterwards: this window and its glass backdrop are hidden the whole time otherwise
-                active: barRef.osdVisible || barRef.osdEver
-                sourceComponent: PanelWindow {
-                id: osdWin
-                screen: perScreen.modelData
-                readonly property bool shown: ui.toastScreen && (barRef.osdVisible || levelOsd.opacity > 0)
-                property bool countedPop: false
-                function syncPopCount() {
-                    if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; }
-                    else if (!shown && countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                }
-                visible: shown
-                onShownChanged: syncPopCount()     // keeps the window-geometry poller running while it is up
-                Component.onCompleted: syncPopCount()
-                Component.onDestruction: if (countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
-                anchors { left: true; right: true; top: true; bottom: true }
-                color: "transparent"
-                exclusionMode: ExclusionMode.Ignore
-                mask: Region { }                                       // never takes input: clicks go straight through
-
-                WlrLayershell.namespace: "macosd"
-                WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-
-                Item {
-                    id: osdRoot
-                    anchors.fill: parent
-
-                    Loader {
-                        id: osdBackdrop
-                        active: barRef.backdropLoaded
-                        sourceComponent: backdropComp
-                        onLoaded: { var it = barRef.loaderItem(osdBackdrop); it.regionOnly = true;
-                                    it.hostShown = Qt.binding(function () { return osdWin.visible; });
-                                    it.needed = Qt.binding(function () { return osdWin.visible; });
-                                    it.region = Qt.binding(function () { return Qt.rect(levelOsd.x - 96, levelOsd.y - 96, levelOsd.width + 192, levelOsd.height + 192); }); }
-                    }
-
-                    Item {
-                        id: levelOsd
-                        z: 1000
-                        // copy / caps / input / micmute: a smaller capsule sized to its label, concentric padding (glyph inset = vertical inset)
-                        readonly property bool copy: !OsdKinds.isLevel(barRef.osdKind)
-                        width: copy ? copyRow.implicitWidth + 2 * 16 + 4 : 256; height: copy ? 48 : 67
-                        x: osdRoot.width - width - 22
-                        y: barRef.barH + 14
-                        visible: ui.toastScreen && opacity > 0
-                        opacity: barRef.osdVisible ? 1 : 0
-                        scale: barRef.osdVisible ? 1 : 0.94
-                        transformOrigin: Item.TopRight
-                        Behavior on opacity { NumberAnimation { duration: 160 } }
-                        Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
-                        LGlass {
-                            barCtx: barRef
-                            anchors.fill: parent
-                            backdrop: barRef.loaderItem(osdBackdrop)
-                            shaderUrl: barRef.glassShaderUrl
-                            liquid: barRef.liquidActive
-                            dark: barRef.effDark
-                            bx: levelOsd.x; by: levelOsd.y
-                            cornerR: height / 2
-                            tint: barRef.glassOpacity
-                            thickness: 22
-                            strength: 0.8 * barRef.glassLiquid
-                            rim: barRef.glassRim
-                            grain: barRef.glassGrain
-                            blur: barRef.glassBlur
-                            debug: barRef.glassDebug
-                            onShaderError: barRef.glassState = "failed"
-                            rimTint: 1
-                            ringW: 1.4
-                            shadowAmt: 0        // no outer drop shadow
-                            flatInner: 1        // no darker inner edge shading
-                        }
-                        MenuBorder {
-                            z: 2
-                            anchors.fill: parent
-                            cornerR: height / 2
-                            dark: barRef.effDark
-                            tint: barRef.menuBorderColor
-                            outline: false      // no dark hairline around the capsule
-                        }
-                        Glyph {
-                            visible: !levelOsd.copy
-                            x: 20; anchors.verticalCenter: parent.verticalCenter
-                            width: 24; height: 24
-                            kind: OsdKinds.glyph(barRef.osdKind)
-                            level: barRef.osdKind !== "volume" ? 3 : (barRef.osdValue < 0.34 ? 1 : (barRef.osdValue < 0.67 ? 2 : 3))
-                            color: "white"
-                        }
-                        // segmented level bar: bright segments are filled, the rest are dim
-                        Row {
-                            id: osdBar
-                            visible: !levelOsd.copy
-                            x: 62; anchors.verticalCenter: parent.verticalCenter
-                            readonly property int n: 22
-                            readonly property real segW: (levelOsd.width - 62 - 24 - (n - 1) * 3) / n
-                            spacing: 3
-                            Repeater {
-                                model: osdBar.n
-                                Rectangle {
-                                    required property int index
-                                    width: osdBar.segW; height: 4; radius: 2
-                                    color: "white"
-                                    // partial last segment fades proportionally
-                                    opacity: Math.max(0.28, Math.min(1, barRef.osdValue * osdBar.n - index) * 0.95)
-                                    Behavior on opacity { NumberAnimation { duration: 90 } }
-                                }
-                            }
-                        }
-                        Row {
-                            id: copyRow
-                            visible: levelOsd.copy
-                            x: 16; anchors.verticalCenter: parent.verticalCenter
-                            spacing: 9
-                            Glyph {
-                                visible: barRef.osdKind !== "input"
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: 20; height: 20
-                                kind: OsdKinds.glyph(barRef.osdKind) || "clipboard"
-                                flag: OsdKinds.glyphFlag(barRef.osdKind, barRef.osdValue)
-                                color: barPal.fg
-                            }
-                            // input source: the layout's code in a small rounded badge (macOS input-menu style), then its name
-                            Rectangle {
-                                visible: barRef.osdKind === "input"
-                                anchors.verticalCenter: parent.verticalCenter
-                                width: Math.max(26, inputCode.implicitWidth + 10); height: 20; radius: 5
-                                color: "transparent"
-                                border.width: 1.5; border.color: barPal.fg
-                                Text {
-                                    id: inputCode
-                                    anchors.centerIn: parent
-                                    text: barRef.keyboardLayout
-                                    color: barPal.fg
-                                    font.family: barRef.fontForWeight(Font.Bold, barPal.fam); font.pixelSize: 11; font.weight: Font.Bold
-                                }
-                            }
-                            Text {
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: I18n.tr(OsdKinds.label(barRef.osdKind, barRef.osdValue, barRef.osdText))
-                                color: barPal.fg
-                                font.family: barRef.fontForWeight(Font.DemiBold, barPal.fam); font.pixelSize: 14; font.weight: Font.DemiBold
-                            }
-                        }
-                    }
-                }
-                }
+            OverlayLoader {
+                id: osdWinL
+                open: barRef.osdVisible
+                Component.onCompleted: osdWinL.setSource(Qt.resolvedUrl("OsdWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
             }
 
             // ═════════ Spotlight lives in its OWN layer (namespace "macspot") ═════════
@@ -3419,9 +2786,7 @@ Scope {
                 visible: barRef.spotlightEnabled && openish
                 function spotItem() { var su = barRef.loaderItem(spotUi); return su ? su.spotItem : null; }
                 readonly property bool openish: ui.pop === "spot" || (spotItem() !== null && spotItem().vis > 0)
-                // set on the first open: the Spotlight UI (spotUi below) is built then and kept from that point on
-                property bool spotEver: false
-                onOpenishChanged: { barRef.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; else spotEver = true; bdLinger = true; }     // keeps the window-geometry poller running while Spotlight is open
+                onOpenishChanged: { barRef.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; bdLinger = true; }     // keeps the window-geometry poller running while Spotlight is open
                 // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
                 // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
                 // backdrop shows the warm single captures (refreshed 4x a second), which is not visible in a half-transparent pop.
@@ -3478,13 +2843,13 @@ Scope {
                         usable: spotWin.openish && !barRef.backdropDraining
                     }
 
-                    // The Spotlight UI itself is built on its first open on this screen and then kept (startup cost: R4-1). Only the
+                    // The Spotlight UI itself is built when it opens on this screen and dropped 45 s after it closed. Only the
                     // window shell and the auto-contrast timers stay eager (the glass backdrop above loads with each open, see bdWarm). `ui` reaches the search
-                    // fields through the handles below, which are no-ops while Spotlight was never opened (its fields are empty then).
-                    Loader {
+                    // fields through the handles below, which are no-ops while the Spotlight UI is not loaded (its fields are empty then).
+                    OverlayLoader {
                         id: spotUi
                         anchors.fill: parent
-                        active: ui.pop === "spot" || spotWin.spotEver
+                        open: ui.pop === "spot"
                         Component.onCompleted: spotUi.setSource(Qt.resolvedUrl("SpotlightPanel.qml"), { barCtx: barRef, uiCtx: ui, panelPalCtx: barPanelPal, palCtx: barPal, spotBackdropCtx: spotBackdrop, spotWinCtx: spotWin })
                     }
                 }

@@ -13,6 +13,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 
 const qml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
+const ctxQml = readFileSync(new URL("../MacShell/DesktopContextOverlay.qml", import.meta.url), "utf8");
 const DesktopWidgets = (() => {
     const c = vm.createContext({});
     vm.runInContext(readFileSync(new URL("../MacShell/DesktopWidgets.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*$/m, ""), c);
@@ -288,7 +289,7 @@ assert.ok(lx >= 5 && mx >= 5, `PERF-011 speed-up collapsed: layout ${lx.toFixed(
     assert.doesNotMatch(build, /\bt:\s*[^,}]*\+\s*"/, "a menu row's text is still built by string concatenation");
     const row = (re) => { const m = build.match(re); assert.ok(m, `menu row ${re} not found`); return m[0]; };
     const useRow = row(/\{ t: "Use Stacks"[^}]*\}/), groupRow = row(/\{ t: "Group Stacks By: %1"[^}]*\}/);
-    const textExpr = qml.match(/text: (\(mrow\.modelData\.checked[\s\S]*?I18n\.tr\(mrow\.modelData\.t\)\))\n/);
+    const textExpr = ctxQml.match(/text: (\(mrow\.modelData\.checked[\s\S]*?I18n\.tr\(mrow\.modelData\.t\)\))\n/);
     assert.ok(textExpr, "menu row Text binding not found");
     const de = { "Use Stacks": "Stapel verwenden", "Group Stacks By: %1": "Stapel gruppieren nach: %1", Date: "Datum", Kind: "Art" };
     const c = vm.createContext({ I18n: { tr: (t) => (de[t] !== undefined ? de[t] : t) } });
@@ -359,8 +360,8 @@ try {
         const dir = join(td, "ren");
         mkdirSync(dir);
         let argv = null;
-        const c = vm.createContext({ Quickshell: { execDetached: (a) => { argv = a; } }, root: { dir }, rescan: { restart() {} } });
-        vm.runInContext(`var item = null, open = true, nameIn = { text: "" };` + extract(qml, "isValidFileName", "                    ") + extract(qml, "commit", "                    "), c);
+        const c = vm.createContext({ Quickshell: { execDetached: (a) => { argv = a; } }, ov: { app: { dir, rescanSoon() {} } } });
+        vm.runInContext(`var item = null, open = true, nameIn = { text: "" };` + extract(ctxQml, "isValidFileName", "            ") + extract(ctxQml, "commit", "            "), c);
         const rename = (from, to) => {
             argv = null; c.item = { name: from, path: join(dir, from) }; c.nameIn.text = to; c.commit();
             assert.ok(argv, "rename ran nothing");

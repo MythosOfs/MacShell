@@ -22,6 +22,12 @@ Item {
     property string wallVideo: ""       // animated wallpaper to play behind the glass ("" = none)
     property Item sharedWall: null      // MacWidgets / MacBar: the screen-sized LiveWall the WallCrop reads
     property real glassBlur: 5          // Appearance blur slider (+ the widget offset)
+    // false = no glass widget reads this right now: the wallpaper decode is dropped and both textures are given back
+    // (live for a moment first: Qt frees a layer only while it is live), recaptured when it turns true again
+    property bool hasGlassWidgets: true
+    property bool texDropped: false
+    onHasGlassWidgetsChanged: if (hasGlassWidgets) { dropT.stop(); texDropped = false; recap(); } else dropT.restart()
+    Timer { id: dropT; interval: 250; onTriggered: if (!root.hasGlassWidgets) root.texDropped = true }
 
     // High blur hides detail anyway: 0.25 keeps the same screen-space blur radius at a quarter of the
     // width/height (1/16 of the texels) of the old per-widget crops. Low blur keeps more detail.
@@ -71,7 +77,7 @@ Item {
 
         Image {
             anchors.fill: parent
-            source: FileUrl.fromPath(root.wallUrl)
+            source: root.hasGlassWidgets ? FileUrl.fromPath(root.wallUrl) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
             sourceSize.width: root.screenW
@@ -89,9 +95,9 @@ Item {
 
     ShaderEffectSource {
         id: bsrc
-        sourceItem: backdrop
+        sourceItem: root.texDropped ? null : backdrop
         hideSource: true
-        live: root.streaming
+        live: root.streaming || !root.hasGlassWidgets
         visible: false
         textureSize: Qt.size(Math.max(1, Math.round(root.screenW * root.ds)),
                              Math.max(1, Math.round(root.screenH * root.ds)))
@@ -102,7 +108,7 @@ Item {
         source: bsrc
         width: Math.max(1, Math.round(root.screenW * root.ds))
         height: Math.max(1, Math.round(root.screenH * root.ds))
-        blurEnabled: true
+        blurEnabled: root.hasGlassWidgets
         blurMax: 64
         blur: root.bn
         autoPaddingEnabled: false
@@ -111,8 +117,8 @@ Item {
 
     ShaderEffectSource {
         id: blurred
-        sourceItem: blurFx
-        live: root.streaming
+        sourceItem: root.texDropped ? null : blurFx
+        live: root.streaming || !root.hasGlassWidgets
         visible: false
     }
 }

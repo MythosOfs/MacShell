@@ -124,7 +124,7 @@ class LazyWiringTests(unittest.TestCase):
         self.assertRegex(dock, r"interval: 45000; onTriggered: if \(!root\.prefsShown\) prefsLoader\.active = false")
 
     def test_wallpaper_preview_fbo_only_live_while_picker_shown(self):
-        self.assertRegex(read("MacBarScreen"),
+        self.assertRegex(read("WallpaperPickerWindow"),
                          r"id: wpTilePreviewTex\s*sourceItem: wpTilePreview\s*hideSource: true\s*live: wpWin\.visible")
 
     def test_dock_glass_fbos_are_gated(self):

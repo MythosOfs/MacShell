@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
 
-const readBar = () => ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const readBar = () => ["MacBar.qml", "MacBarScreen.qml", "WindowSwitcherWindow.qml", "WallpaperPickerWindow.qml", "OsdWindow.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 
 function fn(file, name) {
     const qml = file === "MacBar.qml" ? readBar() : readFileSync(new URL(`../MacShell/${file}`, import.meta.url), "utf8");
@@ -172,7 +172,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(barQml, /if \(wpOpen\) \{ wpHideT\.stop\(\); wpQuery = ""; wpEver = true; \}/);
     assert.match(barQml, /id: wpRoot[\s\S]{0,160}Component\.onCompleted: if \(barRef\.wpOpen\) \{ wpGrid\.currentIndex = 0; wpGrid\.forceActiveFocus\(\); \}/);
     for (const id of ["swWin", "wpWin", "osdWin"]) {
-        const at = barQml.indexOf(`id: ${id}`);
+        const at = barQml.search(new RegExp(`id: ${id}\\b`));
         assert.notEqual(at, -1, `${id} missing`);
         const seg = barQml.slice(at, at + 1400);
         assert.match(seg, /property bool countedPop: false/, `${id} must guard popCount with countedPop`);

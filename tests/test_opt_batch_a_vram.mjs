@@ -34,7 +34,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 // 4. MacBar.qml: single shw.snap Image with cache: false + crop ShaderEffectSource only while grabbing; preview bounds
 {
-    const src = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
+    const src = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
     const snapImgs = src.match(/source:\s*FileUrl\.fromPath\(shw\.snap\)/g) || [];
     assert.equal(snapImgs.length, 1, "MacBar screenshot overlay must decode shw.snap only once");
     assert.match(src, /id:\s*frozen;[^}]*source:\s*FileUrl\.fromPath\(shw\.snap\);[^}]*asynchronous:\s*true;\s*cache:\s*false/);

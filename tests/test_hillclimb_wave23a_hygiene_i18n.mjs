@@ -35,7 +35,7 @@ const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") +
     assert.notEqual(es["Kind"], "Kind");
 
     // Dynamic strings of the stack menu and the LockScreen go through I18n.tr and are all present.
-    const desktop = read("MacShell/Desktop.qml");
+    const desktop = read("MacShell/Desktop.qml") + "\n" + read("MacShell/DesktopContextOverlay.qml");
     assert.match(desktop, /t: "Use Stacks"/);
     assert.match(desktop, /t: "Group Stacks By: %1"/);
     assert.match(desktop, /I18n\.tr\(mrow\.modelData\.t\)/);

@@ -61,7 +61,7 @@ Item {
 Item { property string role; property string video; property bool live; property bool keepVisible
        property int priority; property bool preferred; property bool paused }
 """,
-    "WidgetGlassSource.qml": "import QtQuick\nItem { property real screenW; property real screenH; property string wallUrl; property string wallVideo; property var sharedWall; property real glassBlur }\n",
+    "WidgetGlassSource.qml": "import QtQuick\nItem { property real screenW; property real screenH; property string wallUrl; property string wallVideo; property var sharedWall; property real glassBlur; property bool hasGlassWidgets }\n",
     "WidgetVisual.qml": "import QtQuick\nItem { property var host; property var sharedWall; property var glassSource; property string wtype; property string wstyle; property string wsize; property string wmode; property string wsrc; property real sx; property real sy; property string sname; property real sw; property real sh }\n",
     "DesktopIcon.qml": "import QtQuick\nItem { property var item; property string fam; property real iconSize; property url iconUrl }\n",
 }

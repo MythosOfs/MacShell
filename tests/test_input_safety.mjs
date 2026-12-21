@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 
 const read = f => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8");
-const [bar, dock, desktop, settings] = ["MacBar.qml", "MacDock.qml", "Desktop.qml", "SettingsWindow.qml"].map(read);
+const [bar, dock, desktop, settings] = ["MacBar.qml", "MacDock.qml", "DesktopContextOverlay.qml", "SettingsWindow.qml"].map(read);
 
 // Pulls `function name(args) { ... }` out of QML by brace depth and returns it as a callable.
 function extract(qml, name) {

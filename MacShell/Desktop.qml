@@ -690,6 +690,7 @@ Scope {
         rescan.restart();
     }
     Timer { id: rescan; interval: 400; onTriggered: root.scan() }
+    function rescanSoon() { rescan.restart(); }
     Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll && root.xdgDesktop !== ""; triggeredOnStart: true; onTriggered: root.scan() }
 
     Variants {
@@ -709,7 +710,7 @@ Scope {
             color: "transparent"
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
-            WlrLayershell.keyboardFocus: ((renameSheet.open || linkSheet.open || emojiSheet.open) && !root.picking)
+            WlrLayershell.keyboardFocus: (emojiSheet.open && !root.picking)
                                          ? WlrKeyboardFocus.Exclusive
                                          : (root.selectionCount > 0 ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
@@ -734,8 +735,8 @@ Scope {
                 }
             }
 
-            // any glass (right-click menu or a sheet) on screen?
-            readonly property bool glassNeeded: dctx.open || renameSheet.visible || previewSheet.visible || picSheet.visible || linkSheet.visible || glyphSheet.visible || emojiSheet.visible
+            // any glass (a sheet of this window) on screen?
+            readonly property bool glassNeeded: previewSheet.visible || picSheet.visible || glyphSheet.visible || emojiSheet.visible
             // Shortly after start-up every sheet is shown once at opacity 0.01: the glass (shaders, blur and mask objects, canvases) gets
             // built and compiled then, instead of during the first real Quick Preview. Only one screen does that at start-up; the
             // others (and windows re-made after a monitor change) warm up the first time the pointer reaches them.
@@ -744,8 +745,11 @@ Scope {
             function warmUp() { if (warmed) return; warmed = true; root.sheetsWarmed = true; warm = true; warmOff.start(); }
             Timer { running: !root.sheetsWarmed; interval: 3000; onTriggered: if (!root.sheetsWarmed) w.warmUp() }
             Timer { id: warmOff; interval: 1500; onTriggered: w.warm = false }
-            readonly property bool sheetOpen: renameSheet.open || previewSheet.open || picSheet.open || linkSheet.open || glyphSheet.open || emojiSheet.open
-            function closeSheets() { renameSheet.open = false; previewSheet.open = false; picSheet.open = false; linkSheet.open = false; glyphSheet.open = false; emojiSheet.open = false; }
+            // the right-click menu's window (DesktopContextOverlay.qml) while it is loaded, and whether its Rename / Add Folder sheet is open
+            readonly property var ctxOverlay: ctxL.item
+            readonly property bool ctxSheetOpen: !!ctxOverlay && ctxOverlay.sheetOpen
+            readonly property bool sheetOpen: ctxSheetOpen || previewSheet.open || picSheet.open || glyphSheet.open || emojiSheet.open
+            function closeSheets() { if (ctxOverlay) ctxOverlay.closeSheets(); previewSheet.open = false; picSheet.open = false; glyphSheet.open = false; emojiSheet.open = false; }
             // puts a sheet in the middle of the band between the top bar and the Dock, off the widgets
             function placeSheet(sh) {
                 var top = root.barBottom() + 8;
@@ -881,7 +885,7 @@ Scope {
                 HoverHandler { enabled: !w.warmed; onHoveredChanged: if (hovered) w.warmUp() }
 
 
-                // A local monitor-sized wallpaper copy is the source for the right-click menu's glass.
+                // A local monitor-sized wallpaper copy is the source for the sheets' glass.
                 // It is never visible on screen: opacity 0 (a ShaderEffectSource ignores its source's own opacity, the same idiom the
                 // Bar's backdrop uses). Drawn normally it was a full-screen opaque picture that covered the desktop widgets, which is
                 // why they vanished on every right-click.
@@ -904,15 +908,6 @@ Scope {
                         sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
                         source: w.glassNeeded && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
                             ? FileUrl.fromPath(root.dock.wallpaperFor(w.modelData.name)) : ""
-                    }
-                    LiveWall {
-                        anchors.fill: parent
-                        role: "desktop"
-                        video: root.bar ? root.bar.glassVideo : ""
-                        live: !!root.dock && root.dock.glassLive && dctx.open
-                        priority: 35
-                        preferred: Quickshell.screens.length > 0 && w.modelData.name === Quickshell.screens[0].name
-                        paused: !w.glassNeeded || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[w.modelData.name] === true))
                     }
                 }
 
@@ -1165,53 +1160,19 @@ Scope {
                     z: 5
                 }
 
-                // Right-click menu uses the same glass bubble component as the Dock's context menu.
-                DockGlassPanel {
+                // Right-click menu: its rows and what they do live here, the menu itself is drawn by DesktopContextOverlay.qml in a
+                // window of its own on the Top layer (this window is on the Bottom layer, under every app window, so a menu drawn
+                // here was cut off by any window next to the click). The Rename and Add Folder to Desktop sheets live there too.
+                QtObject {
                     id: dctx
-                    shadow: false
                     property var item: undefined
                     readonly property bool open: item !== undefined
-                    // no pop animation: the menu appears and disappears instantly
-                    property real prog: open ? 1 : 0
-                    property real ox: 0
-                    property real oy: 0
-                    // hidden until positionAt() has run for THIS click: otherwise the menu showed for a frame where the previous one was
-                    property bool placed: false
-                    visible: open && placed
-                    opacity: 1
-                    z: 50
-                    property real menuScale: root.dock ? root.dock.labelK : 1
                     property real clickX: 0
                     property real clickY: 0
-                    backdrop: desktopGlassBackdrop
-                    live: visible
-                    frozen: false
-                    dark: root.darkMode
-                    k: menuScale
-                    radius: 16 * k
-                    tailW: 0
-                    tailH: 0
-                    tailTipR: 0
-                    readonly property real pad: Math.round(5 * k)
-                    width: 224 * k
-                    bodyH: col.height + 2 * pad
+                    signal shown()          // a new right-click: the overlay places the menu for it
                     // Holding the Scope here keeps the menu's actions working: looking "root" up from inside the
                     // delegate's handler fails at runtime, which is what used to make Move to Trash do nothing.
                     readonly property var app: root
-                    // Opens with its top-RIGHT corner under the pointer (the menu sits to the left of the click). It flips to the other side
-                    // of the pointer when it would run off the screen, under the top bar, or behind a widget or the Dock.
-                    function positionAt() {
-                        var W = iconLayer.width, H = iconLayer.height, n = w.modelData.name;
-                        var opts = [root.placeNear(width, height, clickX - width, clickY, n, W, H),
-                                    root.placeNear(width, height, clickX, clickY, n, W, H),
-                                    root.placeNear(width, height, clickX - width, clickY - height, n, W, H),
-                                    root.placeNear(width, height, clickX, clickY - height, n, W, H)];
-                        var r = opts[0];
-                        for (var i = 1; i < opts.length; i++) if (opts[i].score < r.score) r = opts[i];
-                        x = r.x; y = r.y;
-                        ox = Math.max(0, Math.min(width, clickX - x));
-                        oy = Math.max(0, Math.min(height, clickY - y));
-                    }
                     // The rows are fixed when the menu opens and kept until it has finished fading out. They used to be bound to `item`,
                     // so on dismiss (item → undefined) the menu turned into the empty-desktop menu for the length of its fade-out.
                     property var menuModel: []
@@ -1237,14 +1198,12 @@ Scope {
                     }
                     function show(it, mx, my) {
                         menuModel = buildModel(it);
-                        placed = false;
-                        item = it;
                         clickX = mx; clickY = my;
-                        Qt.callLater(function () { if (dctx.open) { dctx.positionAt(); dctx.placed = true; } });
+                        item = it;
+                        shown();
                     }
                     function run(k) {
                         var a = dctx.app, it = dctx.item, sel = a.selectedItems();
-                        dctx.item = undefined;
                         if (k === "open" && it) {
                             if (it.isStack) a.activeStack = it;
                             else { for (var i = 0; i < sel.length; i++) a.openItem(sel[i]); }
@@ -1256,8 +1215,8 @@ Scope {
                         }
                         else if (k === "stacks") { a.useStacks = !a.useStacks; a.activeStack = null; }
                         else if (k === "stackmode") { a.stackGroupBy = a.stackGroupBy === "kind" ? "date" : "kind"; a.activeStack = null; }
-                        else if (k === "rename" && it) renameSheet.begin(it);
-                        else if (k === "link") linkSheet.begin();
+                        else if (k === "rename" && it) w.ctxOverlay.beginRename(it);
+                        else if (k === "link") w.ctxOverlay.beginLink();
                         else if (k === "settings" && a.dock) a.dock.openPrefs("dock");
                         else if (k === "widgets" && a.dock) a.dock.openPrefs("widgets");
                         else if (k === "glyph") glyphSheet.begin(sel.filter(function (s2) { return s2.isDir; }).map(function (s2) { return s2.path; }));
@@ -1274,87 +1233,18 @@ Scope {
                         }
                         else if (k === "newfolder") a.newFolder();
                         else if (k === "wallpaper" && a.dock) a.dock.openPrefs("wallpaper");
-                    }
-                    Column {
-                        id: col
-                        x: dctx.pad; y: dctx.pad; width: dctx.width - 2 * dctx.pad
-                        Repeater {
-                            model: dctx.menuModel
-                            delegate: Item {
-                                id: mrow
-                                required property var modelData
-                                readonly property bool sep: modelData.t === "sep"
-                                readonly property bool colors: modelData.t === "colors"
-                                width: parent.width
-                                height: sep ? Math.round(11 * dctx.k) : (colors ? Math.round(30 * dctx.k) : Math.round(22 * dctx.k))
-                                Rectangle {
-                                    visible: mrow.sep
-                                    x: 10 * dctx.k; y: 4 * dctx.k; width: parent.width - 20 * dctx.k; height: 1
-                                    color: dctx.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.12)
-                                }
-                                Rectangle {
-                                    visible: !mrow.sep && !mrow.colors && mMa.containsMouse
-                                    x: 4 * dctx.k; width: parent.width - 8 * dctx.k; height: parent.height - 2 * dctx.k; y: dctx.k
-                                    radius: 8 * dctx.k
-                                    color: dctx.app.accent
-                                }
-                                // folder colour dots
-                                Row {
-                                    visible: mrow.colors
-                                    anchors.centerIn: parent
-                                    spacing: Math.round(6 * dctx.k)
-                                    Repeater {
-                                        model: dctx.app.folderSwatches
-                                        delegate: Item {
-                                            id: sw
-                                            required property var modelData
-                                            width: Math.round(16 * dctx.k); height: width
-                                            Rectangle {
-                                                anchors.fill: parent; radius: width / 2
-                                                color: sw.modelData.name === "none" ? "transparent" : sw.modelData.color
-                                                border.width: sw.modelData.name === "none" ? 1.5 : 1
-                                                border.color: sw.modelData.name === "none" ? (dctx.dark ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.4)) : Qt.rgba(0, 0, 0, 0.22)
-                                                scale: swMa.containsMouse ? 1.18 : 1
-                                                Behavior on scale { NumberAnimation { duration: 90 } }
-                                                Rectangle {   // the "no colour" dot is a ring with a slash
-                                                    visible: sw.modelData.name === "none"
-                                                    anchors.centerIn: parent
-                                                    width: parent.width * 0.9; height: 1.5; rotation: -45
-                                                    color: dctx.dark ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.4)
-                                                }
-                                            }
-                                            MouseArea { id: swMa; anchors.fill: parent; hoverEnabled: true; onClicked: dctx.run("color:" + sw.modelData.name) }
-                                        }
-                                    }
-                                }
-                                Text {
-                                    visible: !mrow.sep && !mrow.colors
-                                    x: 11 * dctx.k; anchors.verticalCenter: parent.verticalCenter
-                                    // translate the fixed text and its value separately (a joined string has no translation)
-                                    text: (mrow.modelData.checked ? "\u2713 " : "")
-                                          + (mrow.modelData.arg !== undefined ? I18n.tr(mrow.modelData.t).arg(I18n.tr(mrow.modelData.arg)) : I18n.tr(mrow.modelData.t))
-                                    color: mMa.containsMouse ? "white"
-                                           : (mrow.modelData.danger ? "#FF453A" : (dctx.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)))
-                                    font.family: dctx.app.fam; font.pixelSize: Math.max(9, Math.round(13 * dctx.k))
-                                }
-                                MouseArea {
-                                    id: mMa
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    enabled: !mrow.sep && !mrow.colors
-                                    onClicked: dctx.run(mrow.modelData.k)
-                                }
-                            }
-                        }
+                        // closed last, so a sheet opened above (Rename, Add Folder) keeps the overlay window mapped
+                        dctx.item = undefined;
                     }
                 }
-                MouseArea {
-                    anchors.fill: parent
-                    z: 40
-                    visible: dctx.open
-                    enabled: dctx.open
-                    acceptedButtons: Qt.AllButtons
-                    onPressed: dctx.item = undefined
+                // the overlay window: built on the first right-click, dropped 45 s after the menu and its sheets closed
+                Loader {
+                    id: ctxL
+                    readonly property bool open: dctx.open || w.ctxSheetOpen
+                    active: false
+                    onOpenChanged: if (open) { ctxIdleT.stop(); active = true; } else ctxIdleT.restart()
+                    Timer { id: ctxIdleT; interval: 45000; onTriggered: if (!ctxL.open) { ctxL.active = false; gc(); } }
+                    Component.onCompleted: ctxL.setSource(Qt.resolvedUrl("DesktopContextOverlay.qml"), { app: root, ctx: dctx, host: w, screen: w.modelData })
                 }
                 // click outside a sheet closes it
                 MouseArea {
@@ -1364,60 +1254,6 @@ Scope {
                     enabled: w.sheetOpen && !root.picking
                     acceptedButtons: Qt.AllButtons
                     onPressed: w.closeSheets()
-                }
-
-                // ───────── Rename ─────────
-                DesktopSheet {
-                    warm: w.warm
-                    id: renameSheet
-                    z: 60
-                    property var item: null
-                    title: I18n.tr("Rename")
-                    backdrop: desktopGlassBackdrop
-                    dark: root.darkMode
-                    fam: root.fam
-                    k: root.dock ? root.dock.labelK : 1
-                    contentW: 340; contentH: 56
-                    onCloseRequested: open = false
-                    function begin(it) {
-                        item = it;
-                        w.placeSheet(renameSheet);
-                        var c = w.iconCenter(it);
-                        ox = c.x - x; oy = c.y - y;
-                        nameIn.text = it.name;
-                        open = true;
-                        Qt.callLater(function () { nameIn.forceActiveFocus(); nameIn.selectAll(); });
-                    }
-                    function isValidFileName(name) {
-                        return name !== "" && name !== "." && name !== ".." && name.indexOf("/") < 0 && name.indexOf("\0") < 0;
-                    }
-                    function commit() {
-                        var it = item, t = nameIn.text.trim();
-                        open = false;
-                        if (!it || !isValidFileName(t) || t === it.name) return;
-                        // one no-clobber rename (renameat2 RENAME_NOREPLACE), not a test-then-mv a file appearing in
-                        // between could be overwritten by; -T: never move into a same-named folder
-                        Quickshell.execDetached(["mv", "-n", "-T", "--", it.path, root.dir + "/" + t]);
-                        rescan.restart();
-                    }
-                    Rectangle {
-                        x: Math.round(16 * renameSheet.k); y: Math.round(2 * renameSheet.k)
-                        width: renameSheet.width - 2 * x; height: Math.round(36 * renameSheet.k)
-                        radius: Math.round(11 * renameSheet.k)
-                        color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
-                        TextInput {
-                            id: nameIn
-                            anchors.fill: parent; anchors.leftMargin: Math.round(12 * renameSheet.k); anchors.rightMargin: Math.round(12 * renameSheet.k)
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.darkMode ? "white" : "#1d1d1f"
-                            selectionColor: root.accent
-                            font.family: root.fam; font.pixelSize: Math.max(10, Math.round(14 * renameSheet.k))
-                            selectByMouse: true
-                            clip: true
-                            onAccepted: renameSheet.commit()
-                            Keys.onEscapePressed: renameSheet.open = false
-                        }
-                    }
                 }
 
                 // ───────── Quick Preview ─────────
@@ -1465,14 +1301,17 @@ Scope {
                         r.push([I18n.tr("Created"), root.fmtDate(f.birth)]);
                         r.push([I18n.tr("Modified"), root.fmtDate(f.mod)]);
                         if (it.kind === "Image" && f.dims) r.push([I18n.tr("Dimensions"), f.dims.replace("x", " × ")]);
-                        else if (it.kind === "Image" && probe.status === Image.Ready) r.push([I18n.tr("Dimensions"), probe.implicitWidth + " × " + probe.implicitHeight]);
+                        else if (it.kind === "Image" && probe.status === Image.Ready && Math.max(probe.implicitWidth, probe.implicitHeight) < previewSheet.probeCap) r.push([I18n.tr("Dimensions"), probe.implicitWidth + " × " + probe.implicitHeight]);
                         r.push([I18n.tr("Where"), root.dir]);
                         if (f.link) r.push([I18n.tr("Links to"), f.link]);
                         if (f.perms) r.push([I18n.tr("Permissions"), f.perms + (f.owner ? "  •  " + f.owner : "")]);
                         return r;
                     }
-                    // fallback only: decodes the whole image, so it loads just when the header read (root.info.dims) found nothing
-                    Image { id: probe; visible: false; asynchronous: true
+                    // fallback only: decodes the whole image, so it loads just when the header read (root.info.dims) found nothing.
+                    // Decoded at most probeCap px a side (a huge picture no longer takes its full size in RAM); a capped decode
+                    // has no exact size, so the Dimensions row is left out then.
+                    readonly property int probeCap: 4096
+                    Image { id: probe; visible: false; asynchronous: true; sourceSize: Qt.size(previewSheet.probeCap, previewSheet.probeCap)
                             source: previewSheet.item && previewSheet.item.kind === "Image" && root.info.ready && !root.info.dims ? FileUrl.fromPath(previewSheet.item.path) : "" }
                     Item {
                         anchors.fill: parent
@@ -1908,116 +1747,6 @@ Scope {
                     }
                 }
 
-                // ───────── Add Folder to Desktop ─────────
-                DesktopSheet {
-                    warm: w.warm
-                    id: linkSheet
-                    z: 60
-                    property string error: ""
-                    title: I18n.tr("Add Folder to Desktop")
-                    backdrop: desktopGlassBackdrop
-                    dark: root.darkMode
-                    fam: root.fam
-                    k: root.dock ? root.dock.labelK : 1
-                    contentW: 420; contentH: 128
-                    onCloseRequested: open = false
-                    function begin() {
-                        error = "";
-                        pathIn.text = "";
-                        w.placeSheet(linkSheet);
-                        ox = width / 2; oy = height / 2;
-                        open = true;
-                        Qt.callLater(function () { pathIn.forceActiveFocus(); });
-                    }
-                    function commit() {
-                        var t = pathIn.text.trim();
-                        if (t === "") { error = I18n.tr("Type or choose a folder."); return; }
-                        error = "";
-                        root.linkFolder(t);
-                    }
-                    Connections {
-                        target: root
-                        function onLinkFinished(code) {
-                            if (!linkSheet.open) return;
-                            if (code === 0) linkSheet.open = false;
-                            else linkSheet.error = I18n.tr("That folder doesn't exist.");
-                        }
-                        function onPathPicked(p) { if (linkSheet.open) { pathIn.text = p; linkSheet.error = ""; } }
-                    }
-                    Text {
-                        x: Math.round(18 * linkSheet.k); y: Math.round(0 * linkSheet.k)
-                        text: I18n.tr("Shows the folder on your desktop as a link. The original stays where it is.")
-                        width: linkSheet.width - 2 * x
-                        wrapMode: Text.Wrap
-                        color: linkSheet.fg2
-                        font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * linkSheet.k))
-                    }
-                    Rectangle {
-                        id: pathBox
-                        x: Math.round(18 * linkSheet.k); y: Math.round(40 * linkSheet.k)
-                        width: linkSheet.width - 2 * x - chooseBtn.width - Math.round(8 * linkSheet.k)
-                        height: Math.round(36 * linkSheet.k)
-                        radius: Math.round(11 * linkSheet.k)
-                        color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
-                        TextInput {
-                            id: pathIn
-                            anchors.fill: parent; anchors.leftMargin: Math.round(12 * linkSheet.k); anchors.rightMargin: Math.round(12 * linkSheet.k)
-                            verticalAlignment: TextInput.AlignVCenter
-                            color: root.darkMode ? "white" : "#1d1d1f"
-                            selectionColor: root.accent
-                            font.family: root.fam; font.pixelSize: Math.max(10, Math.round(14 * linkSheet.k))
-                            selectByMouse: true
-                            clip: true
-                            onAccepted: linkSheet.commit()
-                            onTextChanged: linkSheet.error = ""
-                            Keys.onEscapePressed: linkSheet.open = false
-                            Text {
-                                visible: pathIn.text === ""
-                                anchors.verticalCenter: parent.verticalCenter
-                                text: "/home/" + (Quickshell.env("USER") || "user")
-                                color: linkSheet.fg2
-                                font: pathIn.font
-                            }
-                        }
-                    }
-                    Rectangle {
-                        id: chooseBtn
-                        x: pathBox.x + pathBox.width + Math.round(8 * linkSheet.k); y: pathBox.y
-                        width: Math.round(84 * linkSheet.k); height: pathBox.height
-                        radius: Math.round(11 * linkSheet.k)
-                        color: chMa.pressed ? (root.darkMode ? Qt.rgba(1, 1, 1, 0.26) : Qt.rgba(0, 0, 0, 0.16))
-                                            : (root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.09))
-                        Text {
-                            anchors.centerIn: parent
-                            text: I18n.tr("Choose…")
-                            color: linkSheet.fg
-                            font.family: root.fam; font.pixelSize: Math.max(10, Math.round(13 * linkSheet.k))
-                        }
-                        MouseArea { id: chMa; anchors.fill: parent; onClicked: root.pickFolder() }
-                    }
-                    Text {
-                        x: Math.round(18 * linkSheet.k); y: Math.round(88 * linkSheet.k)
-                        width: linkSheet.width - 2 * x - addBtn.width - Math.round(10 * linkSheet.k)
-                        text: linkSheet.error
-                        color: "#FF6A5F"
-                        font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * linkSheet.k))
-                        elide: Text.ElideRight
-                    }
-                    Rectangle {
-                        id: addBtn
-                        x: linkSheet.width - width - Math.round(18 * linkSheet.k); y: Math.round(84 * linkSheet.k)
-                        width: Math.round(84 * linkSheet.k); height: Math.round(34 * linkSheet.k)
-                        radius: Math.round(11 * linkSheet.k)
-                        color: addMa.pressed ? Qt.darker(root.accent, 1.2) : root.accent
-                        Text {
-                            anchors.centerIn: parent
-                            text: I18n.tr("Add")
-                            color: "white"
-                            font.family: root.fam; font.weight: Font.DemiBold; font.pixelSize: Math.max(10, Math.round(13 * linkSheet.k))
-                        }
-                        MouseArea { id: addMa; anchors.fill: parent; onClicked: linkSheet.commit() }
-                    }
-                }
             }
         }
     }

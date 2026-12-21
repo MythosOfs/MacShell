@@ -53,10 +53,30 @@ import Quickshell
                             id: flatSrc
                             anchors.fill: parent
                             textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0)
-                            sourceItem: bd
-                            live: bd.hostShown && flatRoot.needed
+                            sourceItem: flatRoot.flatReleased ? null : bd
+                            live: flatRoot.flatReleasing || (bd.hostShown && flatRoot.needed)
                             hideSource: false
                         }
+                        // Nothing draws this glass and its window is hidden: after a grace the screen-sized copy above gives its
+                        // texture back. Qt frees a layer only when its source goes away while the layer was last synced live, so
+                        // the copy is made live first and its source is dropped only after two more frames of this window (the
+                        // first may have been synced before the switch); it stays live a moment longer so the empty source is
+                        // synced live too. Showing the glass again brings the source back and re-renders it.
+                        readonly property bool flatIdle: !bd.hostShown && !flatRoot.needed
+                        property bool flatReleasing: false
+                        property bool flatReleased: false
+                        property int flatFrames: 0
+                        onFlatIdleChanged: if (!flatIdle) { flatDrainT.stop(); flatDropT.stop(); flatReleasing = false; flatReleased = false; }
+                        Timer { id: flatDrainT; interval: 5000; running: flatRoot.flatIdle && !flatRoot.flatReleasing && !flatRoot.flatReleased; onTriggered: { flatRoot.flatFrames = 0; flatRoot.flatReleasing = true; } }
+                        Connections {
+                            target: flatRoot.flatReleasing && !flatRoot.flatReleased ? flatSrc.Window.window : null
+                            function onFrameSwapped() {
+                                if (++flatRoot.flatFrames < 2) { flatSrc.update(); return; }
+                                flatRoot.flatReleased = true;
+                                flatDropT.restart();
+                            }
+                        }
+                        Timer { id: flatDropT; interval: 250; onTriggered: flatRoot.flatReleasing = false }
                         // Edge padding is handled by mirrorUV() in liquidglass.frag: the shader mirror-addresses
                         // samples outside the backdrop instead of us paying for four extra edge ShaderEffectSource
                         // mirror FBOs around every screen edge.
@@ -121,6 +141,7 @@ import Quickshell
                                 wallVideo: barRef.glassVideo
                                 sharedWall: barLiveWall
                                 glassBlur: barRef.hub.widgets.glassBlur
+                                hasGlassWidgets: !flatRoot.flatReleased
                             }
                         }
 
