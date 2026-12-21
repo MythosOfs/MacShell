@@ -420,12 +420,13 @@ Scope {
             readCv.width = gw * k; readCv.height = gh * k;
             grabSrc.scheduleUpdate();
             watchdog.restart();
-            var ok = grabSrc.grabToImage(function (r) {
+            var gtw = Math.max(1, Math.min(4096, Math.round(gw * k))), gth = Math.max(1, Math.min(4096, Math.round(gh * k)));
+            var ok = grabSrc.grabToImage(function (r) {     // targetSize: the grab is decoded at the canvas size it is drawn into
                 if (tp.job !== j) return;
                 j.res = r;                          // the url is only valid while the grab result is referenced
                 j.img = String(r.url);
                 tp.grabUrl = j.img;
-            });
+            }, Qt.size(gtw, gth));
             if (!ok) finish(null);
         }
         function finish(res) {
@@ -527,7 +528,6 @@ Scope {
             id: grabImg
             visible: false
             cache: false
-            sourceSize: Qt.size(readCv.width, readCv.height)    // decoded at the canvas size it is drawn into, never larger
             source: tp.grabUrl
             onStatusChanged: if (status === Image.Ready) readCv.requestPaint(); else if (status === Image.Error && tp.job) tp.finish(null)
         }

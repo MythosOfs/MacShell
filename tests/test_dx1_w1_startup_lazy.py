@@ -613,5 +613,19 @@ class ControlCenterContrastTests(unittest.TestCase):
         self.assertLess(float(light.split(",")[0]), 0.5, light)
 
 
+class GrabImageSizeTests(unittest.TestCase):
+    """Qt ignores sourceSize on an itemgrabber: url and warns on every grab: the size goes to grabToImage as targetSize."""
+
+    def test_tone_probe_grab_is_capped_by_target_size_not_source_size(self):
+        bar = read("MacBar")
+        grab = re.search(r"var ok = grabSrc\.grabToImage\(function \(r\) \{.*?\}, Qt\.size\(gtw, gth\)\);", bar, re.S)
+        self.assertIsNotNone(grab, "grabToImage must get a targetSize")
+        for dim, src in (("gtw", "gw"), ("gth", "gh")):
+            self.assertRegex(bar, r"%s = Math\.max\(1, Math\.min\(4096, Math\.round\(%s \* k\)\)\)" % (dim, src))
+        img = re.search(r"Image \{\s*id: grabImg\b.*?\n        \}", bar, re.S).group(0)
+        self.assertNotIn("sourceSize", img)
+        self.assertIn("tp.grabUrl", img)
+
+
 if __name__ == "__main__":
     unittest.main()
