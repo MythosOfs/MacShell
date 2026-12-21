@@ -99,6 +99,25 @@ class StartupBuildTests(_IsolatedEnv):
             time.sleep(0.01)
         self.assertIsNotNone(idx.get("entry_trigrams"))
 
+    def test_close_while_warm_thread_starts_never_joins_an_unstarted_thread(self):
+        # The startup build warms trigrams while a quick "quit" closes the index: the close must never see
+        # the warm thread before it was started (RuntimeError "cannot join thread before it is started", exit 1).
+        ss = self.ss
+        ss._INDEX_STOP = False
+        self.addCleanup(setattr, ss, "_INDEX_STOP", True)
+        idx = {"entries": [], "entry_version": 0}
+        real_start = threading.Thread.start
+
+        def close_then_start(thread):
+            if thread.name == "spotlight-entry-trigrams":
+                ss._stop_entry_trigram_warm(idx)
+            real_start(thread)
+
+        with mock.patch.object(threading.Thread, "start", close_then_start):
+            ss._start_entry_trigram_warm(idx)
+        idx["_warm_thread"].join(2.0)
+        self.assertFalse(idx["_warm_thread"].is_alive())
+
 
 class TrimHeapTests(_IsolatedEnv):
     def test_trim_is_safe_without_libc(self):

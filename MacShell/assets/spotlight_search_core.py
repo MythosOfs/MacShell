@@ -363,8 +363,9 @@ def _start_entry_trigram_warm(idx: dict) -> None:
         idx["_warm_stop"] = stop_ev
         thread = threading.Thread(target=_warm_entry_trigrams_run, args=(idx, stop_ev, gate),
                                   name="spotlight-entry-trigrams", daemon=True)
+        # published only once started: a concurrent close joins it without holding the lock
+        thread.start()
         idx["_warm_thread"] = thread
-    thread.start()
     gate.set()
 
 
