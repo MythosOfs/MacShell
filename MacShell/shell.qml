@@ -56,7 +56,14 @@ ShellRoot {
         property var dock: macDock
         property var widgets: widgetsL.item
         property var desktop: desktopL.item
-        property var clock: clockL.item
+        // nothing running until the clock loads: readers see an idle clock, calls load it (see clockState)
+        property var clock: clockL.item || ({
+            alarms: [], timer: ({ state: "idle", total: 0, label: "" }), sw: ({ running: false }), ringing: null,
+            timerActive: false, swActive: false, winVisible: false, nowMs: 0,
+            timerLeft: () => 0, swElapsed: () => 0, fmtDur: () => "", fmtSw: () => "",
+            open: (...a) => shellRoot.mod(clockL).open(...a),
+            startTimer: (...a) => shellRoot.mod(clockL).startTimer(...a)
+        })
         property var decor: decorL.item
         property var wm: wmL.item
         // on-demand modules: until the first call the hub hands out a stub that loads the module and runs the call
@@ -939,7 +946,8 @@ ShellRoot {
     MacBar { id: macBar; hub: sharedHub }
     MacDock { id: macDock; hub: sharedHub; bar: macBar }
     // Every other module is loaded by URL, so startup compiles only the bar and the Dock. Modules with background work
-    // (desktop, widgets, window decor, alarms, hot corners) load right after startup; the rest on their first call.
+    // (desktop, widgets, hot corners, window decor) load one per step after the first frame (moduleStage), the clock
+    // when it has an alarm, timer or stopwatch to keep (clockState), the rest on their first call.
     // each one sets its file with setSource(Qt.resolvedUrl("<File>.qml"), { hub: sharedHub }) in Component.onCompleted
     component Module: Loader {
         active: false
@@ -966,6 +974,13 @@ ShellRoot {
     }
     Module { id: aboutL; Component.onCompleted: aboutL.setSource(Qt.resolvedUrl("AboutApp.qml"), { hub: sharedHub }) }
     Module { id: mcL; Component.onCompleted: mcL.setSource(Qt.resolvedUrl("MissionControl.qml"), { hub: sharedHub }) }
+    // Mission Control's window captures go a minute after it closes; the hub's stub loads it again on the next call
+    Timer {
+        id: mcIdleUnload
+        interval: 60000
+        running: { var m = shellRoot.loaded(mcL); return !!m && !m.shown; }
+        onTriggered: { mcL.active = false; gc(); }
+    }
     Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
     Module { id: captureL; Component.onCompleted: captureL.setSource(Qt.resolvedUrl("CaptureSuite.qml"), { hub: sharedHub }) }
     Module { id: dialogsL; Component.onCompleted: dialogsL.setSource(Qt.resolvedUrl("SystemDialogs.qml"), { hub: sharedHub }) }
@@ -976,7 +991,38 @@ ShellRoot {
     Component.onCompleted: {
         sharedHub.bar = macBar;
         sharedHub.dock = macDock;
-        Qt.callLater(function () { [desktopL, widgetsL, clockL, decorL, wmL].forEach(function (l) { l.active = true; }); });
+    }
+    // the bar and the Dock show their first frame right after their settings load; 150 ms later the first module follows,
+    // then one every 80 ms. A call that needs a module earlier loads it synchronously through mod().
+    property int moduleStage: 0
+    Timer {
+        id: moduleStageT
+        interval: shellRoot.moduleStage === 0 ? 150 : 80
+        repeat: true
+        running: macBar.settingsReady && macDock.settingsReady && shellRoot.moduleStage < 4
+        onTriggered: [desktopL, widgetsL, wmL, decorL][shellRoot.moduleStage++].active = true
+    }
+    // clock.json says whether the clock has anything to keep: an enabled alarm, a running timer or stopwatch, a snooze or a ring;
+    // then it loads one step after the staged modules
+    property bool clockWanted: false
+    Timer {
+        id: clockStageT
+        interval: 80
+        running: shellRoot.clockWanted && shellRoot.moduleStage >= 4
+        onTriggered: shellRoot.mod(clockL)
+    }
+    FileView {
+        id: clockState
+        path: Quickshell.env("HOME") + "/.config/macshell/clock.json"
+        printErrors: false
+        onLoaded: {
+            try {
+                var o = JSON.parse(text());
+                if ((o.alarms || []).some(function (a) { return a && a.on; }) || (o.timer && o.timer.state !== "idle")
+                        || (o.sw && (o.sw.running || o.sw.acc > 0)) || (o.snoozes || []).length > 0 || o.ringing)
+                    shellRoot.clockWanted = true;
+            } catch (e) { }
+        }
     }
 
     // reopen settings even when both the Dock and the Menu Bar are disabled:

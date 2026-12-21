@@ -99,15 +99,14 @@ Scope {
                 var o = JSON.parse(text());
                 if (Array.isArray(o.alarms)) root.alarms = o.alarms.map(function (a) { return a ? Object.assign({}, a, { days: Array.isArray(a.days) ? a.days : [] }) : a; });
                 if (o.cities) root.cities = o.cities;
-                if (o.timer) root.timer = o.timer;
+                if (o.timer && !root.timerDirty) root.timer = o.timer;   // a timer started while this file loaded wins
                 if (o.sw) root.sw = o.sw;
-                if (o.recents) root.recents = o.recents;
+                if (o.recents) root.recents = root.timerDirty ? root.recents.concat(o.recents.filter(function (x) { return root.recents.indexOf(x) < 0; })).slice(0, 6) : o.recents;
                 if (o.snoozes) root.snoozes = o.snoozes;
             } catch (e) { }
-            root.loaded = true;
-            root.refreshTz();
+            root.finishLoad();
         }
-        onLoadFailed: { root.loaded = true; root.refreshTz(); }
+        onLoadFailed: root.finishLoad()
     }
     FileView {
         path: root.home + "/.config/macshell/components.json"
@@ -126,6 +125,12 @@ Scope {
         }
     }
     Timer { id: saveLater; interval: 150; onTriggered: root.saveNow() }
+    property bool timerDirty: false        // startTimer ran before the file loaded (cold hub call): keep it and write it once loaded
+    function finishLoad() {
+        loaded = true;
+        if (timerDirty) { timerDirty = false; save(); }
+        refreshTz();
+    }
     function save() { if (loaded) saveLater.restart(); }
     function saveNow() {
         if (!configDirReady) {
@@ -166,6 +171,7 @@ Scope {
         if (ms <= 0) return;
         timer = { state: "running", total: ms, endAt: Date.now() + ms, left: ms, label: label || "" };
         var r = recents.filter(function (x) { return x !== ms; }); r.unshift(ms); recents = r.slice(0, 6);
+        if (!loaded) timerDirty = true;
         save();
     }
     function pauseTimer() { if (timer.state !== "running") return; var t = Object.assign({}, timer); t.left = Math.max(0, t.endAt - Date.now()); t.state = "paused"; timer = t; save(); }

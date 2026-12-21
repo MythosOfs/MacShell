@@ -527,6 +527,7 @@ Scope {
             id: grabImg
             visible: false
             cache: false
+            sourceSize: Qt.size(readCv.width, readCv.height)    // decoded at the canvas size it is drawn into, never larger
             source: tp.grabUrl
             onStatusChanged: if (status === Image.Ready) readCv.requestPaint(); else if (status === Image.Error && tp.job) tp.finish(null)
         }
@@ -1287,9 +1288,10 @@ Scope {
         // Another selected font (Noto Sans, System) keeps its own family.
         readonly property string fam: root.boldFontFamily      // same as the top-bar clock: always the Semibold face
         readonly property color accent: root.accent
-        readonly property color fg: root.mixp(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
-        readonly property color fg2: root.increaseContrast ? fg : root.mixp(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
-        readonly property color fg3: root.mixp(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
+        // text follows the Control Center's own glass (ccDk), not the panel text tone: dark glass keeps white text in Light mode
+        readonly property color fg: root.ccMix(Qt.color("#1D1D1F"), Qt.color("#FFFFFF"))
+        readonly property color fg2: root.increaseContrast ? fg : root.ccMix(Qt.rgba(0, 0, 0, 0.55), Qt.rgba(1, 1, 1, 0.62))
+        readonly property color fg3: root.ccMix(Qt.rgba(0, 0, 0, 0.32), Qt.rgba(1, 1, 1, 0.34))
         readonly property color tile: root.ccMix(Qt.rgba(1, 1, 1, 0.42), Qt.rgba(1, 1, 1, 0.10))
         readonly property color tileBorder: root.ccMix(Qt.rgba(1, 1, 1, 0.70), Qt.rgba(1, 1, 1, 0.16))
         readonly property color btnOff: root.ccMix(Qt.rgba(0, 0, 0, 0.10), Qt.rgba(1, 1, 1, 0.20))
@@ -4247,13 +4249,70 @@ Scope {
         dictDebounce.restart();
     }
     // Spotlight app content (Helium, windows, media, notes) + opt-in Shell AI: SpotlightContent.qml
-    readonly property SpotlightContent spotContent: SpotlightContent { bar: root }
-    ScreenshotSearch {
-        id: screenshotSearch
-        enabled: root.settingsReady && root.screenshotSearchEnabled
-        paused: root.gaming
-        folder: root.screenshotDir
-        renameSinceMs: root.screenshotAutoRename ? root.screenshotRenameSince : 0
+    // It, the screenshot search and the notification AI load after the first frame (serviceStage below); opening Spotlight
+    // loads the two Spotlight services at once (loadSpotlight)
+    Loader { id: spotContentL; active: false; Component.onCompleted: spotContentL.setSource(Qt.resolvedUrl("SpotlightContent.qml"), { bar: root }) }
+    readonly property var spotContent: spotContentL.item || spotContentStub
+    // Stand-ins until the services load: readers see a closed, empty Spotlight; calls that need the real one load it first
+    QtObject {
+        id: spotContentStub
+        readonly property bool panelOpen: false
+        readonly property bool asking: false
+        readonly property string streamBodyText: ""
+        readonly property string streamFirstLine: ""
+        readonly property bool aiEnabled: false
+        readonly property string aiModel: ""
+        readonly property string aiEndpoint: ""
+        readonly property bool aiVisionEnabled: true
+        readonly property string aiVisionEndpoint: ""
+        readonly property var contentDirs: []
+        readonly property var models: []
+        function live() { root.loadSpotlight(); return spotContentL.item; }
+        function ensureConfig() { live().ensureConfig(); }
+        function loadConfig() { live().loadConfig(); }
+        function setConfig(key, value) { live().setConfig(key, value); }
+        function request(q, fromBinding) { if (q) live().request(q, fromBinding); }
+        function maybePrewarm(q) { live().maybePrewarm(q); }
+        function cancelAsk() { }
+        function onPanelClosed() { }
+        function items(q, taken) { return []; }
+        function semanticItems(q, taken) { return []; }
+        function askItems(q) { return []; }
+        function isAsk(q) { return false; }
+    }
+    QtObject {
+        id: screenshotSearchStub
+        property string request: ""
+        onRequestChanged: if (request !== "") {
+            live().request = request;
+            request = "";
+        }
+        function live() { root.loadSpotlight(); return screenshotSearchL.item; }
+        readonly property string script: ""
+        readonly property var hits: []
+        readonly property bool failed: false
+        readonly property bool indexFailed: false
+        readonly property bool pending: false
+        readonly property bool indexing: false
+    }
+    Loader {
+        id: screenshotSearchL
+        active: false
+        Component.onCompleted: screenshotSearchL.setSource(Qt.resolvedUrl("ScreenshotSearch.qml"), {
+            enabled: Qt.binding(function () { return root.settingsReady && root.screenshotSearchEnabled; }),
+            paused: Qt.binding(function () { return root.gaming; }),
+            folder: Qt.binding(function () { return root.screenshotDir; }),
+            renameSinceMs: Qt.binding(function () { return root.screenshotAutoRename ? root.screenshotRenameSince : 0; })
+        })
+    }
+    readonly property var screenshotSearch: screenshotSearchL.item || screenshotSearchStub
+    function loadSpotlight() { spotContentL.active = true; screenshotSearchL.active = true; }
+    property int serviceStage: 0
+    Timer {
+        interval: root.serviceStage === 0 ? 150 : 80
+        repeat: true
+        running: root.settingsReady && root.serviceStage < 3
+        onTriggered: [spotContentL, screenshotSearchL, notifAiL][root.serviceStage++].active = true
     }
     function updateScreenshotRenameSince() {
         if (!settingsReady) return;
@@ -4545,9 +4604,9 @@ Scope {
         if (!spotlightEnabled && launcher === "") return;
         spotWant = "home";
         if (launcher !== "") sh(launcher);
-        else spotRequest++;                       // every bar window listens and the focused screen opens Spotlight
+        else { loadSpotlight(); spotRequest++; }  // every bar window listens and the focused screen opens Spotlight
     }
-    function spotOpen(mode) { if (!spotlightEnabled) return; spotWant = mode; spotRequest++; }
+    function spotOpen(mode) { if (!spotlightEnabled) return; loadSpotlight(); spotWant = mode; spotRequest++; }
     // qs -c MacShell ipc call controlcenter toggle | open | close   (works with the menu bar switched off too)
     signal ccRequest(bool open)
     IpcHandler {
@@ -5198,7 +5257,7 @@ Scope {
     function screenshotItems(q) {
         var message;
         if (!screenshotSearchEnabled) message = I18n.tr("Enable screenshot search in System Settings");
-        else if (q !== screenshotSearch.request) message = I18n.tr("Searching screenshots…");
+        else if (!screenshotSearchL.item || q !== screenshotSearch.request) message = I18n.tr("Searching screenshots…");
         else if (screenshotSearch.hits.length > 0) return screenshotSearch.hits.map(function (hit) {
             var item = pathItem(hit.path, false, "");
             if (hit.title) item.title = hit.title;
@@ -5788,6 +5847,7 @@ Scope {
 
                 Image {
                     id: frozen; anchors.fill: parent; source: FileUrl.fromPath(shw.snap); fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
+                    sourceSize.width: 7680    // cap: k follows implicitWidth, so the crop stays exact even if a snapshot is ever larger
                     onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
                 }
                 // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)
@@ -6644,8 +6704,22 @@ Scope {
     ListModel { id: notifToasts }            // popups currently on screen, newest first
 
     // ── Notification AI: async summaries, Reduce Interruptions, smart replies (assets/notif-ai.py) ──
-    NotifAi { id: notifAiService; barCtx: root }
-    readonly property var notifAi: notifAiService
+    // until it loads (serviceStage) the AI reads as switched off, so a notification before that just skips it; a settings change loads it first
+    Loader { id: notifAiL; active: false; Component.onCompleted: notifAiL.setSource(Qt.resolvedUrl("NotifAi.qml"), { barCtx: root }) }
+    readonly property var notifAi: notifAiL.item || notifAiStub
+    QtObject {
+        id: notifAiStub
+        readonly property bool loaded: false
+        readonly property bool aiEnabled: false
+        readonly property bool summaryOn: false
+        readonly property bool priorityOn: false
+        readonly property bool repliesOn: false
+        readonly property string model: ""
+        readonly property bool modelReady: false
+        readonly property var models: []
+        function live() { notifAiL.active = true; return notifAiL.item; }
+        function setConfig(key, value) { live().setConfig(key, value); }
+    }
     property var notifSummaries: ({})        // appKey → { text, key }
     property var notifSummaryPending: ({})   // burst key → true while a summary request runs
     property var notifSuggestions: ({})      // nid → [short reply chips]
@@ -6766,7 +6840,7 @@ Scope {
         if (hadT) { var b = {}; for (var k in root.notifTriageLevels) if (String(k) !== String(id)) b[k] = root.notifTriageLevels[k]; root.notifTriageLevels = b; }
     }
     Connections {
-        target: notifAi
+        target: notifAiL.item
         function onConfigChanged() { root.notifRefreshSummaries(); }
     }
 
@@ -7723,7 +7797,7 @@ Scope {
         barPanelPal: panelPal
         barCcPal: ccPal
         barClock: clock
-        barScreenshotSearch: screenshotSearch
+        barScreenshotSearch: root.screenshotSearch
         barWifiAfter: wifiAfter
         barNotifHist: notifHist
         barNotifToasts: notifToasts

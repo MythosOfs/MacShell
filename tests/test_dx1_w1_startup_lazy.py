@@ -18,13 +18,14 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 22_000
+STARTUP_LINE_BUDGET = 20_200
 LAZY_FILES = (
     "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
     "AppMenuDropdown", "TrayMenuPopup", "MenuBarOverflow", "KeyboardLayoutPopover", "LiveTranscribePopover",
     "SystemMonitorPopover", "CalendarPopover", "BatteryPopover", "WeatherPopover", "VolumePopover",
     "WifiContent", "BluetoothContent", "WindowSwitcherPanel", "WidgetVisual", "DesktopIcon",
+    "SpotlightContent", "ScreenshotSearch", "NotifAi", "ClockApp",
 )
 
 
@@ -210,6 +211,406 @@ class DockGlassCountTests(unittest.TestCase):
                      "Component.onCompleted: { near = nearNow; if (reachesGlass) ui.glassWindows++; }\n"
                      "Component.onDestruction: if (reachesGlass) ui.glassWindows--\n")
         self.assertNotEqual(glass_counts(unguarded), self.EXPECTED)
+
+
+
+def run_qml(src: str, tag: str) -> str:
+    """Run a QtQml harness offscreen (no window, no compositor) and return what it logged after `tag `."""
+    with tempfile.TemporaryDirectory() as td:
+        qml = Path(td) / "harness.qml"
+        qml.write_text(src, encoding="utf-8")
+        env = {"PATH": "/usr/bin:/bin", "HOME": td, "QT_QPA_PLATFORM": "offscreen", "QML_DISABLE_DISK_CACHE": "1",
+               "QT_FORCE_STDERR_LOGGING": "1"}
+        r = subprocess.run([str(QML_TOOL), "-a", "gui", str(qml)], capture_output=True, text=True, timeout=60, env=env)
+    found = re.search(r"%s ([^\n]*)" % tag, r.stderr)
+    if not found:
+        raise AssertionError(f"harness printed no {tag} line (rc={r.returncode}): {r.stderr[-2000:]}")
+    return found.group(1).strip()
+
+
+def block(src: str, start: str, file: str) -> str:
+    """The lines from the one starting with `start` (4-space member level) through the member's closing brace.
+
+    A child object there becomes a property, so the harness root (a plain QtObject) can hold it."""
+    m = re.search(r"^    %s.*?^    \}\n" % re.escape(start), src, re.S | re.M)
+    if not m:
+        raise AssertionError(f"{start!r} block not found in {file}")
+    return re.sub(r"^    (Timer|QtObject) \{", r"    property \1 child%d: \1 {" % m.start(), m.group(0), flags=re.M)
+
+
+# Loaders are stand-ins that log when they turn active (ms after both settings are ready, -1 before). The driver
+# ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock.
+STAGE_HARNESS = """import QtQml
+QtObject {
+    id: %(root)s
+    property bool settingsReady: false
+    property QtObject bar: QtObject { id: macBar; property bool settingsReady: false }
+    property QtObject dock: QtObject { id: macDock; property bool settingsReady: false }
+    property real t0: 0
+    property var log: []
+    function mod(l) { l.active = true; return l; }
+    component Fake: QtObject {
+        property bool active: false
+        onActiveChanged: if (active) %(root)s.log.push(objectName + "@" + (%(root)s.t0 ? Date.now() - %(root)s.t0 : -1))
+    }
+%(fakes)s
+%(code)s
+    property Timer driver: Timer {
+        property int n: 0
+        interval: 50; repeat: true; running: true
+        onTriggered: {
+            n++;
+            if (n === 1) { %(early)s }
+            if (n === 4) macBar.settingsReady = true;
+            if (n === 6) { macDock.settingsReady = true; %(root)s.settingsReady = true; %(root)s.t0 = Date.now(); }
+            if (n === 30) { console.log("STAGE " + %(root)s.log.join(" ")); Qt.quit(); }
+        }
+    }
+}
+"""
+
+
+def stage_log(code: str, root: str, loaders: tuple[str, ...], early: str = "") -> list[tuple[str, int]]:
+    fakes = "\n".join('    property Fake f_%s: Fake { id: %s; objectName: "%s" }' % (l, l, l) for l in loaders)
+    out = run_qml(STAGE_HARNESS % {"root": root, "fakes": fakes, "code": code, "early": early}, "STAGE")
+    return [(name, int(ms)) for name, ms in (e.split("@") for e in out.split())]
+
+
+SHELL_MODULES = ("desktopL", "widgetsL", "clockL", "decorL", "wmL")
+BAR_SERVICES = ("spotContentL", "screenshotSearchL", "notifAiL")
+
+
+class PostFirstFrameStagingTests(unittest.TestCase):
+    def assert_staged(self, log, order):
+        self.assertEqual([n for n, _ in log], list(order), log)
+        times = [ms for _, ms in log]
+        self.assertGreaterEqual(times[0], 140, f"first module before the first frame: {log}")
+        for a, b in zip(times, times[1:]):
+            self.assertGreaterEqual(b - a, 70, f"two modules in one step: {log}")
+
+    def shell_stage(self, early=""):
+        shell = read("shell")
+        code = block(shell, "property int moduleStage:", "shell.qml") + block(shell, "property bool clockWanted:", "shell.qml")
+        return stage_log(code, "shellRoot", SHELL_MODULES, early)
+
+    def test_shell_modules_load_one_per_step_after_the_first_frame(self):
+        self.assert_staged(self.shell_stage(), ("desktopL", "widgetsL", "wmL", "decorL"))
+
+    def test_early_call_loads_its_module_at_once_and_the_stage_skips_it(self):
+        log = self.shell_stage("wmL.active = true;")
+        self.assertEqual(log[0], ("wmL", -1), log)
+        self.assertEqual([n for n, _ in log[1:]], ["desktopL", "widgetsL", "decorL"], log)
+        self.assertGreaterEqual(log[1][1], 140, log)
+
+    def test_clock_is_not_staged(self):
+        self.assertNotIn("clockL", [n for n, _ in self.shell_stage()])
+
+    def test_clock_with_something_to_keep_loads_one_step_after_the_modules(self):
+        self.assert_staged(self.shell_stage("shellRoot.clockWanted = true;"), ("desktopL", "widgetsL", "wmL", "decorL", "clockL"))
+
+    def test_harness_catches_loading_everything_at_startup(self):
+        old = "    Component.onCompleted: Qt.callLater(function () { [desktopL, widgetsL, clockL, decorL, wmL].forEach(function (l) { l.active = true; }); })\n"
+        log = stage_log(old, "shellRoot", SHELL_MODULES)
+        with self.assertRaises(AssertionError):
+            self.assert_staged(log, ("desktopL", "widgetsL", "wmL", "decorL"))
+
+    def test_bar_services_load_one_per_step_after_the_first_frame(self):
+        code = block(read("MacBar"), "property int serviceStage:", "MacBar.qml")
+        self.assert_staged(stage_log(code, "root", BAR_SERVICES), BAR_SERVICES)
+
+    def test_bar_services_are_url_loaders(self):
+        bar = read("MacBar")
+        for lid, file in (("spotContentL", "SpotlightContent"), ("screenshotSearchL", "ScreenshotSearch"), ("notifAiL", "NotifAi")):
+            self.assertRegex(bar, r'Loader \{ id: %s; active: false; Component\.onCompleted: %s\.setSource\(Qt\.resolvedUrl\("%s\.qml"\)'
+                             % (lid, lid, file) if lid != "screenshotSearchL" else
+                             r'id: screenshotSearchL\n\s*active: false\n\s*Component\.onCompleted: screenshotSearchL\.setSource\(Qt\.resolvedUrl\("ScreenshotSearch\.qml"\)')
+        # opening Spotlight loads both Spotlight services before any bar window reacts
+        self.assertRegex(bar, r"function spotOpen\(mode\) \{ if \(!spotlightEnabled\) return; loadSpotlight\(\);")
+        self.assertRegex(bar, r"else \{ loadSpotlight\(\); spotRequest\+\+; \}")
+
+
+MC_HARNESS = """import QtQml
+QtObject {
+    id: shellRoot
+    function loaded(l) { return l.item; }
+    property QtObject mc: QtObject { id: mcItem; property bool shown: true }
+    property QtObject loader: QtObject { id: mcL; property bool active: true; readonly property var item: active ? mcItem : null }
+%(code)s
+    property var seen: []
+    property Timer driver: Timer {
+        property int n: 0
+        interval: 50; repeat: true; running: true
+        onTriggered: {
+            n++;
+            if (n === 1) mcItem.shown = false;          // closes
+            if (n === 3) mcItem.shown = true;           // reopened before the idle time is up
+            if (n === 8) { shellRoot.seen.push(mcL.active); mcItem.shown = false; }
+            if (n === 16) { shellRoot.seen.push(mcL.active); console.log("MC " + shellRoot.seen.join(" ")); Qt.quit(); }
+        }
+    }
+}
+"""
+
+
+class MissionControlIdleUnloadTests(unittest.TestCase):
+    def unload_trace(self, code: str) -> str:
+        return run_qml(MC_HARNESS % {"code": code}, "MC")
+
+    def test_mission_control_unloads_a_minute_after_it_closes(self):
+        code = block(read("shell"), "Timer {\n        id: mcIdleUnload", "shell.qml")
+        self.assertIn("interval: 60000", code)
+        # same timer at 200 ms: the reopen at 100 ms cancels the first countdown, the close at 400 ms unloads at 600 ms
+        self.assertEqual(self.unload_trace(code.replace("interval: 60000", "interval: 200")), "true false")
+
+    def test_harness_catches_unload_while_open(self):
+        eager = "    property Timer t: Timer { interval: 200; running: !!mcL.item; onTriggered: { mcL.active = false; gc(); } }\n"
+        self.assertNotEqual(self.unload_trace(eager), "true false")
+
+
+CLOCK_HARNESS = """import QtQml
+QtObject {
+    id: shellRoot
+    property bool clockWanted: false
+    property string raw: ""
+    function text() { return raw; }
+    function onLoaded() %(body)s
+    Component.onCompleted: {
+        var out = [];
+        for (const c of %(cases)s) { clockWanted = false; raw = c; onLoaded(); out.push(clockWanted ? 1 : 0); }
+        console.log("CLOCK " + out.join(""));
+        Qt.quit();
+    }
+}
+"""
+
+
+class ClockOnDemandTests(unittest.TestCase):
+    CASES = {
+        "": 0, "{}": 0, "not json": 0,
+        '{"alarms": [{"on": false}], "timer": {"state": "idle"}, "sw": {"running": false, "acc": 0}, "snoozes": []}': 0,
+        '{"alarms": [{"on": false}, {"on": true}]}': 1,
+        '{"timer": {"state": "running"}}': 1,
+        '{"timer": {"state": "paused"}}': 1,
+        '{"sw": {"running": true, "acc": 0}}': 1,
+        '{"sw": {"running": false, "acc": 1200}}': 1,
+        '{"snoozes": [{"at": 1}]}': 1,
+        '{"ringing": {"kind": "alarm"}}': 1,
+    }
+
+    def test_clock_is_wanted_only_with_something_to_keep(self):
+        m = re.search(r"id: clockState\n.*?onLoaded: (\{.*?^        \})\n", read("shell"), re.S | re.M)
+        self.assertIsNotNone(m, "clockState FileView onLoaded not found in shell.qml")
+        import json
+        out = run_qml(CLOCK_HARNESS % {"body": m.group(1), "cases": json.dumps(list(self.CASES))}, "CLOCK")
+        self.assertEqual(out, "".join(str(v) for v in self.CASES.values()))
+
+    def test_hub_clock_calls_load_the_module(self):
+        shell = read("shell")
+        self.assertRegex(shell, r"property var clock: clockL\.item \|\| \(\{")
+        for fn in ("open", "startTimer"):
+            self.assertIn("%s: (...a) => shellRoot.mod(clockL).%s(...a)" % (fn, fn), shell)
+
+
+# ClockApp persistence with a fake store: each case starts cold (file not loaded yet), may start a timer, then the
+# store reports loaded (or failed). Prints "<timer state>/<label> saves=<n> recents=<ms,...>" per case.
+TIMER_HARNESS = """import QtQml
+QtObject {
+    id: root
+    property bool loaded: false
+    property var alarms: []
+    property var cities: []
+    property var timer: ({ state: "idle", total: 0, label: "" })
+    property var sw: ({ running: false, startAt: 0, acc: 0, laps: [] })
+    property var recents: []
+    property var snoozes: []
+    property int saves: 0
+    property string raw: ""
+    property QtObject later: QtObject { id: saveLater; function restart() { root.saves++; } }
+    function text() { return raw; }
+    function refreshTz() { }
+    function storeLoaded() %(loaded)s
+    function storeFailed() { %(failed)s }
+%(code)s
+    Component.onCompleted: {
+        const disk = '{"timer": {"state": "idle", "total": 5000, "label": "disk"}, "recents": [5000]}';
+        const cases = [
+            [true, disk, true], [false, disk, true], [true, "", false],
+            [false, '{"timer": {"state": "paused", "total": 9000, "left": 4000, "label": "disk"}}', true]];
+        var out = [];
+        for (const [cold, file, ok] of cases) {
+            loaded = false; timerDirty = false; saves = 0; recents = []; raw = file;
+            timer = ({ state: "idle", total: 0, label: "" });
+            if (cold) startTimer(60000, "tea");
+            if (ok) storeLoaded(); else storeFailed();
+            out.push(timer.state + "/" + timer.label + " saves=" + saves + " recents=" + recents.join(","));
+        }
+        loaded = true; saves = 0; startTimer(1000, "warm");
+        out.push(timer.state + "/" + timer.label + " saves=" + saves);
+        console.log("TIMER " + out.join(";"));
+        Qt.quit();
+    }
+}
+"""
+
+
+class ClockColdTimerTests(unittest.TestCase):
+    """A hub startTimer can load ClockApp and start the timer before clock.json has loaded."""
+
+    def timer_trace(self, clock: str) -> list[str]:
+        loaded = re.search(r"id: store\n.*?onLoaded: (\{.*?^        \})\n", clock, re.S | re.M)
+        failed = re.search(r"id: store\n.*?onLoadFailed: ([^\n]*)\n", clock, re.S)
+        self.assertTrue(loaded and failed, "store FileView handlers not found in ClockApp.qml")
+        code = "".join(re.search(r"^    %s.*\n" % re.escape(s), clock, re.M).group(0) for s in ("property bool timerDirty:", "function save()"))
+        code += block(clock, "function finishLoad()", "ClockApp.qml") + block(clock, "function startTimer(", "ClockApp.qml")
+        return run_qml(TIMER_HARNESS % {"loaded": loaded.group(1), "failed": failed.group(1), "code": code}, "TIMER").split(";")
+
+    def test_timer_started_before_the_file_loads_survives_and_is_saved(self):
+        self.assertEqual(self.timer_trace(read("ClockApp")), [
+            "running/tea saves=1 recents=60000,5000",      # disk's idle timer does not overwrite it, written once loaded
+            "idle/disk saves=0 recents=5000",              # nothing started: the file wins and nothing is rewritten
+            "running/tea saves=1 recents=60000",           # no file yet: still written once the load gives up
+            "paused/disk saves=0 recents=",
+            "running/warm saves=1",                        # after the load a start saves at once
+        ])
+
+    def test_harness_catches_load_overwriting_the_running_timer(self):
+        clock = read("ClockApp")
+        old = clock.replace("if (o.timer && !root.timerDirty)", "if (o.timer)", 1)
+        self.assertNotEqual(old, clock)
+        self.assertEqual(self.timer_trace(old)[0].split()[0], "idle/disk")
+
+
+# MacBar's Spotlight / screenshot search / notification AI services with fake Loaders (item only while active). Each
+# case starts with nothing loaded and does what a bar window, Spotlight or System Settings may do before the services'
+# post-first-frame stage; it prints the result or the error it hit.
+BAR_STUB_HARNESS = """import QtQml
+QtObject {
+    id: root
+    property bool screenshotSearchEnabled: true
+    function tr(s) { return s; }
+    property QtObject spotImpl: QtObject { property var calls: []; property bool panelOpen: true
+        function ensureConfig() { calls.push("ensureConfig"); } function loadConfig() { calls.push("loadConfig"); }
+        function setConfig(k, v) { calls.push(k); } function maybePrewarm(q) { calls.push("prewarm " + q); } }
+    property QtObject ssImpl: QtObject { property string request: ""; property string script: "/s.py" }
+    property QtObject naImpl: QtObject { property var calls: []; function setConfig(k, v) { calls.push(k + "=" + v); } }
+    property QtObject l1: QtObject { id: spotContentL; property bool active: false; readonly property var item: active ? root.spotImpl : null }
+    property QtObject l2: QtObject { id: screenshotSearchL; property bool active: false; readonly property var item: active ? root.ssImpl : null }
+    property QtObject l3: QtObject { id: notifAiL; property bool active: false; readonly property var item: active ? root.naImpl : null }
+    property var barScreenshotSearch: root.screenshotSearch
+    readonly property var settingsSpot: root.spotContent
+    function loaders() { return [spotContentL.active, screenshotSearchL.active, notifAiL.active].map(a => a ? 1 : 0).join(""); }
+%(code)s
+    Component.onCompleted: {
+        const cases = {
+            reads: () => {
+                const s = root.spotContent, ss = root.screenshotSearch, n = root.notifAi;
+                return [s.panelOpen, s.asking, s.streamBodyText.length, s.streamFirstLine.length, s.isAsk("? x"),
+                    s.items("x", []).length, s.semanticItems("~ x", []).length, s.askItems("? x").length, s.aiEnabled,
+                    s.contentDirs.join(","), s.models.length, ss.script, ss.hits.length, ss.failed || ss.indexFailed,
+                    ss.pending || ss.indexing, n.loaded, n.aiEnabled, n.summaryOn, n.model, n.modelReady].join(",") + " " + loaders();
+            },
+            shotRow: () => root.screenshotItems("shot cat")[0].title + " " + loaders(),
+            spotlightClick: () => { root.spotContent.ensureConfig(); return root.spotImpl.calls.join(",") + " " + (root.spotContent === root.spotImpl) + " " + loaders(); },
+            shotQuery: () => { root.barScreenshotSearch.request = "shot cat";
+                return root.ssImpl.request + " " + (root.barScreenshotSearch === root.ssImpl) + " " + loaders(); },
+            prewarm: () => { root.spotContent.maybePrewarm("? hi"); return root.spotImpl.calls.join(",") + " " + loaders(); },
+            settings: () => { root.settingsSpot.loadConfig(); root.settingsSpot.setConfig("aiEnabled", true); return root.spotImpl.calls.join(","); },
+            notifSettings: () => { root.notifAi.setConfig("notifAiSummary", true); return root.naImpl.calls.join(",") + " " + (root.notifAi === root.naImpl) + " " + loaders(); },
+            idle: () => { root.spotContent.cancelAsk(); root.spotContent.onPanelClosed(); root.spotContent.request(""); return root.spotImpl.calls.join(",") + " " + loaders(); }
+        };
+        var out = [];
+        for (const name in cases) {
+            spotContentL.active = screenshotSearchL.active = notifAiL.active = false;
+            spotImpl.calls = []; naImpl.calls = []; ssImpl.request = "";
+            try { out.push(name + ": " + cases[name]()); } catch (e) { out.push(name + ": ERR " + e); }
+        }
+        console.log("STUB " + out.join(";"));
+        Qt.quit();
+    }
+}
+"""
+
+
+class BarServiceStubTests(unittest.TestCase):
+    """Until the bar services load, readers get closed/empty stand-ins and calls that need a service load it first."""
+
+    def stub_trace(self, bar: str) -> dict[str, str]:
+        lines = "".join(re.search(r"^    %s.*\n" % re.escape(s), bar, re.M).group(0) for s in (
+            "readonly property var spotContent:", "readonly property var screenshotSearch:", "readonly property var notifAi:",
+            "function loadSpotlight()"))
+        code = lines + "".join(block(bar, "QtObject {\n        id: %s" % i, "MacBar.qml")
+                               for i in ("spotContentStub", "screenshotSearchStub", "notifAiStub"))
+        code += block(bar, "function screenshotItems(q)", "MacBar.qml").replace("I18n.tr(", "tr(")
+        out = run_qml(BAR_STUB_HARNESS % {"code": code}, "STUB")
+        return dict(e.split(": ", 1) for e in out.split(";"))
+
+    def test_early_reads_and_calls_never_hit_a_missing_service(self):
+        self.assertEqual(self.stub_trace(read("MacBar")), {
+            "reads": "false,false,0,0,false,0,0,0,false,,0,,0,false,false,false,false,false,,false 000",
+            "shotRow": "Searching screenshots… 000",
+            "spotlightClick": "ensureConfig true 110",   # the bar icon opens Spotlight without spotOpen()
+            "shotQuery": "shot cat true 110",           # the query reaches the loaded search, which bar windows now read
+            "prewarm": "prewarm ? hi 110",
+            "settings": "loadConfig,aiEnabled",
+            "notifSettings": "notifAiSummary=true true 001",
+            "idle": " 000",                              # closing or the idle stop does not load anything
+        })
+
+    def test_harness_catches_null_services(self):
+        bar = read("MacBar")
+        old = bar.replace("!screenshotSearchL.item || q !== screenshotSearch.request", "q !== screenshotSearch.request", 1)
+        for s in ("spotContent", "screenshotSearch", "notifAi"):
+            old = old.replace("readonly property var %s: %sL.item || %sStub" % (s, s, s), "readonly property var %s: %sL.item" % (s, s), 1)
+        self.assertNotEqual(old, bar)
+        trace = self.stub_trace(old)
+        for case in ("reads", "shotRow", "spotlightClick", "shotQuery", "notifSettings"):
+            self.assertIn("ERR TypeError", trace[case], case)
+
+
+CC_HARNESS = """import QtQuick
+QtObject {
+    id: root
+    property bool panelTextWhite: false
+    readonly property bool panelTextDark: !panelTextWhite
+    property real ptk: panelTextDark ? 0 : 1
+    readonly property bool ccDark: true
+    property real ccDk: ccDark ? 1 : 0
+    property bool increaseContrast: false
+    property color accent: "#0A84FF"
+    property string boldFontFamily: ""
+%(fns)s
+%(pal)s
+    Component.onCompleted: {
+        var out = [];
+        for (const dark of [false, true]) {
+            panelTextWhite = dark;
+            out.push([ccPal.fg, ccPal.fg2, ccPal.fg3].map(function (c) { return (0.2126 * c.r + 0.7152 * c.g + 0.0722 * c.b).toFixed(2); }).join(","));
+        }
+        console.log("CC " + out.join(" "));
+        Qt.quit();
+    }
+}
+"""
+
+
+class ControlCenterContrastTests(unittest.TestCase):
+    """V-L1: the Control Center is always dark glass, so its text stays light whatever the panel text tone is."""
+
+    def cc_luma(self, bar: str) -> list[str]:
+        fns = "\n".join(re.search(r"^    function %s\(l, d\).*$" % f, bar, re.M).group(0) for f in ("mixp", "ccMix"))
+        pal = block(bar, "QtObject {\n        id: ccPal", "MacBar.qml")
+        return run_qml(CC_HARNESS % {"fns": fns, "pal": pal}, "CC").split()
+
+    def test_cc_text_is_light_in_light_and_dark_mode(self):
+        for mode in self.cc_luma(read("MacBar")):
+            self.assertTrue(all(float(v) > 0.9 for v in mode.split(",")), mode)
+
+    def test_harness_catches_text_following_the_panel_tone(self):
+        bar = read("MacBar")
+        old = bar.replace("readonly property color fg: root.ccMix(", "readonly property color fg: root.mixp(", 1)
+        self.assertNotEqual(old, bar)
+        light, dark = self.cc_luma(old)
+        self.assertLess(float(light.split(",")[0]), 0.5, light)
 
 
 if __name__ == "__main__":
