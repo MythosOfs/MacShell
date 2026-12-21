@@ -54,18 +54,47 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertLess(show.index("item = it"), show.index("shown()"))
         self.assertIn("Component.onCompleted: if (ov.ctx.open)", ov)
 
-    def test_empty_desktop_right_click_catcher_opens_menu(self):
+    def test_empty_desktop_uses_non_consuming_bind_without_surface(self):
         desk = self.desk
+        # No permanent fullscreen catcher PanelWindow on an empty desktop (VRAM: a bare one costs >5 MiB).
+        self.assertNotIn("macdesktopempty", desk)
+        self.assertNotIn("id: emptyWin", desk)
+        self.assertNotIn("id: emptyPtr", desk)
         self.assertIn("active: root.items.length > 0 || root.anySheetOpen || root.desktopMenuOpen || root.dragActive", desk)
-        catcher = block(desk, "id: emptyWin")
-        self.assertIn("root.items.length === 0", desk)
-        self.assertIn("WlrLayershell.namespace: \"macdesktopempty\"", catcher)
-        self.assertIn("acceptedButtons: Qt.RightButton", catcher)
-        self.assertIn("root.openMenuAt(emptyWin.modelData.name, null, mouse.x, mouse.y)", catcher)
-        self.assertIn("pendingMenu = { screen: screenName, item: it, x: mx, y: my }", desk)
-        self.assertRegex(desk, r"Component\.onCompleted:\s*if\s*\(root\.pendingMenu[\s\S]*?dctx\.show\(pm\.item, pm\.x, pm\.y\)")
-        self.assertNotIn("desktopGlassBackdrop", catcher)
-        self.assertNotIn("DockGlassPanel", catcher)
+        # Right-click only (mouse:273), non-consuming so left clicks and other layers pass through.
+        self.assertIn("mouse:273", desk)
+        self.assertIn("non_consuming = true", desk)
+        self.assertIn('hl.dsp.exec_cmd("qs -c MacShell ipc call desktop menu")', desk)
+        self.assertNotIn("mouse:272", desk)
+        self.assertIn("readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing", desk)
+        self.assertIn('target: "desktop"', desk)
+        self.assertIn("function menu(): void { root.emptyMenuRequest(); }", desk)
+        self.assertIn('if (name === "configreloaded") root.syncEmptyBind();', desk)
+
+    def test_empty_desktop_hit_test_skips_widgets_windows_and_layers(self):
+        desk = self.desk
+        self.assertIn("function pointOverInteractiveWidget(x, y, screenName)", desk)
+        self.assertIn("wd.interactiveRects(screenName)", desk)
+        hit = block(desk, "function handleEmptyHit(text)")
+        self.assertLess(hit.index("pointOverInteractiveWidget(lx, ly, screen.name)"), hit.index("openMenuAt"))
+        self.assertIn("hyprctl monitors -j", desk)
+        self.assertIn("hyprctl clients -j", desk)
+        self.assertIn("monitors[mi].name === screen.name", hit)
+        self.assertIn("clients[ci]", hit)
+        self.assertIn("hyprctl layers -j", desk)
+        self.assertIn("layers[screen.name].levels", hit)
+        self.assertIn('L.namespace === "macwidgets"', hit)
+        self.assertIn("pointOverWidget(lx, ly, screen.name)", hit)
+        self.assertIn("overWidget ? { widget: true } : null", hit)
+        self.assertIn("Qt.callLater(function () { root.openMenuAt(", hit)
+
+    def test_pending_menu_is_cleaned_up_when_no_window_matches(self):
+        desk = self.desk
+        self.assertRegex(desk, r"Timer \{\s*id: pendingMenuT[\s\S]*?interval: 1000[\s\S]*?root\.pendingMenu = null; root\.desktopMenuOpen = false;")
+        self.assertIn("function takePendingMenu(screenName)", desk)
+        self.assertIn("pendingMenuT.stop();", desk)
+        self.assertIn("var pm = root.takePendingMenu(modelData.name);", desk)
+        self.assertIn("if (pm) dctx.show(pm.item, pm.x, pm.y);", desk)
 
     def test_icon_label_elides_right_and_uses_soft_shadow(self):
         icon = read("DesktopIcon.qml")

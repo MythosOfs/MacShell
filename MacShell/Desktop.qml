@@ -71,10 +71,24 @@ Scope {
     property bool anySheetOpen: false
     property bool desktopMenuOpen: false
     property bool dragActive: false
+    readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     property var pendingMenu: null
+    Timer {
+        id: pendingMenuT
+        interval: 1000
+        onTriggered: if (root.pendingMenu !== null) { root.pendingMenu = null; root.desktopMenuOpen = false; }
+    }
     function openMenuAt(screenName, it, mx, my) {
         pendingMenu = { screen: screenName, item: it, x: mx, y: my };
         desktopMenuOpen = true;
+        pendingMenuT.restart();
+    }
+    function takePendingMenu(screenName) {
+        if (root.pendingMenu === null || root.pendingMenu.screen !== screenName) return null;
+        var pm = root.pendingMenu;
+        root.pendingMenu = null;
+        pendingMenuT.stop();
+        return pm;
     }
 
     // ── selection (path → true) ──
@@ -700,29 +714,94 @@ Scope {
     function rescanSoon() { rescan.restart(); }
     Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll && root.xdgDesktop !== ""; triggeredOnStart: true; onTriggered: root.scan() }
 
-    // On an empty desktop the full macdesktop window stays unmounted; this bare input surface catches the right-click
-    // that opens its menu, without any glass/backdrop or sheet content.
-    Variants {
-        model: (root.enabled && root.items.length === 0 && !root.widgetsEditing
-                && !root.anySheetOpen && !root.desktopMenuOpen && !root.dragActive) ? Quickshell.screens : []
-        PanelWindow {
-            id: emptyWin
-            required property var modelData
-            screen: modelData
-            anchors { top: true; bottom: true; left: true; right: true }
-            exclusionMode: ExclusionMode.Ignore
-            color: "transparent"
-            WlrLayershell.namespace: "macdesktopempty"
-            WlrLayershell.layer: WlrLayer.Bottom
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-            mask: Region { item: emptyPtr }
-            MouseArea {
-                id: emptyPtr
-                anchors.fill: parent
-                acceptedButtons: Qt.RightButton
-                onPressed: mouse => root.openMenuAt(emptyWin.modelData.name, null, mouse.x, mouse.y)
+    // On an empty desktop the full macdesktop window stays unmounted (no permanent fullscreen surface/swapchain). A
+    // non-consuming Hyprland right-click bind forwards the click to Desktop's IPC handler, which hit-tests windows,
+    // layers and interactive widgets before opening the overlay menu. Left clicks are not bound and pass through.
+    readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing
+    function syncEmptyBind() {
+        var bind = 'hl.bind("mouse:273", hl.dsp.exec_cmd("qs -c MacShell ipc call desktop menu"), { mouse = true, non_consuming = true }); macshell_desktop_rc = true';
+        var lua = root.emptyBindWanted
+            ? ('if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end; ' + bind)
+            : 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end';
+        Quickshell.execDetached(["hyprctl", "eval", lua]);
+    }
+    onEmptyBindWantedChanged: root.syncEmptyBind()
+    Component.onCompleted: root.syncEmptyBind()
+    Connections {
+        target: root.hasHyprHub ? root.hub : null
+        function onHyprRawEvent(name, data) { if (name === "configreloaded") root.syncEmptyBind(); }
+    }
+    IpcHandler {
+        target: "desktop"
+        function menu(): void { root.emptyMenuRequest(); }
+    }
+    function pointOverInteractiveWidget(x, y, screenName) {
+        var wd = root.hub ? root.hub.widgets : null;
+        var rects = wd && wd.interactiveRects ? wd.interactiveRects(screenName) : [];
+        for (var i = 0; i < rects.length; i++)
+            if (x >= rects[i].x && x <= rects[i].x + rects[i].width && y >= rects[i].y && y <= rects[i].y + rects[i].height) return true;
+        return false;
+    }
+    function emptyMenuRequest() {
+        if (!root.enabled || root.items.length > 0 || root.widgetsEditing || root.desktopMenuOpen
+                || root.anySheetOpen || root.dragActive || root.picking) return;
+        if (emptyHitProc.running) return;
+        emptyHitProc.running = true;
+    }
+    Process {
+        id: emptyHitProc
+        command: ["sh", "-c", 'hyprctl cursorpos; printf "\\n@@@\\n"; hyprctl layers -j; printf "\\n@@@\\n"; hyprctl monitors -j; printf "\\n@@@\\n"; hyprctl clients -j']
+        stdout: StdioCollector { onStreamFinished: root.handleEmptyHit(text) }
+    }
+    function handleEmptyHit(text) {
+        var parts = String(text).split("@@@");
+        if (parts.length < 4) return;
+        var m = /(-?\d+)\s*,\s*(-?\d+)/.exec(parts[0]);
+        if (!m) return;
+        var gx = Number(m[1]), gy = Number(m[2]);
+        var layers, monitors, clients;
+        try { layers = JSON.parse(parts[1]); monitors = JSON.parse(parts[2]); clients = JSON.parse(parts[3]); }
+        catch (err) { return; }
+        var screen = null, lx = 0, ly = 0, scs = Quickshell.screens;
+        for (var i = 0; i < scs.length; i++) {
+            var s = scs[i];
+            if (gx >= s.x && gx < s.x + s.width && gy >= s.y && gy < s.y + s.height) {
+                screen = s; lx = gx - s.x; ly = gy - s.y; break;
             }
         }
+        if (!screen) return;
+        if (root.pointOverInteractiveWidget(lx, ly, screen.name)) return;
+        var mon = null;
+        for (var mi = 0; mi < (monitors || []).length; mi++) if (monitors[mi] && monitors[mi].name === screen.name) { mon = monitors[mi]; break; }
+        var activeIds = {};
+        if (mon) {
+            if (mon.activeWorkspace && mon.activeWorkspace.id !== undefined) activeIds[String(mon.activeWorkspace.id)] = true;
+            if (mon.specialWorkspace && mon.specialWorkspace.id !== undefined && mon.specialWorkspace.id >= 0) activeIds[String(mon.specialWorkspace.id)] = true;
+        }
+        for (var ci = 0; ci < (clients || []).length; ci++) {
+            var c = clients[ci];
+            if (!c || c.mapped === false || c.hidden === true) continue;
+            if (!c.workspace || activeIds[String(c.workspace.id)] !== true) continue;
+            var at = c.at || c.position, sz = c.size;
+            if (at && sz && gx >= at[0] && gx < at[0] + sz[0] && gy >= at[1] && gy < at[1] + sz[1]) return;
+        }
+        if (layers && layers[screen.name] && layers[screen.name].levels) {
+            var lv = layers[screen.name].levels;
+            for (var k in lv) {
+                var arr = lv[k] || [];
+                for (var n = 0; n < arr.length; n++) {
+                    var L = arr[n];
+                    if (!L || L.namespace === "macwidgets") continue;
+                    var lx0 = Number(L.x) || 0, ly0 = Number(L.y) || 0, lw = Number(L.w) || 0, lh = Number(L.h) || 0;
+                    if (lw <= 0 || lh <= 0) continue;
+                    var inGlobal = gx >= lx0 && gx < lx0 + lw && gy >= ly0 && gy < ly0 + lh;
+                    var inLocal = lx >= lx0 && lx < lx0 + lw && ly >= ly0 && ly < ly0 + lh;
+                    if (inGlobal || inLocal) return;
+                }
+            }
+        }
+        var overWidget = root.pointOverWidget(lx, ly, screen.name);
+        Qt.callLater(function () { root.openMenuAt(screen.name, overWidget ? { widget: true } : null, lx, ly); });
     }
 
     Variants {
@@ -744,10 +823,9 @@ Scope {
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
-            Component.onCompleted: if (root.pendingMenu && root.pendingMenu.screen === modelData.name) {
-                var pm = root.pendingMenu;
-                root.pendingMenu = null;
-                dctx.show(pm.item, pm.x, pm.y);
+            Component.onCompleted: {
+                var pm = root.takePendingMenu(modelData.name);
+                if (pm) dctx.show(pm.item, pm.x, pm.y);
             }
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
