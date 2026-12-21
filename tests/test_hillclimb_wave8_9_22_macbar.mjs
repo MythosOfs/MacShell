@@ -6,13 +6,14 @@
 //   node tests/test_hillclimb_wave8_9_22_macbar.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(p, import.meta.url), "utf8");
 const mbSrc = read("../MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, lruPut };`)();
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml", "SpotlightWindow.qml"].map((f) => read(`../MacShell/${f}`)).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml", "SpotlightWindow.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : read(`../MacShell/${f}`)).join("\n");
 const shell = read("../MacShell/shell.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
@@ -367,7 +368,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
 
 // ── a handler set twice on one object ("Property value set multiple times") fails the whole MacBar type at load time, which
 // qmllint does not report: every object's direct onXxx: handlers must be unique ──
-for (const [name, text] of [["MacBar.qml", read("../MacShell/MacBar.qml")], ["MacBarScreen.qml", read("../MacShell/MacBarScreen.qml")], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
+for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScreen.qml", read("../MacShell/MacBarScreen.qml")], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
     const stack = [new Map()];
     let line = 1, i = 0, atLineStart = true;
     while (i < text.length) {

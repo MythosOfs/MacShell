@@ -30,14 +30,15 @@ Item {
     // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
     // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
     // sustained motion like drag/resize/hover sweep), then drops `cap.wantLive` to false while keeping the
-    // capture source attached and refreshing via a low-rate single-shot snap with gentle idle backoff
-    // (`idleSnapMs` 2.5 s -> 5 s -> `idleSnapMaxMs` 10 s, <= 0.4 Hz) so static overlapping windows stay
-    // well under <3 ms/s idle CPU instead of 60 ready/s (~41.6 ms/s).
+    // capture source attached and refreshing via a few single-shot settle snaps with backoff (`idleSnapMs` 2.5 s
+    // -> 5 s -> `idleSnapMaxMs` 10 s). After `idleSnapLimit` snaps it stays quiet until the next activity: every
+    // snap wakes several threads (~60-90 wakeups), so endless 10 s snaps alone kept a static overlap at ~7 wakeups/s.
     property bool paceIdle: false
     property int initialBurstMs: 200
     property int burstMs: 1300
     property int idleSnapMs: 2500
     property int idleSnapMaxMs: 10000
+    property int idleSnapLimit: 3
     property int activityTick: 0
     property bool burstActive: false
     property real burstStartedAt: 0
@@ -120,6 +121,7 @@ Item {
         repeat: true
         running: glassCap.paceIdle && glassCap.wantLive && !glassCap.burstActive
                  && glassCap.armed && !glassCap.hold && !glassCap.settling
+                 && glassCap.idleSnapCount < glassCap.idleSnapLimit
         onTriggered: {
             if (glassCap.armed && !glassCap.streamLive) {
                 glassCap.idleSnapCount++;

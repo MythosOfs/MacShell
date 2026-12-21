@@ -13,11 +13,11 @@ import unittest
 
 
 SCRIPT = Path(__file__).resolve().parents[1] / "MacShell" / "assets" / "screenshot-search.py"
-MACBAR = Path(__file__).resolve().parents[1] / "MacShell" / "MacBar.qml"
+SHOT_BACKEND = Path(__file__).resolve().parents[1] / "MacShell" / "MacBarScreenshotBackend.qml"
 
 
 def extract_shot_finish_script():
-    text = MACBAR.read_text(encoding="utf-8")
+    text = SHOT_BACKEND.read_text(encoding="utf-8")
     marker = "readonly property string shotFinishScript: ["
     start = text.index(marker) + len(marker) - 1
     end = text.index('].join("\\n")', start) + 1

@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { qmlSource } from "./qml_source.mjs";
 
 const src = f => readFileSync(new URL(`../contrib/helium-tab-mixer/extension/${f}`, import.meta.url), "utf8");
 const plain = x => JSON.parse(JSON.stringify(x));   // objects from the vm realm fail deepStrictEqual
@@ -277,7 +278,7 @@ function page() {
 }
 
 {   // MacBar.qml heliumParse: the shell side of the bridge protocol
-    const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+    const qml = qmlSource("MacBar.qml");
     const at = qml.indexOf("function heliumParse(");
     assert.notEqual(at, -1);
     let end = qml.indexOf("{", at) + 1;

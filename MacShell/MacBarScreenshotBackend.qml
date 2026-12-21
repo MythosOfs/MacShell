@@ -1,9 +1,59 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Wayland
+import "shared/I18n.js" as I18n
+import "shared/FileUrl.js" as FileUrl
 
 Scope {
     property var barCtx: null
+    readonly property string shotFinishScript: [
+        "d=\"$1\"; sv=\"$2\"; cl=\"$3\"; nt=\"$4\"; tmp=\"$5\"; g=\"$6\"; dk=\"$7\"; ss=\"$8\"; wm=\"$9\"; wa=\"${10}\"; wb=\"${11}\"; wc=\"${12}\"",
+        "mkdir -p -m 700 -- \"$(dirname \"$tmp\")\" 2>/dev/null || true",
+        "if [ \"$g\" = '@' ]; then :; elif [ -n \"$g\" ]; then grim -g \"$g\" \"$tmp\"; else grim \"$tmp\"; fi || exit 1",
+        "[ -s \"$tmp\" ] || exit 1",
+        "f=\"$tmp\"",
+        "if [ \"$sv\" = 1 ]; then",
+        "  if [ \"$dk\" = 1 ]; then d=''; else [ -z \"$d\" ] && d=\"$HOME/Pictures/Screenshots\"; fi",
+        "  [ -z \"$d\" ] && d=\"$(xdg-user-dir DESKTOP 2>/dev/null)\"",
+        "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
+        "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
+        "  b=\"$d/Screenshot-$(date +%F_%H-%M-%S)\"; n=\"$b.png\"; i=2",
+        "  while [ -e \"$n\" ] && [ \"$i\" -lt 100 ]; do n=\"$b-$i.png\"; i=$((i + 1)); done",
+        "  stage=\"$d/.macshot-$$.png.part\"",
+        "  if mkdir -p -- \"$d\"; then",
+        "    if mv -f -- \"$tmp\" \"$stage\" && [ -s \"$stage\" ] && [ ! -e \"$tmp\" ]; then",
+        "      f=\"$stage\"",
+        "    elif [ -s \"$tmp\" ]; then",
+        "      [ -e \"$stage\" ] && [ ! -s \"$stage\" ] && rm -f -- \"$stage\"",
+        "      f=\"$tmp\"",
+        "    elif [ -s \"$stage\" ]; then",
+        "      f=\"$stage\"",
+        "    fi",
+        "    if [ \"$f\" = \"$stage\" ]; then",
+        "      [ -n \"$ss\" ] && [ -n \"$wm\" ] && python3 -S -B \"$ss\" tag -- \"$stage\" \"$wm\" \"$wa\" \"$wb\" \"$wc\" 2>/dev/null || true",
+        "      if mv -f -- \"$stage\" \"$n\" && [ -s \"$n\" ] && [ ! -e \"$stage\" ]; then",
+        "        f=\"$n\"",
+        "      elif [ -s \"$stage\" ]; then",
+        "        f=\"$stage\"",
+        "      elif [ -s \"$n\" ]; then",
+        "        f=\"$n\"",
+        "      fi",
+        "    fi",
+        "  fi",
+        "fi",
+        "[ -s \"$f\" ] || exit 1",
+        "copied=0",
+        "if [ \"$cl\" = 1 ] && wl-copy --type image/png < \"$f\"; then copied=1; fi",
+        "if [ \"$sv\" != 1 ] && [ \"$copied\" = 1 ]; then",
+        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'",
+        "  rm -f -- \"$tmp\"",
+        "else",
+        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot saved' \"$f\"",
+        "  printf 'SAVED:%s\\n' \"$f\"",
+        "fi",
+        "true"
+    ].join("\n")
     function shotFinish(geom, tmpPath, meta) {
         barCtx.playSound("shutter", 0.8);
         var tmp = tmpPath || (barCtx.shotTmp + "/macshot-out-" + Date.now() + ".png");
@@ -12,7 +62,7 @@ Scope {
         var wa = meta && meta.arg1 !== undefined ? String(meta.arg1) : (wm === "geom" ? String(geom) : "");
         var wb = meta && meta.arg2 !== undefined ? String(meta.arg2) : "";
         var wc = meta && meta.arg3 !== undefined ? String(meta.arg3) : "";
-        barCtx.shotQueue = barCtx.shotQueue.concat([["sh", "-c", barCtx.shotFinishScript, "sh", barCtx.screenshotDir, save ? "1" : "0", barCtx.screenshotClipboard ? "1" : "0",
+        barCtx.shotQueue = barCtx.shotQueue.concat([["sh", "-c", shotFinishScript, "sh", barCtx.screenshotDir, save ? "1" : "0", barCtx.screenshotClipboard ? "1" : "0",
                         barCtx.screenshotNotify ? "1" : "0", tmp, geom, barCtx.screenshotDesktop ? "1" : "0",
                         barCtx.screenshotSearch.script, wm, wa, wb, wc]]);
         barCtx.shotRunNext();
@@ -40,6 +90,176 @@ Scope {
             barCtx.shotBusy = false;
             if (code === 0) barCtx.shotOpen = true;
             else barCtx.shotClose();
+        }
+    }
+    // the region picker: every output frozen and dimmed, a drag selects the area
+    Variants {
+        model: barCtx && barCtx.shotOpen ? Quickshell.screens : []
+        PanelWindow {
+            id: shw
+            required property var modelData
+            screen: modelData
+            anchors { left: true; right: true; top: true; bottom: true }
+            color: "transparent"
+            exclusionMode: ExclusionMode.Ignore
+
+            WlrLayershell.namespace: "macshot"
+            WlrLayershell.layer: WlrLayer.Overlay
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
+
+            readonly property string snap: FileUrl.fromPath(barCtx.shotTmp + "/macshot-" + barCtx.shotId + "-" + modelData.name + ".ppm")
+            readonly property real k: frozen.implicitWidth > 0 ? frozen.implicitWidth / width : 1     // snapshot pixels per logical pixel
+            property real ax: 0
+            property real ay: 0
+            property real px: 0
+            property real py: 0
+            property real selX: 0
+            property real selY: 0
+            property real selW: 0
+            property real selH: 0
+            property bool dragging: false
+            property bool grabbing: false
+            readonly property bool hasSel: selW > 1 && selH > 1
+
+            function capture(x, y, w, h) {
+                if (grabbing) return;
+                grabbing = true;
+                selX = Math.round(x); selY = Math.round(y); selW = Math.round(w); selH = Math.round(h);
+                grabTimer.restart();
+            }
+            Timer {
+                id: grabTimer
+                interval: 40                         // let the cut-out settle at its final size before it is grabbed
+                onTriggered: {
+                    if (frozen.status === Image.Loading) { grabTimer.restart(); return; }
+                    if (frozen.status !== Image.Ready || !cutLoader.item) { barCtx.shotClose(); return; }
+                    var out = barCtx.shotTmp + "/macshot-out-" + Date.now() + ".png";
+                    var kk = shw.k;
+                    var meta = {
+                        mode: "region",
+                        arg1: shw.modelData ? (shw.modelData.name || "") : "",
+                        arg2: String(Math.round(shw.selX + shw.selW / 2)),
+                        arg3: String(Math.round(shw.selY + shw.selH / 2))
+                    };
+                    var ok = cut.grabToImage(function (res) {
+                        var saved = res.saveToFile(out);
+                        barCtx.shotClose();
+                        if (saved) barCtx.shotFinish("@", out, meta);
+                    }, Qt.size(Math.max(1, Math.round(shw.selW * kk)), Math.max(1, Math.round(shw.selH * kk))));
+                    if (!ok) barCtx.shotClose();
+                }
+            }
+
+            Item {
+                id: sroot
+                anchors.fill: parent
+                focus: true
+                Component.onCompleted: forceActiveFocus()
+                NumberAnimation on opacity { from: 0; to: 1; duration: 120 }
+                Keys.onPressed: event => {
+                    if (event.key === Qt.Key_Escape) { barCtx.shotClose(); event.accepted = true; }
+                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
+                        shw.capture(0, 0, shw.width, shw.height);
+                        event.accepted = true;
+                    }
+                }
+
+                Image {
+                    id: frozen; anchors.fill: parent; source: FileUrl.fromPath(shw.snap); fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
+                    sourceSize.width: 7680    // cap: k follows implicitWidth, so the crop stays exact even if a snapshot is ever larger
+                    onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
+                }
+                // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)
+                Rectangle { visible: !shw.hasSel; anchors.fill: parent; color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: 0; width: shw.width; height: Math.max(0, shw.selY); color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY + shw.selH; width: shw.width; height: Math.max(0, shw.height - (shw.selY + shw.selH)); color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY; width: Math.max(0, shw.selX); height: shw.selH; color: "black"; opacity: 0.42 }
+                Rectangle { visible: shw.hasSel; x: shw.selX + shw.selW; y: shw.selY; width: Math.max(0, shw.width - (shw.selX + shw.selW)); height: shw.selH; color: "black"; opacity: 0.42 }
+
+                // the selected area, undimmed. Only populates a crop-sized ShaderEffectSource while grabbing so grabToImage captures native pixels without a second full-screen Image decode
+                Item {
+                    id: cut
+                    visible: shw.hasSel
+                    x: shw.selX; y: shw.selY; width: shw.selW; height: shw.selH
+                    clip: true
+                    Loader {
+                        id: cutLoader
+                        active: shw.grabbing && shw.hasSel && frozen.status === Image.Ready
+                        anchors.fill: parent
+                        sourceComponent: ShaderEffectSource {
+                            sourceItem: frozen
+                            sourceRect: Qt.rect(cut.x, cut.y, cut.width, cut.height)
+                            textureSize: Qt.size(Math.max(1, Math.round(cut.width * shw.k)), Math.max(1, Math.round(cut.height * shw.k)))
+                            live: false
+                            smooth: true
+                        }
+                    }
+                }
+                Rectangle {
+                    visible: shw.hasSel && !shw.grabbing
+                    x: cut.x - 1; y: cut.y - 1; width: cut.width + 2; height: cut.height + 2
+                    color: "transparent"
+                    border.width: 1.5
+                    border.color: "white"
+                }
+
+                // size badge follows the pointer while selecting
+                Rectangle {
+                    visible: shw.hasSel && !shw.grabbing
+                    x: Math.max(8, Math.min(shw.width - width - 8, shw.px + 14))
+                    y: Math.max(8, Math.min(shw.height - height - 8, shw.py + 18))
+                    width: sizeTxt.implicitWidth + 18; height: 24; radius: 12
+                    color: Qt.rgba(0, 0, 0, 0.72)
+                    Text {
+                        id: sizeTxt
+                        anchors.centerIn: parent
+                        text: Math.round(shw.selW * shw.k) + " \u00D7 " + Math.round(shw.selH * shw.k)
+                        color: "white"
+                        font.family: barCtx.fontForWeight(Font.Medium, barCtx.fontFamily); font.pixelSize: 12; font.weight: Font.Medium
+                    }
+                }
+                Rectangle {
+                    visible: !shw.hasSel && !shw.grabbing
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: 56
+                    width: hintTxt.implicitWidth + 28; height: 32; radius: 16
+                    color: Qt.rgba(0, 0, 0, 0.72)
+                    Text {
+                        id: hintTxt
+                        anchors.centerIn: parent
+                        text: I18n.tr("Drag to select an area   \u2022   Return: whole screen   \u2022   Esc: cancel")
+                        color: "white"
+                        font.family: barCtx.fontForWeight(Font.Normal, barCtx.fontFamily); font.pixelSize: 13
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    hoverEnabled: true
+                    acceptedButtons: Qt.LeftButton | Qt.RightButton
+                    cursorShape: Qt.CrossCursor
+                    onPressed: m => {
+                        if (m.button === Qt.RightButton) { barCtx.shotClose(); return; }
+                        if (shw.grabbing) return;
+                        shw.dragging = true;
+                        shw.ax = m.x; shw.ay = m.y; shw.px = m.x; shw.py = m.y;
+                        shw.selX = m.x; shw.selY = m.y; shw.selW = 0; shw.selH = 0;
+                    }
+                    onPositionChanged: m => {
+                        shw.px = m.x; shw.py = m.y;
+                        if (!shw.dragging) return;
+                        var x2 = Math.max(0, Math.min(shw.width, m.x)), y2 = Math.max(0, Math.min(shw.height, m.y));
+                        shw.selX = Math.min(shw.ax, x2); shw.selY = Math.min(shw.ay, y2);
+                        shw.selW = Math.abs(x2 - shw.ax); shw.selH = Math.abs(y2 - shw.ay);
+                    }
+                    onReleased: m => {
+                        if (!shw.dragging) return;
+                        shw.dragging = false;
+                        if (shw.selW >= 4 && shw.selH >= 4) shw.capture(shw.selX, shw.selY, shw.selW, shw.selH);
+                        else { shw.selW = 0; shw.selH = 0; }
+                    }
+                }
+            }
         }
     }
 }

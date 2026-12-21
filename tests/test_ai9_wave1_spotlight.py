@@ -876,8 +876,10 @@ class QmlWiringSecurityTests(unittest.TestCase):
         self.assertNotIn("spPreviewProc", bar)
         self.assertIn("function handleSpotlightClientLine(line)", bar)
         self.assertRegex(bar, r"stdout:\s*SplitParser\s*\{\s*onRead:\s*line\s*=>\s*root\.handleSpotlightClientLine\(line\)")
-        self.assertIn('op: "search"', bar)
-        self.assertIn('op: "preview"', bar)
+        backend = (MACBAR_QML.parent / "MacBarSpotlightBackend.qml").read_text(encoding="utf-8")   # the client's request builders
+        self.assertNotIn("spPreviewProc", backend)
+        self.assertIn('op: "search"', backend)
+        self.assertIn('op: "preview"', backend)
         self.assertRegex(bar, r"id:\s*spPreviewWatchdog[\s\S]*?interval:\s*4000[\s\S]*?running:\s*fileSearchProc\.running\s*&&\s*root\.spPreviewInFlight")
         lookup = _qml_function(bar, "lookupWord")
         self.assertIn(r"if (/[\/\\?#]/.test(clean)) return;", lookup)

@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { qmlSource } from "./qml_source.mjs";
 
 const ROOT = new URL("..", import.meta.url).pathname;
 const read = (rel) => readFileSync(join(ROOT, rel), "utf8");
@@ -20,7 +21,7 @@ function lift(src, name, indent = "    ", env = {}) {
 
 // ── 1. R4-BUG-050: MacBar ccLayout `free` uses the flat occ map (y * 4096 + x) ──
 {
-    const bar = read("MacShell/MacBar.qml");
+    const bar = qmlSource("MacBar.qml");
     assert.doesNotMatch(bar, /occ\[[^\]]+\]\s*\[[^\]]+\]/, "ccLayout must not index occ two-dimensionally");
     const catalog = {
         wifi: { id: "wifi", w: 2, h: 1 }, bluetooth: { id: "bluetooth", w: 2, h: 1 },

@@ -1,14 +1,15 @@
 // Tests WindowDecor & MinimizeFx wiring, overlap/cancel safety, focus event routing, and restore stack order.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const shellQml = read("../MacShell/shell.qml");
 const decorQml = read("../MacShell/WindowDecor.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");
 const safeCapQml = read("../MacShell/SafeCapture.qml");
-const dockQml = read("../MacShell/MacDock.qml");
-const barQml = read("../MacShell/MacBar.qml");
+const dockQml = qmlSource("MacDock.qml");
+const barQml = qmlSource("MacBar.qml");
 
 function extractFn(src, name) {
     const marker = `function ${name}(`;

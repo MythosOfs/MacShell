@@ -4,8 +4,9 @@ import { readFileSync, mkdtempSync, writeFileSync, chmodSync, readFileSync as rf
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacBar.qml");
 const head = qml.indexOf("function buildKeyCommand(");
 const start = qml.indexOf("{", qml.indexOf(")", head)) + 1;
 let end = start;

@@ -4,9 +4,10 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import vm from "node:vm";
+import { qmlSource } from "./qml_source.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const bar = fs.readFileSync(path.join(ROOT, "MacShell/MacBar.qml"), "utf8");
+const bar = qmlSource("MacBar.qml");
 
 function extractBlock(src, marker) {
     const a = src.indexOf(marker);

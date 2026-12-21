@@ -2,8 +2,9 @@
 // Usage: node tests/test_audio_mixer.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacBar.qml");
 
 function extractFn(name) {
     const decl = qml.indexOf(`function ${name}(`);

@@ -1,10 +1,11 @@
 // Tests Spotlight's settingsItems() and homeItems() against the real settingsPanes catalog in MacDock.qml.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
-const dockQml = read("../MacShell/MacDock.qml");
-const barQml = read("../MacShell/MacBar.qml");
+const dockQml = qmlSource("MacDock.qml");
+const barQml = qmlSource("MacBar.qml", "root.");
 
 function extractBracketed(src, marker, open, close) {
     const start = src.indexOf(open, src.indexOf(marker));
@@ -23,7 +24,7 @@ assert.ok(settingsPanes.length >= 20, "settingsPanes catalog must contain Settin
 
 const settingsBody = extractBracketed(barQml, "function settingsItems(q, limit)", "{", "}").slice(1, -1);
 const actionBody = extractBracketed(barQml, "function actionItems(q, prefixOnly)", "{", "}").slice(1, -1);
-const homeBody = extractBracketed(barQml, "function homeItems(q)", "{", "}").slice(1, -1);
+const homeBody = extractBracketed(qmlSource("MacBar.qml"), "function homeItems(q)", "{", "}").slice(1, -1);
 
 const settingsItemsFn = new Function("q", "limit", "hub", "root", "I18n", settingsBody);
 const actionItemsFn = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", actionBody);
@@ -39,7 +40,7 @@ const I18n = { tr: (s) => s };
 function query(q, opts = {}) {
     const opened = [];
     const hub = { dock: { settingsEnabled: opts.enabled !== false, settingsPanes } };
-    const root = { openSettings: (id) => opened.push(id), lockScreen: () => {}, sleepMachine: () => {}, logOut: () => {} };
+    const root = { hub, openSettings: (id) => opened.push(id), lockScreen: () => {}, sleepMachine: () => {}, logOut: () => {} };
     const items = settingsItemsFn(q, opts.limit, hub, root, I18n);
     return { items, opened };
 }
@@ -50,6 +51,7 @@ function queryHome(q, { apps = [], wins = [], enabled = true, translate = I18n.t
     let locked = false;
     const hub = { dock: { settingsEnabled: enabled, settingsPanes } };
     const root = {
+        hub,
         openSettings: (id) => opened.push(id),
         lockScreen: () => { locked = true; },
         sleepMachine: () => {},

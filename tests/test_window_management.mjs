@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const wmJsSrc = read("../MacShell/WindowMgmt.js").replace(/^\s*\.pragma\s+library\s*/m, "");
@@ -10,8 +11,8 @@ const wmQml = read("../MacShell/WindowMgmt.qml");
 const mcQml = read("../MacShell/MissionControl.qml");
 const shellQml = read("../MacShell/shell.qml");
 const decorQml = read("../MacShell/WindowDecor.qml");
-const barQml = read("../MacShell/MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
-const dockQml = read("../MacShell/MacDock.qml");
+const barQml = qmlSource("MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
+const dockQml = qmlSource("MacDock.qml");
 const settingsQml = Object.values(loadSources()).join("\n");
 const desktopQml = read("../MacShell/Desktop.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");

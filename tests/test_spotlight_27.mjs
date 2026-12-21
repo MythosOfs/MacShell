@@ -1,8 +1,9 @@
 // macOS 27 Spotlight (Item 370): scope chips route the query to one result kind; pill / panel / chip wiring stays in place.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
-const bar = ["MacBar", "MacBarScreen", "SpotlightPanel", "SpChipRow"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar", "MacBarScreen", "SpotlightPanel", "SpChipRow"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml") : readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 
 // cut a QML JS function out of MacBar.qml by brace matching, so the test runs the shipped code
 function qmlFunction(name) {

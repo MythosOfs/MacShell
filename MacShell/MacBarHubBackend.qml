@@ -2,9 +2,13 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
+import Quickshell.Networking
 import Quickshell.Services.Pipewire
+import Quickshell.Services.Notifications
 import "shared/FileUrl.js" as FileUrl
 import "MenuBar.js" as MenuBar
+import "FocusModes.js" as FocusModes
+import "TvMode.js" as TvMode
 import "NotifAi.js" as NotifAiLogic
 
 Scope {
@@ -774,5 +778,801 @@ Scope {
         try { e = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(app) : null; } catch (err) { e = null; }
         var nm = (e && e.icon) ? e.icon : app.toLowerCase();
         return Quickshell.iconPath(nm, true) || "";
+    }
+    function toggleWifi() {
+        var want = !barCtx.wifiOn;
+        var s = ++barCtx.wifiOptSeq;
+        ++barCtx.airplaneOptSeq;
+        barCtx.airplaneOpt = -1;
+        barCtx.wifiOpt = want ? 1 : 0;
+        barCtx.lazyIds.wifiOptTimer.restart();
+        if (Networking.backend !== NetworkBackendType.None) {
+            Networking.wifiEnabled = want;
+        } else {
+            var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
+            if (!barCtx.lazyIds.wifiToggleProc.running) {
+                barCtx.lazyIds.wifiToggleProc.seq = s;
+                barCtx.lazyIds.wifiToggleProc.command = cmd;
+                barCtx.lazyIds.wifiToggleProc.running = true;
+            } else {
+                Quickshell.execDetached(cmd);
+            }
+        }
+    }
+    function toggleAirplane() {
+        var turningOff = barCtx.airplane;
+        var s = ++barCtx.airplaneOptSeq;
+        barCtx.airplaneOpt = turningOff ? 0 : 1;
+        ++barCtx.wifiOptSeq;
+        ++barCtx.btOptSeq;
+        barCtx.wifiOpt = turningOff ? 1 : 0;
+        barCtx.btOpt = turningOff ? 1 : 0;
+        barCtx.lazyIds.wifiOptTimer.restart();
+        barCtx.lazyIds.btOptTimer.restart();
+        var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all"];
+        if (!barCtx.lazyIds.airplaneToggleProc.running) {
+            barCtx.lazyIds.airplaneToggleProc.seq = s;
+            barCtx.lazyIds.airplaneToggleProc.command = cmd;
+            barCtx.lazyIds.airplaneToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
+    }
+    function toggleBt() {
+        var want = !barCtx.btOn;
+        var s = ++barCtx.btOptSeq;
+        ++barCtx.airplaneOptSeq;
+        barCtx.airplaneOpt = -1;
+        barCtx.btOpt = want ? 1 : 0;
+        barCtx.lazyIds.btOptTimer.restart();
+        var cmd = ["sh", "-c",
+            want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
+                 : "bluetoothctl power off"];
+        if (!barCtx.lazyIds.btToggleProc.running) {
+            barCtx.lazyIds.btToggleProc.seq = s;
+            barCtx.lazyIds.btToggleProc.command = cmd;
+            barCtx.lazyIds.btToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
+    }
+    function toggleConnection(c) {
+        if (!c || !c.name) return;
+        var ent = connPendingEntry(c.name);
+        var curActive = ent !== null ? ent.target : !!c.active;
+        var want = !curActive;
+        barCtx.connPending = barCtx.connPending.filter(function (x) { return x.name !== c.name; }).concat([{ name: c.name, target: want }]);
+        barCtx.lazyIds.connPendingTimer.restart();
+        var args = curActive ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
+        if (!barCtx.lazyIds.connToggleProc.running) {
+            barCtx.lazyIds.connToggleProc.connName = c.name;
+            barCtx.lazyIds.connToggleProc.command = args;
+            barCtx.lazyIds.connToggleProc.running = true;
+        } else {
+            Quickshell.execDetached(args);
+            barCtx.lazyIds.connectionRefresh.restart();
+        }
+    }
+    function toggleAirDrop() {
+        if (barCtx.airdropTool === "") {
+            Quickshell.execDetached(["notify-send", "AirDrop", "Install LocalSend, KDE Connect, or Warpinator for nearby file sharing"]);
+            return;
+        }
+        // stop only the app itself by its process name, not every process whose command line mentions it (BUG-023)
+        if (barCtx.airdropTool === "localsend" || barCtx.airdropTool === "localsend_app") {
+            if (barCtx.airdropActive) {
+                Quickshell.execDetached(["pkill", "-x", "localsend|localsend_app"]);
+                barCtx.airdropActive = false;
+            } else {
+                Quickshell.execDetached([barCtx.airdropTool]);
+                barCtx.airdropActive = true;
+            }
+        } else if (barCtx.airdropTool === "kdeconnect-cli") {
+            // the switch is the KDE Connect daemon: off stops it, on starts it (D-Bus activation through kdeconnect-cli) (BUG-024)
+            if (barCtx.airdropActive) Quickshell.execDetached(["pkill", "-x", "kdeconnectd"]);
+            else Quickshell.execDetached(["kdeconnect-cli", "--refresh"]);
+            barCtx.airdropActive = !barCtx.airdropActive;
+            airdropRecheck.restart();
+        } else if (barCtx.airdropTool === "warpinator") {
+            if (barCtx.airdropActive) { Quickshell.execDetached(["pkill", "-f", "warpinator"]); barCtx.airdropActive = false; }
+            else { Quickshell.execDetached(["warpinator"]); barCtx.airdropActive = true; }
+        }
+    }
+    function setFocusMode(id, isAuto) {
+        var nextId = String(id || "");
+        var prevProf = barCtx.activeFocusProfile;
+        var nextProf = nextId !== "" ? FocusModes.findProfile(barCtx.focusProfiles, nextId) : null;
+        if (nextId !== "" && !nextProf) nextProf = FocusModes.findProfile(barCtx.focusProfiles, "dnd");
+        var resolvedId = nextProf ? nextProf.id : "";
+        if (!isAuto) {
+            var schedNow = FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date());
+            barCtx.focusManualOverride = (resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
+        }
+        barCtx.focusAutoActive = !!isAuto && resolvedId !== "";
+        if (barCtx.focusActiveId !== resolvedId) barCtx.focusActiveId = resolvedId;
+        var on = resolvedId !== "";
+        if (barCtx.dnd !== on) barCtx.dnd = on;
+        if (barCtx.notifDnd !== on) barCtx.notifDnd = on;
+        if (on) barCtx.sh("dunstctl set-paused true 2>/dev/null || makoctl mode -a do-not-disturb 2>/dev/null || swaync-client -dn 2>/dev/null");
+        else barCtx.sh("dunstctl set-paused false 2>/dev/null || makoctl mode -r do-not-disturb 2>/dev/null || swaync-client -df 2>/dev/null");
+        if (nextProf && nextProf.autoGaming && !barCtx.gamingMode) barCtx.gamingMode = true;
+        else if (prevProf && prevProf.autoGaming && (!nextProf || !nextProf.autoGaming) && barCtx.gamingMode) barCtx.gamingMode = false;
+        // Per-Focus wallpaper: apply when profile defines one, restore previous wallpaper on exit
+        if (nextProf && nextProf.wallpaper) {
+            if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
+            barCtx.applyFocusWallpaper(nextProf.wallpaper);
+        } else if (prevProf && prevProf.wallpaper && barCtx.focusPrevWallpaper !== "") {
+            var restore = barCtx.focusPrevWallpaper;
+            barCtx.focusPrevWallpaper = "";
+            barCtx.applyFocusWallpaper(restore);
+            if (barCtx.spacesActive) barCtx.lazyIds.spaceWallT.restart();      // per-Space wallpapers: the Space now in front may have changed meanwhile
+        }
+    }
+    function resetSettings() {
+        barCtx.setTvMode(false);       // leave TV mode the normal way first: its off-command (monitor / audio hook) still has to run
+        barCtx.barEnabled = true;
+        // stop a running animated wallpaper before clearing its keys, so mpvpaper does not survive the reset
+        if (barCtx.wallpaperVideo !== "")
+            Quickshell.execDetached(["sh", "-c", barCtx.stopVideoScript]);
+        barCtx.darkMode = true; barCtx.appearanceMode = "dark"; barCtx.accent = "#0a84ff"; barCtx.fontFamily = "Open Runde"; barCtx.glassOpacity = 0.42; barCtx.glassBlur = 5; barCtx.barBgOpacity = 0.10; barCtx.glassRealtime = false; barCtx.liveWallGlass = false;
+        barCtx.barStyle = "liquid"; barCtx.use24h = true; barCtx.showDate = true; barCtx.showSeconds = false; barCtx.showBattery = true; barCtx.showBatteryPercent = true;
+        barCtx.showTray = true; barCtx.trayCollapse = false; barCtx.showSearch = true; barCtx.showAudioHub = true;
+        barCtx.spotlightEnabled = true; barCtx.ccEnabled = true; barCtx.notificationsEnabled = true; barCtx.clockAppEnabled = true; barCtx.ccStyle = "tiles";
+        barCtx.barLogoMode = "arch"; barCtx.barCustomLogoPath = "";
+        barCtx.barAutoHide = "never"; barCtx.globalMenuEnabled = true; barCtx.liveActivities = true;
+        barCtx.barRightOrder = MenuBar.DEFAULT_RIGHT_ORDER.slice();
+        barCtx.barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
+        barCtx.ccControls = barCtx.ccDefault.slice(); barCtx.ccPos = []; barCtx.ccSizes = barCtx.ccDefaultSizes.slice();
+        barCtx.barItemModes = []; barCtx.clockStyle = "digital"; barCtx.clockFlashSep = false; barCtx.clockAnnounce = "off"; barCtx.trayBlocked = []; barCtx.energyModeShow = "active";
+        barCtx.uiScaleAuto = true; barCtx.uiScaleManual = 1.0;
+        barCtx.tvMode = false; barCtx.tvModeScale = 2.0; barCtx.tvModeDockIconSize = 80; barCtx.tvModeSavedDesktop = null; barCtx.tvModeOnCmd = ""; barCtx.tvModeOffCmd = "";
+        barCtx.btAudioAutoSwitch = true;
+        // every remaining persisted key (item 24: reset must not leave old values behind)
+        barCtx.barHeight = 28; barCtx.barGlass = true; barCtx.glassRim = 0.45; barCtx.glassGrain = 0.015; barCtx.glassLiquid = 1.0; barCtx.glassDebug = false;
+        barCtx.language = "auto";
+        barCtx.showCpu = true; barCtx.showRam = true; barCtx.showGpu = true; barCtx.showDisk = false; barCtx.showTemp = false; barCtx.showNet = false;
+        barCtx.reduceMotion = false; barCtx.reduceTransparency = false; barCtx.showBorders = false; barCtx.increaseContrast = false; barCtx.weekStartsMonday = false;
+        barCtx.terminal = "kitty"; barCtx.launcher = ""; barCtx.filesCmd = "xdg-open \"$HOME\"";
+        barCtx.clipboardCmd = "cliphist list | (fuzzel --dmenu || wofi --dmenu || rofi -dmenu) | cliphist decode | wl-copy";
+        barCtx.appUsage = ({}); barCtx.clipHistory = true; barCtx.clipAutoPaste = true; barCtx.emojiRecent = [];
+        barCtx.screenshotDir = ""; barCtx.screenshotDesktop = true; barCtx.screenshotSave = true; barCtx.screenshotClipboard = true; barCtx.screenshotNotify = true; barCtx.screenshotSearchEnabled = false; barCtx.screenshotAutoRename = true; barCtx.screenshotRenameSince = 0;
+        barCtx.nightTemp = 4000; barCtx.ccUsage = ({});
+        barCtx.wallpaperPath = ""; barCtx.wallpaperDir = ""; barCtx.wallpaperFavs = []; barCtx.wallpaperCmd = ""; barCtx.wallpaperVideo = ""; barCtx.wpRestorePath = "";
+        barCtx.wallpaperAppearance = "auto"; barCtx.wpPairLight = ""; barCtx.wpPairDark = ""; barCtx.wallpaperAllSpaces = true; barCtx.wallpaperSpaces = ({});
+        barCtx.uiSounds = true; barCtx.btAudioAutoSwitch = true;
+        barCtx.txEnabled = true; barCtx.txSource = "mic"; barCtx.txMode = "note"; barCtx.txLanguage = "auto"; barCtx.txAutoPaste = false; barCtx.txNano = false;
+        barCtx.iphoneMirroring = false; barCtx.iphoneMirroringName = ""; barCtx.iphoneControl = false;
+        barCtx.gamingMode = false; barCtx.gamingAuto = true; barCtx.lockArtBackground = true;
+        barCtx.lockClockStyle = "glass"; barCtx.switcherStyle = "glass"; barCtx.lockClockFont = "rounded"; barCtx.lockClockWeight = 680;
+        barCtx.lockClockMaterial = "glass"; barCtx.lockClockIntensity = 0.6; barCtx.lockClockTint = "#FFFFFF"; barCtx.lockClockDate = "long"; barCtx.lockClockScope = "both";
+        barCtx.autoContrast = true; barCtx.recordMicSource = ""; barCtx.recordSystemAudio = false;
+        barCtx.notifDnd = false; barCtx.dnd = false; barCtx.nightOn = false; barCtx.keepAwake = false;
+        barCtx.focusActiveId = ""; barCtx.focusProfiles = FocusModes.defaultProfiles(); barCtx.spotlightActions = []; barCtx.spotlightQuicklinks = []; barCtx.spotlightSnippets = [];
+        barCtx.kbRepeatRate = 35; barCtx.kbRepeatDelay = 250; barCtx.mouseSens = 0; barCtx.mouseNatural = false; barCtx.tpNatural = true; barCtx.tpTap = true; barCtx.tpDwt = true; barCtx.tpScroll = 0.7;
+    }
+    function notifReplyChip(id, text) {
+        var n = barCtx.notifRefs[id];
+        if (n && n.hasInlineReply) {
+            barCtx.notifSendReply(id, text, false);
+            return true;
+        }
+        // No inline reply on org.freedesktop.Notifications: copy the answer and confirm with a short toast.
+        Quickshell.execDetached(["sh", "-c", "printf '%s' \"$1\" | wl-copy", "sh", String(text || "")]);
+        Quickshell.execDetached(["notify-send", "-a", "MacShell", "-i", "edit-copy", I18n.tr("Reply copied"),
+            String(text || "")]);
+        barCtx.notifSuggestions = (function () {
+            var next = {};
+            for (var k in barCtx.notifSuggestions) next[k] = barCtx.notifSuggestions[k];
+            delete next[id];
+            return next;
+        })();
+        return false;
+    }
+    function notifInvokeAction(id, actionId, removeToast) {
+        var n = barCtx.notifRefs[id], invoked = false;
+        if (n && n.actions) {
+            try {
+                for (var i = 0; i < n.actions.length; i++) {
+                    if (String(n.actions[i].identifier) === String(actionId)) {
+                        n.actions[i].invoke();
+                        invoked = true;
+                        break;
+                    }
+                }
+            } catch (e) {}
+        }
+        barCtx.notifClearReply(id);
+        if (removeToast !== false && (!n || n.resident !== true)) barCtx.notifToastRemove(id);
+        return invoked;
+    }
+    function notifClear() {
+        barCtx.lazyIds.notifToasts.clear();
+        for (var i = 0; i < barCtx.lazyIds.notifHist.count; i++) {
+            var n = barCtx.notifRefs[barCtx.lazyIds.notifHist.get(i).nid];
+            if (n) { try { n.dismiss(); } catch (e) {} }
+        }
+        barCtx.lazyIds.notifHist.clear();
+        barCtx.notifClearReply();
+        barCtx.notifRefs = ({});
+        barCtx.notifUnread = 0;
+        barCtx.notifAppCounts = ({});
+        barCtx.notifSummaries = ({});
+        barCtx.notifSummaryPending = ({});
+        barCtx.notifSuggestions = ({});
+        barCtx.notifTriageLevels = ({});
+    }
+    function notifFocusApp(id) {
+        var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id), r = i >= 0 ? barCtx.lazyIds.notifHist.get(i) : null;
+        if (!r) { i = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id); r = i >= 0 ? barCtx.lazyIds.notifToasts.get(i) : null; }
+        if (!r) return "";
+        var addr = "";
+        try { addr = barCtx.notifWindowFor(Hyprland.toplevels.values, r.desk, r.app); } catch (e) { addr = ""; }
+        if (addr !== "") barCtx.hlx('hl.dsp.focus({ window = "address:' + addr + '" })');
+        return addr;
+    }
+    // Clicking a notification brings its app forward. Quickshell 0.3.2 cannot hand the app an xdg-activation token (its
+    // D-Bus XML lists the ActivationToken signal, but nothing emits it and QML cannot request a token), and Hyprland does
+    // not let a window raise itself without one, so MacShell focuses the app's most recently used window itself.
+    function notifWindowFor(tls, hint, app) {
+        var keys = {};
+        function key(s) { s = String(s || "").trim().toLowerCase().replace(/\.desktop$/, ""); if (s !== "") keys[s] = true; }
+        key(hint); key(app);
+        var e = barCtx.notifDesktopEntry(hint) || barCtx.lookup(String(app || "").trim());
+        if (e) { key(e.id); key(e.startupClass); }
+        var best = "", bestRank = Infinity;
+        for (var i = 0; i < tls.length; i++) {
+            var t = tls[i], o = t.lastIpcObject || {};
+            var cls = String(o["class"] || (t.wayland ? t.wayland.appId : "") || "").toLowerCase();
+            if (cls === "") continue;
+            var hit = keys[cls] === true;
+            if (!hit && e) { var we = barCtx.lookup(cls); hit = !!we && we.id === e.id; }
+            if (!hit) continue;
+            var addr = String(o.address || t.address || "");
+            if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
+            if (!/^0x[0-9a-fA-F]+$/.test(addr)) continue;
+            var rank = typeof o.focusHistoryID === "number" && o.focusHistoryID >= 0 ? o.focusHistoryID : 100000 + i;
+            if (rank < bestRank) { bestRank = rank; best = addr; }
+        }
+        return best;
+    }
+    // Menu shortcuts go to the focused window via Hyprland's Lua send_shortcut; wtype is the fallback.
+    function buildKeyCommand(mods, k, rawAddr) {
+        var kNorm = String(k);
+        if (!/^[A-Za-z0-9_]+$/.test(kNorm)) return null;
+        var addr = String(rawAddr || "");
+        if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
+        if (!/^0x[0-9a-fA-F]+$/.test(addr)) addr = "";
+        var wtypeMap = { "ctrl": "ctrl", "control": "ctrl", "shift": "shift", "alt": "alt", "super": "logo", "win": "logo", "cmd": "logo" };
+        var hyprMap = { "control": "CTRL", "win": "SUPER", "cmd": "SUPER" };
+        var wtypeMods = [], hyprList = [];
+        for (var i = 0; i < mods.length; i++) {
+            var m = String(mods[i]).toLowerCase();
+            if (!/^[a-z]+$/.test(m)) return null;
+            wtypeMods.push(wtypeMap[m] || m);
+            hyprList.push(hyprMap[m] || m.toUpperCase());
+        }
+        var hyprMods = hyprList.join(" ");
+        var wtypeArgs = [];
+        for (var a = 0; a < wtypeMods.length; a++) wtypeArgs.push("-M", wtypeMods[a]);
+        wtypeArgs.push("-k", kNorm);
+        for (var b = wtypeMods.length - 1; b >= 0; b--) wtypeArgs.push("-m", wtypeMods[b]);
+        return {
+            luaExpr: 'hl.dsp.send_shortcut({ mods = "' + hyprMods + '", key = "' + kNorm + '"' + (addr !== "" ? ', window = "address:' + addr + '"' : "") + ' })',
+            legacyArg: (hyprMods !== "" ? hyprMods + ", " : "") + kNorm + ", " + (addr !== "" ? "address:" + addr : "activewindow"),
+            focusLua: addr !== "" ? 'hl.dsp.focus({ window = "address:' + addr + '" })' : "",
+            wtypeArgs: wtypeArgs
+        };
+    }
+    function setTvMode(on) {
+        on = !!on;
+        if (on === barCtx.tvMode) return;
+        var patch;
+        if (on) {
+            var d = barCtx.tvDock();
+            patch = TvMode.enter(barCtx.tvModeSavedDesktop, {
+                barHeight: barCtx.barHeight, uiScaleAuto: barCtx.uiScaleAuto, uiScaleManual: barCtx.uiScaleManual,
+                dockIconSize: d ? d.iconSize : 52
+            }, barCtx.tvModeScale, barCtx.tvModeDockIconSize);
+        } else {
+            patch = TvMode.exit(barCtx.tvModeSavedDesktop);
+        }
+        barCtx.tvModeSavedDesktop = patch.tvModeSavedDesktop;
+        if (patch.uiScaleAuto !== undefined) barCtx.uiScaleAuto = patch.uiScaleAuto;
+        if (patch.uiScaleManual !== undefined) barCtx.uiScaleManual = patch.uiScaleManual;
+        if (patch.barHeight !== undefined) barCtx.barHeight = patch.barHeight;
+        if (patch.dockIconSize !== undefined) { var dd = barCtx.tvDock(); if (dd) dd.iconSize = patch.dockIconSize; }
+        barCtx.tvMode = patch.tvMode;
+        var hook = on ? barCtx.tvModeOnCmd : barCtx.tvModeOffCmd;
+        if (hook) barCtx.sh(hook);
+    }
+    function chooseAudio(n) {      // make this device the default; wpctl ships with WirePlumber, pactl is the fallback
+        if (!n) return;
+        osdQuiet("volume", 1500);
+        var isSink = n.type !== undefined ? ((n.type & PwNodeType.Sink) !== 0) : !!n.isSink;
+        var s = ++barCtx.audioOptSeq;
+        if (isSink) barCtx.pendingSinkId = n.id; else barCtx.pendingSourceId = n.id;
+        barCtx.lazyIds.audioOptTimer.restart();
+        var cmd = ["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
+                   isSink ? "set-default-sink" : "set-default-source"];
+        if (!barCtx.lazyIds.audioChooseProc.running) {
+            barCtx.lazyIds.audioChooseProc.seq = s;
+            barCtx.lazyIds.audioChooseProc.isSink = isSink;
+            barCtx.lazyIds.audioChooseProc.command = cmd;
+            barCtx.lazyIds.audioChooseProc.running = true;
+        } else {
+            Quickshell.execDetached(cmd);
+        }
+    }
+    // → { icon, alt }: alt is the next candidate, shown when icon (a file that may be missing) fails to load
+    function notifIconChoices(n) {
+        var out = [];
+        function add(v) { if (v && out.indexOf(v) < 0) out.push(v); }
+        var img = String(n.image || "");
+        if (img.indexOf("image://qsimage/") === 0) add(img);                   // image-data hint
+        else if (img.indexOf("image://icon/") === 0) add(img.charAt(13) === "/" ? barCtx.notifIconFile(img.substring(13)) : barCtx.notifIconName(img.substring(13)));
+        else if (/^file:/.test(img)) add(barCtx.notifIconFile(img));
+        var appIcon = String(n.appIcon || ""), desk = String(n.desktopEntry || ""), name = String(n.appName || "").trim();
+        var key = appIcon + "\n" + desk + "\n" + name;
+        var app = barCtx.notifIconCache[key];
+        if (app === undefined) {
+            app = [];
+            function addApp(v) { if (v && app.indexOf(v) < 0) app.push(v); }
+            addApp(barCtx.notifIconRef(appIcon));
+            var e = barCtx.notifDesktopEntry(desk);
+            if (e) addApp(barCtx.notifIconRef(e.icon));
+            if (name !== "") {
+                var e2 = null;
+                try { e2 = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(name) : null; } catch (err) { e2 = null; }
+                if (e2) addApp(barCtx.notifIconRef(e2.icon));
+                addApp(barCtx.notifIconName(name.toLowerCase()));
+            }
+            if (app.length > 0) {
+                if (barCtx.notifIconCacheSize >= 64) { barCtx.notifIconCache = ({}); barCtx.notifIconCacheSize = 0; }
+                var nextCache = Object.assign({}, barCtx.notifIconCache);
+                nextCache[key] = app;
+                barCtx.notifIconCache = nextCache;
+                barCtx.notifIconCacheSize++;
+            }
+        }
+        for (var i = 0; i < app.length; i++) add(app[i]);
+        return { icon: out[0] || "", alt: out[1] || "" };
+    }
+    function notifReceive(n) {
+        n.tracked = true;
+        var stack = barCtx.notifStackKey(n), prev = -1;
+        if (stack !== "") for (var si = 0; si < barCtx.lazyIds.notifHist.count; si++) if (barCtx.lazyIds.notifHist.get(si).stack === stack) { prev = si; break; }
+        var id = prev >= 0 ? barCtx.lazyIds.notifHist.get(prev).nid : ++barCtx.notifSeq;
+        var oldN = prev >= 0 ? barCtx.notifRefs[id] : null;
+        var nextRefs = Object.assign({}, barCtx.notifRefs);
+        nextRefs[id] = n;
+        barCtx.notifRefs = nextRefs;
+        // the replaced notification is closed as expired (not "dismissed by the user"); its closed handler sees it is
+        // no longer notifRefs[id] and leaves the card alone
+        if (oldN && oldN !== n) { try { oldN.expire(); } catch (e) {} }
+        var ic = barCtx.notifIconChoices(n);
+        var urg = 1;
+        if (n.urgency === NotificationUrgency.Critical) urg = 2;
+        else if (n.urgency === NotificationUrgency.Low) urg = 0;
+        var rec = {
+            nid: id, app: n.appName || "", summary: n.summary || "", body: n.body || "",
+            icon: ic.icon, iconAlt: ic.alt, urgency: urg, time: Date.now(),
+            // Quickshell 0.3.2 documents seconds but passes the D-Bus milliseconds through; accept both
+            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : 0,
+            actionsJson: JSON.stringify(barCtx.notifExtractActions(n)),
+            hasReply: Boolean(n.hasInlineReply),
+            replyPlaceholder: String(n.inlineReplyPlaceholder || ""),
+            desk: String(n.desktopEntry || ""), stack: stack,
+            gen: prev >= 0 ? (barCtx.lazyIds.notifHist.get(prev).gen || 0) + 1 : 0      // set last: the popup restarts its clock on it
+        };
+        var focusAllows = barCtx.activeFocusProfile
+            ? FocusModes.shouldAllowNotification(barCtx.activeFocusProfile, rec.app, urg)
+            : (!barCtx.notifDnd || urg === 2);
+        var countUnread = !barCtx.notifOpen;
+        if (prev >= 0) {
+            // replace in place: same card in the centre (moved to the top), same popup if it is still up
+            countUnread = countUnread && prev >= barCtx.notifUnread;   // an unread card stays one unread card
+            for (var role in rec) barCtx.lazyIds.notifHist.setProperty(prev, role, rec[role]);
+            if (prev > 0) barCtx.lazyIds.notifHist.move(prev, 0, 1);
+            var ti = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id);
+            if (ti >= 0) { for (var r2 in rec) barCtx.lazyIds.notifToasts.setProperty(ti, r2, rec[r2]); }
+            else if (typeof barCtx.notifPostToast === "function") barCtx.notifPostToast(rec, n, id, focusAllows);
+            else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
+            if (!rec.hasReply) barCtx.notifClearReply(id);
+        } else {
+            barCtx.lazyIds.notifHist.insert(0, rec);
+            while (barCtx.lazyIds.notifHist.count > 60) {
+                var old = barCtx.lazyIds.notifHist.get(barCtx.lazyIds.notifHist.count - 1).nid;
+                barCtx.lazyIds.notifHist.remove(barCtx.lazyIds.notifHist.count - 1);
+                barCtx.notifClearReply(old);
+                // release it from the server too (expired, not "closed by the user"), or it stays tracked until Clear All
+                var oldRef = barCtx.notifRefs[old];
+                delete barCtx.notifRefs[old];
+                if (oldRef) { try { oldRef.expire(); } catch (e) {} }
+            }
+            if (typeof barCtx.notifPostToast === "function") barCtx.notifPostToast(rec, n, id, focusAllows);
+            else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
+        }
+        while (barCtx.lazyIds.notifToasts.count > 4) {
+            var oldT = barCtx.lazyIds.notifToasts.get(barCtx.lazyIds.notifToasts.count - 1).nid;
+            barCtx.lazyIds.notifToasts.remove(barCtx.lazyIds.notifToasts.count - 1);
+            barCtx.notifClearReply(oldT);
+        }
+        if (countUnread) {
+            barCtx.notifUnread++;
+            var appK = String(rec.app || "").trim().toLowerCase();
+            if (appK) {
+                var nc = {};
+                for (var ak in barCtx.notifAppCounts) nc[ak] = barCtx.notifAppCounts[ak];
+                nc[appK] = (nc[appK] || 0) + 1;
+                barCtx.notifAppCounts = nc;
+            }
+        }
+        try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
+        // apps that update a notification in place (progress, now playing…): push the new text into the popup and
+        // the history, the popup then blur-morphs to it
+        function upd(role, val) {
+            if (barCtx.notifRefs[id] !== n) return;                   // replaced by a newer notification with the same stack tag
+            var i = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id); if (i >= 0) barCtx.lazyIds.notifToasts.setProperty(i, role, val);
+            var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id); if (j >= 0) barCtx.lazyIds.notifHist.setProperty(j, role, val);
+        }
+        try { n.summaryChanged.connect(function () { upd("summary", n.summary || ""); }); } catch (e) {}
+        try { n.bodyChanged.connect(function () { upd("body", n.body || ""); }); } catch (e) {}
+        try { n.actionsChanged.connect(function () { upd("actionsJson", JSON.stringify(barCtx.notifExtractActions(n))); }); } catch (e) {}
+        try { n.hasInlineReplyChanged.connect(function () {
+            var hr = Boolean(n.hasInlineReply);
+            upd("hasReply", hr);
+            if (!hr) barCtx.notifClearReply(id);
+        }); } catch (e) {}
+        try { n.inlineReplyPlaceholderChanged.connect(function () { upd("replyPlaceholder", String(n.inlineReplyPlaceholder || "")); }); } catch (e) {}
+        if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
+    }
+    // stack tag (dunst / notify-osd): a new notification with the same app + tag replaces the old card instead of adding one
+    function notifStackKey(n) {
+        var h = null;
+        try { h = n.hints; } catch (e) { h = null; }
+        if (!h) return "";
+        var names = ["x-canonical-private-synchronous", "synchronous", "x-dunst-stack-tag"];
+        for (var i = 0; i < names.length; i++) {
+            var v = h[names[i]];
+            if (v === undefined || v === null) continue;
+            var tag = String(v).trim();
+            if (tag !== "") return String(n.appName || "").trim().toLowerCase() + "\u001f" + tag.slice(0, 256);
+        }
+        return "";
+    }
+    // an absolute path or file: URI → a file:// URL, or "" when it is not a plain image file
+    function notifIconFile(s) {
+        var p = String(s || "");
+        if (/^file:/.test(p)) {
+            p = p.replace(/^file:(\/\/(localhost)?)?/, "");
+            try { p = decodeURIComponent(p); } catch (e) { return ""; }
+        }
+        if (p.charAt(0) !== "/" || p.length > 1024 || /[\x00-\x1f\x7f]/.test(p)) return "";
+        if (/(^|\/)\.\.?(\/|$)/.test(p) || /^\/(proc|sys|dev)(\/|$)/.test(p)) return "";
+        if (!/\.(png|svgz?|jpe?g|xpm|webp|ico|bmp|gif)$/i.test(p)) return "";
+        return FileUrl.fromPath(p);
+    }
+    // the desktop-entry hint → DesktopEntry (byId is case-insensitive and covers Flatpak ids; Snap apps often send just
+    // the snap name while snapd installs <snap>_<app>.desktop)
+    function notifDesktopEntry(hint) {
+        var id = String(hint || "").trim().replace(/\.desktop$/i, "");
+        if (id === "" || id.length > 255 || !/^[A-Za-z0-9._+-]+$/.test(id)) return null;
+        var e = null;
+        try { e = DesktopEntries.byId(id); } catch (err) { e = null; }
+        if (!e && id.indexOf("_") < 0) { try { e = DesktopEntries.byId(id + "_" + id); } catch (err) { e = null; } }
+        if (!e) { try { e = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(id) : null; } catch (err) { e = null; } }
+        return e || null;
+    }
+    function notifExtractActions(n) {
+        var out = [], raw = (n && n.actions) ? n.actions : [];
+        for (var i = 0; i < raw.length; i++) {
+            var a = raw[i];
+            if (!a) continue;
+            var aid = String(a.identifier || ""), txt = String(a.text || "").trim();
+            if (aid === "" || aid === "default" || aid === "inline-reply" || txt === "") continue;
+            out.push({ id: aid, text: txt });
+        }
+        return out;
+    }
+    // Smart Priority (AI-PERF-011 / AI-BUG-006): the banner shows at once and the async triage only takes it down again when
+    // the level does not allow a banner (the notification stays in the Notification Center). Holding it for the triage cost up
+    // to 12 s (cold model, or queued behind a replies / summary request); while the model is unavailable (ok=false) it stays.
+    function notifPostToast(rec, n, id, focusAllows) {
+        if (!focusAllows || barCtx.notifOpen) return;
+        if (rec.urgency === 2) { barCtx.notifToastInsert(rec, id); return; }
+        if (barCtx.notifAi.aiEnabled && barCtx.notifAi.priorityOn && String(rec.app || "").toLowerCase() !== "macshell") {
+            barCtx.notifAi.triage(rec, function (res) {                 // queued before the banner's replies request
+                if (barCtx.notifRefs[id] !== n) return;
+                if (!res || !res.ok) return;
+                var level = NotifAiLogic.normalizeLevel(res.level);
+                if (!NotifAiLogic.allowsBanner(level)) barCtx.notifToastRemove(id);   // (it forgets the id's level: set after)
+                barCtx.notifSetTriageLevel(id, level);
+            });
+        }
+        barCtx.notifToastInsert(rec, id);
+    }
+    function notifToastInsert(rec, id) {
+        if (barCtx.notifOpen) return;
+        if (barCtx.notifIndex(barCtx.lazyIds.notifToasts, id) >= 0) return;      // already up (e.g. replaced in place)
+        barCtx.lazyIds.notifToasts.insert(0, rec);
+        barCtx.notifRequestReplies(rec, id);
+    }
+    function notifHandleClosed(id) {
+        barCtx.notifToastRemove(id);
+        barCtx.notifClearReply(id);
+        var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
+        if (j >= 0) {
+            barCtx.lazyIds.notifHist.setProperty(j, "actionsJson", "[]");
+            barCtx.lazyIds.notifHist.setProperty(j, "hasReply", false);
+            barCtx.lazyIds.notifHist.setProperty(j, "replyPlaceholder", "");
+        }
+        delete barCtx.notifRefs[id];
+        if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
+    }
+    function notifSendReply(id, text, removeToast) {
+        var trimmed = String(text || "").trim();
+        if (trimmed === "") return false;
+        var n = barCtx.notifRefs[id], sent = false;
+        if (n && n.hasInlineReply && typeof n.sendInlineReply === "function") {
+            try { n.sendInlineReply(trimmed); sent = true; } catch (e) {}
+        }
+        barCtx.notifClearReply(id);
+        if (removeToast !== false && (!n || n.resident !== true)) barCtx.notifToastRemove(id);
+        return sent;
+    }
+    function notifActivate(id) {
+        var n = barCtx.notifRefs[id];
+        if (n) {
+            try {
+                for (var i = 0; i < n.actions.length; i++)
+                    if (n.actions[i].identifier === "default") { n.actions[i].invoke(); break; }
+            } catch (e) {}
+        }
+        barCtx.notifFocusApp(id);
+        barCtx.notifToastRemove(id);
+    }
+    function notifDelete(id) {
+        barCtx.notifToastRemove(id);
+        var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
+        if (i >= 0) barCtx.lazyIds.notifHist.remove(i);
+        barCtx.notifClearReply(id);
+        var n = barCtx.notifRefs[id];
+        if (n) { try { n.dismiss(); } catch (e) {} delete barCtx.notifRefs[id]; }
+        if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
+    }
+    function isSystemNotif(n) {
+        var app = (n.appName || "").toLowerCase();
+        try { if (n.hints && (n.hints["sound-file"] || n.hints["sound-name"])) return false; } catch (e) {}
+        return barCtx.systemNotifApps.indexOf(app) >= 0;
+    }
+    function recomputeNotifAppCounts() {
+        var counts = {};
+        for (var i = 0; i < barCtx.lazyIds.notifHist.count; i++) {
+            var r = barCtx.lazyIds.notifHist.get(i);
+            var app = String(r.app || "").trim().toLowerCase();
+            if (app) counts[app] = (counts[app] || 0) + 1;
+        }
+        barCtx.notifAppCounts = counts;
+    }
+    function notifSummaryRows() {
+        var out = [], n = Math.min(barCtx.lazyIds.notifHist.count, 40);
+        for (var i = 0; i < n; i++) {
+            var r = barCtx.lazyIds.notifHist.get(i);
+            out.push({ nid: r.nid, app: r.app, summary: r.summary, body: r.body, time: r.time });
+        }
+        return out;
+    }
+    function lockNotifWrite() {
+        var out = [], n = Math.min(barCtx.notifUnread, barCtx.lazyIds.notifHist.count, 20);
+        for (var i = 0; i < n; i++) {
+            var r = barCtx.lazyIds.notifHist.get(i);
+            out.push({ id: r.nid, app: r.app || "Notification", icon: appIconFor(r.app), time: r.time });
+        }
+        barCtx.lockNotifRun(JSON.stringify(out) + "\n");
+    }
+    // `extra`: spare empty rows below the last control (edit mode), so a control can be dragged into free space
+    function ccLayout(ids, extra, posList) {
+        var cols = 4, occ = {}, out = [], seen = {}, rows = 0, posOf = {};
+        var pl = posList || barCtx.ccPos;
+        for (var pi = 0; pi < pl.length; pi++) {
+            var pp = String(pl[pi]).split(":");
+            if (pp.length === 3) posOf[pp[0]] = { col: parseInt(pp[1]), row: parseInt(pp[2]) };
+        }
+        function isFree(r, c, w, h) {
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y * 4096 + x]) return false;
+            return true;
+        }
+        function mark(r, c, w, h) {
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) occ[y * 4096 + x] = true;
+        }
+        function put(d, r, c) {
+            mark(r, c, d.w, d.h);
+            out.push({ id: d.id, col: c, row: r, w: d.w, h: d.h });
+            rows = Math.max(rows, r + d.h);
+        }
+        var rest = [];
+        // 1st pass: controls that have a saved place keep it (nothing moves to close a gap)
+        for (var i = 0; i < ids.length; i++) {
+            var d = barCtx.ccDef(ids[i]);
+            if (!d || seen[d.id]) continue;
+            seen[d.id] = true;
+            var ps = posOf[d.id];
+            if (ps && !isNaN(ps.col) && !isNaN(ps.row) && ps.col >= 0 && ps.row >= 0 && ps.col + d.w <= cols && ps.row + d.h <= barCtx.ccMaxRows && isFree(ps.row, ps.col, d.w, d.h)) put(d, ps.row, ps.col);
+            else rest.push(d);
+        }
+        // 2nd pass: the others (new, or never placed) go to the first free spot within ccMaxRows
+        for (var j = 0; j < rest.length; j++) {
+            var placed = false;
+            for (var r = 0; !placed && r + rest[j].h <= barCtx.ccMaxRows; r++) {
+                for (var c = 0; c + rest[j].w <= cols; c++) {
+                    if (isFree(r, c, rest[j].w, rest[j].h)) { put(rest[j], r, c); placed = true; break; }
+                }
+            }
+        }
+        var gridRows = Math.min(barCtx.ccMaxRows, rows + Math.max(0, extra || 0));   // never more than ccMaxRows tall
+        // pixel layout: tiles sit ccGap apart; the two slider tiles (Display, Sound) keep the wider ccSliderGap around them
+        var sliderRow = [], ys = [];
+        for (var k = 0; k < out.length; k++) {
+            if (out[k].id === "display" || out[k].id === "sound" || out[k].id === "kbbacklight")
+                for (var rr = out[k].row; rr < out[k].row + out[k].h; rr++) sliderRow[rr] = true;
+        }
+        for (var r2 = 0; r2 < gridRows; r2++)
+            ys[r2] = r2 === 0 ? 0 : ys[r2 - 1] + barCtx.ccCellH + ((sliderRow[r2] || sliderRow[r2 - 1]) ? barCtx.ccSliderGap : barCtx.ccGap);
+        for (var m = 0; m < out.length; m++) {
+            out[m].y = ys[out[m].row];
+            out[m].hpx = ys[out[m].row + out[m].h - 1] + barCtx.ccCellH - ys[out[m].row];
+        }
+        var free = [];
+        if (extra > 0)
+            for (var fr = 0; fr < gridRows; fr++)
+                for (var fc = 0; fc < cols; fc++) if (!occ[fr * 4096 + fc]) free.push({ col: fc, row: fr, y: ys[fr] });
+        return { items: out, rows: rows, gridRows: gridRows, ys: ys, free: free, total: gridRows > 0 ? ys[gridRows - 1] + barCtx.ccCellH : 0 };
+    }
+    // remember where every control is now (optionally leaving one out, and/or putting one somewhere else)
+    function ccSuggest(catalog, placed, usage, boost, n) {
+        var c = [];
+        for (var i = 0; i < catalog.length; i++) {
+            var id = catalog[i].id;
+            if (placed.indexOf(id) >= 0) continue;
+            c.push({ id: id, i: i, score: (Number(usage[id]) || 0) + (Number(boost[id]) || 0) });
+        }
+        c.sort(function (a, b) { return b.score - a.score || a.i - b.i; });
+        return c.slice(0, n).map(function (x) { return x.id; });
+    }
+    // removing a control leaves its cells empty: the others stay exactly where they are
+    function ccResize(id, w, h) {
+        var d = barCtx.ccDef(id);
+        if (!d || (d.w === w && d.h === h) || !ccFitsSize(id, w, h)) return;
+        var frozen = ccFreeze(ccLayout(barCtx.ccControls, 0));          // everything keeps its cell; only this one changes size
+        var next = [];
+        for (var i = 0; i < barCtx.ccSizes.length; i++) if (String(barCtx.ccSizes[i]).split(":")[0] !== id) next.push(barCtx.ccSizes[i]);
+        next.push(id + ":" + w + ":" + h);
+        barCtx.ccPos = frozen;
+        barCtx.ccSizes = next;
+    }
+    function isAppAudioStream(n) {
+        if (!n || !n.audio || !n.isStream) return false;
+        var p = n.properties || {};
+        var mc = String(p["media.class"] || "");
+        if (mc) {
+            if (mc !== "Stream/Output/Audio") return false;
+        } else {
+            var playback = n.type !== undefined
+                ? ((n.type & PwNodeType.AudioOutStream) === PwNodeType.AudioOutStream)
+                : !n.isSink;
+            if (!playback) return false;
+        }
+        if (p["node.link-group"]) return false;
+        var grp = String(p["node.group"] || "").toLowerCase();
+        if (/^(filter-chain|loopback|combine-stream|echo-cancel|raop|rtp)-/.test(grp)) return false;
+        var isTrue = function (v) { return v === true || v === 1 || String(v || "").toLowerCase() === "true" || String(v || "") === "1"; };
+        if (isTrue(p["stream.monitor"])) return false;
+        var hasApp = !!(p["application.name"] || p["application.process.binary"] || p["application.process.id"] || p["application.id"]);
+        if (!hasApp && (isTrue(p["node.virtual"]) || isTrue(p["node.passive"]))) return false;
+        if (String(p["media.role"] || "").toLowerCase() === "test") return false;
+        var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
+        if (name.toLowerCase() === "peak detect") return false;
+        return true;
+    }
+    function audioAppsFromNodes(ns) {
+        var groups = {}, out = [];
+        for (var i = 0; i < ns.length; i++) {
+            var n = ns[i];
+            if (!isAppAudioStream(n)) continue;
+            var p = n.properties || {};
+            var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
+            var key = String(p["application.id"] || p["application.process.binary"] || name).toLowerCase();
+            if (!groups[key]) groups[key] = { key: key, name: name, nodes: [], volume: 0, muted: true };
+            var g = groups[key];
+            g.nodes.push(n);
+            g.volume += Math.max(0, Math.min(1, Number(n.audio.volume) || 0));
+            g.muted = g.muted && !!n.audio.muted;
+        }
+        for (var k in groups) {
+            var g = groups[k];
+            g.volume /= Math.max(1, g.nodes.length);
+            out.push(g);
+        }
+        out.sort(function (a, b) { return a.name.localeCompare(b.name); });
+        return out;
+    }
+    function btSinkScan(nodes, now) {         // -> { node: newly connected Bluetooth output or null, retry: a new one is still binding }
+        if (!(barCtx.btSinkSeen instanceof Map)) barCtx.btSinkSeen = new Map();
+        if (!(barCtx.btSinkProf instanceof Map)) barCtx.btSinkProf = new Map();
+        var seen = barCtx.btSinkSeen, profs = barCtx.btSinkProf, here = new Map(), res = { node: null, retry: false };
+        for (var i = 0; i < nodes.length; i++) {
+            var n = nodes[i];
+            if (!n || n.isStream || !n.isSink) continue;
+            var p = n.properties || {}, m = /^bluez_output\.([^.]+)/.exec(n.name || "");   // the name is known before the node is bound
+            var key = m ? m[1] : ((p["device.api"] === "bluez5" || p["device.bus"] === "bluetooth") ? String(p["api.bluez5.address"] || p["device.name"] || n.name) : "");
+            if (!key) continue;
+            here.set(key, true);
+            var prof = p["api.bluez5.profile"] || "";
+            if (seen.get(key) === -1) { if (n.ready) profs.set(key, prof); else res.retry = true; continue; }   // a sink swapped without a gap
+            if (!n.ready) { res.retry = true; if (barCtx.btSinkPrimed) continue; }   // at start only recorded, its profile follows once bound
+            var profSwitch = seen.has(key) && now - seen.get(key) < 10000 && prof !== profs.get(key);
+            seen.set(key, -1); profs.set(key, prof);
+            if (barCtx.btSinkPrimed && !profSwitch) res.node = n;
+        }
+        seen.forEach(function (ts, k) {
+            if (ts === -1 && !here.has(k)) seen.set(k, now);
+            else if (ts !== -1 && now - ts > 120000) { seen.delete(k); profs.delete(k); }   // evict long-gone outputs
+        });
+        if (nodes.length > 0) barCtx.btSinkPrimed = true;   // an empty first poll must not swallow the next real connect
+        return res;
+    }
+    function kbSetActive(name, idx) {
+        var L = barCtx.kbLayouts, found = -1, i;
+        var n = String(name || "").toLowerCase().trim();
+        if (idx !== undefined && idx !== null && idx >= 0 && idx < L.length) found = idx;
+        for (i = 0; found < 0 && i < L.length; i++) {
+            if (L[i].name.toLowerCase() === n || L[i].code.toLowerCase() === n) found = i;
+        }
+        for (i = 0; found < 0 && i < L.length; i++) {
+            var firstWord = L[i].name.toLowerCase().split(" ")[0];
+            if (n !== "" && (n.indexOf(firstWord) === 0 || firstWord.indexOf(n) === 0)) found = i;
+        }
+        if (found >= 0) {
+            barCtx.kbIndex = found;
+            barCtx.keyboardLayout = L[found].code.substring(0, 2).toUpperCase();
+        } else if (n !== "") {
+            var words = n.split(/[\s,()_-]+/);
+            var mapped = "";
+            for (var w = 0; w < words.length; w++) {
+                if (barCtx.kbCodeAliases[words[w]]) { mapped = barCtx.kbCodeAliases[words[w]]; break; }
+            }
+            barCtx.keyboardLayout = mapped || String(name).replace(/[^A-Za-z]/g, "").substring(0, 2).toUpperCase() || "??";
+        }
+    }
+    // the helper's status with the live facts laid over it (same labels as mac-discord-ctl get_status)
+    function discordMerge(ctl, live) {
+        var next = ctl ? JSON.parse(JSON.stringify(ctl)) : {};
+        if (next.deafened === undefined) next.deafened = false;
+        next.running = live.window || live.streams > 0 || (!!next.running && !!ctl);
+        next.inCall = live.inCall;
+        next.muted = live.muted;
+        if (live.deafened !== null) next.deafened = live.deafened;
+        next.channel = live.inCall ? "Connected" : (next.running ? "Standby" : "Offline");
+        var parts = live.title.split(" - Vesktop").join("").split("Discord |").join("").split("|")
+            .map(function (p) { return p.trim(); }).filter(function (p) { return p !== ""; });
+        if (parts.length > 0) next.channel = parts.slice(0, 2).join(" \u00b7 ");
+        return next;
+    }
+    // one bridge line -> {tabs, ids}; ids keeps the old array when the set of tabs did not change. null: not a tab list
+    function heliumParse(line, oldIds) {
+        var m;
+        try { m = JSON.parse(line); } catch (e) { return null; }
+        if (!m || m.type !== "tabs" || !Array.isArray(m.tabs)) return null;
+        var tabs = [], ids = [];
+        for (var i = 0; i < m.tabs.length; i++) {
+            var t = m.tabs[i];
+            if (!t || typeof t.id !== "number") continue;
+            // the icon feeds an Image: inline raster data only, never a file or network URL
+            var icon = typeof t.favIconUrl === "string" && /^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,/.test(t.favIconUrl) ? t.favIconUrl : "";
+            tabs.push({ id: t.id, title: String(t.title || ""), domain: String(t.domain || ""), muted: t.muted === true,
+                        volume: Math.max(0, Math.min(100, Number(t.volume) || 0)), favIconUrl: icon });
+            ids.push(t.id);
+        }
+        return { tabs: tabs, ids: JSON.stringify(ids) === JSON.stringify(oldIds) ? oldIds : ids };
     }
 }

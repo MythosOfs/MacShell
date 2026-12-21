@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const loadLib = (rel, names) => {
@@ -29,7 +30,7 @@ assert.equal(TM.barPopupScale(28, 2.0), 1.65, "barPopupScale upper clamp is 1.65
 assert.equal(TM.barPopupScale(28, 1.0), 1.0);
 assert.equal(TM.barPopupScale(18, 0.5), 0.5, "barPopupScale lower clamp stays 0.5");
 
-const barSrc = read("MacShell/MacBar.qml");
+const barSrc = qmlSource("MacBar.qml");
 assert.match(barSrc, /readonly property real uiScale: Math\.max\(0\.5, Math\.min\(2\.0, /, "MacBar uiScale cap must be 2.0");
 assert.match(barSrc, /readonly property real barWidgetScale: Math\.max\(0\.45, Math\.min\(2\.0, /, "MacBar barWidgetScale cap must be 2.0");
 assert.match(barSrc, /readonly property real barPopupScale: Math\.max\(0\.5, Math\.min\(1\.65, /, "MacBar barPopupScale cap must be 1.65");
@@ -132,7 +133,7 @@ assert.equal(startupOff.dockIconSize, 44);
 // ── Wiring: settings, Dock coordination, tile, Spotlight, IPC, i18n, viewport clamps ──
 const ccp = read("MacShell/ControlCenterPanel.qml");
 const spot = read("MacShell/SpotlightPanel.qml");
-const dock = read("MacShell/MacDock.qml");
+const dock = qmlSource("MacDock.qml");
 for (const k of ["tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd"])
     assert.ok(barSrc.includes(`property`) && new RegExp(`property\\s+\\w+\\s+${k}\\s*:`).test(barSrc), `MacBar declares ${k}`);
 for (const k of ["tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd"])

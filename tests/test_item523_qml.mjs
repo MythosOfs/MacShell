@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { qmlSource } from "./qml_source.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = rel => readFileSync(join(root, rel), "utf8");
@@ -27,7 +28,7 @@ const shell = read("MacShell/shell.qml");
 const ipc = shell.slice(shell.indexOf('target: "transcribe"'), shell.indexOf('target: "about"'));
 assert.match(ipc, /function source\(name: string\)[^\n]*name === "mic" \|\| name === "system"/, "IPC source is validated");
 assert.match(ipc, /function mode\(name: string\)[^\n]*name === "note" \|\| name === "dictation"/, "IPC mode is validated");
-const startArgs = fn(read("MacShell/MacBar.qml"), "txStartArgs");
+const startArgs = fn(qmlSource("MacBar.qml"), "txStartArgs");
 const build = new Function("txSource", "txMode", "txLanguage", "txAutoPaste", "txNano",
     startArgs.replace(/^function txStartArgs\(\) \{/, "").replace(/\}$/, ""));
 assert.deepEqual(build("system", "dictation", "de", true, true),

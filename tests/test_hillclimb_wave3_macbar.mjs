@@ -7,11 +7,12 @@ import { readFileSync, writeFileSync, mkdtempSync, mkdirSync, readdirSync, exist
 import { spawnSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qmlSource } from "./qml_source.mjs";
 
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
     luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 const waitUntil = async (cond, timeout = 1000, step = 5) => {
     const end = Date.now() + timeout;
     while (!cond()) {

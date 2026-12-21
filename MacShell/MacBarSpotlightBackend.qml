@@ -1,11 +1,14 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import Quickshell.Hyprland
+import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
+import "MenuBar.js" as MenuBar
 
 Scope {
     property var barCtx: null
@@ -347,5 +350,620 @@ Scope {
             glyph: isDir ? "folder" : "doc",
             run: (function (p) { return function () { barCtx.openPath(p); }; })(path)
         };
+    }
+    function settingsItems(q, limit) {
+        var s = (q || "").trim().toLowerCase();
+        if (s.length < 2) return [];
+        var dock = barCtx.hub && barCtx.hub.dock;
+        if (!dock || dock.settingsEnabled === false || !dock.settingsPanes) return [];
+        var panes = dock.settingsPanes, hits = [], i;
+        var norm = s.replace(/-/g, "");
+        if (norm.length < 2) return [];
+        for (i = 0; i < panes.length; i++) {
+            var p = panes[i], name = String(p.name || ""), trName = I18n.tr(name);
+            var nl = name.toLowerCase(), tl = trName.toLowerCase(), kl = String(p.keys || "").toLowerCase();
+            var sc = 0;
+            if (nl === s || tl === s || nl.replace(/-/g, "") === norm || tl.replace(/-/g, "") === norm) sc = 100;
+            else if (nl.indexOf(s) === 0 || tl.indexOf(s) === 0 || nl.replace(/-/g, "").indexOf(norm) === 0 || tl.replace(/-/g, "").indexOf(norm) === 0) sc = 80;
+            else if ((" " + nl).indexOf(" " + s) >= 0 || (" " + tl).indexOf(" " + s) >= 0) sc = 65;
+            else if (nl.indexOf(s) >= 0 || tl.indexOf(s) >= 0) sc = 50;
+            else if ((" " + kl).indexOf(" " + s) >= 0) sc = 40;
+            else if (s.length >= 3 && kl.indexOf(s) >= 0) sc = 25;
+            if (sc > 0) hits.push({ p: p, label: trName, s: sc });
+        }
+        hits.sort(function (a, b) { return b.s - a.s; });
+        var out = [], cap = limit || 3;
+        for (i = 0; i < hits.length && out.length < cap; i++) {
+            out.push({
+                title: hits[i].label,
+                sub: I18n.tr("System Settings"),
+                icon: "",
+                glyph: "gear",
+                confirm: false,
+                run: (function (id) { return function () { barCtx.openSettings(id); }; })(hits[i].p.id)
+            });
+        }
+        return out;
+    }
+    function actionItems(q, prefixOnly) {
+        var all = [
+            { title: I18n.tr("Toggle Dark Mode"), aliases: ["dark", "light", "theme", "appearance"], glyph: "contrast",
+              run: function () { barCtx.setAppearance(barCtx.darkMode ? "light" : "dark"); } },
+            { title: barCtx.activeFocusProfile ? I18n.tr("Turn Off Focus") : I18n.tr("Toggle Do Not Disturb"), aliases: ["dnd", "focus"], glyph: "moon",
+              run: function () { barCtx.toggleDnd(); } },
+            { title: I18n.tr("Mission Control"), aliases: ["mc", "spaces", "overview"], glyph: "layers",
+              run: function () { if (barCtx.hub && barCtx.hub.mc) barCtx.hub.mc.toggleMission(""); } },
+            { title: I18n.tr("Toggle Stage Manager"), aliases: ["stage", "stagemanager"], glyph: "layers",
+              run: function () { barCtx.toggleStageManager(); } },
+            { title: I18n.tr("TV Mode"), aliases: ["tv", "tv mode", "tv-modus", "tvmodus", "big screen"],
+              sub: barCtx.tvMode ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              glyph: "tv", run: function () { barCtx.toggleTvMode(); } },
+            { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
+              run: function () { if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.toggleRevealDesktop(""); } },
+            { title: I18n.tr("Window Left"), aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
+              run: function () { barCtx.snapWindow("left"); } },
+            { title: I18n.tr("Window Right"), aliases: ["window right", "snap right", "right half", "tile right"], glyph: "chevron",
+              run: function () { barCtx.snapWindow("right"); } },
+            { title: I18n.tr("Maximize Window"), aliases: ["maximize", "maximise", "zoom", "window max"], glyph: "monitor",
+              run: function () { barCtx.snapWindow("max"); } },
+            { title: I18n.tr("Center Window"), aliases: ["center window", "centre window", "window center"], glyph: "layers",
+              run: function () { barCtx.snapWindow("center"); } },
+            { title: I18n.tr("New Quick Note"), aliases: ["quick note", "quicknote"], glyph: "doc",
+              run: function () { if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.openQuickNote(); } },
+            { title: I18n.tr("Open Clock & Timers"), aliases: ["clock", "alarm"], glyph: "clock",
+              run: function () { if (barCtx.hub && barCtx.hub.clock) barCtx.hub.clock.open("timers"); } },
+            { title: I18n.tr("Time Machine Snapshots"), aliases: ["timemachine", "time machine", "backup", "snapper"], glyph: "clock",
+              run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openTimeMachine(); } },
+            { title: I18n.tr("Finder Companion"), aliases: ["finder", "files"], glyph: "folder",
+              run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openFinder(""); } },
+            { title: I18n.tr("AirDrop & Continuity"), aliases: ["airdrop", "continuity", "phone", "scrcpy"], glyph: "airdrop",
+              run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openContinuity(); } },
+            { title: I18n.tr("iPhone Mirroring"), glyph: "airplay",
+              aliases: ["iphone", "ipad", "airplay", "airplay mirroring", "screen mirroring", "mirroring", "uxplay"],
+              sub: barCtx.mirrorState === "missing" ? I18n.tr("uxplay not installed \u2013 open Sharing settings")
+                   : barCtx.iphoneMirroring ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              run: function () { if (barCtx.mirrorState === "missing") barCtx.openSettings("sharing"); else barCtx.toggleIphoneMirroring(); } },
+            { title: I18n.tr("iPhone Control (Bluetooth)"), glyph: "bluetooth",
+              aliases: ["iphone control", "control iphone", "bluetooth mouse", "bluetooth keyboard", "assistivetouch"],
+              sub: barCtx.hidState === "unavailable" && !barCtx.iphoneControl ? I18n.tr("Not available \u2013 open Sharing settings")
+                   : barCtx.iphoneControl ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
+              run: function () { if (barCtx.hidState === "unavailable" && !barCtx.iphoneControl) barCtx.openSettings("sharing"); else barCtx.toggleIphoneControl(); } },
+            { title: I18n.tr("Capture Toolbar"), aliases: ["capture", "screenshot bar"], glyph: "search",
+              run: function () { if (barCtx.hub && barCtx.hub.capture) barCtx.hub.capture.openToolbar(); } },
+            { title: I18n.tr("Activity Monitor"), aliases: ["activity", "processes", "task manager"], glyph: "cpu",
+              run: function () { if (barCtx.hub && barCtx.hub.dialogs) barCtx.hub.dialogs.openActivity(); } },
+            { title: I18n.tr("Force Quit Applications"), aliases: ["force quit", "kill"], glyph: "close",
+              run: function () { if (barCtx.hub && barCtx.hub.dialogs) barCtx.hub.dialogs.openForceQuit(); } },
+            { title: I18n.tr("Screenshot Selection\u2026"), aliases: ["screenshot", "capture"], glyph: "search",
+              run: function () { barCtx.shot("sel"); } },
+            { title: I18n.tr("Reload Hyprland Config"), aliases: ["reload", "reload config", "hyprland reload"], glyph: "restart",
+              run: function () { Quickshell.execDetached(["hyprctl", "reload"]); } },
+            { title: barCtx.recording ? I18n.tr("Stop Screen Recording") : I18n.tr("Start Screen Recording"), aliases: ["record", "recording"], glyph: "record",
+              run: function () { barCtx.toggleRecording(); } },
+            { title: I18n.tr("Empty Trash"), aliases: ["trash"], glyph: "close", confirm: true,
+              run: function () { if (barCtx.hub && barCtx.hub.dock) barCtx.hub.dock.emptyTrash(); } },
+            { title: I18n.tr("Lock Screen"), glyph: "lock", run: function () { barCtx.lockScreen(); } },
+            { title: I18n.tr("Sleep"), glyph: "moon", run: function () { barCtx.sleepMachine(); } },
+            { title: I18n.tr("System Settings\u2026"), aliases: ["settings", "system settings", "einstellungen"],
+              glyph: "gear", run: function () { barCtx.openSettings(); } },
+            { title: I18n.tr("Log Out"), glyph: "logout", confirm: true, run: function () { barCtx.logOut(); } },
+            { title: I18n.tr("Restart"), glyph: "restart", confirm: true, run: function () { barCtx.sh("systemctl reboot"); } },
+            { title: I18n.tr("Shut Down"), glyph: "power", confirm: true, run: function () { barCtx.sh("systemctl poweroff"); } }
+        ];
+        // a connected iPhone: hand it mouse and keyboard (Ctrl+Alt+Esc gives them back)
+        if (barCtx.iphoneControl && barCtx.hidState === "running")
+            all.push({ title: I18n.tr("Take Control of iPhone"), aliases: ["control iphone", "iphone control"], glyph: "bluetooth",
+                       sub: I18n.tr("Mouse and keyboard go to the iPhone \u2013 Ctrl+Alt+Esc gives them back"),
+                       run: function () { barCtx.hidSignal("capture"); } });
+        // Append user-defined custom Spotlight actions/shortcuts from settings.json
+        var custom = (typeof barCtx.spotlightActions !== "undefined" && Array.isArray(barCtx.spotlightActions)) ? barCtx.spotlightActions : [];
+        for (var ci = 0; ci < custom.length; ci++) {
+            var ca = custom[ci];
+            if (!ca || !ca.title || !ca.cmd) continue;
+            all.push({
+                title: String(ca.title),
+                aliases: ca.key ? [String(ca.key).toLowerCase()] : [],
+                glyph: "bolt",
+                run: (function (c) { return function () { barCtx.sh(c); }; })(String(ca.cmd))
+            });
+        }
+        var s = (q || "").trim().toLowerCase(), out = [];
+        for (var i = 0; i < all.length; i++) {
+            var action = all[i];
+            var preferred = !!action.aliases && action.aliases.indexOf(s) >= 0;
+            var match = action.title.toLowerCase().indexOf(s);
+            if (!preferred && (match < 0 || (prefixOnly && match !== 0))) continue;
+            var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
+                         confirm: action.confirm === true, run: action.run, preferred: preferred };
+            if (preferred) out.unshift(item);
+            else out.push(item);
+        }
+        return out;
+    }
+    function windowItems(q) {
+        var out=[], s=(q||"").trim().toLowerCase(); if(!s)return out;
+        var ts=Hyprland.toplevels.values;
+        for(var i=0;i<ts.length&&out.length<4;i++){
+            var t=ts[i], o=t.lastIpcObject||{}, title=String(o.title||t.title||""), cls=String(o["class"]||t.appId||""), app=barCtx.lookup(cls), label=title||app&&app.name||cls;
+            if((label+" "+cls+" "+(app?app.name:" ")).toLowerCase().indexOf(s)<0)continue;
+            var addr=String(o.address||t.address||""); if(addr!=="" && addr.indexOf("0x")!==0) addr="0x"+addr;
+            (function(win,addr,workspace,cl,name,icon){out.push({title:name,sub:I18n.tr("Open Window"),icon:icon||"",glyph:"layers",run:function(){barCtx.swPending={addr:addr,ws:workspace,cls:cl};barCtx.swFocusSoon();}});})(t,addr,o.workspace&&o.workspace.id>0?o.workspace.id:0,cls,label,app?barCtx.iconSrc(app.icon):"");
+        }
+        return out;
+    }
+    function fileItems(q) {
+        var out = [];
+        for (var i = 0; i < barCtx.fileHits.length && out.length < 60; i++) {
+            var h = barCtx.fileHits[i];
+            if (typeof h === "string") out.push(pathItem(h, false, "", "", 0));
+            else if (h && h.path) out.push(pathItem(h.path, !!h.isDir, "", h.snippet || "", h.size || 0));
+        }
+        return out;
+    }
+    function recentItems() {
+        var out = [];
+        for (var i = 0; i < barCtx.recentHits.length && out.length < 40; i++) out.push(pathItem(barCtx.recentHits[i].path, barCtx.recentHits[i].kind === "d", relTime(barCtx.recentHits[i].t)));
+        return out;
+    }
+    function screenshotItems(q) {
+        var message;
+        if (!barCtx.screenshotSearchEnabled) message = I18n.tr("Enable screenshot search in System Settings");
+        else if (!barCtx.screenshotSearchLoaded || q !== barCtx.screenshotSearch.request) message = I18n.tr("Searching screenshots…");
+        else if (barCtx.screenshotSearch.hits.length > 0) return barCtx.screenshotSearch.hits.map(function (hit) {
+            var item = pathItem(hit.path, false, "");
+            if (hit.title) item.title = hit.title;
+            if (hit.description) item.sub = hit.description;
+            item.icon = FileUrl.fromPath(hit.path);
+            item.preview = item.icon;           // hovering the row shows the screenshot larger (shotPeek)
+            return item;
+        });
+        else if (barCtx.screenshotSearch.failed || barCtx.screenshotSearch.indexFailed) message = I18n.tr("Screenshot index unavailable");
+        else if (barCtx.screenshotSearch.pending) message = I18n.tr("Searching screenshots…");
+        else if (barCtx.screenshotSearch.indexing) message = I18n.tr("Indexing screenshots…");
+        else message = I18n.tr("No matching screenshots");
+        return [{title: message, sub: I18n.tr("Screenshots"), glyph: "search"}];
+    }
+    // Spotlight results for one scope chip. "all" (or a typed "file " prefix) is the mixed home list; the other chips list only
+    // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
+    function scopedItems(q, scope) {
+        if (scope === "all" || /^(file|find)\s/i.test(q || "")) return homeItems(q);
+        if (scope === "semantic") {
+            var sem = (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent.semanticItems("~ " + q, []) : [];
+            if (sem.length > 0) return sem;
+            return [{ title: I18n.tr("Searching semantically…"), sub: I18n.tr("Semantic"), glyph: "search",
+                      hint: true, run: function () {} }];
+        }
+        var r = scope === "apps" ? barCtx.appItems(q, 12) : scope === "files" ? homeItems("file " + q)
+              : scope === "settings" ? settingsItems(q, 12) : actionItems(q);
+        return r.length > 0 ? r : [{ title: I18n.tr("No Results"), sub: "", glyph: "search", hint: true, run: function () {} }];
+    }
+    // Side effects of a Spotlight home query (file search, dictionary lookup, FX rates). They run when the query changes,
+    // never from the homeItems result binding: a fetch started there re-ran on every re-evaluation (an endless curl loop
+    // for a word without definition, BUG-003; a file search per binding pass, BUG-015).
+    function homeQueryEffects(q) {
+        if (q === null || q === undefined) return;
+        q = String(q);
+        if (barCtx.isScreenshotQuery(q) || (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent && barCtx.spotContent.isAsk(q))) return;
+        if (/^(file|find)\s+/i.test(q)) {
+            var fq = q.trim().toLowerCase().replace(/^(file|find)\s+/, "").trim();
+            if (fq !== "") barCtx.updateFileSearch(fq);
+            return;
+        }
+        var calc = Spotlight.parseCalculator(q, barCtx.fxRates);
+        if (calc && calc.kind === "currency") barCtx.ensureFxRates();
+        var qa = Spotlight.parseQuickAction(q);
+        if (qa && qa.kind === "define") barCtx.lookupWord(qa.word);
+    }
+    function homeItems(q) {
+        var out = [], s = (q || "").trim().toLowerCase();
+        if (barCtx.isScreenshotQuery(q)) return screenshotItems(q);
+        if (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent && barCtx.spotContent.isAsk(q)) return barCtx.spotContent.askItems(q);
+        if (/^(file|find)\s+/i.test(q || "")) {
+            var fq=s.replace(/^(file|find)\s+/,"").trim();
+            if (fq === "") {
+                out = recentItems();
+                if (out.length === 0) out.push({title:barCtx.recentLoading?I18n.tr("Loading recent files…"):I18n.tr("No recent files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
+                return out;
+            }
+            out=fileItems(fq); if(out.length===0) out.push({title:barCtx.fileSearchPending?I18n.tr("Searching files…"):I18n.tr("No matching files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
+            return out;
+        }
+        if(s.length>0) out=barCtx.appItems(q,4);
+        // Inline calculator card (currency, units, dimensions, percent, plain math) from the one shared parser.
+        // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
+        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null) : null;
+        if (calc) {
+            out.unshift({
+                title: calc.valueText,
+                sub: I18n.tr("Calculator") + " \u00b7 " + calc.detail + " \u00b7 " + I18n.tr("Return copies"),
+                glyph: calc.kind === "unit" || calc.kind === "currency" ? "link" : "search",
+                card: calc.card,
+                actionValue: calc.copy,
+                run: (function (val) { return function () { barCtx.copyWithFeedback(val); }; })(calc.copy)
+            });
+        }
+        // Snippets: "snip signature" expands a saved text snippet; Return copies it, the action panel pastes it
+        var snip = (typeof Spotlight !== "undefined") ? Spotlight.findSnippet(q, barCtx.spotlightSnippets) : null;
+        if (snip) {
+            out.unshift({
+                title: snip.name + " \u2014 " + snip.text.replace(/\s+/g, " ").substring(0, 80),
+                sub: I18n.tr("Snippet") + " \u00b7 " + I18n.tr("Return copies"),
+                glyph: "doc",
+                snippetText: snip.text,
+                card: { kind: "snippet", title: snip.name, subtitle: "Snippet", body: snip.text },
+                actionValue: snip.text,
+                run: (function (t) { return function () { barCtx.copyWithFeedback(t); }; })(snip.text)
+            });
+        }
+        // Quicklinks / bangs: "g cats" opens the search, "gh <repo>" GitHub, ... a bare key shows what it would open
+        var ql = (typeof Spotlight !== "undefined") ? Spotlight.parseQuicklink(q, barCtx.spotlightQuicklinks) : null;
+        if (ql && (ql.ready || out.length === 0)) {
+            out.unshift({
+                title: ql.ready ? (I18n.tr("Search") + " " + ql.name + ": " + ql.query) : (ql.name + (ql.query === "" ? "" : ": " + ql.query)),
+                sub: ql.ready ? ql.url : I18n.tr("Quicklink") + " \u00b7 " + I18n.tr("type a query after the key"),
+                glyph: "globe",
+                quicklink: ql,
+                run: (function (u) { return function () { if (u !== "") Quickshell.execDetached(["xdg-open", u]); }; })(ql.url)
+            });
+        }
+        // Spotlight Quick Keys & Inline Knowledge Cards (timer, note, remind, focus, define, weather, stock)
+        var qa = (typeof Spotlight !== "undefined") ? Spotlight.parseQuickAction(q) : null;
+        if (qa) {
+            if (qa.kind === "timer") {
+                var durLabel = MenuBar.fmtShortClock(qa.ms);
+                out.unshift({
+                    title: I18n.tr("Start Timer") + " " + durLabel + (qa.label ? (" \u2014 " + qa.label) : ""),
+                    sub: I18n.tr("Quick Key \u00b7 Clock Timer"),
+                    glyph: "clock",
+                    run: (function (ms, lbl) { return function () { if (barCtx.hub && barCtx.hub.clock) barCtx.hub.clock.startTimer(ms, lbl); }; })(qa.ms, qa.label)
+                });
+            } else if (qa.kind === "note") {
+                out.unshift({
+                    title: I18n.tr("Add Note") + ": " + qa.text,
+                    sub: I18n.tr("Quick Key \u00b7 Quick Note"),
+                    glyph: "doc",
+                    run: (function (txt) {
+                        return function () {
+                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '\\n%s\\n' \"$1\" >> \"$HOME/.config/macbar/quicknote.txt\"", "sh", txt]);
+                            if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.openQuickNote();
+                        };
+                    })(qa.text)
+                });
+            } else if (qa.kind === "remind") {
+                out.unshift({
+                    title: I18n.tr("Create Reminder") + ": " + qa.text,
+                    sub: I18n.tr("Quick Key \u00b7 Reminder"),
+                    glyph: "bell",
+                    run: (function (txt) {
+                        return function () {
+                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '%s  %s\\n' \"$(date '+%Y-%m-%d %H:%M')\" \"$1\" >> \"$HOME/.config/macbar/reminders.txt\" && notify-send -a macbar 'Reminder Saved' \"$1\"", "sh", txt]);
+                        };
+                    })(qa.text)
+                });
+            } else if (qa.kind === "focus") {
+                var ft = qa.target;
+                if (ft === "off" || ft === "none") {
+                    out.unshift({ title: I18n.tr("Turn Off Focus"), sub: I18n.tr("Focus Mode"), glyph: "moon", run: function () { barCtx.setFocusMode("", false); } });
+                } else {
+                    for (var fpi = 0; fpi < barCtx.focusProfiles.length; fpi++) {
+                        var fp = barCtx.focusProfiles[fpi];
+                        if (!ft || fp.id.indexOf(ft) >= 0 || fp.name.toLowerCase().indexOf(ft) >= 0) {
+                            out.unshift({
+                                title: I18n.tr("Enable Focus") + ": " + I18n.tr(fp.name),
+                                sub: I18n.tr("Focus Mode"),
+                                glyph: fp.glyph || "moon",
+                                run: (function (fid) { return function () { barCtx.setFocusMode(fid, false); }; })(fp.id)
+                            });
+                        }
+                    }
+                }
+            } else if (qa.kind === "define") {
+                var dr = barCtx.dictResult;
+                var defBody = dr ? dr.defs.map(function (d) { return (d.pos ? ("(" + d.pos + ") ") : "") + d.text; }).join("\n\n")
+                                 : (barCtx.dictPending ? I18n.tr("Looking up definition\u2026") : I18n.tr("No definition found"));
+                out.unshift({
+                    title: dr ? (dr.word + (dr.phonetic ? "  " + dr.phonetic : "")) : (I18n.tr("Define") + " " + qa.word),
+                    sub: dr && dr.defs.length > 0 ? dr.defs[0].text : I18n.tr("Dictionary"),
+                    glyph: "doc",
+                    card: { kind: "dictionary", title: dr ? dr.word : qa.word, subtitle: dr ? (dr.phonetic || "Dictionary") : "Dictionary", body: defBody },
+                    run: (function (txt) { return function () { Quickshell.execDetached(["wl-copy", txt]); }; })(defBody)
+                });
+            } else if (qa.kind === "weather") {
+                var wgt = barCtx.hub && barCtx.hub.widgets ? barCtx.hub.widgets : null;
+                var wTitle = (wgt && wgt.wxReady) ? (wgt.wxCity + " \u00b7 " + Math.round(wgt.wxTemp) + "\u00b0") : I18n.tr("Weather");
+                var wSub = (wgt && wgt.wxReady && wgt.wxInfo) ? (wgt.wxInfo.t + " \u00b7 H:" + Math.round(wgt.wxHi) + "\u00b0 L:" + Math.round(wgt.wxLo) + "\u00b0") : I18n.tr("Current weather");
+                out.unshift({
+                    title: wTitle, sub: wSub, glyph: "sun",
+                    card: { kind: "weather", title: wTitle, subtitle: wSub, body: (wgt && wgt.wxReady) ? ("Location: " + wgt.wxCity + "\nTemperature: " + Math.round(wgt.wxTemp) + "\u00b0\nHigh / Low: " + Math.round(wgt.wxHi) + "\u00b0 / " + Math.round(wgt.wxLo) + "\u00b0") : "Weather widget data loading\u2026" },
+                    run: function () { Quickshell.execDetached(["xdg-open", "https://wttr.in"]); }
+                });
+            } else if (qa.kind === "stock") {
+                var sym = qa.symbol;
+                var ex = barCtx.hub && barCtx.hub.widgets && barCtx.hub.widgets.extra ? barCtx.hub.widgets.extra : null;
+                var foundSt = null;
+                if (ex && Array.isArray(ex.stocks)) {
+                    for (var si = 0; si < ex.stocks.length; si++) {
+                        if (String(ex.stocks[si].sym || "").toUpperCase() === sym) { foundSt = ex.stocks[si]; break; }
+                    }
+                }
+                var stTitle = foundSt ? (sym + "  " + foundSt.price + " (" + foundSt.chg + ")") : ("$" + sym);
+                var stSub = foundSt ? I18n.tr("Stock Quote") : I18n.tr("Open quote on Yahoo Finance");
+                out.unshift({
+                    title: stTitle, sub: stSub, glyph: "link",
+                    card: { kind: "stock", title: sym, subtitle: stTitle, body: foundSt ? ("Symbol: " + sym + "\nPrice: " + foundSt.price + "\nChange: " + foundSt.chg) : ("Press Return to open " + sym + " on Yahoo Finance.") },
+                    run: (function (sy) { return function () { Quickshell.execDetached(["xdg-open", "https://finance.yahoo.com/quote/" + encodeURIComponent(sy)]); }; })(sym)
+                });
+            }
+        }
+        var acts=actionItems(q,true);
+        if(acts.length>0 && acts[0].preferred) out.unshift(acts.shift());
+        var wins=windowItems(q); for(var j=0;j<wins.length&&out.length<6;j++)out.push(wins[j]);
+        var cont=(typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent.items(q, out) : []; for(var ci=0;ci<cont.length&&ci<4&&out.length<6;ci++)out.push(cont[ci]);
+        var prefs=settingsItems(q,3);
+        var actCap=6;
+        if(prefs.length>0){
+            actCap=5;
+            var fitActs=Math.min(acts.length,Math.max(0,6-out.length));
+            if(out.length+fitActs>5) out=out.slice(0,5-fitActs);
+        }
+        for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
+        for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
+        // macOS 27 "Search or Ask": the last row always asks the web about the query (Spotlight and Siri share one field there)
+        if(s.length>0) { out=out.slice(0,7); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Search or Ask · Web · Return to open"),glyph:"search",ask:true,run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
+        return out.slice(0,8);
+    }
+    function sendFileSearchQuery(q) {
+        if (!q || q.length === 0) return;
+        barCtx.fileSearchFor = q;
+        barCtx.fileSearchPending = true;
+        var nextId = Math.max(Number(barCtx.fileSearchReqSeq) || 0, Number(barCtx.spPreviewReqSeq) || 0) + 1;
+        barCtx.fileSearchReqSeq = nextId;
+        barCtx.spPreviewReqSeq = nextId;
+        barCtx.fileSearchActiveReqId = nextId;
+        barCtx.lazyIds.spotSearchIdleTimer.restart();
+        try {
+            barCtx.lazyIds.fileSearchProc.write(JSON.stringify({ id: barCtx.fileSearchActiveReqId, op: "search", query: q }) + "\n");
+        } catch (e) {
+            barCtx.fileSearchClientReady = false;
+            barCtx.spPreviewClientReady = false;
+            barCtx.fileSearchPending = false;
+            if (barCtx.lazyIds.fileSearchProc.running) barCtx.lazyIds.fileSearchProc.running = false;
+        }
+    }
+    function dispatchFileSearch() {
+        if (barCtx.fileQuery.length === 0) return;
+        if (barCtx.fileSearchFailedFor === barCtx.fileQuery && barCtx.fileSearchFailCount >= 3) {
+            barCtx.fileSearchPending = false;
+            return;
+        }
+        barCtx.lazyIds.spotSearchIdleTimer.restart();
+        if (!barCtx.fileSearchUseClient) {
+            if (!barCtx.lazyIds.fileSearchFallbackProc.running) {
+                barCtx.fileSearchFor = barCtx.fileQuery;
+                barCtx.fileSearchGotLine = false;
+                barCtx.fileSearchPending = true;
+                barCtx.lazyIds.fileSearchFallbackProc.running = true;
+            }
+            return;
+        }
+        barCtx.fileSearchFor = barCtx.fileQuery;
+        barCtx.fileSearchPending = true;
+        if (!barCtx.lazyIds.fileSearchProc.running) {
+            barCtx.fileSearchStopping = false;
+            barCtx.spPreviewStopping = false;
+            barCtx.fileSearchClientReady = false;
+            barCtx.spPreviewClientReady = false;
+            barCtx.fileSearchGotLine = false;
+            barCtx.spPreviewGotLine = false;
+            barCtx.fileSearchPendingQuery = barCtx.fileQuery;
+            barCtx.lazyIds.fileSearchProc.running = true;
+            return;
+        }
+        if (!barCtx.fileSearchClientReady) {
+            barCtx.fileSearchPendingQuery = barCtx.fileQuery;
+            return;
+        }
+        barCtx.sendFileSearchQuery(barCtx.fileQuery);
+    }
+    function applyFileSearchHits(a) {
+        if (barCtx.fileQuery.length === 0) { barCtx.fileHits = []; barCtx.fileSearchPending = false; return; }
+        if (barCtx.fileSearchFor === barCtx.fileQuery) { barCtx.fileHits = a; barCtx.fileSearchPending = false; }
+        else {
+            if (barCtx.fileSearchFor.length > 0 && barCtx.fileQuery.toLowerCase().indexOf(barCtx.fileSearchFor.toLowerCase()) === 0 && a.length > 0) barCtx.fileHits = a;
+            if (barCtx.fileSearchUseClient && barCtx.fileSearchClientReady) barCtx.sendFileSearchQuery(barCtx.fileQuery);
+            else barCtx.lazyIds.fileDebounce.restart();
+        }
+    }
+    function handleFileSearchLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        barCtx.fileSearchGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (Array.isArray(msg)) {
+            barCtx.fileSearchFailCount = 0;
+            barCtx.fileSearchFailedFor = "";
+            barCtx.applyFileSearchHits(msg);
+            return;
+        }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            if (barCtx.fileSearchStopping || barCtx.spPreviewStopping) return;
+            barCtx.fileSearchClientReady = true;
+            barCtx.spPreviewClientReady = true;
+            barCtx.fileSearchFailCount = 0;
+            barCtx.spPreviewFailCount = 0;
+            var pq = barCtx.fileSearchPendingQuery || "";
+            barCtx.fileSearchPendingQuery = "";
+            if (pq.length > 0) barCtx.sendFileSearchQuery(pq);
+            var pp = barCtx.spPreviewPendingPath || "";
+            barCtx.spPreviewPendingPath = "";
+            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") barCtx.sendSpotPreview(pp);
+            return;
+        }
+        if (msg.op === "preview") return;
+        if (msg.id !== undefined && Number(msg.id) !== Number(barCtx.fileSearchActiveReqId)) return;
+        if (msg.ok === true && Array.isArray(msg.result)) {
+            barCtx.fileSearchFailCount = 0;
+            barCtx.fileSearchFailedFor = "";
+            barCtx.applyFileSearchHits(msg.result);
+        } else {
+            barCtx.fileSearchPending = false;
+        }
+    }
+    function handleSpotlightClientLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (Array.isArray(msg)) { barCtx.handleFileSearchLine(s); return; }
+        if (!msg || typeof msg !== "object") return;
+        if (msg.type === "ready") {
+            barCtx.fileSearchGotLine = true;
+            barCtx.spPreviewGotLine = true;
+            barCtx.handleFileSearchLine(s);
+            return;
+        }
+        var id = msg.id === undefined ? -1 : Number(msg.id);
+        var op = msg.op || msg.cmd || "";
+        if (op === "preview" || (Number(barCtx.spPreviewActiveReqId) > 0 && id === Number(barCtx.spPreviewActiveReqId))) {
+            barCtx.spPreviewGotLine = true;
+            barCtx.handleSpotPreviewLine(s);
+            return;
+        }
+        barCtx.fileSearchGotLine = true;
+        barCtx.handleFileSearchLine(s);
+    }
+    function updateFileSearch(q) {
+        q = String(q || "");
+        if (q === barCtx.fileQuery) return;
+        var prev = barCtx.fileQuery;
+        barCtx.fileQuery = q;
+        if (q.length === 0) { barCtx.fileHits = []; barCtx.fileSearchPending = false; barCtx.lazyIds.fileDebounce.stop(); return; }
+        // Stale-while-revalidate: keep previous hits visible while refining/backspacing instead of flashing empty
+        var ql = q.toLowerCase(), pl = prev.toLowerCase();
+        if (pl === "" || (ql.indexOf(pl) !== 0 && pl.indexOf(ql) !== 0)) barCtx.fileHits = [];
+        barCtx.fileSearchPending = true;
+        barCtx.lazyIds.fileDebounce.restart();
+    }
+    function sendSpotPreview(p) {
+        if (!p) return;
+        barCtx.spPreviewForPath = p;
+        var nextId = Math.max(Number(barCtx.fileSearchReqSeq) || 0, Number(barCtx.spPreviewReqSeq) || 0) + 1;
+        barCtx.fileSearchReqSeq = nextId;
+        barCtx.spPreviewReqSeq = nextId;
+        barCtx.spPreviewActiveReqId = nextId;
+        barCtx.spPreviewInFlight = true;
+        barCtx.lazyIds.spotSearchIdleTimer.restart();
+        try {
+            barCtx.lazyIds.fileSearchProc.write(JSON.stringify({ id: barCtx.spPreviewActiveReqId, op: "preview", path: p }) + "\n");
+        } catch (e) {
+            barCtx.spPreviewInFlight = false;
+            barCtx.fileSearchClientReady = false;
+            barCtx.spPreviewClientReady = false;
+            if (barCtx.lazyIds.fileSearchProc.running) barCtx.lazyIds.fileSearchProc.running = false;
+        }
+    }
+    function handleSpotPreviewLine(line) {
+        var s = String(line || "").trim();
+        if (!s) return;
+        barCtx.spPreviewGotLine = true;
+        var msg = null;
+        try { msg = JSON.parse(s); } catch (e) { return; }
+        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+        if (msg.type === "ready") {
+            if (barCtx.fileSearchStopping || barCtx.spPreviewStopping) return;
+            barCtx.fileSearchClientReady = true;
+            barCtx.spPreviewClientReady = true;
+            barCtx.fileSearchFailCount = 0;
+            barCtx.spPreviewFailCount = 0;
+            var pq = barCtx.fileSearchPendingQuery || "";
+            barCtx.fileSearchPendingQuery = "";
+            if (pq.length > 0) barCtx.sendFileSearchQuery(pq);
+            var pp = barCtx.spPreviewPendingPath || "";
+            barCtx.spPreviewPendingPath = "";
+            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") barCtx.sendSpotPreview(pp);
+            return;
+        }
+        if (msg.op === "search") return;
+        if (msg.id !== undefined && Number(msg.id) !== Number(barCtx.spPreviewActiveReqId)) return;
+        if (!barCtx.spPreviewUseClient) {
+            barCtx.spPreviewInFlight = false;
+            if ((barCtx.spPreviewForPath || barCtx.spPreviewPath) === barCtx.spPreviewPath) barCtx.spPreviewData = msg;
+            return;
+        }
+        barCtx.spPreviewInFlight = false;
+        barCtx.spPreviewFailCount = 0;
+        barCtx.spPreviewFailedPath = "";
+        if ((barCtx.spPreviewForPath || barCtx.spPreviewPath) === barCtx.spPreviewPath) {
+            barCtx.spPreviewData = (msg.ok === true && msg.result && typeof msg.result === "object")
+                ? msg.result : { ok: false, text: "" };
+        } else if (barCtx.spPreviewPath && Spotlight.fileKindFromPath(barCtx.spPreviewPath, false) !== "image") {
+            barCtx.sendSpotPreview(barCtx.spPreviewPath);
+        }
+    }
+    function stopSpotlightSearchClients() {
+        barCtx.lazyIds.fileDebounce.stop();
+        barCtx.lazyIds.fileSearchRetryTimer.stop();
+        barCtx.lazyIds.spPreviewRetryTimer.stop();
+        barCtx.lazyIds.spotSearchIdleTimer.stop();
+        barCtx.fileSearchPending = false;
+        barCtx.fileSearchPendingQuery = "";
+        barCtx.spPreviewPendingPath = "";
+        barCtx.spPreviewInFlight = false;
+        if (barCtx.lazyIds.fileSearchProc.running) {
+            barCtx.fileSearchStopping = true;
+            barCtx.spPreviewStopping = true;
+            barCtx.fileSearchClientReady = false;
+            barCtx.spPreviewClientReady = false;
+            barCtx.lazyIds.fileSearchProc.running = false;
+        }
+        if (barCtx.lazyIds.fileSearchFallbackProc.running) barCtx.lazyIds.fileSearchFallbackProc.running = false;
+    }
+    // started when Spotlight opens, so the first keystroke finds the client ready
+    function prewarmSpotlightSearch() {
+        if (!barCtx.fileSearchUseClient || barCtx.lazyIds.fileSearchProc.running) return;
+        barCtx.fileSearchStopping = false;
+        barCtx.spPreviewStopping = false;
+        barCtx.fileSearchClientReady = false;
+        barCtx.spPreviewClientReady = false;
+        barCtx.fileSearchGotLine = false;
+        barCtx.spPreviewGotLine = false;
+        barCtx.fileSearchPendingQuery = "";
+        barCtx.lazyIds.fileSearchProc.running = true;
+    }
+    function requestSpotPreview(p) {
+        var clean = String(p || "").trim();
+        if (clean !== barCtx.spPreviewPath) { barCtx.spPreviewFailCount = 0; barCtx.spPreviewFailedPath = ""; }
+        barCtx.spPreviewPath = clean;
+        if (!clean) { barCtx.spPreviewData = null; barCtx.spPreviewPendingPath = ""; barCtx.spPreviewInFlight = false; return; }
+        var k = Spotlight.fileKindFromPath(clean, false);
+        if (k === "image") { barCtx.spPreviewData = { ok: true, kind: "image", text: "" }; barCtx.spPreviewPendingPath = ""; barCtx.spPreviewInFlight = false; return; }
+        if (barCtx.spPreviewFailedPath === clean && barCtx.spPreviewFailCount >= 3) return;
+        barCtx.lazyIds.spotSearchIdleTimer.restart();
+        if (!barCtx.spPreviewUseClient) {
+            barCtx.spPreviewInFlight = false;
+            barCtx.spPreviewData = { ok: false, text: "" };
+            return;
+        }
+        barCtx.spPreviewForPath = clean;
+        if (!barCtx.lazyIds.fileSearchProc.running) {
+            barCtx.fileSearchStopping = false;
+            barCtx.spPreviewStopping = false;
+            barCtx.fileSearchClientReady = false;
+            barCtx.spPreviewClientReady = false;
+            barCtx.fileSearchGotLine = false;
+            barCtx.spPreviewGotLine = false;
+            barCtx.spPreviewPendingPath = clean;
+            barCtx.spPreviewInFlight = true;
+            barCtx.lazyIds.fileSearchProc.running = true;
+            return;
+        }
+        if (!barCtx.fileSearchClientReady || !barCtx.spPreviewClientReady) {
+            barCtx.spPreviewPendingPath = clean;
+            barCtx.spPreviewInFlight = true;
+            return;
+        }
+        sendSpotPreview(clean);
     }
 }

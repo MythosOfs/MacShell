@@ -86,7 +86,6 @@ import "shared/BatchSplit.js" as BatchSplit
 import "MenuBar.js" as MenuBar
 import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
-import "NotifAi.js" as NotifAiLogic
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
@@ -263,6 +262,8 @@ Scope {
     function wpToggleFav(path) { var b = root.wallPickerBackend(); return b ? b.wpToggleFav(path) : undefined; }
     function wsOccupied(id) { var b = root.switcherBackend(); return b ? b.wsOccupied(id) : undefined; }
 
+    // Objects the lazy backends drive (ids are not visible across files)
+    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, connectionRefresh: connectionRefresh, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, audioOptTimer: audioOptTimer })
     // Lazy URL-loaded cold-path backends (barCtx gives each its MacBar public API)
     Loader { id: spotlightBackendL; active: false; source: "MacBarSpotlightBackend.qml"; onLoaded: item.barCtx = root }
     Loader { id: globalMenuBackendL; active: !!root.hub && root.hub.moduleStage >= 4; source: "MacBarGlobalMenuBackend.qml"; onLoaded: item.barCtx = root }
@@ -280,7 +281,7 @@ Scope {
         }
         return ld.item;
     }
-    function globalMenuBackend() { return globalMenuBackendL.item; }
+    function globalMenuBackend() { var ld = globalMenuBackendL; if (!ld.item) ld.active = true; return ld.item; }
     function transcribeBackend() {
         var ld = transcribeBackendL;
         if (!ld.item) {
@@ -1009,80 +1010,13 @@ Scope {
         }
         return null;
     }
-    // `extra`: spare empty rows below the last control (edit mode), so a control can be dragged into free space
-    function ccLayout(ids, extra, posList) {
-        var cols = 4, occ = {}, out = [], seen = {}, rows = 0, posOf = {};
-        var pl = posList || ccPos;
-        for (var pi = 0; pi < pl.length; pi++) {
-            var pp = String(pl[pi]).split(":");
-            if (pp.length === 3) posOf[pp[0]] = { col: parseInt(pp[1]), row: parseInt(pp[2]) };
-        }
-        function isFree(r, c, w, h) {
-            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y * 4096 + x]) return false;
-            return true;
-        }
-        function mark(r, c, w, h) {
-            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) occ[y * 4096 + x] = true;
-        }
-        function put(d, r, c) {
-            mark(r, c, d.w, d.h);
-            out.push({ id: d.id, col: c, row: r, w: d.w, h: d.h });
-            rows = Math.max(rows, r + d.h);
-        }
-        var rest = [];
-        // 1st pass: controls that have a saved place keep it (nothing moves to close a gap)
-        for (var i = 0; i < ids.length; i++) {
-            var d = ccDef(ids[i]);
-            if (!d || seen[d.id]) continue;
-            seen[d.id] = true;
-            var ps = posOf[d.id];
-            if (ps && !isNaN(ps.col) && !isNaN(ps.row) && ps.col >= 0 && ps.row >= 0 && ps.col + d.w <= cols && ps.row + d.h <= ccMaxRows && isFree(ps.row, ps.col, d.w, d.h)) put(d, ps.row, ps.col);
-            else rest.push(d);
-        }
-        // 2nd pass: the others (new, or never placed) go to the first free spot within ccMaxRows
-        for (var j = 0; j < rest.length; j++) {
-            var placed = false;
-            for (var r = 0; !placed && r + rest[j].h <= ccMaxRows; r++) {
-                for (var c = 0; c + rest[j].w <= cols; c++) {
-                    if (isFree(r, c, rest[j].w, rest[j].h)) { put(rest[j], r, c); placed = true; break; }
-                }
-            }
-        }
-        var gridRows = Math.min(ccMaxRows, rows + Math.max(0, extra || 0));   // never more than ccMaxRows tall
-        // pixel layout: tiles sit ccGap apart; the two slider tiles (Display, Sound) keep the wider ccSliderGap around them
-        var sliderRow = [], ys = [];
-        for (var k = 0; k < out.length; k++) {
-            if (out[k].id === "display" || out[k].id === "sound" || out[k].id === "kbbacklight")
-                for (var rr = out[k].row; rr < out[k].row + out[k].h; rr++) sliderRow[rr] = true;
-        }
-        for (var r2 = 0; r2 < gridRows; r2++)
-            ys[r2] = r2 === 0 ? 0 : ys[r2 - 1] + ccCellH + ((sliderRow[r2] || sliderRow[r2 - 1]) ? ccSliderGap : ccGap);
-        for (var m = 0; m < out.length; m++) {
-            out[m].y = ys[out[m].row];
-            out[m].hpx = ys[out[m].row + out[m].h - 1] + ccCellH - ys[out[m].row];
-        }
-        var free = [];
-        if (extra > 0)
-            for (var fr = 0; fr < gridRows; fr++)
-                for (var fc = 0; fc < cols; fc++) if (!occ[fr * 4096 + fc]) free.push({ col: fc, row: fr, y: ys[fr] });
-        return { items: out, rows: rows, gridRows: gridRows, ys: ys, free: free, total: gridRows > 0 ? ys[gridRows - 1] + ccCellH : 0 };
-    }
+    function ccLayout(ids, extra, posList) { var b = root.hubBackend(); return b ? b.ccLayout(ids, extra, posList) : undefined; }
     readonly property real ccCellH: 66
     readonly property int ccMaxRows: 8             // the Control Center grid is at most 8 rows tall
     readonly property real ccGap: 6
     readonly property real ccSliderGap: 10
     readonly property var ccPlan: ccLayout(ccControls, ccEditing ? 2 : 0)
-    // remember where every control is now (optionally leaving one out, and/or putting one somewhere else)
-    function ccSuggest(catalog, placed, usage, boost, n) {
-        var c = [];
-        for (var i = 0; i < catalog.length; i++) {
-            var id = catalog[i].id;
-            if (placed.indexOf(id) >= 0) continue;
-            c.push({ id: id, i: i, score: (Number(usage[id]) || 0) + (Number(boost[id]) || 0) });
-        }
-        c.sort(function (a, b) { return b.score - a.score || a.i - b.i; });
-        return c.slice(0, n).map(function (x) { return x.id; });
-    }
+    function ccSuggest(catalog, placed, usage, boost, n) { var b = root.hubBackend(); return b ? b.ccSuggest(catalog, placed, usage, boost, n) : []; }
     readonly property var ccBoost: ({ kbbacklight: kbBrightAvailable ? 3 : 0, mirroring: iphoneMirroring ? 3 : 0,
                                       gaming: (gamingMode || gamingAutoActive) ? 3 : 0, tv: tvMode ? 3 : 0, record: recording ? 3 : 0,
                                       keepawake: keepAwake ? 3 : 0, nightshift: nightOn ? 3 : 0,
@@ -1107,28 +1041,7 @@ Scope {
     readonly property bool stageManagerOn: !!(hub && hub.wm && hub.wm.stageManager)
     function toggleStageManager() { if (hub && hub.wm) hub.wm.stageManager = !hub.wm.stageManager; }
     function tvDock() { return hub && hub.dock ? hub.dock : null; }
-    function setTvMode(on) {
-        on = !!on;
-        if (on === tvMode) return;
-        var patch;
-        if (on) {
-            var d = tvDock();
-            patch = TvMode.enter(tvModeSavedDesktop, {
-                barHeight: barHeight, uiScaleAuto: uiScaleAuto, uiScaleManual: uiScaleManual,
-                dockIconSize: d ? d.iconSize : 52
-            }, tvModeScale, tvModeDockIconSize);
-        } else {
-            patch = TvMode.exit(tvModeSavedDesktop);
-        }
-        tvModeSavedDesktop = patch.tvModeSavedDesktop;
-        if (patch.uiScaleAuto !== undefined) uiScaleAuto = patch.uiScaleAuto;
-        if (patch.uiScaleManual !== undefined) uiScaleManual = patch.uiScaleManual;
-        if (patch.barHeight !== undefined) barHeight = patch.barHeight;
-        if (patch.dockIconSize !== undefined) { var dd = tvDock(); if (dd) dd.iconSize = patch.dockIconSize; }
-        tvMode = patch.tvMode;
-        var hook = on ? tvModeOnCmd : tvModeOffCmd;
-        if (hook) sh(hook);
-    }
+    function setTvMode(on) { var b = root.hubBackend(); return b ? b.setTvMode(on) : undefined; }
     function toggleTvMode() { setTvMode(!tvMode); }
     function ensureTvModeDock() {
         if (!settingsReady || !tvMode) return;
@@ -1151,17 +1064,7 @@ Scope {
         ccControls = ccControls.concat([id]);
         ccPos = ccFreeze(ccLayout(ccControls, 0));       // the new one took the first free spot; everything keeps its place
     }
-    // removing a control leaves its cells empty: the others stay exactly where they are
-    function ccResize(id, w, h) {
-        var d = ccDef(id);
-        if (!d || (d.w === w && d.h === h) || !ccFitsSize(id, w, h)) return;
-        var frozen = ccFreeze(ccLayout(ccControls, 0));          // everything keeps its cell; only this one changes size
-        var next = [];
-        for (var i = 0; i < ccSizes.length; i++) if (String(ccSizes[i]).split(":")[0] !== id) next.push(ccSizes[i]);
-        next.push(id + ":" + w + ":" + h);
-        ccPos = frozen;
-        ccSizes = next;
-    }
+    function ccResize(id, w, h) { var b = root.hubBackend(); return b ? b.ccResize(id, w, h) : undefined; }
 
     readonly property string configDir: Quickshell.env("HOME") + "/.config/macbar"
     readonly property string dockConfigDir: Quickshell.env("HOME") + "/.config/macdock"
@@ -1557,30 +1460,7 @@ Scope {
     }
     // Ctrl+F2 (macOS "Move focus to the menu bar"): opens the first menu for the keyboard, pressed again it closes
     signal menuFocusRequest()
-    function allMenuSearchPool() {
-        var pool = [];
-        if (globalMenuEnabled && dbusMenus && dbusMenus.length > 0) {
-            for (var i = 0; i < dbusMenus.length; i++) {
-                var dm = dbusMenus[i];
-                if (!dm || !dm.label) continue;
-                pool.push({ label: dm.label, items: convertDbusItems(dm.items || []) });
-            }
-            pool.push({ label: I18n.tr("Help"), items: menuModelFor("help") });
-            return pool;
-        }
-        var cats = [
-            { id: "app", label: appName },
-            { id: "file", label: I18n.tr("File") },
-            { id: "edit", label: I18n.tr("Edit") },
-            { id: "view", label: I18n.tr("View") },
-            { id: "window", label: I18n.tr("Window") },
-            { id: "help", label: I18n.tr("Help") }
-        ];
-        for (var j = 0; j < cats.length; j++) {
-            pool.push({ label: cats[j].label, items: menuModelFor(cats[j].id) });
-        }
-        return pool;
-    }
+    function allMenuSearchPool() { var b = root.globalMenuBackend(); return b ? b.allMenuSearchPool() : []; }
 
     // audio
     readonly property var sink: Pipewire.defaultAudioSink
@@ -1639,52 +1519,8 @@ Scope {
     // The outputs alone stay bound always: btSinkScan needs a new headset's properties also in Game Mode / without the hub.
     PwObjectTracker { objects: MenuBar.deviceSinks(omValues(Pipewire.nodes)) }
     property int audioTick: 0
-    function isAppAudioStream(n) {
-        if (!n || !n.audio || !n.isStream) return false;
-        var p = n.properties || {};
-        var mc = String(p["media.class"] || "");
-        if (mc) {
-            if (mc !== "Stream/Output/Audio") return false;
-        } else {
-            var playback = n.type !== undefined
-                ? ((n.type & PwNodeType.AudioOutStream) === PwNodeType.AudioOutStream)
-                : !n.isSink;
-            if (!playback) return false;
-        }
-        if (p["node.link-group"]) return false;
-        var grp = String(p["node.group"] || "").toLowerCase();
-        if (/^(filter-chain|loopback|combine-stream|echo-cancel|raop|rtp)-/.test(grp)) return false;
-        var isTrue = function (v) { return v === true || v === 1 || String(v || "").toLowerCase() === "true" || String(v || "") === "1"; };
-        if (isTrue(p["stream.monitor"])) return false;
-        var hasApp = !!(p["application.name"] || p["application.process.binary"] || p["application.process.id"] || p["application.id"]);
-        if (!hasApp && (isTrue(p["node.virtual"]) || isTrue(p["node.passive"]))) return false;
-        if (String(p["media.role"] || "").toLowerCase() === "test") return false;
-        var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
-        if (name.toLowerCase() === "peak detect") return false;
-        return true;
-    }
-    function audioAppsFromNodes(ns) {
-        var groups = {}, out = [];
-        for (var i = 0; i < ns.length; i++) {
-            var n = ns[i];
-            if (!isAppAudioStream(n)) continue;
-            var p = n.properties || {};
-            var name = String(p["application.name"] || p["node.description"] || n.description || p["application.process.binary"] || p["node.name"] || n.name || "App");
-            var key = String(p["application.id"] || p["application.process.binary"] || name).toLowerCase();
-            if (!groups[key]) groups[key] = { key: key, name: name, nodes: [], volume: 0, muted: true };
-            var g = groups[key];
-            g.nodes.push(n);
-            g.volume += Math.max(0, Math.min(1, Number(n.audio.volume) || 0));
-            g.muted = g.muted && !!n.audio.muted;
-        }
-        for (var k in groups) {
-            var g = groups[k];
-            g.volume /= Math.max(1, g.nodes.length);
-            out.push(g);
-        }
-        out.sort(function (a, b) { return a.name.localeCompare(b.name); });
-        return out;
-    }
+    function isAppAudioStream(n) { var b = root.hubBackend(); return b ? b.isAppAudioStream(n) : false; }
+    function audioAppsFromNodes(ns) { var b = root.hubBackend(); return b ? b.audioAppsFromNodes(ns) : []; }
     readonly property var appAudioStreams: audioApps()
     // The list of apps the sliders are built from only changes when an app appears or goes away. appAudioStreams is rebuilt on
     // every volume tick, and feeding it straight to the Repeater destroyed the slider under your finger mid-drag.
@@ -1707,23 +1543,7 @@ Scope {
     property var heliumIds: []           // the Repeater model: only changes when tabs come or go, not on every volume tick
     property bool heliumExpanded: false
     readonly property bool heliumOnline: heliumSock.connected && heliumTabs.length > 0
-    // one bridge line -> {tabs, ids}; ids keeps the old array when the set of tabs did not change. null: not a tab list
-    function heliumParse(line, oldIds) {
-        var m;
-        try { m = JSON.parse(line); } catch (e) { return null; }
-        if (!m || m.type !== "tabs" || !Array.isArray(m.tabs)) return null;
-        var tabs = [], ids = [];
-        for (var i = 0; i < m.tabs.length; i++) {
-            var t = m.tabs[i];
-            if (!t || typeof t.id !== "number") continue;
-            // the icon feeds an Image: inline raster data only, never a file or network URL
-            var icon = typeof t.favIconUrl === "string" && /^data:image\/(png|jpeg|gif|webp|x-icon|vnd\.microsoft\.icon);base64,/.test(t.favIconUrl) ? t.favIconUrl : "";
-            tabs.push({ id: t.id, title: String(t.title || ""), domain: String(t.domain || ""), muted: t.muted === true,
-                        volume: Math.max(0, Math.min(100, Number(t.volume) || 0)), favIconUrl: icon });
-            ids.push(t.id);
-        }
-        return { tabs: tabs, ids: JSON.stringify(ids) === JSON.stringify(oldIds) ? oldIds : ids };
-    }
+    function heliumParse(line, oldIds) { var b = root.hubBackend(); return b ? b.heliumParse(line, oldIds) : undefined; }
     function heliumTab(id) {
         var l = heliumTabs;
         for (var i = 0; i < l.length; i++) if (l[i].id === id) return l[i];
@@ -1782,24 +1602,7 @@ Scope {
             }
         }
     }
-    function chooseAudio(n) {      // make this device the default; wpctl ships with WirePlumber, pactl is the fallback
-        if (!n) return;
-        osdQuiet("volume", 1500);
-        var isSink = n.type !== undefined ? ((n.type & PwNodeType.Sink) !== 0) : !!n.isSink;
-        var s = ++root.audioOptSeq;
-        if (isSink) pendingSinkId = n.id; else pendingSourceId = n.id;
-        audioOptTimer.restart();
-        var cmd = ["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
-                   isSink ? "set-default-sink" : "set-default-source"];
-        if (!audioChooseProc.running) {
-            audioChooseProc.seq = s;
-            audioChooseProc.isSink = isSink;
-            audioChooseProc.command = cmd;
-            audioChooseProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
-    }
+    function chooseAudio(n) { var b = root.hubBackend(); return b ? b.chooseAudio(n) : undefined; }
 
     // Bluetooth outputs by address: -1 while connected, else the time it went away. Outputs already there when the shell
     // starts are only recorded. One back within 10 s with another api.bluez5.profile is an A2DP<->HFP switch (sink
@@ -1808,31 +1611,7 @@ Scope {
     property var btSinkSeen: new Map()
     property var btSinkProf: new Map()        // address -> api.bluez5.profile last seen
     property bool btSinkPrimed: false
-    function btSinkScan(nodes, now) {         // -> { node: newly connected Bluetooth output or null, retry: a new one is still binding }
-        if (!(btSinkSeen instanceof Map)) btSinkSeen = new Map();
-        if (!(btSinkProf instanceof Map)) btSinkProf = new Map();
-        var seen = btSinkSeen, profs = btSinkProf, here = new Map(), res = { node: null, retry: false };
-        for (var i = 0; i < nodes.length; i++) {
-            var n = nodes[i];
-            if (!n || n.isStream || !n.isSink) continue;
-            var p = n.properties || {}, m = /^bluez_output\.([^.]+)/.exec(n.name || "");   // the name is known before the node is bound
-            var key = m ? m[1] : ((p["device.api"] === "bluez5" || p["device.bus"] === "bluetooth") ? String(p["api.bluez5.address"] || p["device.name"] || n.name) : "");
-            if (!key) continue;
-            here.set(key, true);
-            var prof = p["api.bluez5.profile"] || "";
-            if (seen.get(key) === -1) { if (n.ready) profs.set(key, prof); else res.retry = true; continue; }   // a sink swapped without a gap
-            if (!n.ready) { res.retry = true; if (btSinkPrimed) continue; }   // at start only recorded, its profile follows once bound
-            var profSwitch = seen.has(key) && now - seen.get(key) < 10000 && prof !== profs.get(key);
-            seen.set(key, -1); profs.set(key, prof);
-            if (btSinkPrimed && !profSwitch) res.node = n;
-        }
-        seen.forEach(function (ts, k) {
-            if (ts === -1 && !here.has(k)) seen.set(k, now);
-            else if (ts !== -1 && now - ts > 120000) { seen.delete(k); profs.delete(k); }   // evict long-gone outputs
-        });
-        if (nodes.length > 0) btSinkPrimed = true;   // an empty first poll must not swallow the next real connect
-        return res;
-    }
+    function btSinkScan(nodes, now) { var b = root.hubBackend(); return b ? b.btSinkScan(nodes, now) : undefined; }
     Timer {
         id: btSinkTimer
         interval: 1500                        // let WirePlumber finish the new device's profile before grabbing it
@@ -2083,20 +1862,7 @@ Scope {
             window: tl !== null, title: tl ? String(tl.title || "") : ""
         };
     }
-    // the helper's status with the live facts laid over it (same labels as mac-discord-ctl get_status)
-    function discordMerge(ctl, live) {
-        var next = ctl ? JSON.parse(JSON.stringify(ctl)) : {};
-        if (next.deafened === undefined) next.deafened = false;
-        next.running = live.window || live.streams > 0 || (!!next.running && !!ctl);
-        next.inCall = live.inCall;
-        next.muted = live.muted;
-        if (live.deafened !== null) next.deafened = live.deafened;
-        next.channel = live.inCall ? "Connected" : (next.running ? "Standby" : "Offline");
-        var parts = live.title.split(" - Vesktop").join("").split("Discord |").join("").split("|")
-            .map(function (p) { return p.trim(); }).filter(function (p) { return p !== ""; });
-        if (parts.length > 0) next.channel = parts.slice(0, 2).join(" \u00b7 ");
-        return next;
-    }
+    function discordMerge(ctl, live) { var b = root.hubBackend(); return b ? b.discordMerge(ctl, live) : undefined; }
     function applyDiscord() {
         if (Date.now() - lastDiscordActMs < 1500) return;      // an action's optimistic state stands until its sync
         var next = discordMerge(discordCtlState, discordLive), cur = discordState;
@@ -2188,26 +1954,7 @@ Scope {
     }
     readonly property bool showEthernet: ethernetUp && wifiSsid === ""
     readonly property int wifiLevel: !wifiOn ? 0 : (wifiSsid === "" ? 0 : (wifiSignal > 66 ? 3 : (wifiSignal > 33 ? 2 : 1)))
-    function toggleWifi() {
-        var want = !root.wifiOn;
-        var s = ++root.wifiOptSeq;
-        ++root.airplaneOptSeq;
-        root.airplaneOpt = -1;
-        root.wifiOpt = want ? 1 : 0;
-        wifiOptTimer.restart();
-        if (Networking.backend !== NetworkBackendType.None) {
-            Networking.wifiEnabled = want;
-        } else {
-            var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
-            if (!wifiToggleProc.running) {
-                wifiToggleProc.seq = s;
-                wifiToggleProc.command = cmd;
-                wifiToggleProc.running = true;
-            } else {
-                Quickshell.execDetached(cmd);
-            }
-        }
-    }
+    function toggleWifi() { var b = root.hubBackend(); return b ? b.toggleWifi() : undefined; }
 
     // wifi network list (feeds the Wi-Fi popover)
     property var wifiNets: []                  // [{ ssid, signal, secure, inUse, saved }]
@@ -2284,23 +2031,7 @@ Scope {
             root.refreshConnections();
         }
     }
-    function toggleConnection(c) {
-        if (!c || !c.name) return;
-        var ent = connPendingEntry(c.name);
-        var curActive = ent !== null ? ent.target : !!c.active;
-        var want = !curActive;
-        connPending = connPending.filter(function (x) { return x.name !== c.name; }).concat([{ name: c.name, target: want }]);
-        connPendingTimer.restart();
-        var args = curActive ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
-        if (!connToggleProc.running) {
-            connToggleProc.connName = c.name;
-            connToggleProc.command = args;
-            connToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(args);
-            connectionRefresh.restart();
-        }
-    }
+    function toggleConnection(c) { var b = root.hubBackend(); return b ? b.toggleConnection(c) : undefined; }
     Timer { id: connectionRefresh; interval: 1200; onTriggered: root.refreshConnections() }
 
     // ═════════════ BLUETOOTH ═════════════
@@ -2335,24 +2066,7 @@ Scope {
         onExited: root.btScanning = false
     }
 
-    function toggleBt() {
-        var want = !root.btOn;
-        var s = ++root.btOptSeq;
-        ++root.airplaneOptSeq;
-        root.airplaneOpt = -1;
-        root.btOpt = want ? 1 : 0;
-        btOptTimer.restart();
-        var cmd = ["sh", "-c",
-            want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
-                 : "bluetoothctl power off"];
-        if (!btToggleProc.running) {
-            btToggleProc.seq = s;
-            btToggleProc.command = cmd;
-            btToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
-    }
+    function toggleBt() { var b = root.hubBackend(); return b ? b.toggleBt() : undefined; }
     // Airplane Mode is the kernel's rfkill state: on only when at least one radio exists and every radio is soft-blocked.
     // Wi-Fi and Bluetooth merely switched off (or missing, as on most desktop PCs) do not count.
     property int rfRadios: 0
@@ -2386,25 +2100,7 @@ Scope {
             rfkillReadT.restart();
         }
     }
-    function toggleAirplane() {
-        var turningOff = root.airplane;
-        var s = ++root.airplaneOptSeq;
-        root.airplaneOpt = turningOff ? 0 : 1;
-        ++root.wifiOptSeq;
-        ++root.btOptSeq;
-        root.wifiOpt = turningOff ? 1 : 0;
-        root.btOpt = turningOff ? 1 : 0;
-        wifiOptTimer.restart();
-        btOptTimer.restart();
-        var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all"];
-        if (!airplaneToggleProc.running) {
-            airplaneToggleProc.seq = s;
-            airplaneToggleProc.command = cmd;
-            airplaneToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
-    }
+    function toggleAirplane() { var b = root.hubBackend(); return b ? b.toggleAirplane() : undefined; }
 
     property real brightness: 0.5
     property string brightMode: "bl"      // "bl" = laptop backlight (brightnessctl), "ddc" = external monitor (ddcutil), "none"
@@ -2659,29 +2355,7 @@ Scope {
             }
         }
     }
-    function kbSetActive(name, idx) {
-        var L = kbLayouts, found = -1, i;
-        var n = String(name || "").toLowerCase().trim();
-        if (idx !== undefined && idx !== null && idx >= 0 && idx < L.length) found = idx;
-        for (i = 0; found < 0 && i < L.length; i++) {
-            if (L[i].name.toLowerCase() === n || L[i].code.toLowerCase() === n) found = i;
-        }
-        for (i = 0; found < 0 && i < L.length; i++) {
-            var firstWord = L[i].name.toLowerCase().split(" ")[0];
-            if (n !== "" && (n.indexOf(firstWord) === 0 || firstWord.indexOf(n) === 0)) found = i;
-        }
-        if (found >= 0) {
-            kbIndex = found;
-            keyboardLayout = L[found].code.substring(0, 2).toUpperCase();
-        } else if (n !== "") {
-            var words = n.split(/[\s,()_-]+/);
-            var mapped = "";
-            for (var w = 0; w < words.length; w++) {
-                if (root.kbCodeAliases[words[w]]) { mapped = root.kbCodeAliases[words[w]]; break; }
-            }
-            keyboardLayout = mapped || String(name).replace(/[^A-Za-z]/g, "").substring(0, 2).toUpperCase() || "??";
-        }
-    }
+    function kbSetActive(name, idx) { var b = root.hubBackend(); return b ? b.kbSetActive(name, idx) : undefined; }
     function switchKeyboardLayout(i) {
         var n = kbLayouts.length;
         if (n < 2) return;
@@ -2763,291 +2437,20 @@ Scope {
     property int txClientFailCount: 0
     property var txClientQueue: []
 
-    function txApplyStatus(o) {
-        if (!o || typeof o !== "object") return;
-        if (o.state !== undefined) txState = String(o.state);
-        if (o.seconds !== undefined) txSecs = Math.max(0, Number(o.seconds) || 0);
-        if (o.transcript !== undefined) txTranscript = String(o.transcript || "");
-        if (o.summary !== undefined) txSummary = String(o.summary || "");
-        if (o.file !== undefined) txFile = String(o.file || "");
-        if (o.error !== undefined) txError = String(o.error || "");
-        if (o.available !== undefined) txAvailable = !!o.available;
-        if (o.summaryAvailable !== undefined) txSummaryAvailable = !!o.summaryAvailable;
-        if (o.model !== undefined) txModel = String(o.model || "");
-        if (o.dir !== undefined) txDir = String(o.dir || "");
-        if (o.running !== undefined) txDaemonRunning = !!o.running;
-    }
-    function txClientQueuePush(payload) {
-        var q = txClientQueue.slice();
-        if (payload.cmd === "status" || payload.cmd === "subscribe") {
-            for (var i = 0; i < q.length; i++) {
-                if (q[i] && q[i].cmd === payload.cmd) return;
-            }
-        }
-        q.push(payload);
-        txClientQueue = q;
-    }
-    function txClientWriteObj(payload) {
-        try {
-            txClientProc.write(JSON.stringify(payload) + "\n");
-            return true;
-        } catch (e) {
-            txClientReady = false;
-            txSubscribed = false;
-            txSubReqId = 0;
-            if (payload.cmd !== "status" && payload.cmd !== "subscribe") txClientQueuePush(payload);
-            if (txClientProc.running) txClientProc.running = false;
-            return false;
-        }
-    }
-    function txClientSend(payload) {
-        var req = payload;
-        var id = ++txClientReqSeq;
-        req.id = id;
-        var nextInflight = {};
-        if (req.cmd === "start" || req.cmd === "stop" || req.cmd === "summary") {
-            var now = Date.now();
-            var curInflight = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
-            var inflightKeys = Object.keys(curInflight);
-            for (var ik = 0; ik < inflightKeys.length; ik++) {
-                var k = inflightKeys[ik], ent = curInflight[k];
-                if (ent && (now - Number(ent.ts || 0)) < 15000) nextInflight[k] = ent;
-            }
-            nextInflight[String(id)] = { cmd: req.cmd, ts: now };
-            root.txInflightCmds = nextInflight;
-            if (req.cmd === "stop") txIgnoreRecordingUntilMs = now + 500;
-            else if (req.cmd === "start") txIgnoreRecordingUntilMs = 0;
-        }
-        txClientIdleTimer.stop();
-        txClientRestartTimer.stop();
-        if (!txClientProc.running) {
-            txClientStopping = false;
-            txClientReady = false;
-            txClientGotLine = false;
-            txSubscribed = false;
-            txSubReqId = 0;
-            txClientQueuePush(req);
-            txClientProc.running = true;
-            return id;
-        }
-        if (!txClientReady) {
-            txClientQueuePush(req);
-            return id;
-        }
-        txClientWriteObj(req);
-        return id;
-    }
-    function txClientEnsureSubscribed() {
-        if (txSubscribed || txClientFallback) return;
-        for (var i = 0; i < txClientQueue.length; i++) {
-            if (txClientQueue[i] && txClientQueue[i].cmd === "subscribe") return;
-        }
-        txSubscribed = true;
-        txSubReqId = txClientSend({ cmd: "subscribe" });
-    }
-    function txClientStopIdle() {
-        var activeInflight = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
-        var now = Date.now();
-        var activeKeys = Object.keys(activeInflight);
-        for (var ai = 0; ai < activeKeys.length; ai++) {
-            var aEnt = activeInflight[activeKeys[ai]];
-            if (aEnt && (now - Number(aEnt.ts || 0)) < 15000) return;
-        }
-        if (txPopOpen || txRecording || txBusy || txClientQueue.length > 0) return;
-        if (txClientProc.running) {
-            txClientStopping = true;
-            txClientReady = false;
-            txSubscribed = false;
-            txSubReqId = 0;
-            root.txInflightCmds = ({});
-            txClientProc.running = false;
-        }
-    }
-    function txOnPopOpenChanged() {
-        if (txPopOpen) {
-            txClientIdleTimer.stop();
-            txClientRestartTimer.stop();
-            if (txClientFallback) { txRefresh(); return; }
-            txClientFailCount = 0;
-            txClientSend({ cmd: "status" });
-        } else if (!txRecording && !txBusy && txClientQueue.length === 0 && txClientProc.running) {
-            txClientIdleTimer.restart();
-        }
-    }
+    function txApplyStatus(o) { var b = root.transcribeBackend(); return b ? b.txApplyStatus(o) : undefined; }
+    function txClientQueuePush(payload) { var b = root.transcribeBackend(); return b ? b.txClientQueuePush(payload) : undefined; }
+    function txClientWriteObj(payload) { var b = root.transcribeBackend(); return b ? b.txClientWriteObj(payload) : undefined; }
+    function txClientSend(payload) { var b = root.transcribeBackend(); return b ? b.txClientSend(payload) : undefined; }
+    function txClientEnsureSubscribed() { var b = root.transcribeBackend(); return b ? b.txClientEnsureSubscribed() : undefined; }
+    function txClientStopIdle() { var b = root.transcribeBackend(); return b ? b.txClientStopIdle() : undefined; }
+    function txOnPopOpenChanged() { var b = root.transcribeBackend(); return b ? b.txOnPopOpenChanged() : undefined; }
     onTxPopOpenChanged: txOnPopOpenChanged()
     onTxStateChanged: {
         if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0 && txClientProc.running)
             txClientIdleTimer.restart();
     }
-    function txHandleClientLine(line) {
-        var s = String(line || "").trim();
-        if (!s) return;
-        txClientGotLine = true;
-        var msg = null;
-        try { msg = JSON.parse(s); } catch (e) { return; }
-        if (!msg || typeof msg !== "object") return;
-        function sweepInflight(now) {
-            var next = {};
-            var cur = (root.txInflightCmds && typeof root.txInflightCmds === "object") ? root.txInflightCmds : {};
-            var keys = Object.keys(cur);
-            var changed = false;
-            for (var si = 0; si < keys.length; si++) {
-                var sk = keys[si], se = cur[sk];
-                if (se && (now - Number(se.ts || 0)) < 15000) next[sk] = se;
-                else changed = true;
-            }
-            if (changed || !root.txInflightCmds || typeof root.txInflightCmds !== "object") root.txInflightCmds = next;
-            return next;
-        }
-        function hasInflightCmd(cmd) {
-            var active = sweepInflight(Date.now());
-            var keys = Object.keys(active);
-            for (var hi = 0; hi < keys.length; hi++) {
-                if (active[keys[hi]] && active[keys[hi]].cmd === cmd) return true;
-            }
-            return false;
-        }
-        var remaining = {};
-        var partial = {};
-        if (msg.type === "ready") {
-            txClientReady = true;
-            txClientFailCount = 0;
-            var queued = txClientQueue;
-            txClientQueue = [];
-            for (var i = 0; i < queued.length; i++) {
-                if (!txClientWriteObj(queued[i])) break;
-            }
-            return;
-        }
-        if (msg.type === "event") {
-            txDaemonRunning = true;
-            var evState = String(msg.state || "");
-            var now = Date.now();
-            // AI3-BUG-009: only suppress stale `recording` state events while a `stop` command is in flight
-            // (or during the post-stop grace window) — never during `start`/`summary`, and never live partials.
-            if (evState === "recording" && (hasInflightCmd("stop") || (txState === "transcribing" && now < txIgnoreRecordingUntilMs))) {
-                if (typeof msg.transcript === "string" && msg.transcript !== "" && msg.transcript.length >= txTranscript.length)
-                    txTranscript = msg.transcript;
-                return;
-            }
-            txApplyStatus(msg);
-            if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0) txClientIdleTimer.restart();
-            return;
-        }
-        if (msg.type === "done") {
-            var mid = Number(msg.id || 0);
-            if (msg.subscribe === true || (txSubReqId !== 0 && mid === txSubReqId)) {
-                txSubscribed = false;
-                txSubReqId = 0;
-                if (msg.ok === false) {
-                    txDaemonRunning = false;
-                    if (txState === "transcribing" || txState === "summarizing" || txState === "recording") {
-                        txState = "idle";
-                        if (txError === "") txError = String(msg.error || "Transcription daemon stopped");
-                    }
-                }
-                return;
-            }
-            var inflight = sweepInflight(Date.now());
-            var midKey = String(mid);
-            var matched = (mid !== 0 && inflight[midKey]) ? inflight[midKey] : null;
-            var finishedCmd = "";
-            var inflightKeys = Object.keys(inflight);
-            var hasAnyOtherInflight = false;
-            var hasNewerInflight = false;
-            for (var rk = 0; rk < inflightKeys.length; rk++) {
-                var rKey = inflightKeys[rk];
-                if (matched && rKey === midKey) continue;
-                remaining[rKey] = inflight[rKey];
-                hasAnyOtherInflight = true;
-                if (Number(rKey) > mid) hasNewerInflight = true;
-            }
-            if (matched) {
-                finishedCmd = String(matched.cmd || "");
-                root.txInflightCmds = remaining;
-            } else if (hasAnyOtherInflight) {
-                return;
-            }
-            if (matched && hasNewerInflight) {
-                var msgKeys = Object.keys(msg);
-                for (var mk = 0; mk < msgKeys.length; mk++) {
-                    var mKey = msgKeys[mk];
-                    if (mKey !== "state") partial[mKey] = msg[mKey];
-                }
-                if (msg.ok === false) {
-                    var pErr = String(msg.error || "");
-                    if (pErr !== "" && txError === "") txError = pErr;
-                } else {
-                    if (msg.ok === true && msg.running !== false) txDaemonRunning = true;
-                    txApplyStatus(partial);
-                }
-                return;
-            }
-            if (msg.ok === false) {
-                var errStr = String(msg.error || "");
-                if (errStr === "no-daemon") {
-                    txDaemonRunning = false;
-                    if (finishedCmd === "start" || finishedCmd === "stop" || finishedCmd === "summary") {
-                        txState = "idle";
-                        if (txError === "") txError = errStr;
-                    } else if (txState === "transcribing" || txState === "summarizing") {
-                        txState = "idle";
-                    }
-                } else {
-                    if (errStr !== "") txError = errStr;
-                    if (msg.state !== undefined) txApplyStatus(msg);
-                    else if (finishedCmd !== "" || txState === "transcribing" || txState === "summarizing") txState = "idle";
-                }
-            } else {
-                if (msg.running === false) txDaemonRunning = false;
-                else if (msg.ok === true) txDaemonRunning = true;
-                txApplyStatus(msg);
-                if (txRecording || txBusy || (txPopOpen && txDaemonRunning)) txClientEnsureSubscribed();
-            }
-            if (!txPopOpen && !txRecording && !txBusy && txClientQueue.length === 0) txClientIdleTimer.restart();
-        }
-    }
-    function txHandleClientExit(exitCode, exitStatus) {
-        var wasReady = txClientReady;
-        var gotLine = txClientGotLine;
-        var stopping = txClientStopping;
-        txClientReady = false;
-        txClientGotLine = false;
-        txClientStopping = false;
-        txSubscribed = false;
-        txSubReqId = 0;
-        root.txInflightCmds = ({});
-        if (stopping) { txClientQueue = []; return; }
-        if (!wasReady && !gotLine && exitCode === 2) {
-            txClientFallback = true;
-            txClientQueue = [];
-            txRefresh();
-            return;
-        }
-        var crashed = exitCode !== 0 || exitStatus !== 0;
-        if (txState === "transcribing" || txState === "summarizing") {
-            txState = "idle";
-            if (crashed && txError === "") txError = "Transcription process exited (" + exitCode + ")";
-        }
-        if (crashed || !wasReady) {
-            txClientFailCount = Math.min(6, txClientFailCount + 1);
-            if (txClientFailCount >= 5) {
-                if (txRecording || txBusy) txState = "idle";
-                if (txError === "") txError = "Transcription client failed repeatedly";
-                txClientQueue = [];
-                return;
-            }
-            if (txClientQueue.length > 0 || txRecording || txPopOpen) {
-                txClientRestartTimer.interval = Math.min(10000, 500 * Math.pow(2, txClientFailCount - 1));
-                txClientRestartTimer.restart();
-            }
-            return;
-        }
-        if (txClientQueue.length > 0 || txRecording || txBusy) {
-            txClientRestartTimer.interval = 500;
-            txClientRestartTimer.restart();
-        }
-    }
+    function txHandleClientLine(line) { var b = root.transcribeBackend(); return b ? b.txHandleClientLine(line) : undefined; }
+    function txHandleClientExit(exitCode, exitStatus) { var b = root.transcribeBackend(); return b ? b.txHandleClientExit(exitCode, exitStatus) : undefined; }
     Process {
         id: txClientProc
         command: ["python3", "-S", "-I", "-B", root.transcribeScript, "client"]
@@ -3081,23 +2484,8 @@ Scope {
     // BUG-124: a start / stop / summary that arrives while the helper still runs (a status read) is queued and run when it
     // exits instead of being dropped after the UI already switched to its optimistic state.
     property var txPendingArgs: null
-    function txRun(args) {
-        if (txProcess.running) {
-            if (args[0] !== "status") txPendingArgs = args;
-            return false;
-        }
-        txProcess.isStatus = args[0] === "status";
-        txProcess.command = ["python3", "-S", "-B", root.transcribeScript].concat(args);
-        txProcess.running = true;
-        return true;
-    }
-    // PERF-103: the status is read straight from the daemon socket (no python3 per second while recording); only when no
-    // daemon answers (idle, not started yet) does the helper run, which also reports the idle status.
-    function txRefresh() {
-        if (txProcess.running || txPendingArgs) return;
-        if ((txDaemonRunning || txRecording || txBusy) && txStatusSock.poll()) return;
-        txRun(["status"]);
-    }
+    function txRun(args) { var b = root.transcribeBackend(); return b ? b.txRun(args) : undefined; }
+    function txRefresh() { var b = root.transcribeBackend(); return b ? b.txRefresh() : undefined; }
     // One status request per poll on the daemon socket (it answers one JSON line, then closes). Self-contained so
     // tests/test_hillclimb_wave8_9_22_macbar.py can run it against a fake daemon. poll() is false when there is no socket path.
     component TxStatusClient: Socket {
@@ -3149,43 +2537,11 @@ Scope {
         onStatus: o => { if (!txProcess.running && !root.txPendingArgs) root.txApplyStatus(o); }
         onFailed: if (!txProcess.running && !root.txPendingArgs) root.txRun(["status"])
     }
-    function txStartArgs() {
-        // an unknown source / mode (hand-edited settings) falls back instead of the helper refusing to start
-        var a = ["start", "--source", txSource === "system" ? "system" : "mic", "--mode", txMode === "dictation" ? "dictation" : "note", "--language", txLanguage];
-        if (txMode === "dictation" && txAutoPaste) a.push("--auto-paste");
-        if (txNano) a.push("--nano");
-        return a;
-    }
-    function txStart() {
-        txError = ""; txTranscript = ""; txSummary = ""; txFile = ""; txSecs = 0;
-        txState = "recording";
-        if (txClientFallback) { txRun(txStartArgs()); return; }
-        txClientSend({
-            cmd: "start",
-            source: txSource === "system" ? "system" : "mic",
-            mode: txMode === "dictation" ? "dictation" : "note",
-            language: txLanguage,
-            autoPaste: txMode === "dictation" && txAutoPaste,
-            nano: txNano
-        });
-    }
-    function txStop() {
-        if (!txRecording) return;
-        txState = "transcribing";
-        if (txClientFallback) { txRun(["stop"]); return; }
-        txClientSend({ cmd: "stop" });
-    }
-    function txSummarize() {
-        if (txTranscript === "" || txBusy || txRecording) return;
-        txSummary = "";
-        txState = "summarizing";
-        if (txClientFallback) { txRun(["summary"]); return; }
-        txClientSend({ cmd: "summary" });
-    }
-    function txCopy() {
-        if (txTranscript === "") return;
-        Quickshell.execDetached(["wl-copy", txTranscript]);
-    }
+    function txStartArgs() { var b = root.transcribeBackend(); return b ? b.txStartArgs() : undefined; }
+    function txStart() { var b = root.transcribeBackend(); return b ? b.txStart() : undefined; }
+    function txStop() { var b = root.transcribeBackend(); return b ? b.txStop() : undefined; }
+    function txSummarize() { var b = root.transcribeBackend(); return b ? b.txSummarize() : undefined; }
+    function txCopy() { var b = root.transcribeBackend(); return b ? b.txCopy() : undefined; }
     // the transcription popover is owned by the per-screen bar UI (id: ui); the IPC / shell scope asks for it here
     signal txRequest()
     Timer {
@@ -3235,128 +2591,11 @@ Scope {
 
     onFileQueryChanged: { fileSearchFailCount = 0; fileSearchFailedFor = ""; }
 
-    function sendFileSearchQuery(q) {
-        if (!q || q.length === 0) return;
-        root.fileSearchFor = q;
-        root.fileSearchPending = true;
-        var nextId = Math.max(Number(root.fileSearchReqSeq) || 0, Number(root.spPreviewReqSeq) || 0) + 1;
-        root.fileSearchReqSeq = nextId;
-        root.spPreviewReqSeq = nextId;
-        root.fileSearchActiveReqId = nextId;
-        spotSearchIdleTimer.restart();
-        try {
-            fileSearchProc.write(JSON.stringify({ id: root.fileSearchActiveReqId, op: "search", query: q }) + "\n");
-        } catch (e) {
-            root.fileSearchClientReady = false;
-            root.spPreviewClientReady = false;
-            root.fileSearchPending = false;
-            if (fileSearchProc.running) fileSearchProc.running = false;
-        }
-    }
-    function dispatchFileSearch() {
-        if (root.fileQuery.length === 0) return;
-        if (root.fileSearchFailedFor === root.fileQuery && root.fileSearchFailCount >= 3) {
-            root.fileSearchPending = false;
-            return;
-        }
-        spotSearchIdleTimer.restart();
-        if (!root.fileSearchUseClient) {
-            if (!fileSearchFallbackProc.running) {
-                root.fileSearchFor = root.fileQuery;
-                root.fileSearchGotLine = false;
-                root.fileSearchPending = true;
-                fileSearchFallbackProc.running = true;
-            }
-            return;
-        }
-        root.fileSearchFor = root.fileQuery;
-        root.fileSearchPending = true;
-        if (!fileSearchProc.running) {
-            root.fileSearchStopping = false;
-            root.spPreviewStopping = false;
-            root.fileSearchClientReady = false;
-            root.spPreviewClientReady = false;
-            root.fileSearchGotLine = false;
-            root.spPreviewGotLine = false;
-            root.fileSearchPendingQuery = root.fileQuery;
-            fileSearchProc.running = true;
-            return;
-        }
-        if (!root.fileSearchClientReady) {
-            root.fileSearchPendingQuery = root.fileQuery;
-            return;
-        }
-        root.sendFileSearchQuery(root.fileQuery);
-    }
-    function applyFileSearchHits(a) {
-        if (root.fileQuery.length === 0) { root.fileHits = []; root.fileSearchPending = false; return; }
-        if (root.fileSearchFor === root.fileQuery) { root.fileHits = a; root.fileSearchPending = false; }
-        else {
-            if (root.fileSearchFor.length > 0 && root.fileQuery.toLowerCase().indexOf(root.fileSearchFor.toLowerCase()) === 0 && a.length > 0) root.fileHits = a;
-            if (root.fileSearchUseClient && root.fileSearchClientReady) root.sendFileSearchQuery(root.fileQuery);
-            else fileDebounce.restart();
-        }
-    }
-    function handleFileSearchLine(line) {
-        var s = String(line || "").trim();
-        if (!s) return;
-        root.fileSearchGotLine = true;
-        var msg = null;
-        try { msg = JSON.parse(s); } catch (e) { return; }
-        if (Array.isArray(msg)) {
-            root.fileSearchFailCount = 0;
-            root.fileSearchFailedFor = "";
-            root.applyFileSearchHits(msg);
-            return;
-        }
-        if (!msg || typeof msg !== "object") return;
-        if (msg.type === "ready") {
-            if (root.fileSearchStopping || root.spPreviewStopping) return;
-            root.fileSearchClientReady = true;
-            root.spPreviewClientReady = true;
-            root.fileSearchFailCount = 0;
-            root.spPreviewFailCount = 0;
-            var pq = root.fileSearchPendingQuery || "";
-            root.fileSearchPendingQuery = "";
-            if (pq.length > 0) root.sendFileSearchQuery(pq);
-            var pp = root.spPreviewPendingPath || "";
-            root.spPreviewPendingPath = "";
-            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") root.sendSpotPreview(pp);
-            return;
-        }
-        if (msg.op === "preview") return;
-        if (msg.id !== undefined && Number(msg.id) !== Number(root.fileSearchActiveReqId)) return;
-        if (msg.ok === true && Array.isArray(msg.result)) {
-            root.fileSearchFailCount = 0;
-            root.fileSearchFailedFor = "";
-            root.applyFileSearchHits(msg.result);
-        } else {
-            root.fileSearchPending = false;
-        }
-    }
-    function handleSpotlightClientLine(line) {
-        var s = String(line || "").trim();
-        if (!s) return;
-        var msg = null;
-        try { msg = JSON.parse(s); } catch (e) { return; }
-        if (Array.isArray(msg)) { root.handleFileSearchLine(s); return; }
-        if (!msg || typeof msg !== "object") return;
-        if (msg.type === "ready") {
-            root.fileSearchGotLine = true;
-            root.spPreviewGotLine = true;
-            root.handleFileSearchLine(s);
-            return;
-        }
-        var id = msg.id === undefined ? -1 : Number(msg.id);
-        var op = msg.op || msg.cmd || "";
-        if (op === "preview" || (Number(root.spPreviewActiveReqId) > 0 && id === Number(root.spPreviewActiveReqId))) {
-            root.spPreviewGotLine = true;
-            root.handleSpotPreviewLine(s);
-            return;
-        }
-        root.fileSearchGotLine = true;
-        root.handleFileSearchLine(s);
-    }
+    function sendFileSearchQuery(q) { var b = root.spotlightBackend(); return b ? b.sendFileSearchQuery(q) : undefined; }
+    function dispatchFileSearch() { var b = root.spotlightBackend(); return b ? b.dispatchFileSearch() : undefined; }
+    function applyFileSearchHits(a) { var b = root.spotlightBackend(); return b ? b.applyFileSearchHits(a) : undefined; }
+    function handleFileSearchLine(line) { var b = root.spotlightBackend(); return b ? b.handleFileSearchLine(line) : undefined; }
+    function handleSpotlightClientLine(line) { var b = root.spotlightBackend(); return b ? b.handleSpotlightClientLine(line) : undefined; }
     Process {
         id: fileSearchProc
         command: ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
@@ -3431,18 +2670,7 @@ Scope {
     }
     Timer { id: fileDebounce; interval: 25; onTriggered: root.dispatchFileSearch() }
     Timer { id: fileSearchRetryTimer; interval: 300; repeat: false; onTriggered: root.dispatchFileSearch() }
-    function updateFileSearch(q) {
-        q = String(q || "");
-        if (q === fileQuery) return;
-        var prev = fileQuery;
-        fileQuery = q;
-        if (q.length === 0) { fileHits = []; fileSearchPending = false; fileDebounce.stop(); return; }
-        // Stale-while-revalidate: keep previous hits visible while refining/backspacing instead of flashing empty
-        var ql = q.toLowerCase(), pl = prev.toLowerCase();
-        if (pl === "" || (ql.indexOf(pl) !== 0 && pl.indexOf(ql) !== 0)) fileHits = [];
-        fileSearchPending = true;
-        fileDebounce.restart();
-    }
+    function updateFileSearch(q) { var b = root.spotlightBackend(); return b ? b.updateFileSearch(q) : undefined; }
 
     // On-demand Quick Look preview snippet reader for Spotlight split-view preview pane
     property string spPreviewPath: ""
@@ -3459,62 +2687,8 @@ Scope {
     property int spPreviewFailCount: 0
     property string spPreviewFailedPath: ""
 
-    function sendSpotPreview(p) {
-        if (!p) return;
-        root.spPreviewForPath = p;
-        var nextId = Math.max(Number(root.fileSearchReqSeq) || 0, Number(root.spPreviewReqSeq) || 0) + 1;
-        root.fileSearchReqSeq = nextId;
-        root.spPreviewReqSeq = nextId;
-        root.spPreviewActiveReqId = nextId;
-        root.spPreviewInFlight = true;
-        spotSearchIdleTimer.restart();
-        try {
-            fileSearchProc.write(JSON.stringify({ id: root.spPreviewActiveReqId, op: "preview", path: p }) + "\n");
-        } catch (e) {
-            root.spPreviewInFlight = false;
-            root.fileSearchClientReady = false;
-            root.spPreviewClientReady = false;
-            if (fileSearchProc.running) fileSearchProc.running = false;
-        }
-    }
-    function handleSpotPreviewLine(line) {
-        var s = String(line || "").trim();
-        if (!s) return;
-        root.spPreviewGotLine = true;
-        var msg = null;
-        try { msg = JSON.parse(s); } catch (e) { return; }
-        if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
-        if (msg.type === "ready") {
-            if (root.fileSearchStopping || root.spPreviewStopping) return;
-            root.fileSearchClientReady = true;
-            root.spPreviewClientReady = true;
-            root.fileSearchFailCount = 0;
-            root.spPreviewFailCount = 0;
-            var pq = root.fileSearchPendingQuery || "";
-            root.fileSearchPendingQuery = "";
-            if (pq.length > 0) root.sendFileSearchQuery(pq);
-            var pp = root.spPreviewPendingPath || "";
-            root.spPreviewPendingPath = "";
-            if (pp && Spotlight.fileKindFromPath(pp, false) !== "image") root.sendSpotPreview(pp);
-            return;
-        }
-        if (msg.op === "search") return;
-        if (msg.id !== undefined && Number(msg.id) !== Number(root.spPreviewActiveReqId)) return;
-        if (!root.spPreviewUseClient) {
-            root.spPreviewInFlight = false;
-            if ((root.spPreviewForPath || root.spPreviewPath) === root.spPreviewPath) root.spPreviewData = msg;
-            return;
-        }
-        root.spPreviewInFlight = false;
-        root.spPreviewFailCount = 0;
-        root.spPreviewFailedPath = "";
-        if ((root.spPreviewForPath || root.spPreviewPath) === root.spPreviewPath) {
-            root.spPreviewData = (msg.ok === true && msg.result && typeof msg.result === "object")
-                ? msg.result : { ok: false, text: "" };
-        } else if (root.spPreviewPath && Spotlight.fileKindFromPath(root.spPreviewPath, false) !== "image") {
-            root.sendSpotPreview(root.spPreviewPath);
-        }
-    }
+    function sendSpotPreview(p) { var b = root.spotlightBackend(); return b ? b.sendSpotPreview(p) : undefined; }
+    function handleSpotPreviewLine(line) { var b = root.spotlightBackend(); return b ? b.handleSpotPreviewLine(line) : undefined; }
     Timer { id: spPreviewRetryTimer; interval: 300; repeat: false; onTriggered: if (root.spPreviewPath) root.requestSpotPreview(root.spPreviewPath) }
     // BUG-109: a reader that hangs (a FIFO, a stalled mount) is killed after 4 s so later selections get previews again.
     Timer {
@@ -3533,36 +2707,8 @@ Scope {
             if (p === root.spPreviewPath) root.spPreviewData = { ok: false, text: "" };
         }
     }
-    function stopSpotlightSearchClients() {
-        fileDebounce.stop();
-        fileSearchRetryTimer.stop();
-        spPreviewRetryTimer.stop();
-        spotSearchIdleTimer.stop();
-        root.fileSearchPending = false;
-        root.fileSearchPendingQuery = "";
-        root.spPreviewPendingPath = "";
-        root.spPreviewInFlight = false;
-        if (fileSearchProc.running) {
-            root.fileSearchStopping = true;
-            root.spPreviewStopping = true;
-            root.fileSearchClientReady = false;
-            root.spPreviewClientReady = false;
-            fileSearchProc.running = false;
-        }
-        if (fileSearchFallbackProc.running) fileSearchFallbackProc.running = false;
-    }
-    // started when Spotlight opens, so the first keystroke finds the client ready
-    function prewarmSpotlightSearch() {
-        if (!root.fileSearchUseClient || fileSearchProc.running) return;
-        root.fileSearchStopping = false;
-        root.spPreviewStopping = false;
-        root.fileSearchClientReady = false;
-        root.spPreviewClientReady = false;
-        root.fileSearchGotLine = false;
-        root.spPreviewGotLine = false;
-        root.fileSearchPendingQuery = "";
-        fileSearchProc.running = true;
-    }
+    function stopSpotlightSearchClients() { var b = root.spotlightBackend(); return b ? b.stopSpotlightSearchClients() : undefined; }
+    function prewarmSpotlightSearch() { var b = root.spotlightBackend(); return b ? b.prewarmSpotlightSearch() : undefined; }
     // counts down only while Spotlight is closed: an open panel keeps its client however long the user pauses
     Timer {
         id: spotSearchIdleTimer
@@ -3570,40 +2716,7 @@ Scope {
         repeat: false
         onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()
     }
-    function requestSpotPreview(p) {
-        var clean = String(p || "").trim();
-        if (clean !== spPreviewPath) { spPreviewFailCount = 0; spPreviewFailedPath = ""; }
-        spPreviewPath = clean;
-        if (!clean) { spPreviewData = null; spPreviewPendingPath = ""; spPreviewInFlight = false; return; }
-        var k = Spotlight.fileKindFromPath(clean, false);
-        if (k === "image") { spPreviewData = { ok: true, kind: "image", text: "" }; spPreviewPendingPath = ""; spPreviewInFlight = false; return; }
-        if (spPreviewFailedPath === clean && spPreviewFailCount >= 3) return;
-        spotSearchIdleTimer.restart();
-        if (!spPreviewUseClient) {
-            spPreviewInFlight = false;
-            spPreviewData = { ok: false, text: "" };
-            return;
-        }
-        spPreviewForPath = clean;
-        if (!fileSearchProc.running) {
-            fileSearchStopping = false;
-            spPreviewStopping = false;
-            fileSearchClientReady = false;
-            spPreviewClientReady = false;
-            fileSearchGotLine = false;
-            spPreviewGotLine = false;
-            spPreviewPendingPath = clean;
-            spPreviewInFlight = true;
-            fileSearchProc.running = true;
-            return;
-        }
-        if (!fileSearchClientReady || !spPreviewClientReady) {
-            spPreviewPendingPath = clean;
-            spPreviewInFlight = true;
-            return;
-        }
-        sendSpotPreview(clean);
-    }
+    function requestSpotPreview(p) { var b = root.spotlightBackend(); return b ? b.requestSpotPreview(p) : undefined; }
 
     // On-demand live FX rates (cached in RAM once fetched) & dictionary lookup for Spotlight Knowledge Cards
     property var fxRates: null
@@ -3737,6 +2850,7 @@ Scope {
         })
     }
     readonly property var screenshotSearch: screenshotSearchL.item || screenshotSearchStub
+    readonly property bool screenshotSearchLoaded: !!screenshotSearchL.item
     function loadSpotlight() { spotContentL.active = true; screenshotSearchL.active = true; }
     property bool notifAiCfgKnown: false
     property bool notifAiCfgEnabled: false
@@ -3779,36 +2893,7 @@ Scope {
         else if (!notifDnd && focusActiveId !== "") setFocusMode("", false);
     }
     onDndChanged: if (notifDnd !== dnd) notifDnd = dnd
-    function setFocusMode(id, isAuto) {
-        var nextId = String(id || "");
-        var prevProf = activeFocusProfile;
-        var nextProf = nextId !== "" ? FocusModes.findProfile(focusProfiles, nextId) : null;
-        if (nextId !== "" && !nextProf) nextProf = FocusModes.findProfile(focusProfiles, "dnd");
-        var resolvedId = nextProf ? nextProf.id : "";
-        if (!isAuto) {
-            var schedNow = FocusModes.scheduledProfileId(focusProfiles, new Date());
-            focusManualOverride = (resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
-        }
-        focusAutoActive = !!isAuto && resolvedId !== "";
-        if (focusActiveId !== resolvedId) focusActiveId = resolvedId;
-        var on = resolvedId !== "";
-        if (dnd !== on) dnd = on;
-        if (notifDnd !== on) notifDnd = on;
-        if (on) sh("dunstctl set-paused true 2>/dev/null || makoctl mode -a do-not-disturb 2>/dev/null || swaync-client -dn 2>/dev/null");
-        else sh("dunstctl set-paused false 2>/dev/null || makoctl mode -r do-not-disturb 2>/dev/null || swaync-client -df 2>/dev/null");
-        if (nextProf && nextProf.autoGaming && !gamingMode) gamingMode = true;
-        else if (prevProf && prevProf.autoGaming && (!nextProf || !nextProf.autoGaming) && gamingMode) gamingMode = false;
-        // Per-Focus wallpaper: apply when profile defines one, restore previous wallpaper on exit
-        if (nextProf && nextProf.wallpaper) {
-            if (focusPrevWallpaper === "") focusPrevWallpaper = root.wallpaperPath || root.dominantWallpaperPath || "";
-            applyFocusWallpaper(nextProf.wallpaper);
-        } else if (prevProf && prevProf.wallpaper && focusPrevWallpaper !== "") {
-            var restore = focusPrevWallpaper;
-            focusPrevWallpaper = "";
-            applyFocusWallpaper(restore);
-            if (spacesActive) spaceWallT.restart();      // per-Space wallpapers: the Space now in front may have changed meanwhile
-        }
-    }
+    function setFocusMode(id, isAuto) { var b = root.hubBackend(); return b ? b.setFocusMode(id, isAuto) : undefined; }
     property bool nightOn: false
     property bool nightRestart: false
     // nightRestart stops hyprsunset; it starts again with the new temperature once the old one has exited (BUG-017: dropped
@@ -3853,34 +2938,7 @@ Scope {
         root.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
         root.hlx('hl.dsp.window.move({ x = ' + x + ', y = ' + y + ', "exact" })');
     }
-    // Menu shortcuts go to the focused window via Hyprland's Lua send_shortcut; wtype is the fallback.
-    function buildKeyCommand(mods, k, rawAddr) {
-        var kNorm = String(k);
-        if (!/^[A-Za-z0-9_]+$/.test(kNorm)) return null;
-        var addr = String(rawAddr || "");
-        if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
-        if (!/^0x[0-9a-fA-F]+$/.test(addr)) addr = "";
-        var wtypeMap = { "ctrl": "ctrl", "control": "ctrl", "shift": "shift", "alt": "alt", "super": "logo", "win": "logo", "cmd": "logo" };
-        var hyprMap = { "control": "CTRL", "win": "SUPER", "cmd": "SUPER" };
-        var wtypeMods = [], hyprList = [];
-        for (var i = 0; i < mods.length; i++) {
-            var m = String(mods[i]).toLowerCase();
-            if (!/^[a-z]+$/.test(m)) return null;
-            wtypeMods.push(wtypeMap[m] || m);
-            hyprList.push(hyprMap[m] || m.toUpperCase());
-        }
-        var hyprMods = hyprList.join(" ");
-        var wtypeArgs = [];
-        for (var a = 0; a < wtypeMods.length; a++) wtypeArgs.push("-M", wtypeMods[a]);
-        wtypeArgs.push("-k", kNorm);
-        for (var b = wtypeMods.length - 1; b >= 0; b--) wtypeArgs.push("-m", wtypeMods[b]);
-        return {
-            luaExpr: 'hl.dsp.send_shortcut({ mods = "' + hyprMods + '", key = "' + kNorm + '"' + (addr !== "" ? ', window = "address:' + addr + '"' : "") + ' })',
-            legacyArg: (hyprMods !== "" ? hyprMods + ", " : "") + kNorm + ", " + (addr !== "" ? "address:" + addr : "activewindow"),
-            focusLua: addr !== "" ? 'hl.dsp.focus({ window = "address:' + addr + '" })' : "",
-            wtypeArgs: wtypeArgs
-        };
-    }
+    function buildKeyCommand(mods, k, rawAddr) { var b = root.hubBackend(); return b ? b.buildKeyCommand(mods, k, rawAddr) : ""; }
     function keys(mods, k) {
         return function () {
             var c = root.buildKeyCommand(mods, k, root.activeWin ? root.activeWin.address : "");
@@ -4194,179 +3252,13 @@ Scope {
                        glyph: "", confirm: false, appEntry: r[i], run: appRunner(r[i]) });
         return out;
     }
-    function settingsItems(q, limit) {
-        var s = (q || "").trim().toLowerCase();
-        if (s.length < 2) return [];
-        var dock = hub && hub.dock;
-        if (!dock || dock.settingsEnabled === false || !dock.settingsPanes) return [];
-        var panes = dock.settingsPanes, hits = [], i;
-        var norm = s.replace(/-/g, "");
-        if (norm.length < 2) return [];
-        for (i = 0; i < panes.length; i++) {
-            var p = panes[i], name = String(p.name || ""), trName = I18n.tr(name);
-            var nl = name.toLowerCase(), tl = trName.toLowerCase(), kl = String(p.keys || "").toLowerCase();
-            var sc = 0;
-            if (nl === s || tl === s || nl.replace(/-/g, "") === norm || tl.replace(/-/g, "") === norm) sc = 100;
-            else if (nl.indexOf(s) === 0 || tl.indexOf(s) === 0 || nl.replace(/-/g, "").indexOf(norm) === 0 || tl.replace(/-/g, "").indexOf(norm) === 0) sc = 80;
-            else if ((" " + nl).indexOf(" " + s) >= 0 || (" " + tl).indexOf(" " + s) >= 0) sc = 65;
-            else if (nl.indexOf(s) >= 0 || tl.indexOf(s) >= 0) sc = 50;
-            else if ((" " + kl).indexOf(" " + s) >= 0) sc = 40;
-            else if (s.length >= 3 && kl.indexOf(s) >= 0) sc = 25;
-            if (sc > 0) hits.push({ p: p, label: trName, s: sc });
-        }
-        hits.sort(function (a, b) { return b.s - a.s; });
-        var out = [], cap = limit || 3;
-        for (i = 0; i < hits.length && out.length < cap; i++) {
-            out.push({
-                title: hits[i].label,
-                sub: I18n.tr("System Settings"),
-                icon: "",
-                glyph: "gear",
-                confirm: false,
-                run: (function (id) { return function () { root.openSettings(id); }; })(hits[i].p.id)
-            });
-        }
-        return out;
-    }
-    function actionItems(q, prefixOnly) {
-        var all = [
-            { title: I18n.tr("Toggle Dark Mode"), aliases: ["dark", "light", "theme", "appearance"], glyph: "contrast",
-              run: function () { root.setAppearance(root.darkMode ? "light" : "dark"); } },
-            { title: root.activeFocusProfile ? I18n.tr("Turn Off Focus") : I18n.tr("Toggle Do Not Disturb"), aliases: ["dnd", "focus"], glyph: "moon",
-              run: function () { root.toggleDnd(); } },
-            { title: I18n.tr("Mission Control"), aliases: ["mc", "spaces", "overview"], glyph: "layers",
-              run: function () { if (hub && hub.mc) hub.mc.toggleMission(""); } },
-            { title: I18n.tr("Toggle Stage Manager"), aliases: ["stage", "stagemanager"], glyph: "layers",
-              run: function () { root.toggleStageManager(); } },
-            { title: I18n.tr("TV Mode"), aliases: ["tv", "tv mode", "tv-modus", "tvmodus", "big screen"],
-              sub: root.tvMode ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
-              glyph: "tv", run: function () { root.toggleTvMode(); } },
-            { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
-              run: function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); } },
-            { title: I18n.tr("Window Left"), aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
-              run: function () { root.snapWindow("left"); } },
-            { title: I18n.tr("Window Right"), aliases: ["window right", "snap right", "right half", "tile right"], glyph: "chevron",
-              run: function () { root.snapWindow("right"); } },
-            { title: I18n.tr("Maximize Window"), aliases: ["maximize", "maximise", "zoom", "window max"], glyph: "monitor",
-              run: function () { root.snapWindow("max"); } },
-            { title: I18n.tr("Center Window"), aliases: ["center window", "centre window", "window center"], glyph: "layers",
-              run: function () { root.snapWindow("center"); } },
-            { title: I18n.tr("New Quick Note"), aliases: ["quick note", "quicknote"], glyph: "doc",
-              run: function () { if (hub && hub.wm) hub.wm.openQuickNote(); } },
-            { title: I18n.tr("Open Clock & Timers"), aliases: ["clock", "alarm"], glyph: "clock",
-              run: function () { if (hub && hub.clock) hub.clock.open("timers"); } },
-            { title: I18n.tr("Time Machine Snapshots"), aliases: ["timemachine", "time machine", "backup", "snapper"], glyph: "clock",
-              run: function () { if (hub && hub.eco) hub.eco.openTimeMachine(); } },
-            { title: I18n.tr("Finder Companion"), aliases: ["finder", "files"], glyph: "folder",
-              run: function () { if (hub && hub.eco) hub.eco.openFinder(""); } },
-            { title: I18n.tr("AirDrop & Continuity"), aliases: ["airdrop", "continuity", "phone", "scrcpy"], glyph: "airdrop",
-              run: function () { if (hub && hub.eco) hub.eco.openContinuity(); } },
-            { title: I18n.tr("iPhone Mirroring"), glyph: "airplay",
-              aliases: ["iphone", "ipad", "airplay", "airplay mirroring", "screen mirroring", "mirroring", "uxplay"],
-              sub: root.mirrorState === "missing" ? I18n.tr("uxplay not installed \u2013 open Sharing settings")
-                   : root.iphoneMirroring ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
-              run: function () { if (root.mirrorState === "missing") openSettings("sharing"); else root.toggleIphoneMirroring(); } },
-            { title: I18n.tr("iPhone Control (Bluetooth)"), glyph: "bluetooth",
-              aliases: ["iphone control", "control iphone", "bluetooth mouse", "bluetooth keyboard", "assistivetouch"],
-              sub: root.hidState === "unavailable" && !root.iphoneControl ? I18n.tr("Not available \u2013 open Sharing settings")
-                   : root.iphoneControl ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
-              run: function () { if (root.hidState === "unavailable" && !root.iphoneControl) openSettings("sharing"); else root.toggleIphoneControl(); } },
-            { title: I18n.tr("Capture Toolbar"), aliases: ["capture", "screenshot bar"], glyph: "search",
-              run: function () { if (hub && hub.capture) hub.capture.openToolbar(); } },
-            { title: I18n.tr("Activity Monitor"), aliases: ["activity", "processes", "task manager"], glyph: "cpu",
-              run: function () { if (hub && hub.dialogs) hub.dialogs.openActivity(); } },
-            { title: I18n.tr("Force Quit Applications"), aliases: ["force quit", "kill"], glyph: "close",
-              run: function () { if (hub && hub.dialogs) hub.dialogs.openForceQuit(); } },
-            { title: I18n.tr("Screenshot Selection\u2026"), aliases: ["screenshot", "capture"], glyph: "search",
-              run: function () { root.shot("sel"); } },
-            { title: I18n.tr("Reload Hyprland Config"), aliases: ["reload", "reload config", "hyprland reload"], glyph: "restart",
-              run: function () { Quickshell.execDetached(["hyprctl", "reload"]); } },
-            { title: root.recording ? I18n.tr("Stop Screen Recording") : I18n.tr("Start Screen Recording"), aliases: ["record", "recording"], glyph: "record",
-              run: function () { root.toggleRecording(); } },
-            { title: I18n.tr("Empty Trash"), aliases: ["trash"], glyph: "close", confirm: true,
-              run: function () { if (hub && hub.dock) hub.dock.emptyTrash(); } },
-            { title: I18n.tr("Lock Screen"), glyph: "lock", run: function () { root.lockScreen(); } },
-            { title: I18n.tr("Sleep"), glyph: "moon", run: function () { root.sleepMachine(); } },
-            { title: I18n.tr("System Settings\u2026"), aliases: ["settings", "system settings", "einstellungen"],
-              glyph: "gear", run: function () { openSettings(); } },
-            { title: I18n.tr("Log Out"), glyph: "logout", confirm: true, run: function () { root.logOut(); } },
-            { title: I18n.tr("Restart"), glyph: "restart", confirm: true, run: function () { sh("systemctl reboot"); } },
-            { title: I18n.tr("Shut Down"), glyph: "power", confirm: true, run: function () { sh("systemctl poweroff"); } }
-        ];
-        // a connected iPhone: hand it mouse and keyboard (Ctrl+Alt+Esc gives them back)
-        if (root.iphoneControl && root.hidState === "running")
-            all.push({ title: I18n.tr("Take Control of iPhone"), aliases: ["control iphone", "iphone control"], glyph: "bluetooth",
-                       sub: I18n.tr("Mouse and keyboard go to the iPhone \u2013 Ctrl+Alt+Esc gives them back"),
-                       run: function () { root.hidSignal("capture"); } });
-        // Append user-defined custom Spotlight actions/shortcuts from settings.json
-        var custom = (typeof spotlightActions !== "undefined" && Array.isArray(spotlightActions)) ? spotlightActions : [];
-        for (var ci = 0; ci < custom.length; ci++) {
-            var ca = custom[ci];
-            if (!ca || !ca.title || !ca.cmd) continue;
-            all.push({
-                title: String(ca.title),
-                aliases: ca.key ? [String(ca.key).toLowerCase()] : [],
-                glyph: "bolt",
-                run: (function (c) { return function () { root.sh(c); }; })(String(ca.cmd))
-            });
-        }
-        var s = (q || "").trim().toLowerCase(), out = [];
-        for (var i = 0; i < all.length; i++) {
-            var action = all[i];
-            var preferred = !!action.aliases && action.aliases.indexOf(s) >= 0;
-            var match = action.title.toLowerCase().indexOf(s);
-            if (!preferred && (match < 0 || (prefixOnly && match !== 0))) continue;
-            var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
-                         confirm: action.confirm === true, run: action.run, preferred: preferred };
-            if (preferred) out.unshift(item);
-            else out.push(item);
-        }
-        return out;
-    }
-    function windowItems(q) {
-        var out=[], s=(q||"").trim().toLowerCase(); if(!s)return out;
-        var ts=Hyprland.toplevels.values;
-        for(var i=0;i<ts.length&&out.length<4;i++){
-            var t=ts[i], o=t.lastIpcObject||{}, title=String(o.title||t.title||""), cls=String(o["class"]||t.appId||""), app=root.lookup(cls), label=title||app&&app.name||cls;
-            if((label+" "+cls+" "+(app?app.name:" ")).toLowerCase().indexOf(s)<0)continue;
-            var addr=String(o.address||t.address||""); if(addr!=="" && addr.indexOf("0x")!==0) addr="0x"+addr;
-            (function(win,addr,workspace,cl,name,icon){out.push({title:name,sub:I18n.tr("Open Window"),icon:icon||"",glyph:"layers",run:function(){root.swPending={addr:addr,ws:workspace,cls:cl};swFocusTimer.restart();}});})(t,addr,o.workspace&&o.workspace.id>0?o.workspace.id:0,cls,label,app?root.iconSrc(app.icon):"");
-        }
-        return out;
-    }
-    function fileItems(q) {
-        var out = [];
-        for (var i = 0; i < fileHits.length && out.length < 60; i++) {
-            var h = fileHits[i];
-            if (typeof h === "string") out.push(pathItem(h, false, "", "", 0));
-            else if (h && h.path) out.push(pathItem(h.path, !!h.isDir, "", h.snippet || "", h.size || 0));
-        }
-        return out;
-    }
-    function recentItems() {
-        var out = [];
-        for (var i = 0; i < recentHits.length && out.length < 40; i++) out.push(pathItem(recentHits[i].path, recentHits[i].kind === "d", relTime(recentHits[i].t)));
-        return out;
-    }
+    function settingsItems(q, limit) { var b = root.spotlightBackend(); return b ? b.settingsItems(q, limit) : []; }
+    function actionItems(q, prefixOnly) { var b = root.spotlightBackend(); return b ? b.actionItems(q, prefixOnly) : []; }
+    function windowItems(q) { var b = root.spotlightBackend(); return b ? b.windowItems(q) : []; }
+    function fileItems(q) { var b = root.spotlightBackend(); return b ? b.fileItems(q) : []; }
+    function recentItems() { var b = root.spotlightBackend(); return b ? b.recentItems() : []; }
     function isScreenshotQuery(q) { return /^shot(?:\s|$)/i.test(q); }
-    function screenshotItems(q) {
-        var message;
-        if (!screenshotSearchEnabled) message = I18n.tr("Enable screenshot search in System Settings");
-        else if (!screenshotSearchL.item || q !== screenshotSearch.request) message = I18n.tr("Searching screenshots…");
-        else if (screenshotSearch.hits.length > 0) return screenshotSearch.hits.map(function (hit) {
-            var item = pathItem(hit.path, false, "");
-            if (hit.title) item.title = hit.title;
-            if (hit.description) item.sub = hit.description;
-            item.icon = FileUrl.fromPath(hit.path);
-            item.preview = item.icon;           // hovering the row shows the screenshot larger (shotPeek)
-            return item;
-        });
-        else if (screenshotSearch.failed || screenshotSearch.indexFailed) message = I18n.tr("Screenshot index unavailable");
-        else if (screenshotSearch.pending) message = I18n.tr("Searching screenshots…");
-        else if (screenshotSearch.indexing) message = I18n.tr("Indexing screenshots…");
-        else message = I18n.tr("No matching screenshots");
-        return [{title: message, sub: I18n.tr("Screenshots"), glyph: "search"}];
-    }
+    function screenshotItems(q) { var b = root.spotlightBackend(); return b ? b.screenshotItems(q) : []; }
     // Spotlight hot words: "apps " / "app ", "files " / "file ", "actions " / "action ", "clip " / "clipboard ", "emoji " / "emojis "
     // at the start of the home field switch to that mode (any case); returns { mode, rest } with the typed filter after the word, or null
     function spHotWord(text) {
@@ -4376,380 +3268,11 @@ Scope {
         return { mode: w.indexOf("app") === 0 ? "apps" : w.indexOf("file") === 0 ? "files" : w.indexOf("action") === 0 ? "actions"
                      : (w.indexOf("clip") === 0 || w === "cb") ? "clip" : "emoji", rest: text.slice(m[0].length) };
     }
-    // Spotlight results for one scope chip. "all" (or a typed "file " prefix) is the mixed home list; the other chips list only
-    // their kind, with a "No Results" row so the panel and its chips stay on screen when a scope has nothing.
-    function scopedItems(q, scope) {
-        if (scope === "all" || /^(file|find)\s/i.test(q || "")) return homeItems(q);
-        if (scope === "semantic") {
-            var sem = (typeof spotContent !== "undefined" && spotContent) ? spotContent.semanticItems("~ " + q, []) : [];
-            if (sem.length > 0) return sem;
-            return [{ title: I18n.tr("Searching semantically…"), sub: I18n.tr("Semantic"), glyph: "search",
-                      hint: true, run: function () {} }];
-        }
-        var r = scope === "apps" ? appItems(q, 12) : scope === "files" ? homeItems("file " + q)
-              : scope === "settings" ? settingsItems(q, 12) : actionItems(q);
-        return r.length > 0 ? r : [{ title: I18n.tr("No Results"), sub: "", glyph: "search", hint: true, run: function () {} }];
-    }
-    // Side effects of a Spotlight home query (file search, dictionary lookup, FX rates). They run when the query changes,
-    // never from the homeItems result binding: a fetch started there re-ran on every re-evaluation (an endless curl loop
-    // for a word without definition, BUG-003; a file search per binding pass, BUG-015).
-    function homeQueryEffects(q) {
-        if (q === null || q === undefined) return;
-        q = String(q);
-        if (isScreenshotQuery(q) || (typeof spotContent !== "undefined" && spotContent && spotContent.isAsk(q))) return;
-        if (/^(file|find)\s+/i.test(q)) {
-            var fq = q.trim().toLowerCase().replace(/^(file|find)\s+/, "").trim();
-            if (fq !== "") updateFileSearch(fq);
-            return;
-        }
-        var calc = Spotlight.parseCalculator(q, fxRates);
-        if (calc && calc.kind === "currency") ensureFxRates();
-        var qa = Spotlight.parseQuickAction(q);
-        if (qa && qa.kind === "define") lookupWord(qa.word);
-    }
-    function homeItems(q) {
-        var out = [], s = (q || "").trim().toLowerCase();
-        if (isScreenshotQuery(q)) return screenshotItems(q);
-        if (typeof spotContent !== "undefined" && spotContent && spotContent.isAsk(q)) return spotContent.askItems(q);
-        if (/^(file|find)\s+/i.test(q || "")) {
-            var fq=s.replace(/^(file|find)\s+/,"").trim();
-            if (fq === "") {
-                out = recentItems();
-                if (out.length === 0) out.push({title:recentLoading?I18n.tr("Loading recent files…"):I18n.tr("No recent files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
-                return out;
-            }
-            out=fileItems(fq); if(out.length===0) out.push({title:fileSearchPending?I18n.tr("Searching files…"):I18n.tr("No matching files"),sub:I18n.tr("Files"),glyph:"folder",hint:true,run:function(){}});
-            return out;
-        }
-        if(s.length>0) out=appItems(q,4);
-        // Inline calculator card (currency, units, dimensions, percent, plain math) from the one shared parser.
-        // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
-        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof fxRates !== "undefined" ? fxRates : null) : null;
-        if (calc) {
-            out.unshift({
-                title: calc.valueText,
-                sub: I18n.tr("Calculator") + " \u00b7 " + calc.detail + " \u00b7 " + I18n.tr("Return copies"),
-                glyph: calc.kind === "unit" || calc.kind === "currency" ? "link" : "search",
-                card: calc.card,
-                actionValue: calc.copy,
-                run: (function (val) { return function () { root.copyWithFeedback(val); }; })(calc.copy)
-            });
-        }
-        // Snippets: "snip signature" expands a saved text snippet; Return copies it, the action panel pastes it
-        var snip = (typeof Spotlight !== "undefined") ? Spotlight.findSnippet(q, spotlightSnippets) : null;
-        if (snip) {
-            out.unshift({
-                title: snip.name + " \u2014 " + snip.text.replace(/\s+/g, " ").substring(0, 80),
-                sub: I18n.tr("Snippet") + " \u00b7 " + I18n.tr("Return copies"),
-                glyph: "doc",
-                snippetText: snip.text,
-                card: { kind: "snippet", title: snip.name, subtitle: "Snippet", body: snip.text },
-                actionValue: snip.text,
-                run: (function (t) { return function () { root.copyWithFeedback(t); }; })(snip.text)
-            });
-        }
-        // Quicklinks / bangs: "g cats" opens the search, "gh <repo>" GitHub, ... a bare key shows what it would open
-        var ql = (typeof Spotlight !== "undefined") ? Spotlight.parseQuicklink(q, spotlightQuicklinks) : null;
-        if (ql && (ql.ready || out.length === 0)) {
-            out.unshift({
-                title: ql.ready ? (I18n.tr("Search") + " " + ql.name + ": " + ql.query) : (ql.name + (ql.query === "" ? "" : ": " + ql.query)),
-                sub: ql.ready ? ql.url : I18n.tr("Quicklink") + " \u00b7 " + I18n.tr("type a query after the key"),
-                glyph: "globe",
-                quicklink: ql,
-                run: (function (u) { return function () { if (u !== "") Quickshell.execDetached(["xdg-open", u]); }; })(ql.url)
-            });
-        }
-        // Spotlight Quick Keys & Inline Knowledge Cards (timer, note, remind, focus, define, weather, stock)
-        var qa = (typeof Spotlight !== "undefined") ? Spotlight.parseQuickAction(q) : null;
-        if (qa) {
-            if (qa.kind === "timer") {
-                var durLabel = MenuBar.fmtShortClock(qa.ms);
-                out.unshift({
-                    title: I18n.tr("Start Timer") + " " + durLabel + (qa.label ? (" \u2014 " + qa.label) : ""),
-                    sub: I18n.tr("Quick Key \u00b7 Clock Timer"),
-                    glyph: "clock",
-                    run: (function (ms, lbl) { return function () { if (hub && hub.clock) hub.clock.startTimer(ms, lbl); }; })(qa.ms, qa.label)
-                });
-            } else if (qa.kind === "note") {
-                out.unshift({
-                    title: I18n.tr("Add Note") + ": " + qa.text,
-                    sub: I18n.tr("Quick Key \u00b7 Quick Note"),
-                    glyph: "doc",
-                    run: (function (txt) {
-                        return function () {
-                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '\\n%s\\n' \"$1\" >> \"$HOME/.config/macbar/quicknote.txt\"", "sh", txt]);
-                            if (hub && hub.wm) hub.wm.openQuickNote();
-                        };
-                    })(qa.text)
-                });
-            } else if (qa.kind === "remind") {
-                out.unshift({
-                    title: I18n.tr("Create Reminder") + ": " + qa.text,
-                    sub: I18n.tr("Quick Key \u00b7 Reminder"),
-                    glyph: "bell",
-                    run: (function (txt) {
-                        return function () {
-                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '%s  %s\\n' \"$(date '+%Y-%m-%d %H:%M')\" \"$1\" >> \"$HOME/.config/macbar/reminders.txt\" && notify-send -a macbar 'Reminder Saved' \"$1\"", "sh", txt]);
-                        };
-                    })(qa.text)
-                });
-            } else if (qa.kind === "focus") {
-                var ft = qa.target;
-                if (ft === "off" || ft === "none") {
-                    out.unshift({ title: I18n.tr("Turn Off Focus"), sub: I18n.tr("Focus Mode"), glyph: "moon", run: function () { root.setFocusMode("", false); } });
-                } else {
-                    for (var fpi = 0; fpi < focusProfiles.length; fpi++) {
-                        var fp = focusProfiles[fpi];
-                        if (!ft || fp.id.indexOf(ft) >= 0 || fp.name.toLowerCase().indexOf(ft) >= 0) {
-                            out.unshift({
-                                title: I18n.tr("Enable Focus") + ": " + I18n.tr(fp.name),
-                                sub: I18n.tr("Focus Mode"),
-                                glyph: fp.glyph || "moon",
-                                run: (function (fid) { return function () { root.setFocusMode(fid, false); }; })(fp.id)
-                            });
-                        }
-                    }
-                }
-            } else if (qa.kind === "define") {
-                var dr = dictResult;
-                var defBody = dr ? dr.defs.map(function (d) { return (d.pos ? ("(" + d.pos + ") ") : "") + d.text; }).join("\n\n")
-                                 : (dictPending ? I18n.tr("Looking up definition\u2026") : I18n.tr("No definition found"));
-                out.unshift({
-                    title: dr ? (dr.word + (dr.phonetic ? "  " + dr.phonetic : "")) : (I18n.tr("Define") + " " + qa.word),
-                    sub: dr && dr.defs.length > 0 ? dr.defs[0].text : I18n.tr("Dictionary"),
-                    glyph: "doc",
-                    card: { kind: "dictionary", title: dr ? dr.word : qa.word, subtitle: dr ? (dr.phonetic || "Dictionary") : "Dictionary", body: defBody },
-                    run: (function (txt) { return function () { Quickshell.execDetached(["wl-copy", txt]); }; })(defBody)
-                });
-            } else if (qa.kind === "weather") {
-                var wgt = hub && hub.widgets ? hub.widgets : null;
-                var wTitle = (wgt && wgt.wxReady) ? (wgt.wxCity + " \u00b7 " + Math.round(wgt.wxTemp) + "\u00b0") : I18n.tr("Weather");
-                var wSub = (wgt && wgt.wxReady && wgt.wxInfo) ? (wgt.wxInfo.t + " \u00b7 H:" + Math.round(wgt.wxHi) + "\u00b0 L:" + Math.round(wgt.wxLo) + "\u00b0") : I18n.tr("Current weather");
-                out.unshift({
-                    title: wTitle, sub: wSub, glyph: "sun",
-                    card: { kind: "weather", title: wTitle, subtitle: wSub, body: (wgt && wgt.wxReady) ? ("Location: " + wgt.wxCity + "\nTemperature: " + Math.round(wgt.wxTemp) + "\u00b0\nHigh / Low: " + Math.round(wgt.wxHi) + "\u00b0 / " + Math.round(wgt.wxLo) + "\u00b0") : "Weather widget data loading\u2026" },
-                    run: function () { Quickshell.execDetached(["xdg-open", "https://wttr.in"]); }
-                });
-            } else if (qa.kind === "stock") {
-                var sym = qa.symbol;
-                var ex = hub && hub.widgets && hub.widgets.extra ? hub.widgets.extra : null;
-                var foundSt = null;
-                if (ex && Array.isArray(ex.stocks)) {
-                    for (var si = 0; si < ex.stocks.length; si++) {
-                        if (String(ex.stocks[si].sym || "").toUpperCase() === sym) { foundSt = ex.stocks[si]; break; }
-                    }
-                }
-                var stTitle = foundSt ? (sym + "  " + foundSt.price + " (" + foundSt.chg + ")") : ("$" + sym);
-                var stSub = foundSt ? I18n.tr("Stock Quote") : I18n.tr("Open quote on Yahoo Finance");
-                out.unshift({
-                    title: stTitle, sub: stSub, glyph: "link",
-                    card: { kind: "stock", title: sym, subtitle: stTitle, body: foundSt ? ("Symbol: " + sym + "\nPrice: " + foundSt.price + "\nChange: " + foundSt.chg) : ("Press Return to open " + sym + " on Yahoo Finance.") },
-                    run: (function (sy) { return function () { Quickshell.execDetached(["xdg-open", "https://finance.yahoo.com/quote/" + encodeURIComponent(sy)]); }; })(sym)
-                });
-            }
-        }
-        var acts=actionItems(q,true);
-        if(acts.length>0 && acts[0].preferred) out.unshift(acts.shift());
-        var wins=windowItems(q); for(var j=0;j<wins.length&&out.length<6;j++)out.push(wins[j]);
-        var cont=(typeof spotContent !== "undefined" && spotContent) ? spotContent.items(q, out) : []; for(var ci=0;ci<cont.length&&ci<4&&out.length<6;ci++)out.push(cont[ci]);
-        var prefs=settingsItems(q,3);
-        var actCap=6;
-        if(prefs.length>0){
-            actCap=5;
-            var fitActs=Math.min(acts.length,Math.max(0,6-out.length));
-            if(out.length+fitActs>5) out=out.slice(0,5-fitActs);
-        }
-        for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
-        for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
-        // macOS 27 "Search or Ask": the last row always asks the web about the query (Spotlight and Siri share one field there)
-        if(s.length>0) { out=out.slice(0,7); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Search or Ask · Web · Return to open"),glyph:"search",ask:true,run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
-        return out.slice(0,8);
-    }
+    function scopedItems(q, scope) { var b = root.spotlightBackend(); return b ? b.scopedItems(q, scope) : []; }
+    function homeQueryEffects(q) { var b = root.spotlightBackend(); return b ? b.homeQueryEffects(q) : undefined; }
+    function homeItems(q) { var b = root.spotlightBackend(); return b ? b.homeItems(q) : []; }
 
-    function menuModelFor(name) {
-        var m = [], i;
-        if (String(name).indexOf("dbus:") === 0) {
-            var dIdx = parseInt(String(name).substring(5), 10);
-            if (!isNaN(dIdx) && dIdx >= 0 && dIdx < dbusMenus.length) {
-                return convertDbusItems(dbusMenus[dIdx].items || []);
-            }
-            return [];
-        }
-        if (name === "apple") {
-            m.push(ico(mi("About This Linux", "", function () {
-                if (hub && hub.about) hub.about.open();
-                else Quickshell.execDetached(["sh", "-c", "exec \"$1\" -e sh -c 'fastfetch || neofetch; echo; printf \"Press Enter \"; read -r _'", "sh", terminal]);
-            }), "m_about"));
-            m.push(msep());
-            m.push(ico(mi("System Settings\u2026", "", function () { root.openSettings(); }), "gear"));
-            m.push(ico(mi("Force Quit\u2026", "", function () { if (hub && hub.dialogs) hub.dialogs.openForceQuit(); }), "close"));
-            m.push(ico(mi("Activity Monitor", "", function () { if (hub && hub.dialogs) hub.dialogs.openActivity(); }), "cpu"));
-            m.push(msep());
-            m.push(ico(mi("Sleep", "", function () { root.sleepMachine(); }), "moon"));
-            m.push(ico(mc("Restart\u2026", function () { sh("systemctl reboot"); }), "m_restart"));
-            m.push(ico(mc("Shut Down\u2026", function () { sh("systemctl poweroff"); }), "m_power"));
-            m.push(msep());
-            m.push(ico(mi("Lock Screen", "", function () { root.lockScreen(); }), "m_lock"));
-            m.push(ico(mc("Log Out\u2026", function () { root.logOut(); }), "m_logout"));
-        } else {
-            var id = activeAppId.toLowerCase(), kind = appKind(id), has = activeAppId !== "";
-            var aw = (has && activeWin && String(activeWin["class"]).toLowerCase() === id) ? activeWin : null;
-            var term = kind === "terminal", browser = kind === "browser", files = kind === "files", editor = kind === "editor";
-            var floating = aw ? aw.floating === true : false, fsMode = aw ? Number(aw.fullscreen) : 0;
-            var n = appName;
-
-            if (name === "app") {
-                if (!has) {
-                    m.push(mi("New Terminal", "", function () { sh(terminal); }));
-                    m.push(mi("Open Home Folder", "", function () { sh(filesCmd); }));
-                    m.push(msep());
-                    m.push(mi("Search\u2026", "", function () { root.search(); }));
-                } else {
-                    m.push(mi(I18n.tr("About ") + n, "", function () { root.aboutActive(aw, n); }));
-                    if (editor || files) {
-                        m.push(msep());
-                        m.push(mi("Preferences\u2026", "Ctrl+,", keys(["ctrl"], "comma")));
-                    }
-                    m.push(msep());
-                    m.push(mi(I18n.tr("Hide ") + n, "", disp('hl.dsp.window.move({ workspace = "special:hidden", follow = false })')));
-                    m.push(mi("Show Hidden Windows", "", disp('hl.dsp.workspace.toggle_special("hidden")')));
-                    m.push(msep());
-                    m.push(mi(I18n.tr("Quit ") + n, "Ctrl+Q", function () { root.quitActive(); }));
-                    m.push(mc("Force Quit " + n, function () { root.forceQuitActive(aw); }));
-                }
-            } else if (name === "file") {
-                if (!has) {
-                    m.push(mi("New Terminal", "", function () { sh(terminal); }));
-                    m.push(mi("New Files Window", "", function () { sh(filesCmd); }));
-                } else {
-                    m.push(mi("New Window", "", function () { root.launchActive(); }));
-                    if (browser) {
-                        var ff = /firefox|librewolf|floorp|zen|waterfox/.test(id);
-                        m.push(mi("New Private Window", ff ? "Ctrl+Shift+P" : "Ctrl+Shift+N", keys(["ctrl", "shift"], ff ? "p" : "n")));
-                    }
-                    if (browser || files) m.push(mi("New Tab", "Ctrl+T", keys(["ctrl"], "t")));
-                    if (term) m.push(mi("New Tab", "Ctrl+Shift+T", keys(["ctrl", "shift"], "t")));
-                    if (browser) m.push(mi("Reopen Closed Tab", "Ctrl+Shift+T", keys(["ctrl", "shift"], "t")));
-                    if (!term && !files) m.push(mi("Open\u2026", "Ctrl+O", keys(["ctrl"], "o")));
-                    if (!term && !files) {
-                        m.push(msep());
-                        m.push(mi(browser ? "Save Page As\u2026" : "Save", "Ctrl+S", keys(["ctrl"], "s")));
-                        if (!browser) m.push(mi("Save As\u2026", "Ctrl+Shift+S", keys(["ctrl", "shift"], "s")));
-                        m.push(mi("Print\u2026", "Ctrl+P", keys(["ctrl"], "p")));
-                    }
-                    m.push(msep());
-                    if (browser || files || editor) m.push(mi("Close Tab", "Ctrl+W", keys(["ctrl"], "w")));
-                    if (term) m.push(mi("Close Tab", "Ctrl+Shift+W", keys(["ctrl", "shift"], "w")));
-                    m.push(mi("Close Window", "", function () { var go = disp('hl.dsp.window.close()'); if (hub && hub.closeQuietly) hub.closeQuietly(go); else go(); }));
-                }
-                m.push(msep());
-                if (aw) m.push(mi("Screenshot Window", "", function () { root.shotWindow(aw); }));
-                m.push(mi("Screenshot Selection\u2026", "", function () { root.shot("sel"); }));
-                m.push(mi("Screenshot Screen", "", function () { root.shot(""); }));
-                m.push(mi(root.recording ? "Stop Screen Recording" : "Start Screen Recording", "", function () { root.toggleRecording(); }));
-                m.push(mi("Pick Color", "", function () { root.pickColor(); }));
-            } else if (name === "edit") {
-                if (has && term) {
-                    m.push(mi("Copy", "Ctrl+Shift+C", keys(["ctrl", "shift"], "c")));
-                    m.push(mi("Paste", "Ctrl+Shift+V", keys(["ctrl", "shift"], "v")));
-                } else if (has) {
-                    m.push(mi("Undo", "Ctrl+Z", keys(["ctrl"], "z")));
-                    m.push(mi("Redo", "Ctrl+Shift+Z", keys(["ctrl", "shift"], "z")));
-                    m.push(msep());
-                    m.push(mi("Cut", "Ctrl+X", keys(["ctrl"], "x")));
-                    m.push(mi("Copy", "Ctrl+C", keys(["ctrl"], "c")));
-                    m.push(mi("Paste", "Ctrl+V", keys(["ctrl"], "v")));
-                    if (browser || editor) m.push(mi("Paste and Match Style", "Ctrl+Shift+V", keys(["ctrl", "shift"], "v")));
-                    m.push(mi("Select All", "Ctrl+A", keys(["ctrl"], "a")));
-                    m.push(msep());
-                    m.push(mi("Find\u2026", "Ctrl+F", keys(["ctrl"], "f")));
-                }
-                if (has) m.push(msep());
-                m.push(mi("Clipboard History\u2026", "", function () { root.spotOpen("clip"); }));
-                m.push(mi("Emoji & Symbols", "", function () { root.spotOpen("emoji"); }));
-            } else if (name === "view") {
-                if (has) {
-                    m.push(mi((fsMode & 2) !== 0 ? "Exit Full Screen" : "Enter Full Screen", "", disp('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle" })')));
-                    m.push(msep());
-                    m.push(mchk("Floating", "", floating, disp('hl.dsp.window.float({ action = "toggle" })')));
-                    m.push(dis(mchk("Pin to All Workspaces", "", aw && aw.pinned === true, disp('hl.dsp.window.pin({ action = "toggle" })')), !floating));
-                    m.push(dis(mi("Center Window", "", disp('hl.dsp.window.center()')), !floating));
-                    m.push(dis(mi("Toggle Split Direction", "", disp('hl.dsp.layout("togglesplit")')), floating));
-                    if (!term) {
-                        m.push(msep());
-                        m.push(mi("Actual Size", "Ctrl+0", keys(["ctrl"], "0")));
-                        m.push(mi("Zoom In", "Ctrl+=", keys(["ctrl"], "equal")));
-                        m.push(mi("Zoom Out", "Ctrl+-", keys(["ctrl"], "minus")));
-                    }
-                    if (browser || files) {
-                        m.push(msep());
-                        m.push(mi("Reload", "F5", keys([], "F5")));
-                        if (browser) {
-                            m.push(mi("Reload Ignoring Cache", "Ctrl+Shift+R", keys(["ctrl", "shift"], "r")));
-                            m.push(mi("Developer Tools", "F12", keys([], "F12")));
-                        }
-                    }
-                    m.push(msep());
-                }
-                m.push(mchk("Dark Mode", "", root.darkMode, function () { root.setAppearance(root.darkMode ? "light" : "dark"); }));
-            } else if (name === "window") {
-                if (has) {
-                    var tileAct = function (preset) {
-                        return function () { if (hub && hub.wm) hub.wm.tileWindow(preset, aw ? aw.address : ""); };
-                    };
-                    m.push(mi("Minimize", "", function () {
-                        if (hub && hub.minimizeWindow) hub.minimizeWindow(aw ? aw.address : "");
-                        else disp('hl.dsp.window.move({ workspace = "special:minimized", follow = false })')();
-                    }));
-                    m.push(mchk("Zoom", "", (fsMode & 1) !== 0, disp('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })')));
-                    m.push(mi(floating ? "Tile Window" : "Float Window", "", disp('hl.dsp.window.float({ action = "toggle" })')));
-                    m.push(msep());
-                    m.push(mi("Fill", "", tileAct("fill")));
-                    m.push(mi("Center", "", tileAct("center")));
-                    m.push(mi("Move & Resize: Left Half", "", tileAct("left")));
-                    m.push(mi("Move & Resize: Right Half", "", tileAct("right")));
-                    m.push(mi("Move & Resize: Top Half", "", tileAct("top")));
-                    m.push(mi("Move & Resize: Bottom Half", "", tileAct("bottom")));
-                    m.push(mi("Move & Resize: Top Left Quarter", "", tileAct("top-left")));
-                    m.push(mi("Move & Resize: Top Right Quarter", "", tileAct("top-right")));
-                    m.push(mi("Move & Resize: Bottom Left Quarter", "", tileAct("bottom-left")));
-                    m.push(mi("Move & Resize: Bottom Right Quarter", "", tileAct("bottom-right")));
-                    m.push(mi("Move & Resize: Left & Right", "", tileAct("arrange-left-right")));
-                    m.push(mi("Return to Previous Size", "", tileAct("restore")));
-                    m.push(msep());
-                    if (Quickshell.screens.length > 1) m.push(mi("Move to Next Monitor", "", disp('hl.dsp.window.move({ monitor = "+1" })')));
-                    m.push(mi("Move to Next Workspace", "", disp('hl.dsp.window.move({ workspace = "+1" })')));
-                    m.push(mi("Move to Previous Workspace", "", disp('hl.dsp.window.move({ workspace = "-1" })')));
-                    m.push(msep());
-                }
-                m.push(mi("Mission Control", "", function () { if (hub && hub.mc) hub.mc.toggleMission(""); }));
-                if (has) m.push(mi("App Expos\u00e9", "", function () { if (hub && hub.mc) hub.mc.toggleExpose(id, ""); }));
-                m.push(mchk("Stage Manager", "", root.stageManagerOn, function () { root.toggleStageManager(); }));
-                m.push(mi((hub && hub.wm && hub.wm.desktopRevealed) ? "Restore Desktop Windows" : "Show Desktop", "", function () { if (hub && hub.wm) hub.wm.toggleRevealDesktop(""); }));
-                m.push(msep());
-                m.push(mi("Show Hidden Windows", "", disp('hl.dsp.workspace.toggle_special("hidden")')));
-                m.push(mi("Show Minimized Windows", "", disp('hl.dsp.workspace.toggle_special("minimized")')));
-                var tls = ToplevelManager.toplevels.values;
-                if (tls.length > 0) m.push(msep());
-                for (i = 0; i < tls.length && i < 8; i++) {
-                    (function (w) {
-                        var t = (w.title && w.title.length > 0) ? w.title : w.appId;
-                        m.push(mchk(t, "", w.activated, function () { w.activate(); }));
-                    })(tls[i]);
-                }
-            } else if (name === "help") {
-                m.push(mi("Search\u2026", "", function () { root.search(); }));
-                if (has) m.push(mi(n + " Help", "", function () { root.helpFor(id, n); }));
-                m.push(msep());
-                m.push(mi("Hyprland Keybinds", "", function () { Quickshell.execDetached(["xdg-open", "https://github.com/0-ss/MacShell#hyprland-configuration-lua"]); }));
-                m.push(mi("Reload Hyprland Config", "", function () { Quickshell.execDetached(["hyprctl", "reload"]); }));
-                m.push(msep());
-                m.push(mi("Hyprland Wiki", "", function () { Quickshell.execDetached(["xdg-open", "https://wiki.hypr.land"]); }));
-                m.push(mi("Quickshell Documentation", "", function () { Quickshell.execDetached(["xdg-open", "https://quickshell.org/docs"]); }));
-            }
-        }
-        return m;
-    }
+    function menuModelFor(name) { var b = root.globalMenuBackend(); return b ? b.menuModelFor(name) : []; }
 
     // ═════════════ SCREENSHOT (Print key) ═════════════
     // Same flow as Noctalia: every output is snapshotted first (grim), the frozen frame is shown dimmed, you drag a region and
@@ -4758,53 +3281,6 @@ Scope {
     property bool shotBusy: false             // taking the snapshots
     property int shotId: 0
     readonly property string shotTmp: Quickshell.env("XDG_RUNTIME_DIR") || ((Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/macshell")
-    readonly property string shotFinishScript: [
-        "d=\"$1\"; sv=\"$2\"; cl=\"$3\"; nt=\"$4\"; tmp=\"$5\"; g=\"$6\"; dk=\"$7\"; ss=\"$8\"; wm=\"$9\"; wa=\"${10}\"; wb=\"${11}\"; wc=\"${12}\"",
-        "mkdir -p -m 700 -- \"$(dirname \"$tmp\")\" 2>/dev/null || true",
-        "if [ \"$g\" = '@' ]; then :; elif [ -n \"$g\" ]; then grim -g \"$g\" \"$tmp\"; else grim \"$tmp\"; fi || exit 1",
-        "[ -s \"$tmp\" ] || exit 1",
-        "f=\"$tmp\"",
-        "if [ \"$sv\" = 1 ]; then",
-        "  if [ \"$dk\" = 1 ]; then d=''; else [ -z \"$d\" ] && d=\"$HOME/Pictures/Screenshots\"; fi",
-        "  [ -z \"$d\" ] && d=\"$(xdg-user-dir DESKTOP 2>/dev/null)\"",
-        "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
-        "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
-        "  b=\"$d/Screenshot-$(date +%F_%H-%M-%S)\"; n=\"$b.png\"; i=2",
-        "  while [ -e \"$n\" ] && [ \"$i\" -lt 100 ]; do n=\"$b-$i.png\"; i=$((i + 1)); done",
-        "  stage=\"$d/.macshot-$$.png.part\"",
-        "  if mkdir -p -- \"$d\"; then",
-        "    if mv -f -- \"$tmp\" \"$stage\" && [ -s \"$stage\" ] && [ ! -e \"$tmp\" ]; then",
-        "      f=\"$stage\"",
-        "    elif [ -s \"$tmp\" ]; then",
-        "      [ -e \"$stage\" ] && [ ! -s \"$stage\" ] && rm -f -- \"$stage\"",
-        "      f=\"$tmp\"",
-        "    elif [ -s \"$stage\" ]; then",
-        "      f=\"$stage\"",
-        "    fi",
-        "    if [ \"$f\" = \"$stage\" ]; then",
-        "      [ -n \"$ss\" ] && [ -n \"$wm\" ] && python3 -S -B \"$ss\" tag -- \"$stage\" \"$wm\" \"$wa\" \"$wb\" \"$wc\" 2>/dev/null || true",
-        "      if mv -f -- \"$stage\" \"$n\" && [ -s \"$n\" ] && [ ! -e \"$stage\" ]; then",
-        "        f=\"$n\"",
-        "      elif [ -s \"$stage\" ]; then",
-        "        f=\"$stage\"",
-        "      elif [ -s \"$n\" ]; then",
-        "        f=\"$n\"",
-        "      fi",
-        "    fi",
-        "  fi",
-        "fi",
-        "[ -s \"$f\" ] || exit 1",
-        "copied=0",
-        "if [ \"$cl\" = 1 ] && wl-copy --type image/png < \"$f\"; then copied=1; fi",
-        "if [ \"$sv\" != 1 ] && [ \"$copied\" = 1 ]; then",
-        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'",
-        "  rm -f -- \"$tmp\"",
-        "else",
-        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot saved' \"$f\"",
-        "  printf 'SAVED:%s\\n' \"$f\"",
-        "fi",
-        "true"
-    ].join("\n")
     // One save at a time, in order: a second shot while the first is still saving waits in shotQueue instead of killing the
     // running script (which lost the first capture, BUG-002).
     property var shotQueue: []
@@ -4830,175 +3306,6 @@ Scope {
         function area(geom: string): void { root.shotFinish(geom, ""); }
         function screen(): void { root.shotFinish("", ""); }
         function window(): void { root.shotWindow(root.activeWin); }
-    }
-    Variants {
-        model: root.shotOpen ? Quickshell.screens : []
-        PanelWindow {
-            id: shw
-            required property var modelData
-            screen: modelData
-            anchors { left: true; right: true; top: true; bottom: true }
-            color: "transparent"
-            exclusionMode: ExclusionMode.Ignore
-
-            WlrLayershell.namespace: "macshot"
-            WlrLayershell.layer: WlrLayer.Overlay
-            WlrLayershell.keyboardFocus: WlrKeyboardFocus.Exclusive
-
-            readonly property string snap: FileUrl.fromPath(root.shotTmp + "/macshot-" + root.shotId + "-" + modelData.name + ".ppm")
-            readonly property real k: frozen.implicitWidth > 0 ? frozen.implicitWidth / width : 1     // snapshot pixels per logical pixel
-            property real ax: 0
-            property real ay: 0
-            property real px: 0
-            property real py: 0
-            property real selX: 0
-            property real selY: 0
-            property real selW: 0
-            property real selH: 0
-            property bool dragging: false
-            property bool grabbing: false
-            readonly property bool hasSel: selW > 1 && selH > 1
-
-            function capture(x, y, w, h) {
-                if (grabbing) return;
-                grabbing = true;
-                selX = Math.round(x); selY = Math.round(y); selW = Math.round(w); selH = Math.round(h);
-                grabTimer.restart();
-            }
-            Timer {
-                id: grabTimer
-                interval: 40                         // let the cut-out settle at its final size before it is grabbed
-                onTriggered: {
-                    if (frozen.status === Image.Loading) { grabTimer.restart(); return; }
-                    if (frozen.status !== Image.Ready || !cutLoader.item) { root.shotClose(); return; }
-                    var out = root.shotTmp + "/macshot-out-" + Date.now() + ".png";
-                    var kk = shw.k;
-                    var meta = {
-                        mode: "region",
-                        arg1: shw.modelData ? (shw.modelData.name || "") : "",
-                        arg2: String(Math.round(shw.selX + shw.selW / 2)),
-                        arg3: String(Math.round(shw.selY + shw.selH / 2))
-                    };
-                    var ok = cut.grabToImage(function (res) {
-                        var saved = res.saveToFile(out);
-                        root.shotClose();
-                        if (saved) root.shotFinish("@", out, meta);
-                    }, Qt.size(Math.max(1, Math.round(shw.selW * kk)), Math.max(1, Math.round(shw.selH * kk))));
-                    if (!ok) root.shotClose();
-                }
-            }
-
-            Item {
-                id: sroot
-                anchors.fill: parent
-                focus: true
-                Component.onCompleted: forceActiveFocus()
-                NumberAnimation on opacity { from: 0; to: 1; duration: 120 }
-                Keys.onPressed: event => {
-                    if (event.key === Qt.Key_Escape) { root.shotClose(); event.accepted = true; }
-                    else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
-                        shw.capture(0, 0, shw.width, shw.height);
-                        event.accepted = true;
-                    }
-                }
-
-                Image {
-                    id: frozen; anchors.fill: parent; source: FileUrl.fromPath(shw.snap); fillMode: Image.Stretch; smooth: true; asynchronous: true; cache: false
-                    sourceSize.width: 7680    // cap: k follows implicitWidth, so the crop stays exact even if a snapshot is ever larger
-                    onStatusChanged: if (status === Image.Ready && shw.grabbing) grabTimer.restart()
-                }
-                // Dim everything outside the selection (avoids a second full-screen Image copy of shw.snap)
-                Rectangle { visible: !shw.hasSel; anchors.fill: parent; color: "black"; opacity: 0.42 }
-                Rectangle { visible: shw.hasSel; x: 0; y: 0; width: shw.width; height: Math.max(0, shw.selY); color: "black"; opacity: 0.42 }
-                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY + shw.selH; width: shw.width; height: Math.max(0, shw.height - (shw.selY + shw.selH)); color: "black"; opacity: 0.42 }
-                Rectangle { visible: shw.hasSel; x: 0; y: shw.selY; width: Math.max(0, shw.selX); height: shw.selH; color: "black"; opacity: 0.42 }
-                Rectangle { visible: shw.hasSel; x: shw.selX + shw.selW; y: shw.selY; width: Math.max(0, shw.width - (shw.selX + shw.selW)); height: shw.selH; color: "black"; opacity: 0.42 }
-
-                // the selected area, undimmed. Only populates a crop-sized ShaderEffectSource while grabbing so grabToImage captures native pixels without a second full-screen Image decode
-                Item {
-                    id: cut
-                    visible: shw.hasSel
-                    x: shw.selX; y: shw.selY; width: shw.selW; height: shw.selH
-                    clip: true
-                    Loader {
-                        id: cutLoader
-                        active: shw.grabbing && shw.hasSel && frozen.status === Image.Ready
-                        anchors.fill: parent
-                        sourceComponent: ShaderEffectSource {
-                            sourceItem: frozen
-                            sourceRect: Qt.rect(cut.x, cut.y, cut.width, cut.height)
-                            textureSize: Qt.size(Math.max(1, Math.round(cut.width * shw.k)), Math.max(1, Math.round(cut.height * shw.k)))
-                            live: false
-                            smooth: true
-                        }
-                    }
-                }
-                Rectangle {
-                    visible: shw.hasSel && !shw.grabbing
-                    x: cut.x - 1; y: cut.y - 1; width: cut.width + 2; height: cut.height + 2
-                    color: "transparent"
-                    border.width: 1.5
-                    border.color: "white"
-                }
-
-                // size badge follows the pointer while selecting
-                Rectangle {
-                    visible: shw.hasSel && !shw.grabbing
-                    x: Math.max(8, Math.min(shw.width - width - 8, shw.px + 14))
-                    y: Math.max(8, Math.min(shw.height - height - 8, shw.py + 18))
-                    width: sizeTxt.implicitWidth + 18; height: 24; radius: 12
-                    color: Qt.rgba(0, 0, 0, 0.72)
-                    Text {
-                        id: sizeTxt
-                        anchors.centerIn: parent
-                        text: Math.round(shw.selW * shw.k) + " \u00D7 " + Math.round(shw.selH * shw.k)
-                        color: "white"
-                        font.family: root.fontForWeight(Font.Medium, root.fontFamily); font.pixelSize: 12; font.weight: Font.Medium
-                    }
-                }
-                Rectangle {
-                    visible: !shw.hasSel && !shw.grabbing
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    y: 56
-                    width: hintTxt.implicitWidth + 28; height: 32; radius: 16
-                    color: Qt.rgba(0, 0, 0, 0.72)
-                    Text {
-                        id: hintTxt
-                        anchors.centerIn: parent
-                        text: I18n.tr("Drag to select an area   \u2022   Return: whole screen   \u2022   Esc: cancel")
-                        color: "white"
-                        font.family: root.fontForWeight(Font.Normal, root.fontFamily); font.pixelSize: 13
-                    }
-                }
-
-                MouseArea {
-                    anchors.fill: parent
-                    hoverEnabled: true
-                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                    cursorShape: Qt.CrossCursor
-                    onPressed: m => {
-                        if (m.button === Qt.RightButton) { root.shotClose(); return; }
-                        if (shw.grabbing) return;
-                        shw.dragging = true;
-                        shw.ax = m.x; shw.ay = m.y; shw.px = m.x; shw.py = m.y;
-                        shw.selX = m.x; shw.selY = m.y; shw.selW = 0; shw.selH = 0;
-                    }
-                    onPositionChanged: m => {
-                        shw.px = m.x; shw.py = m.y;
-                        if (!shw.dragging) return;
-                        var x2 = Math.max(0, Math.min(shw.width, m.x)), y2 = Math.max(0, Math.min(shw.height, m.y));
-                        shw.selX = Math.min(shw.ax, x2); shw.selY = Math.min(shw.ay, y2);
-                        shw.selW = Math.abs(x2 - shw.ax); shw.selH = Math.abs(y2 - shw.ay);
-                    }
-                    onReleased: m => {
-                        if (!shw.dragging) return;
-                        shw.dragging = false;
-                        if (shw.selW >= 4 && shw.selH >= 4) shw.capture(shw.selX, shw.selY, shw.selW, shw.selH);
-                        else { shw.selW = 0; shw.selH = 0; }
-                    }
-                }
-            }
-        }
     }
 
     // ═════════════ ANIMATED WALLPAPER: decode only what can be seen ═════════════
@@ -5444,48 +3751,7 @@ Scope {
             try { root.setSettingKey(k, o[k]); } catch (err) { }
         }
     }
-    function resetSettings() {
-        setTvMode(false);       // leave TV mode the normal way first: its off-command (monitor / audio hook) still has to run
-        barEnabled = true;
-        // stop a running animated wallpaper before clearing its keys, so mpvpaper does not survive the reset
-        if (wallpaperVideo !== "")
-            Quickshell.execDetached(["sh", "-c", root.stopVideoScript]);
-        darkMode = true; appearanceMode = "dark"; accent = "#0a84ff"; fontFamily = "Open Runde"; glassOpacity = 0.42; glassBlur = 5; barBgOpacity = 0.10; glassRealtime = false; liveWallGlass = false;
-        barStyle = "liquid"; use24h = true; showDate = true; showSeconds = false; showBattery = true; showBatteryPercent = true;
-        showTray = true; trayCollapse = false; showSearch = true; showAudioHub = true;
-        spotlightEnabled = true; ccEnabled = true; notificationsEnabled = true; clockAppEnabled = true; ccStyle = "tiles";
-        barLogoMode = "arch"; barCustomLogoPath = "";
-        barAutoHide = "never"; globalMenuEnabled = true; liveActivities = true;
-        barRightOrder = MenuBar.DEFAULT_RIGHT_ORDER.slice();
-        barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
-        ccControls = ccDefault.slice(); ccPos = []; ccSizes = ccDefaultSizes.slice();
-        barItemModes = []; clockStyle = "digital"; clockFlashSep = false; clockAnnounce = "off"; trayBlocked = []; energyModeShow = "active";
-        uiScaleAuto = true; uiScaleManual = 1.0;
-        tvMode = false; tvModeScale = 2.0; tvModeDockIconSize = 80; tvModeSavedDesktop = null; tvModeOnCmd = ""; tvModeOffCmd = "";
-        btAudioAutoSwitch = true;
-        // every remaining persisted key (item 24: reset must not leave old values behind)
-        barHeight = 28; barGlass = true; glassRim = 0.45; glassGrain = 0.015; glassLiquid = 1.0; glassDebug = false;
-        language = "auto";
-        showCpu = true; showRam = true; showGpu = true; showDisk = false; showTemp = false; showNet = false;
-        reduceMotion = false; reduceTransparency = false; showBorders = false; increaseContrast = false; weekStartsMonday = false;
-        terminal = "kitty"; launcher = ""; filesCmd = "xdg-open \"$HOME\"";
-        clipboardCmd = "cliphist list | (fuzzel --dmenu || wofi --dmenu || rofi -dmenu) | cliphist decode | wl-copy";
-        appUsage = ({}); clipHistory = true; clipAutoPaste = true; emojiRecent = [];
-        screenshotDir = ""; screenshotDesktop = true; screenshotSave = true; screenshotClipboard = true; screenshotNotify = true; screenshotSearchEnabled = false; screenshotAutoRename = true; screenshotRenameSince = 0;
-        nightTemp = 4000; ccUsage = ({});
-        wallpaperPath = ""; wallpaperDir = ""; wallpaperFavs = []; wallpaperCmd = ""; wallpaperVideo = ""; wpRestorePath = "";
-        wallpaperAppearance = "auto"; wpPairLight = ""; wpPairDark = ""; wallpaperAllSpaces = true; wallpaperSpaces = ({});
-        uiSounds = true; btAudioAutoSwitch = true;
-        txEnabled = true; txSource = "mic"; txMode = "note"; txLanguage = "auto"; txAutoPaste = false; txNano = false;
-        iphoneMirroring = false; iphoneMirroringName = ""; iphoneControl = false;
-        gamingMode = false; gamingAuto = true; lockArtBackground = true;
-        lockClockStyle = "glass"; switcherStyle = "glass"; lockClockFont = "rounded"; lockClockWeight = 680;
-        lockClockMaterial = "glass"; lockClockIntensity = 0.6; lockClockTint = "#FFFFFF"; lockClockDate = "long"; lockClockScope = "both";
-        autoContrast = true; recordMicSource = ""; recordSystemAudio = false;
-        notifDnd = false; dnd = false; nightOn = false; keepAwake = false;
-        focusActiveId = ""; focusProfiles = FocusModes.defaultProfiles(); spotlightActions = []; spotlightQuicklinks = []; spotlightSnippets = [];
-        kbRepeatRate = 35; kbRepeatDelay = 250; mouseSens = 0; mouseNatural = false; tpNatural = true; tpTap = true; tpDwt = true; tpScroll = 0.7;
-    }
+    function resetSettings() { var b = root.hubBackend(); return b ? b.resetSettings() : undefined; }
 
     // inherit look from macdock first, then macbar's own file wins. Both files load in parallel; the merge waits for
     // both and applies them in that order, so the result is the same as the old serial chain without waiting for macdock.
@@ -5705,15 +3971,7 @@ Scope {
     property real notifBlur: 14              // blur of the notification glass (smooth two-pass Gaussian, same method as the Blur slider)
     property int notifUnread: 0
     property var notifAppCounts: ({})
-    function recomputeNotifAppCounts() {
-        var counts = {};
-        for (var i = 0; i < notifHist.count; i++) {
-            var r = notifHist.get(i);
-            var app = String(r.app || "").trim().toLowerCase();
-            if (app) counts[app] = (counts[app] || 0) + 1;
-        }
-        notifAppCounts = counts;
-    }
+    function recomputeNotifAppCounts() { var b = root.hubBackend(); return b ? b.recomputeNotifAppCounts() : undefined; }
     property bool notifGrouped: true
     property var notifExpandedApps: ({})
     property bool sidebarWidgets: true       // clicking clock opens combined Notification Center + Widgets Sidebar
@@ -5755,14 +4013,7 @@ Scope {
     property var notifSuggestions: ({})      // nid → [short reply chips]
     property var notifTriageLevels: ({})     // nid → urgent | normal | low
     readonly property bool notifAiReady: notifAi.aiEnabled && notifAi.loaded
-    function notifSummaryRows() {
-        var out = [], n = Math.min(notifHist.count, 40);
-        for (var i = 0; i < n; i++) {
-            var r = notifHist.get(i);
-            out.push({ nid: r.nid, app: r.app, summary: r.summary, body: r.body, time: r.time });
-        }
-        return out;
-    }
+    function notifSummaryRows() { var b = root.hubBackend(); return b ? b.notifSummaryRows() : []; }
     // Recompute the 1-line summaries above the stack: one per app with 3+ unread, cached by burst identity.
     function notifSetTriageLevel(id, level) {
         var next = {};
@@ -5770,47 +4021,9 @@ Scope {
         next[id] = level;
         root.notifTriageLevels = next;
     }
-    function notifToastInsert(rec, id) {
-        if (root.notifOpen) return;
-        if (root.notifIndex(notifToasts, id) >= 0) return;      // already up (e.g. replaced in place)
-        notifToasts.insert(0, rec);
-        root.notifRequestReplies(rec, id);
-    }
-    // Smart Priority (AI-PERF-011 / AI-BUG-006): the banner shows at once and the async triage only takes it down again when
-    // the level does not allow a banner (the notification stays in the Notification Center). Holding it for the triage cost up
-    // to 12 s (cold model, or queued behind a replies / summary request); while the model is unavailable (ok=false) it stays.
-    function notifPostToast(rec, n, id, focusAllows) {
-        if (!focusAllows || root.notifOpen) return;
-        if (rec.urgency === 2) { root.notifToastInsert(rec, id); return; }
-        if (notifAi.aiEnabled && notifAi.priorityOn && String(rec.app || "").toLowerCase() !== "macshell") {
-            notifAi.triage(rec, function (res) {                 // queued before the banner's replies request
-                if (root.notifRefs[id] !== n) return;
-                if (!res || !res.ok) return;
-                var level = NotifAiLogic.normalizeLevel(res.level);
-                if (!NotifAiLogic.allowsBanner(level)) root.notifToastRemove(id);   // (it forgets the id's level: set after)
-                root.notifSetTriageLevel(id, level);
-            });
-        }
-        root.notifToastInsert(rec, id);
-    }
-    function notifReplyChip(id, text) {
-        var n = root.notifRefs[id];
-        if (n && n.hasInlineReply) {
-            root.notifSendReply(id, text, false);
-            return true;
-        }
-        // No inline reply on org.freedesktop.Notifications: copy the answer and confirm with a short toast.
-        Quickshell.execDetached(["sh", "-c", "printf '%s' \"$1\" | wl-copy", "sh", String(text || "")]);
-        Quickshell.execDetached(["notify-send", "-a", "MacShell", "-i", "edit-copy", I18n.tr("Reply copied"),
-            String(text || "")]);
-        root.notifSuggestions = (function () {
-            var next = {};
-            for (var k in root.notifSuggestions) next[k] = root.notifSuggestions[k];
-            delete next[id];
-            return next;
-        })();
-        return false;
-    }
+    function notifToastInsert(rec, id) { var b = root.hubBackend(); return b ? b.notifToastInsert(rec, id) : undefined; }
+    function notifPostToast(rec, n, id, focusAllows) { var b = root.hubBackend(); return b ? b.notifPostToast(rec, n, id, focusAllows) : undefined; }
+    function notifReplyChip(id, text) { var b = root.hubBackend(); return b ? b.notifReplyChip(id, text) : undefined; }
     Connections {
         target: notifAiL.item
         function onConfigChanged() { root.notifRefreshSummaries(); }
@@ -5830,17 +4043,7 @@ Scope {
             onNotification: n => root.notifReceive(n)
         }
     }
-    function notifExtractActions(n) {
-        var out = [], raw = (n && n.actions) ? n.actions : [];
-        for (var i = 0; i < raw.length; i++) {
-            var a = raw[i];
-            if (!a) continue;
-            var aid = String(a.identifier || ""), txt = String(a.text || "").trim();
-            if (aid === "" || aid === "default" || aid === "inline-reply" || txt === "") continue;
-            out.push({ id: aid, text: txt });
-        }
-        return out;
-    }
+    function notifExtractActions(n) { var b = root.hubBackend(); return b ? b.notifExtractActions(n) : []; }
     function notifStartReply(id, screenName) {
         root.notifReplyNid = id;
         root.notifReplyScreen = String(screenName || "");
@@ -5851,18 +4054,7 @@ Scope {
             root.notifReplyScreen = "";
         }
     }
-    function notifHandleClosed(id) {
-        notifToastRemove(id);
-        root.notifClearReply(id);
-        var j = notifIndex(notifHist, id);
-        if (j >= 0) {
-            notifHist.setProperty(j, "actionsJson", "[]");
-            notifHist.setProperty(j, "hasReply", false);
-            notifHist.setProperty(j, "replyPlaceholder", "");
-        }
-        delete root.notifRefs[id];
-        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
-    }
+    function notifHandleClosed(id) { var b = root.hubBackend(); return b ? b.notifHandleClosed(id) : undefined; }
     function notifIndex(model, id) {
         for (var i = 0; i < model.count; i++) if (model.get(i).nid === id) return i;
         return -1;
@@ -5870,29 +4062,14 @@ Scope {
     // System notifications get the UI sound; apps (Discord, Spotify, browsers…) play their own, so they stay silent here
     readonly property var systemNotifApps: ["", "macbar", "macshell", "settings", "system", "notify-send", "networkmanager", "network",
         "power", "upower", "battery", "udiskie", "udisks", "disks", "polkit", "systemd", "screenshot", "grim", "hyprland", "bluetooth", "blueman", "updates", "pacman"]
-    function isSystemNotif(n) {
-        var app = (n.appName || "").toLowerCase();
-        try { if (n.hints && (n.hints["sound-file"] || n.hints["sound-name"])) return false; } catch (e) {}
-        return systemNotifApps.indexOf(app) >= 0;
-    }
+    function isSystemNotif(n) { var b = root.hubBackend(); return b ? b.isSystemNotif(n) : false; }
     // ── notification icon: image hint → app_icon → desktop-entry hint (Flatpak reverse-DNS id, Snap <snap>_<app>) → app
     // name → "" (NotifBody draws the bell). Theme names go through Qt's icon theme lookup as before; file paths are only
     // checked as strings and handed to the asynchronous Image, so no notification can make the UI thread read a file.
     property var notifIconCache: ({})        // app_icon / desktop-entry / app name → themed candidates (positive hits only)
     property int notifIconCacheSize: 0
     Connections { target: DesktopEntries.applications; function onValuesChanged() { root.notifIconCache = ({}); root.notifIconCacheSize = 0; } }
-    // an absolute path or file: URI → a file:// URL, or "" when it is not a plain image file
-    function notifIconFile(s) {
-        var p = String(s || "");
-        if (/^file:/.test(p)) {
-            p = p.replace(/^file:(\/\/(localhost)?)?/, "");
-            try { p = decodeURIComponent(p); } catch (e) { return ""; }
-        }
-        if (p.charAt(0) !== "/" || p.length > 1024 || /[\x00-\x1f\x7f]/.test(p)) return "";
-        if (/(^|\/)\.\.?(\/|$)/.test(p) || /^\/(proc|sys|dev)(\/|$)/.test(p)) return "";
-        if (!/\.(png|svgz?|jpe?g|xpm|webp|ico|bmp|gif)$/i.test(p)) return "";
-        return FileUrl.fromPath(p);
-    }
+    function notifIconFile(s) { var b = root.hubBackend(); return b ? b.notifIconFile(s) : ""; }
     // a theme icon name → image://icon/… when the theme has it, else ""
     function notifIconName(s) {
         var nm = String(s || "").trim();
@@ -5903,65 +4080,9 @@ Scope {
         var v = String(s || "").trim();
         return (v.charAt(0) === "/" || /^file:/.test(v)) ? root.notifIconFile(v) : root.notifIconName(v);
     }
-    // the desktop-entry hint → DesktopEntry (byId is case-insensitive and covers Flatpak ids; Snap apps often send just
-    // the snap name while snapd installs <snap>_<app>.desktop)
-    function notifDesktopEntry(hint) {
-        var id = String(hint || "").trim().replace(/\.desktop$/i, "");
-        if (id === "" || id.length > 255 || !/^[A-Za-z0-9._+-]+$/.test(id)) return null;
-        var e = null;
-        try { e = DesktopEntries.byId(id); } catch (err) { e = null; }
-        if (!e && id.indexOf("_") < 0) { try { e = DesktopEntries.byId(id + "_" + id); } catch (err) { e = null; } }
-        if (!e) { try { e = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(id) : null; } catch (err) { e = null; } }
-        return e || null;
-    }
-    // → { icon, alt }: alt is the next candidate, shown when icon (a file that may be missing) fails to load
-    function notifIconChoices(n) {
-        var out = [];
-        function add(v) { if (v && out.indexOf(v) < 0) out.push(v); }
-        var img = String(n.image || "");
-        if (img.indexOf("image://qsimage/") === 0) add(img);                   // image-data hint
-        else if (img.indexOf("image://icon/") === 0) add(img.charAt(13) === "/" ? root.notifIconFile(img.substring(13)) : root.notifIconName(img.substring(13)));
-        else if (/^file:/.test(img)) add(root.notifIconFile(img));
-        var appIcon = String(n.appIcon || ""), desk = String(n.desktopEntry || ""), name = String(n.appName || "").trim();
-        var key = appIcon + "\n" + desk + "\n" + name;
-        var app = root.notifIconCache[key];
-        if (app === undefined) {
-            app = [];
-            function addApp(v) { if (v && app.indexOf(v) < 0) app.push(v); }
-            addApp(root.notifIconRef(appIcon));
-            var e = root.notifDesktopEntry(desk);
-            if (e) addApp(root.notifIconRef(e.icon));
-            if (name !== "") {
-                var e2 = null;
-                try { e2 = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(name) : null; } catch (err) { e2 = null; }
-                if (e2) addApp(root.notifIconRef(e2.icon));
-                addApp(root.notifIconName(name.toLowerCase()));
-            }
-            if (app.length > 0) {
-                if (root.notifIconCacheSize >= 64) { root.notifIconCache = ({}); root.notifIconCacheSize = 0; }
-                var nextCache = Object.assign({}, root.notifIconCache);
-                nextCache[key] = app;
-                root.notifIconCache = nextCache;
-                root.notifIconCacheSize++;
-            }
-        }
-        for (var i = 0; i < app.length; i++) add(app[i]);
-        return { icon: out[0] || "", alt: out[1] || "" };
-    }
-    // stack tag (dunst / notify-osd): a new notification with the same app + tag replaces the old card instead of adding one
-    function notifStackKey(n) {
-        var h = null;
-        try { h = n.hints; } catch (e) { h = null; }
-        if (!h) return "";
-        var names = ["x-canonical-private-synchronous", "synchronous", "x-dunst-stack-tag"];
-        for (var i = 0; i < names.length; i++) {
-            var v = h[names[i]];
-            if (v === undefined || v === null) continue;
-            var tag = String(v).trim();
-            if (tag !== "") return String(n.appName || "").trim().toLowerCase() + "\u001f" + tag.slice(0, 256);
-        }
-        return "";
-    }
+    function notifDesktopEntry(hint) { var b = root.hubBackend(); return b ? b.notifDesktopEntry(hint) : null; }
+    function notifIconChoices(n) { var b = root.hubBackend(); return b ? b.notifIconChoices(n) : ({ icon: "", alt: "" }); }
+    function notifStackKey(n) { var b = root.hubBackend(); return b ? b.notifStackKey(n) : undefined; }
     // Auto-dismiss clock of a popup: { left: ms still to show, since: when it last started running, 0 = paused }.
     // Hover / an open reply pause it with the time left kept; the Timer resumes with at least 1.5 s (never more than life).
     function notifLifeTick(st, running, now) {
@@ -5969,142 +4090,15 @@ Scope {
         if (st.since <= 0) return st;
         return { left: Math.max(0, st.left - (now - st.since)), since: 0 };
     }
-    // Clicking a notification brings its app forward. Quickshell 0.3.2 cannot hand the app an xdg-activation token (its
-    // D-Bus XML lists the ActivationToken signal, but nothing emits it and QML cannot request a token), and Hyprland does
-    // not let a window raise itself without one, so MacShell focuses the app's most recently used window itself.
-    function notifWindowFor(tls, hint, app) {
-        var keys = {};
-        function key(s) { s = String(s || "").trim().toLowerCase().replace(/\.desktop$/, ""); if (s !== "") keys[s] = true; }
-        key(hint); key(app);
-        var e = root.notifDesktopEntry(hint) || root.lookup(String(app || "").trim());
-        if (e) { key(e.id); key(e.startupClass); }
-        var best = "", bestRank = Infinity;
-        for (var i = 0; i < tls.length; i++) {
-            var t = tls[i], o = t.lastIpcObject || {};
-            var cls = String(o["class"] || (t.wayland ? t.wayland.appId : "") || "").toLowerCase();
-            if (cls === "") continue;
-            var hit = keys[cls] === true;
-            if (!hit && e) { var we = root.lookup(cls); hit = !!we && we.id === e.id; }
-            if (!hit) continue;
-            var addr = String(o.address || t.address || "");
-            if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
-            if (!/^0x[0-9a-fA-F]+$/.test(addr)) continue;
-            var rank = typeof o.focusHistoryID === "number" && o.focusHistoryID >= 0 ? o.focusHistoryID : 100000 + i;
-            if (rank < bestRank) { bestRank = rank; best = addr; }
-        }
-        return best;
-    }
-    function notifFocusApp(id) {
-        var i = notifIndex(notifHist, id), r = i >= 0 ? notifHist.get(i) : null;
-        if (!r) { i = notifIndex(notifToasts, id); r = i >= 0 ? notifToasts.get(i) : null; }
-        if (!r) return "";
-        var addr = "";
-        try { addr = root.notifWindowFor(Hyprland.toplevels.values, r.desk, r.app); } catch (e) { addr = ""; }
-        if (addr !== "") root.hlx('hl.dsp.focus({ window = "address:' + addr + '" })');
-        return addr;
-    }
-    function notifReceive(n) {
-        n.tracked = true;
-        var stack = root.notifStackKey(n), prev = -1;
-        if (stack !== "") for (var si = 0; si < notifHist.count; si++) if (notifHist.get(si).stack === stack) { prev = si; break; }
-        var id = prev >= 0 ? notifHist.get(prev).nid : ++root.notifSeq;
-        var oldN = prev >= 0 ? root.notifRefs[id] : null;
-        var nextRefs = Object.assign({}, root.notifRefs);
-        nextRefs[id] = n;
-        root.notifRefs = nextRefs;
-        // the replaced notification is closed as expired (not "dismissed by the user"); its closed handler sees it is
-        // no longer notifRefs[id] and leaves the card alone
-        if (oldN && oldN !== n) { try { oldN.expire(); } catch (e) {} }
-        var ic = root.notifIconChoices(n);
-        var urg = 1;
-        if (n.urgency === NotificationUrgency.Critical) urg = 2;
-        else if (n.urgency === NotificationUrgency.Low) urg = 0;
-        var rec = {
-            nid: id, app: n.appName || "", summary: n.summary || "", body: n.body || "",
-            icon: ic.icon, iconAlt: ic.alt, urgency: urg, time: Date.now(),
-            // Quickshell 0.3.2 documents seconds but passes the D-Bus milliseconds through; accept both
-            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : 0,
-            actionsJson: JSON.stringify(root.notifExtractActions(n)),
-            hasReply: Boolean(n.hasInlineReply),
-            replyPlaceholder: String(n.inlineReplyPlaceholder || ""),
-            desk: String(n.desktopEntry || ""), stack: stack,
-            gen: prev >= 0 ? (notifHist.get(prev).gen || 0) + 1 : 0      // set last: the popup restarts its clock on it
-        };
-        var focusAllows = root.activeFocusProfile
-            ? FocusModes.shouldAllowNotification(root.activeFocusProfile, rec.app, urg)
-            : (!root.notifDnd || urg === 2);
-        var countUnread = !root.notifOpen;
-        if (prev >= 0) {
-            // replace in place: same card in the centre (moved to the top), same popup if it is still up
-            countUnread = countUnread && prev >= root.notifUnread;   // an unread card stays one unread card
-            for (var role in rec) notifHist.setProperty(prev, role, rec[role]);
-            if (prev > 0) notifHist.move(prev, 0, 1);
-            var ti = notifIndex(notifToasts, id);
-            if (ti >= 0) { for (var r2 in rec) notifToasts.setProperty(ti, r2, rec[r2]); }
-            else if (typeof root.notifPostToast === "function") root.notifPostToast(rec, n, id, focusAllows);
-            else if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
-            if (!rec.hasReply) root.notifClearReply(id);
-        } else {
-            notifHist.insert(0, rec);
-            while (notifHist.count > 60) {
-                var old = notifHist.get(notifHist.count - 1).nid;
-                notifHist.remove(notifHist.count - 1);
-                root.notifClearReply(old);
-                // release it from the server too (expired, not "closed by the user"), or it stays tracked until Clear All
-                var oldRef = root.notifRefs[old];
-                delete root.notifRefs[old];
-                if (oldRef) { try { oldRef.expire(); } catch (e) {} }
-            }
-            if (typeof root.notifPostToast === "function") root.notifPostToast(rec, n, id, focusAllows);
-            else if (focusAllows && !root.notifOpen) notifToasts.insert(0, rec);
-        }
-        while (notifToasts.count > 4) {
-            var oldT = notifToasts.get(notifToasts.count - 1).nid;
-            notifToasts.remove(notifToasts.count - 1);
-            root.notifClearReply(oldT);
-        }
-        if (countUnread) {
-            root.notifUnread++;
-            var appK = String(rec.app || "").trim().toLowerCase();
-            if (appK) {
-                var nc = {};
-                for (var ak in root.notifAppCounts) nc[ak] = root.notifAppCounts[ak];
-                nc[appK] = (nc[appK] || 0) + 1;
-                root.notifAppCounts = nc;
-            }
-        }
-        try { n.closed.connect(function () { if (root.notifRefs[id] === n) root.notifHandleClosed(id); }); } catch (e) {}
-        // apps that update a notification in place (progress, now playing…): push the new text into the popup and
-        // the history, the popup then blur-morphs to it
-        function upd(role, val) {
-            if (root.notifRefs[id] !== n) return;                   // replaced by a newer notification with the same stack tag
-            var i = notifIndex(notifToasts, id); if (i >= 0) notifToasts.setProperty(i, role, val);
-            var j = notifIndex(notifHist, id); if (j >= 0) notifHist.setProperty(j, role, val);
-        }
-        try { n.summaryChanged.connect(function () { upd("summary", n.summary || ""); }); } catch (e) {}
-        try { n.bodyChanged.connect(function () { upd("body", n.body || ""); }); } catch (e) {}
-        try { n.actionsChanged.connect(function () { upd("actionsJson", JSON.stringify(root.notifExtractActions(n))); }); } catch (e) {}
-        try { n.hasInlineReplyChanged.connect(function () {
-            var hr = Boolean(n.hasInlineReply);
-            upd("hasReply", hr);
-            if (!hr) root.notifClearReply(id);
-        }); } catch (e) {}
-        try { n.inlineReplyPlaceholderChanged.connect(function () { upd("replyPlaceholder", String(n.inlineReplyPlaceholder || "")); }); } catch (e) {}
-        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
-    }
+    function notifWindowFor(tls, hint, app) { var b = root.hubBackend(); return b ? b.notifWindowFor(tls, hint, app) : ""; }
+    function notifFocusApp(id) { var b = root.hubBackend(); return b ? b.notifFocusApp(id) : ""; }
+    function notifReceive(n) { var b = root.hubBackend(); return b ? b.notifReceive(n) : undefined; }
     // ── lock screen: the unread notifications, privacy-safe (app name, app icon, time — never the text) ──
     // written to ~/.cache/macshell/lock-notifs.json, which MacLock watches
     onNotifUnreadChanged: lockNotifSave.restart()
     Connections { target: notifHist; function onCountChanged() { lockNotifSave.restart(); } }
     Timer { id: lockNotifSave; interval: 300; onTriggered: root.lockNotifWrite() }
-    function lockNotifWrite() {
-        var out = [], n = Math.min(notifUnread, notifHist.count, 20);
-        for (var i = 0; i < n; i++) {
-            var r = notifHist.get(i);
-            out.push({ id: r.nid, app: r.app || "Notification", icon: appIconFor(r.app), time: r.time });
-        }
-        lockNotifRun(JSON.stringify(out) + "\n");
-    }
+    function lockNotifWrite() { var b = root.hubBackend(); return b ? b.lockNotifWrite() : undefined; }
     // One writer at a time, through its own temp file renamed over the target: MacLock never reads half a file, two writes
     // never share a temp file or land out of order, and a burst of notifications coalesces into one more write with the
     // newest list (BUG-029, PERF-019).
@@ -6131,15 +4125,7 @@ Scope {
         if (!root.notifOpen) root.notifClearReply(id);
         root.notifForget(id);
     }
-    function notifDelete(id) {
-        notifToastRemove(id);
-        var i = notifIndex(notifHist, id);
-        if (i >= 0) notifHist.remove(i);
-        root.notifClearReply(id);
-        var n = root.notifRefs[id];
-        if (n) { try { n.dismiss(); } catch (e) {} delete root.notifRefs[id]; }
-        if (typeof root.notifRefreshSummaries === "function") root.notifRefreshSummaries();
-    }
+    function notifDelete(id) { var b = root.hubBackend(); return b ? b.notifDelete(id) : undefined; }
     // Clear All: every card in Notification Center turns to dust (staggered), then the list is emptied
     signal notifDustAll()
     property bool notifClearing: false
@@ -6161,61 +4147,10 @@ Scope {
         notifClearLater.restart();
     }
     Timer { id: notifClearLater; onTriggered: { root.notifClear(); root.notifClearing = false; } }
-    function notifClear() {
-        notifToasts.clear();
-        for (var i = 0; i < notifHist.count; i++) {
-            var n = root.notifRefs[notifHist.get(i).nid];
-            if (n) { try { n.dismiss(); } catch (e) {} }
-        }
-        notifHist.clear();
-        root.notifClearReply();
-        root.notifRefs = ({});
-        root.notifUnread = 0;
-        root.notifAppCounts = ({});
-        root.notifSummaries = ({});
-        root.notifSummaryPending = ({});
-        root.notifSuggestions = ({});
-        root.notifTriageLevels = ({});
-    }
-    function notifActivate(id) {
-        var n = root.notifRefs[id];
-        if (n) {
-            try {
-                for (var i = 0; i < n.actions.length; i++)
-                    if (n.actions[i].identifier === "default") { n.actions[i].invoke(); break; }
-            } catch (e) {}
-        }
-        root.notifFocusApp(id);
-        notifToastRemove(id);
-    }
-    function notifInvokeAction(id, actionId, removeToast) {
-        var n = root.notifRefs[id], invoked = false;
-        if (n && n.actions) {
-            try {
-                for (var i = 0; i < n.actions.length; i++) {
-                    if (String(n.actions[i].identifier) === String(actionId)) {
-                        n.actions[i].invoke();
-                        invoked = true;
-                        break;
-                    }
-                }
-            } catch (e) {}
-        }
-        root.notifClearReply(id);
-        if (removeToast !== false && (!n || n.resident !== true)) notifToastRemove(id);
-        return invoked;
-    }
-    function notifSendReply(id, text, removeToast) {
-        var trimmed = String(text || "").trim();
-        if (trimmed === "") return false;
-        var n = root.notifRefs[id], sent = false;
-        if (n && n.hasInlineReply && typeof n.sendInlineReply === "function") {
-            try { n.sendInlineReply(trimmed); sent = true; } catch (e) {}
-        }
-        root.notifClearReply(id);
-        if (removeToast !== false && (!n || n.resident !== true)) notifToastRemove(id);
-        return sent;
-    }
+    function notifClear() { var b = root.hubBackend(); return b ? b.notifClear() : undefined; }
+    function notifActivate(id) { var b = root.hubBackend(); return b ? b.notifActivate(id) : undefined; }
+    function notifInvokeAction(id, actionId, removeToast) { var b = root.hubBackend(); return b ? b.notifInvokeAction(id, actionId, removeToast) : undefined; }
+    function notifSendReply(id, text, removeToast) { var b = root.hubBackend(); return b ? b.notifSendReply(id, text, removeToast) : undefined; }
 
     // ═════════════ WALLPAPER PICKER (CTRL + ALT + W) ═════════════
     //   hl.bind("CTRL + ALT + W", hl.dsp.exec_cmd("qs -c MacShell ipc call wallpapers toggle"))
@@ -6490,26 +4425,7 @@ Scope {
     property var swWindows: []               // open windows, most recently focused first
     property int swIndex: 0
     property var swMru: []                   // recently focused toplevels, newest first
-    function swBuild() {
-        var vals = ToplevelManager.toplevels.values, all = [];
-        for (var i = 0; i < vals.length; i++) all.push(vals[i]);
-        var order = [];
-        if (root.activeTl && all.indexOf(root.activeTl) >= 0) order.push(root.activeTl);
-        for (var m = 0; m < root.swMru.length; m++) if (all.indexOf(root.swMru[m]) >= 0 && order.indexOf(root.swMru[m]) < 0) order.push(root.swMru[m]);
-        for (var j = 0; j < all.length; j++) if (order.indexOf(all[j]) < 0) order.push(all[j]);
-        var windows = [];
-        for (var k = 0; k < order.length; k++) {
-            var t = order[k], id = t.appId || "";
-            // MacShell's own windows share an app ID but use different icons.
-            if (id === "org.quickshell") id = t.title === "Clock" ? "macshell-clock"
-                                             : (t.title === "App Store" ? "macshell-appstore"
-                                             : (t.title === "macshell Settings" ? "systemsettings" : id));
-            var e = root.lookup(id);
-            windows.push({ appId: id, name: e ? e.name : (id || I18n.tr("Window")),
-                           icon: id === "systemsettings" ? "preferences-system" : (id === "org.quickshell" ? root.logoPath : (e ? e.icon : "")), win: t });
-        }
-        return windows;
-    }
+    function swBuild() { var b = root.switcherBackend(); return b ? b.swBuild() : []; }
     property var swPending: null
     // Pure: builds the Hyprland Lua focus expression from untrusted window data, "" when nothing safe to focus.
     function buildFocusLua(t) {
@@ -6545,26 +4461,8 @@ Scope {
             Quickshell.execDetached(["hyprctl", "eval", lua]);
         }
     }
-    function swCommit() {
-        if (!root.swOpen) return;
-        var target = root.swWindows[root.swIndex];
-        root.swOpen = false;
-        if (!target || !target.win || ToplevelManager.toplevels.values.indexOf(target.win) < 0) return;
-        // Class and title can both be identical for two windows.
-        var hit = Hyprland.toplevels.values.find(t => t.wayland === target.win);
-        if (hit && hit.address) {
-            var ws = 0;
-            var addr = "" + hit.address;
-            if (addr.indexOf("0x") !== 0) addr = "0x" + addr;
-            var w = hit.workspace;
-            if (w && w.id > 0) ws = w.id;
-            else if (hit.lastIpcObject && hit.lastIpcObject.workspace && hit.lastIpcObject.workspace.id > 0) ws = hit.lastIpcObject.workspace.id;
-            root.swPending = { addr: addr, ws: ws };
-        } else {
-            root.swPending = { win: target.win };
-        }
-        swFocusTimer.restart();
-    }
+    function swFocusSoon() { swFocusTimer.restart(); }
+    function swCommit() { var b = root.switcherBackend(); return b ? b.swCommit() : undefined; }
     IpcHandler {
         target: "switcher"
         function next(): void { root.swNext(1); }
@@ -6607,31 +4505,7 @@ Scope {
                 + "else notify-send -a macbar 'Screen Recording Failed' \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", root.recordFile]);
         }
     }
-    function toggleAirDrop() {
-        if (airdropTool === "") {
-            Quickshell.execDetached(["notify-send", "AirDrop", "Install LocalSend, KDE Connect, or Warpinator for nearby file sharing"]);
-            return;
-        }
-        // stop only the app itself by its process name, not every process whose command line mentions it (BUG-023)
-        if (airdropTool === "localsend" || airdropTool === "localsend_app") {
-            if (airdropActive) {
-                Quickshell.execDetached(["pkill", "-x", "localsend|localsend_app"]);
-                airdropActive = false;
-            } else {
-                Quickshell.execDetached([airdropTool]);
-                airdropActive = true;
-            }
-        } else if (airdropTool === "kdeconnect-cli") {
-            // the switch is the KDE Connect daemon: off stops it, on starts it (D-Bus activation through kdeconnect-cli) (BUG-024)
-            if (airdropActive) Quickshell.execDetached(["pkill", "-x", "kdeconnectd"]);
-            else Quickshell.execDetached(["kdeconnect-cli", "--refresh"]);
-            airdropActive = !airdropActive;
-            airdropRecheck.restart();
-        } else if (airdropTool === "warpinator") {
-            if (airdropActive) { Quickshell.execDetached(["pkill", "-f", "warpinator"]); airdropActive = false; }
-            else { Quickshell.execDetached(["warpinator"]); airdropActive = true; }
-        }
-    }
+    function toggleAirDrop() { var b = root.hubBackend(); return b ? b.toggleAirDrop() : undefined; }
 
     // ═════════════ KEYBOARD LAYOUT ═════════════
     // Hyprland's event gives an immediate update; a small reconciliation poll handles dropped events and

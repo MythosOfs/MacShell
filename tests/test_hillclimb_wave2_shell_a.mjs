@@ -180,6 +180,19 @@ function mkGeoHub(opts = {}) {
     const intervalExpr = shell.match(/interval: (sharedHub\.geoHot \? 16 : [^\n]*)/)[1].replace(/sharedHub\./g, "s.");
     const mainT = mkTimer(function () { s.ipcPoll(); this.interval = new Function("s", `return ${intervalExpr};`)(s); this.restart(); });
     mainT.interval = new Function("s", `return ${intervalExpr};`)(s);
+    // a QML Timer whose interval binding changes while it runs restarts with the new interval
+    for (const k of ["geoHot", "geoWarm"]) {
+        let v = s[k];
+        Object.defineProperty(s, k, {
+            get() { return v; },
+            set(x) {
+                if (x === v) return;
+                v = x;
+                const iv = new Function("s", `return ${intervalExpr};`)(s);
+                if (mainT.running && iv !== mainT.interval) { mainT.interval = iv; mainT.restart(); }
+            },
+        });
+    }
     if (opts.start !== false) { mainT.restart(); s.geoSettle(); }
     return { s, calls, mons, wins, mainT };
 }
@@ -236,6 +249,24 @@ test("PERF-006: event-driven IPC rate (idle ~1 Hz, event settle <= 8, mouse drag
     assert.equal(s.geoHot, false); assert.equal(s.geoWarm, true);
     settle(6000);
     assert.equal(s.geoWarm, false, "back to the idle safety poll");
+});
+
+test("a window moved once without an event costs a few probe reads, no hot / warm polling", () => {
+    timers.length = 0;
+    const { s, calls, wins } = mkGeoHub();
+    settle(15_000);
+    let r0 = calls.refreshToplevels;
+    settle(21_000);
+    const idleReads = calls.refreshToplevels - r0;
+    wins[0].lastIpcObject = { ...wins[0].lastIpcObject, at: [640, 700] };
+    r0 = calls.refreshToplevels;
+    let wentFast = false;
+    for (let i = 0; i < 210; i++) { advance(100); wentFast ||= s.geoHot || s.geoWarm; }   // the safety poll finds it (its answer lands on the next poll)
+    assert.equal(s.glassClients[0].at[1], 700, "the new geometry is published");
+    assert.equal(wentFast, false, "a single jump must switch neither to 60 Hz nor to the 4 Hz warm rate");
+    const extra = calls.refreshToplevels - r0 - idleReads;
+    console.log("extra IPC reads for one unannounced move:", extra, "(was ~114 with hot + warm)");
+    assert.ok(extra <= 6, `one unannounced move must cost the 5 probe reads, got ${extra}`);
 });
 
 test("BUG-009: IPC misses keep last good geometry and hyprctl fallback takes over only after 3 misses", () => {

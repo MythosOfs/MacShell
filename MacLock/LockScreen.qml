@@ -162,6 +162,9 @@ Item {
         // top/bottom vignette so white text always reads, like the macOS lock screen
         Rectangle {
             anchors.fill: parent
+            opacity: ls.lightWall ? 0 : 1
+            visible: opacity > 0.002
+            Behavior on opacity { NumberAnimation { duration: 500 } }
             gradient: Gradient {
                 GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, 0.58) }
                 GradientStop { position: 0.08; color: Qt.rgba(0, 0, 0, 0.50) }
@@ -172,6 +175,69 @@ Item {
                 GradientStop { position: 0.95; color: Qt.rgba(0, 0, 0, 0.56) }
                 GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.60) }
             }
+        }
+        // light wallpaper: a thin white veil under the dark text instead (keeps the wallpaper clear and airy)
+        Rectangle {
+            anchors.fill: parent
+            opacity: ls.lightWall ? 1 : 0
+            visible: opacity > 0.002
+            Behavior on opacity { NumberAnimation { duration: 500 } }
+            gradient: Gradient {
+                GradientStop { position: 0.0; color: Qt.rgba(1, 1, 1, 0.30) }
+                GradientStop { position: 0.32; color: Qt.rgba(1, 1, 1, 0.0) }
+                GradientStop { position: 0.70; color: Qt.rgba(1, 1, 1, 0.0) }
+                GradientStop { position: 0.87; color: Qt.rgba(1, 1, 1, 0.24) }
+                GradientStop { position: 1.0; color: Qt.rgba(1, 1, 1, 0.30) }
+            }
+        }
+    }
+
+    // ── light wallpaper look ──
+    // The wallpaper's 10th-percentile relative luminance under the status / date / clock (top 40 %) and under the
+    // login stack (bottom 22 %); both bright → dark text on a white veil instead of white text on a dark scrim.
+    // Video, album backgrounds and unknown wallpapers keep the dark look, which is readable on any wallpaper.
+    property real wallLumaTop: -1
+    property real wallLumaBottom: -1
+    readonly property bool lightWall: Math.min(wallLumaTop, wallLumaBottom) >= 0.42 && !wallVideo.active && !(ls.st.artBg && ls.artMode)
+    function ink(a) { return ls.lightWall ? Qt.rgba(0.11, 0.11, 0.12, a) : Qt.rgba(1, 1, 1, a); }
+    readonly property color halo: lightWall ? "white" : "black"
+    function lumaP10(d, w, y0, y1) {
+        function lin(c) { c /= 255; return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4); }
+        var v = [];
+        for (var i = y0 * w * 4; i < y1 * w * 4; i += 4) v.push(0.2126 * lin(d[i]) + 0.7152 * lin(d[i + 1]) + 0.0722 * lin(d[i + 2]));
+        v.sort(function (a, b) { return a - b; });
+        return v.length ? v[Math.floor(v.length * 0.1)] : -1;
+    }
+    Canvas {
+        id: lumaCv
+        width: 48; height: 27; opacity: 0
+        renderStrategy: Canvas.Immediate
+        // drawImage() of the Image item reads back all zeros, so the file is loaded into the canvas by URL, measured once
+        // and dropped again (no second decoded wallpaper stays in memory)
+        property url src: ""
+        function measure() {
+            if (!available || wall.status !== Image.Ready) return;
+            if (src.toString() !== wall.source.toString()) { if (src.toString() !== "") unloadImage(src); src = wall.source; }
+            if (isImageLoaded(src)) requestPaint(); else loadImage(src);
+        }
+        onAvailableChanged: measure()
+        onImageLoaded: requestPaint()
+        onPaint: {
+            if (src.toString() === "" || !isImageLoaded(src)) return;
+            var c = getContext("2d");
+            c.clearRect(0, 0, width, height);
+            c.drawImage(src, 0, 0, width, height);
+            var d = c.getImageData(0, 0, width, height).data;
+            ls.wallLumaTop = ls.lumaP10(d, width, 0, 11);
+            ls.wallLumaBottom = ls.lumaP10(d, width, 21, height);
+            unloadImage(src);
+        }
+    }
+    Connections {
+        target: wall
+        function onStatusChanged() {
+            if (wall.status === Image.Ready) lumaCv.measure();
+            else { ls.wallLumaTop = -1; ls.wallLumaBottom = -1; }
         }
     }
 
@@ -248,21 +314,21 @@ Item {
         opacity: ls.shown && !ls.leaving ? 0.95 : 0
         Behavior on opacity { NumberAnimation { duration: 650; easing.type: Easing.OutQuint } }
         layer.enabled: ls.shown && !ls.leaving
-        layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.5; shadowVerticalOffset: 1 }
+        layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.5; shadowVerticalOffset: 1; shadowColor: ls.halo }
 
         Glyph {
             anchors.verticalCenter: parent.verticalCenter
             visible: ls.st.ethernet && ls.st.wifiLevel <= 0
             width: 18 * ls.u; height: 18 * ls.u
             kind: "ethernet"
-            color: "white"
+            color: ls.ink(1)
         }
         Glyph {
             anchors.verticalCenter: parent.verticalCenter
             visible: ls.st.wifiLevel > 0 || (ls.st.wifiLevel === 0 && !ls.st.ethernet)
             width: 18 * ls.u; height: 18 * ls.u
             kind: "wifi"; level: Math.max(0, ls.st.wifiLevel); flag: ls.st.wifiLevel === 0
-            color: "white"
+            color: ls.ink(1)
         }
         Row {
             id: batRow
@@ -279,7 +345,7 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 text: parent.pct + "%"
-                color: "white"; font.family: ls.fam; font.pixelSize: 13 * ls.u; font.weight: Font.Medium
+                color: ls.ink(1); font.family: ls.fam; font.pixelSize: 13 * ls.u; font.weight: Font.Medium
             }
             // macOS battery: rounded outline, fill, little cap
             Item {
@@ -290,19 +356,19 @@ Item {
                     width: parent.width - 3 * ls.u; height: parent.height
                     radius: 4 * ls.u
                     color: "transparent"
-                    border.width: 1.2; border.color: Qt.rgba(1, 1, 1, 0.8)
+                    border.width: 1.2; border.color: ls.ink(0.8)
                     Rectangle {
                         x: 2 * ls.u; y: 2 * ls.u
                         height: parent.height - 4 * ls.u
                         width: Math.max(2, (parent.width - 4 * ls.u) * batRow.pct / 100)
                         radius: 2 * ls.u
-                        color: batRow.charging ? "#34c759" : (batRow.pct <= 20 ? "#ff453a" : "white")
+                        color: batRow.charging ? "#34c759" : (batRow.pct <= 20 ? "#ff453a" : ls.ink(1))
                     }
                 }
                 Rectangle {
                     x: batBody.width + 1 * ls.u; anchors.verticalCenter: batBody.verticalCenter
                     width: 1.6 * ls.u; height: 4.5 * ls.u; radius: 1
-                    color: Qt.rgba(1, 1, 1, 0.8)
+                    color: ls.ink(0.8)
                 }
             }
         }
@@ -544,7 +610,7 @@ Item {
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter; anchors.verticalCenter: parent.verticalCenter
                 text: (ls.lockNotifs.length - 4) + I18n.tr(ls.lockNotifs.length - 4 === 1 ? " more notification" : " more notifications")
-                color: Qt.rgba(1, 1, 1, 0.75); font.family: ls.fam; font.pixelSize: 12 * ls.u; font.weight: Font.Medium
+                color: ls.ink(0.75); font.family: ls.fam; font.pixelSize: 12 * ls.u; font.weight: Font.Medium
             }
             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: ls.askPassword() }
         }
@@ -583,12 +649,12 @@ Item {
             // without the large clock the time rides along in this small header line
             text: I18n.locale().toString(ls.st.now, ls.ckShortDate ? I18n.tr("ddd MMM d") : I18n.tr("dddd, MMMM d"))
                   + (ls.bigClock ? "" : "  " + ls.timeStr)
-            color: Qt.rgba(1, 1, 1, 0.92)
+            color: ls.ink(0.92)
             font.family: ls.ckFont === "serif" && ls.ckFontOk ? "Noto Serif Display" : ls.fam
             font.pixelSize: (ls.ckShortDate ? 23 : 25) * ls.u; font.weight: Font.DemiBold
             // the shadow layer is only useful while the screen is actually visible
             layer.enabled: ls.shown
-            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.25; shadowVerticalOffset: 1 }
+            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.25; shadowVerticalOffset: 1; shadowColor: ls.halo }
         }
 
         // big translucent glass clock: the text is a mask, glasstext.frag refracts the wallpaper through it
@@ -616,7 +682,7 @@ Item {
                 stretch: false
                 scaleIn: 1.03; scaleOut: 0.97
                 text: ls.timeStr
-                color: Qt.rgba(1, 1, 1, ls.isPrimary ? 1.0 : 0.88)
+                color: ls.ink(ls.isPrimary ? 1.0 : 0.88)
                 font.family: ls.ckFamily; font.pixelSize: ls.clockPx; font.weight: Font.Bold
                 font.variableAxes: ({ "wght": ls.clockWght })
                 font.letterSpacing: (ls.ckWeight < 330 ? 0 : -1.5) * ls.u
@@ -709,7 +775,8 @@ Item {
                         property vector2d srcOffset: Qt.vector2d(fp.x, fp.y)
                         // Apple's two clock materials (Settings → Lock Screen → Clock): Solid = vibrancy, Glass = Liquid Glass
                         property real mode: ls.ckGlass ? 1 : 0
-                        property real intensity: ls.ckGlass ? ls.ckIntensity : 0.55 + 0.4 * ls.ckIntensity
+                        property real intensity: ls.ckGlass ? (ls.ckInk ? 1.0 : ls.ckIntensity)
+                                                            : (ls.ckInk ? Math.max(0.85, 0.55 + 0.4 * ls.ckIntensity) : 0.55 + 0.4 * ls.ckIntensity)
                         property real refract: (6 + 4 * (1 - ls.ckIntensity)) * ls.u
                         property real bevel: 4.5
                         property color tint: ls.ckTint
@@ -827,7 +894,9 @@ Item {
     readonly property bool ckGlass: ckCfg.m !== "solid"
     readonly property real ckIntensity: typeof ckCfg.i === "number" ? Math.max(0, Math.min(1, ckCfg.i))
                                        : (ckCfg.m === "liquid" ? 0.12 : (ckCfg.m === "solid" ? 0.8 : 0.6))
-    readonly property color ckTint: (typeof ckCfg.c === "string" && ckCfg.c !== "") ? ckCfg.c : "#FFFFFF"
+    readonly property color ckTint: (typeof ckCfg.c === "string" && ckCfg.c !== "") ? ckCfg.c : (ckInk ? "#000000" : "#FFFFFF")
+    // light wallpaper + default (white) tint: the clock turns into dark smoked glass / dark vibrancy, opaque enough to read
+    readonly property bool ckInk: lightWall && !(typeof ckCfg.c === "string" && ckCfg.c !== "")
     readonly property bool ckLiquid: ckGlass && ckIntensity < 0.35
     // the light on the glass follows the pointer (tilting a phone); rests at the top-left
     HoverHandler {
@@ -1698,9 +1767,9 @@ Item {
         Text {
             anchors.horizontalCenter: parent.horizontalCenter
             text: ls.st.userName
-            color: "white"; font.family: ls.fam; font.pixelSize: 15 * ls.u; font.weight: Font.DemiBold
+            color: ls.ink(1); font.family: ls.fam; font.pixelSize: 15 * ls.u; font.weight: Font.DemiBold
             layer.enabled: true
-            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.45; shadowVerticalOffset: 1 }
+            layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 0.6; shadowOpacity: 0.45; shadowVerticalOffset: 1; shadowColor: ls.halo }
         }
 
         // password pill
@@ -1758,6 +1827,12 @@ Item {
             Rectangle {
                 anchors.fill: parent; radius: height / 2
                 color: Qt.rgba(0, 0, 0, 0.28)
+            }
+            // light wallpaper: no dark scrim behind the pill, so the pill itself carries the white text's contrast
+            Rectangle {
+                anchors.fill: parent; radius: height / 2
+                color: Qt.rgba(0, 0, 0, 0.22)
+                visible: ls.lightWall
             }
             Rectangle {
                 anchors.fill: parent; radius: height / 2; color: "transparent"
@@ -1931,7 +2006,7 @@ Item {
                   : (ls.st.busy ? I18n.tr("Authenticating…")
                      : (ls.st.capsLock ? I18n.tr("Caps Lock is on")
                         : I18n.tr("Enter your password to unlock")))
-            color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : Qt.rgba(1, 1, 1, 0.92)
+            color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : ls.ink(0.92)
             font.family: ls.fam; font.pixelSize: 12 * ls.u
             opacity: ls.st.engaged || ls.st.message !== "" || ls.st.capsLock ? 1 : 0
             Behavior on opacity { NumberAnimation { duration: 300 } }
@@ -1942,7 +2017,7 @@ Item {
                 width: parent.implicitWidth + 24 * ls.u
                 height: parent.implicitHeight + 8 * ls.u
                 radius: height / 2
-                color: "black"
+                color: ls.lightWall && ls.st.message === "" ? "white" : "black"
                 z: -1
                 opacity: ls.st.message !== "" ? 0.7 : (ls.st.engaged || ls.st.capsLock ? 0.38 : 0)
                 visible: opacity > 0.01

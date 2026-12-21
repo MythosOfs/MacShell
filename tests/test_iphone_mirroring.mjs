@@ -3,9 +3,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
-const bar = read("../MacShell/MacBar.qml");
+const bar = qmlSource("MacBar.qml", "root.");
 const settings = Object.values(loadSources()).join("\n");
 
 function block(src, marker, open = "{", close = "}") {
@@ -123,9 +124,10 @@ function onResult(text, state) {
 const actionBody = block(bar, "function actionItems(q, prefixOnly)").slice(1, -1);
 function spot(q, state) {
     const calls = [];
-    const root = { ...state, toggleIphoneMirroring: () => calls.push("toggle") };
+    const openSettings = (id) => calls.push(`settings:${id}`);
+    const root = { ...state, openSettings, toggleIphoneMirroring: () => calls.push("toggle") };
     const items = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", actionBody)(
-        q, root, (id) => calls.push(`settings:${id}`), () => {}, { tr: (s) => s }, false);
+        q, root, openSettings, () => {}, { tr: (s) => s }, false);
     return { item: items.find((i) => i.title === "iPhone Mirroring"), first: items[0], calls };
 }
 for (const q of ["iphone mirroring", "iPhone", "airplay", "AirPlay Mirroring", "uxplay"]) {

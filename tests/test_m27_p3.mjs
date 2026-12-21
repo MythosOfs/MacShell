@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ") {
@@ -59,7 +60,7 @@ assert.equal(windowCellWanted({ ...base, showThumbs: false, minimized: true }), 
 assert.equal(windowCellWanted({ ...base, showThumbs: false, minimized: true, minimizeToAppIcon: false }), true, "option off: a minimized window keeps its tile");
 assert.equal(windowCellWanted({ ...base, windowCapture: false, pinned: true, minimized: true, minimizeToAppIcon: false }), true);
 
-const dock = read("MacShell/MacDock.qml");
+const dock = qmlSource("MacDock.qml");
 assert.match(dock, /property bool minimizeToAppIcon: true/, "default keeps today's behaviour");
 assert.equal((dock.match(/minimizeToAppIcon/g) || []).length >= 8, true);
 assert.match(dock, /"minimizeSpeed", "minimizeToAppIcon"/, "setting is loaded");
@@ -69,7 +70,7 @@ assert.match(read("MacShell/shell.qml"), /dockTargetRect\(m, appId, norm\)[\s\S]
 assert.match(settings, /Minimize windows into application icon"[\s\S]{0,400}root\.minimizeToAppIcon = v/, "settings toggle");
 
 // ── P3-3 Control Center "Suggested" ──
-const bar = [read("MacShell/MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
+const bar = [qmlSource("MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
 const ccSuggest = lift(bar, "MacBar", "ccSuggest");
 const cat = ["wifi", "bluetooth", "airplane", "focus", "nightshift", "keepawake", "gaming", "record", "mirroring", "airdrop"].map((id) => ({ id }));
 assert.deepEqual(ccSuggest(cat, [], {}, {}, 4), ["wifi", "bluetooth", "airplane", "focus"], "no history: catalog order");

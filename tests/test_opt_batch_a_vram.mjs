@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
+import { qmlSource } from "./qml_source.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
@@ -34,7 +35,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
 
 // 4. MacBar.qml: single shw.snap Image with cache: false + crop ShaderEffectSource only while grabbing; preview bounds
 {
-    const src = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
+    const src = qmlSource("MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml") + "\n" + read("MacShell/SpotlightPanel.qml");
     const snapImgs = src.match(/source:\s*FileUrl\.fromPath\(shw\.snap\)/g) || [];
     assert.equal(snapImgs.length, 1, "MacBar screenshot overlay must decode shw.snap only once");
     assert.match(src, /id:\s*frozen;[^}]*source:\s*FileUrl\.fromPath\(shw\.snap\);[^}]*asynchronous:\s*true;\s*cache:\s*false/);
@@ -75,7 +76,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     const dk = read("MacShell/Desktop.qml");
     assert.match(dk, /id:\s*desktopGlassBackdrop[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(width\s*\*\s*0\.5\s*\*\s*Math\.max\(1,\s*w\.devicePixelRatio\s*\|\|\s*1\)\)\)[\s\S]*?source:\s*w\.glassNeeded\s*&&/);
 
-    const md = read("MacShell/MacDock.qml");
+    const md = qmlSource("MacDock.qml");
     assert.match(md, /id:\s*oldSv[\s\S]*?layer\.enabled:\s*oldSnap\.visible\s*&&\s*oldSv\.hasContent\s*===\s*true/);
     assert.match(md, /id:\s*gsv[\s\S]*?layer\.enabled:\s*gsv\.visible/);
     assert.match(md, /id:\s*wpNext[\s\S]*?source:\s*bd\.targetPath\s*!==\s*bd\.shownPath\s*\?\s*FileUrl\.fromPath\(bd\.targetPath\)\s*:\s*""/);

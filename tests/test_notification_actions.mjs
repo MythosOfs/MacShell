@@ -1,8 +1,9 @@
 // Tests notification action extraction, invocation, inline reply, and close/update cleanup in MacBar.qml.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { hostFunction, qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacBar.qml", "root.") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
 
 function extractFn(name) {
     const marker = `function ${name}(`;
@@ -29,14 +30,13 @@ const closedSpec = extractFn("notifHandleClosed");
 const receiveSpec = extractFn("notifReceive");
 
 const notifExtractActions = new Function(...extractSpec.params, extractSpec.body);
-const notifStartReplyFn = new Function(...startSpec.params, "root", startSpec.body);
-const notifClearReplyFn = new Function(...clearSpec.params, "root", clearSpec.body);
-const notifHandleClosedFn = new Function(...closedSpec.params, "root", "notifToastRemove", "notifIndex", "notifHist", closedSpec.body);
-const notifInvokeActionFn = new Function(...invokeSpec.params, "root", "notifToastRemove", invokeSpec.body);
-const notifSendReplyFn = new Function(...replySpec.params, "root", "notifToastRemove", replySpec.body);
-const notifReceiveFn = new Function(
-    ...receiveSpec.params,
-    "root", "Quickshell", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex",
+const notifStartReplyFn = hostFunction([...startSpec.params, "root"], startSpec.body);
+const notifClearReplyFn = hostFunction([...clearSpec.params, "root"], clearSpec.body);
+const notifHandleClosedFn = hostFunction([...closedSpec.params, "root", "notifToastRemove", "notifIndex", "notifHist"], closedSpec.body);
+const notifInvokeActionFn = hostFunction([...invokeSpec.params, "root", "notifToastRemove"], invokeSpec.body);
+const notifSendReplyFn = hostFunction([...replySpec.params, "root", "notifToastRemove"], replySpec.body);
+const notifReceiveFn = hostFunction(
+    [...receiveSpec.params, "root", "Quickshell", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex"],
     receiveSpec.body,
 );
 

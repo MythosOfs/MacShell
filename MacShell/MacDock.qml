@@ -313,6 +313,10 @@ Scope {
         { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell" }
     ]
 
+    // Cold actions live in MacDockBackend.qml, loaded on their first use
+    readonly property var lazyIds: ({ store: store, stackListProc: stackListProc, trashAfterEmpty: trashAfterEmpty })
+    Loader { id: dockBackendL; active: false; source: "MacDockBackend.qml"; onLoaded: item.dockCtx = root }
+    function dockBackend() { var ld = dockBackendL; if (!ld.item) ld.active = true; return ld.item; }
     // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup.
     LazyLoader {
         id: prefsLoader
@@ -335,15 +339,7 @@ Scope {
     property var badgeOverrides: ({})
     property var prevRunningKeys: ({})
 
-    function setBadgeOverride(appName, count) {
-        var k = String(appName || "").trim().toLowerCase();
-        if (!k) return;
-        var next = {};
-        for (var bk in badgeOverrides) next[bk] = badgeOverrides[bk];
-        var n = parseInt(count, 10) || 0;
-        if (n <= 0) delete next[k]; else next[k] = n;
-        badgeOverrides = next;
-    }
+    function setBadgeOverride(appName, count) { var b = root.dockBackend(); return b ? b.setBadgeOverride(appName, count) : undefined; }
     function addDockFolder(path, view) {
         var home = Quickshell.env("HOME") || "";
         var list = DockLogic.normalizeFolders((dockFolders || []).concat([{ path: path, view: view || "fan" }]), home);
@@ -362,11 +358,7 @@ Scope {
         });
         scheduleRebuild();
     }
-    function removeRecentApp(key) {
-        var k = String(key || "").toLowerCase();
-        recentApps = (recentApps || []).filter(function (x) { return x !== k; });
-        scheduleRebuild();
-    }
+    function removeRecentApp(key) { var b = root.dockBackend(); return b ? b.removeRecentApp(key) : undefined; }
 
     // ── Dock Folder Stack listing (runs only when user clicks a Dock folder) ──
     property var stackFolder: null       // { path, name, view }
@@ -392,48 +384,11 @@ Scope {
             }
         }
     }
-    function openFolderStack(folder, screenName, ax, ay) {
-        if (!folder || !folder.path) return;
-        if (stackFolder && stackFolder.path === folder.path && stackScreen === screenName) {
-            stackFolder = null;
-            return;
-        }
-        stackFolder = folder;
-        stackScreen = screenName || "";
-        stackAnchorX = ax || 0;
-        stackAnchorY = ay || 0;
-        stackItems = [];
-        stackLoading = true;
-        stackRequestPath = folder.path;
-        stackListProc.running = false;
-        stackListProc.targetPath = folder.path;
-        stackListProc.running = true;
-    }
+    function openFolderStack(folder, screenName, ax, ay) { var b = root.dockBackend(); return b ? b.openFolderStack(folder, screenName, ax, ay) : undefined; }
     function closeFolderStack() { stackFolder = null; }
 
-    function openFilesWithApp(item, paths) {
-        if (!item || !Array.isArray(paths) || paths.length === 0) return;
-        var ent = null;
-        var rid = item.appId || item.key;
-        try { ent = DesktopEntries.byId(rid); } catch (e) {}
-        if (!ent && DesktopEntries.heuristicLookup) { try { ent = DesktopEntries.heuristicLookup(item.key); } catch (e2) {} }
-        // the parsed argv as it is (no join + sh -c: that re-split arguments with spaces and ran shell syntax again)
-        var cmd = [];
-        if (ent && ent.command) for (var i = 0; i < ent.command.length; i++) cmd.push(String(ent.command[i]));
-        var args = DockLogic.buildOpenFilesArgs(cmd, paths);
-        if (args) Quickshell.execDetached(args);
-    }
-    function dropFilesOnApp(appKey, paths) {
-        var it = itemMap[appKey];
-        if (!it) return;
-        var clean = DockLogic.normalizeLocalPaths(paths);
-        if (clean.length === 0) return;
-        if (it.special === "folder" && it.folderPath) {
-            Quickshell.execDetached(["sh", "-c", "d=\"$1\"; shift; for f in \"$@\"; do [ \"$f\" = \"$d\" ] && continue; b=$(basename -- \"$f\"); stem=\"$b\"; ext=\"\"; case \"$b\" in *.*) stem=\"${b%.*}\"; ext=\".${b##*.}\";; esac; n=\"$b\"; i=2; while [ -e \"$d/$n\" ] || [ -L \"$d/$n\" ]; do n=\"$stem $i$ext\"; i=$((i+1)); done; mv -n -- \"$f\" \"$d/$n\"; done", "sh", it.folderPath].concat(clean));
-            return;
-        }
-        openFilesWithApp(it, clean);
-    }
+    function openFilesWithApp(item, paths) { var b = root.dockBackend(); return b ? b.openFilesWithApp(item, paths) : undefined; }
+    function dropFilesOnApp(appKey, paths) { var b = root.dockBackend(); return b ? b.dropFilesOnApp(appKey, paths) : undefined; }
     function appDropHit(screenName, sx, sy) {
         var p = trashProbes[screenName];
         return (p && typeof p.appDropHit === "function") ? p.appDropHit(sx, sy) : "";
@@ -513,32 +468,7 @@ Scope {
         scheduleRebuild();
     }
 
-    function resetSettings() {
-        dockEnabled = true;
-        settingsEnabled = true;
-        if (bar) {
-            bar.resetSettings();
-            bar.uiSounds = true; bar.gamingMode = false; bar.gamingAuto = true; bar.lockArtBackground = true;
-            bar.applyLockClockPreset("glass");
-            bar.wallpaperAppearance = "auto"; bar.notifDnd = false; bar.nightOn = false; bar.keepAwake = false;
-            bar.kbRepeatRate = 35; bar.kbRepeatDelay = 250; bar.mouseSens = 0; bar.mouseNatural = false;
-            bar.tpNatural = true; bar.tpTap = true; bar.tpDwt = true; bar.tpScroll = 0.7;
-        }
-        if (hub && hub.widgets) { hub.widgets.tempUnit = "C"; hub.widgets.locMode = "auto"; hub.widgets.cityName = ""; hub.widgets.widgetScale = 1.0; }
-        Quickshell.execDetached(["sh", "-c", "rm -f \"$HOME/.config/maclock/settings.json\""]);
-        desktopIcons = true; desktopIconSize = 48;
-        iconSize = 52; magnification = 1.7; magnificationEnabled = true;
-        spacing = 6; margin = 6; cornerRadius = 18;
-        darkMode = true; appearanceMode = "dark"; glassOpacity = 0.42; glassBlur = 5; glassLiquid = 1.0; dockStyle = "liquid"; accent = "#0a84ff"; fontFamily = "Open Runde";
-        glassRim = 0.45; glassGrain = 0.03; glassDebug = false; wallpaperPath = "";
-        iconTint = false; iconTintColor = "#0a84ff"; iconTintStrength = 1.0;
-        hideMode = "smart"; hideDelay = 450; monitor = "";
-        showTrash = true; showLabels = true; showIndicators = true; showRunningApps = true; iconTile = true; bounceOnLaunch = true; showThumbs = true; windowCapture = true; glassLive = true;
-        dockPosition = "bottom"; showBadges = true; showRecentApps = true; maxRecentApps = 3; recentApps = [];
-        dockFolders = [{ path: Quickshell.env("HOME") + "/Downloads", name: "Downloads", view: "fan" }];
-        minimizeEffect = "genie"; minimizeSpeed = 0.42; minimizeToAppIcon = true;
-        if (hub && hub.decor) { hub.decor.enabled = false; hub.decor.showTitle = true; }
-    }
+    function resetSettings() { var b = root.dockBackend(); return b ? b.resetSettings() : undefined; }
 
     // ── settings persistence (~/.config/macdock/settings.json) ──
     readonly property var settingKeys: [
@@ -775,20 +705,7 @@ Scope {
         active: root.showTrash && root.trashReady && !root.trashPoll
         onTriggered: root.trashCheck()
     }
-    // Empty Trash: KDE's ktrash when it exists (it also cleans trashes on other drives and keeps Dolphin's trash icon in sync),
-    // otherwise the standard XDG trash folder is cleared directly. (gio is not used: without gvfs it "succeeds" without doing anything.)
-    function emptyTrash() {
-        Quickshell.execDetached(["sh", "-c",
-            "command -v ktrash6 >/dev/null 2>&1 && ktrash6 --empty && exit 0; "
-            + "command -v ktrash5 >/dev/null 2>&1 && ktrash5 --empty && exit 0; "
-            + "d=\"${XDG_DATA_HOME:-$HOME/.local/share}/Trash\"; "
-            + "chmod -R u+w \"$d/files\" 2>/dev/null; "
-            + "find \"$d/files\" \"$d/info\" -mindepth 1 -delete 2>/dev/null; "
-            + "rm -f \"$d/directorysizes\""]);
-        trashAfterEmpty.restart();
-        trashEmptyAnimAll();
-        if (bar) bar.playSound("trash", 0.8);
-    }
+    function emptyTrash() { var b = root.dockBackend(); return b ? b.emptyTrash() : undefined; }
     // the icon turns "empty" as the hop starts (≈ 520 ms in); the real check follows and corrects it if needed
     Timer { id: trashAfterEmpty; interval: 520; onTriggered: { root.trashFull = false; root.trashCheck(); } }
     Timer { id: trashDebounce; interval: 150; onTriggered: root.trashCheck() }
@@ -940,47 +857,9 @@ Scope {
         pruneTimer.restart();
     }
 
-    function togglePin(item) {
-        var out = [], found = false;
-        for (var i = 0; i < pinned.length; i++) {
-            var id = String(pinned[i]).replace(/\.desktop$/, "");
-            if (id.toLowerCase() === item.key) { found = true; continue; }
-            out.push(pinned[i]);
-        }
-        if (!found && item.entry) out.push(item.entry.id);
-        pinned = out;
-        store.setText(JSON.stringify(out, null, 2));
-        scheduleRebuild();
-    }
+    function togglePin(item) { var b = root.dockBackend(); return b ? b.togglePin(item) : undefined; }
 
-    function reorderPinned(from, to) {
-        var vis = [];
-        for (var i = 0; i < items.length; i++) {
-            var it = items[i];
-            if (it.kind === "app" && it.pinned && (!it.special || it.special === "apps")) vis.push(it);
-            else break;
-        }
-        if (from < 0) return;
-        if (from >= vis.length) {
-            // "Apps" dragged out of its default spot (after the separators / windows) into the pinned block
-            var ai = items[from];
-            if (!ai || ai.special !== "apps") return;
-            vis.splice(Math.max(0, Math.min(to, vis.length)), 0, ai);
-        } else {
-            var moved = vis.splice(from, 1)[0];
-            vis.splice(Math.max(0, Math.min(to, vis.length)), 0, moved);
-        }
-
-        var out = [], have = {};
-        for (var v = 0; v < vis.length; v++) { out.push(vis[v].special === "apps" ? "__apps" : vis[v].entry.id); have[vis[v].key] = true; }
-        for (var p = 0; p < pinned.length; p++) {
-            var id = String(pinned[p]).replace(/\.desktop$/, "");
-            if (!have[id.toLowerCase()]) out.push(pinned[p]);
-        }
-        pinned = out;
-        store.setText(JSON.stringify(out, null, 2));
-        scheduleRebuild();
-    }
+    function reorderPinned(from, to) { var b = root.dockBackend(); return b ? b.reorderPinned(from, to) : undefined; }
 
     function resetAppsSlot() {
         var out = [];
@@ -990,83 +869,7 @@ Scope {
         scheduleRebuild();
     }
 
-    function menuFor(item) {
-        var m = [];
-        if (item.kind === "win") {
-            m.push({ kind: "item", label: I18n.tr("Show"), run: function () { activate(item, false); } });
-            m.push({ kind: "item", label: I18n.tr("Close"), run: function () { var t = item.tl; if (!t) return; if (root.hub) root.hub.closeQuietly(function () { if (t) t.close(); }); else t.close(); } });
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
-            return m;
-        }
-        if (item.special === "apps") {
-            m.push({ kind: "item", label: I18n.tr("Open"), run: function () { activate(item, false); } });
-            if (item.pinned) m.push({ kind: "item", label: I18n.tr("Reset Position"), run: function () { resetAppsSlot(); } });
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
-            return m;
-        }
-        if (item.special === "folder" && item.folderPath) {
-            var fp = item.folderPath, fv = item.folderView || "fan";
-            m.push({ kind: "item", label: (fv === "fan" ? "\u2713  " : "") + I18n.tr("View as Fan"), run: function () { setDockFolderView(fp, "fan"); } });
-            m.push({ kind: "item", label: (fv === "grid" ? "\u2713  " : "") + I18n.tr("View as Grid"), run: function () { setDockFolderView(fp, "grid"); } });
-            m.push({ kind: "item", label: (fv === "list" ? "\u2713  " : "") + I18n.tr("View as List"), run: function () { setDockFolderView(fp, "list"); } });
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Open in Files"), run: function () { Quickshell.execDetached(["xdg-open", fp]); } });
-            m.push({ kind: "item", label: I18n.tr("Remove from Dock"), run: function () { removeDockFolder(fp); } });
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs("dock"); } });
-            return m;
-        }
-        if (item.special === "trash") {
-            m.push({ kind: "item", label: I18n.tr("Open"), run: function () { activate(item, false); } });
-            // the Trash state is NOT frozen into the menu model — the row asks root.trashFull live, so "Empty Trash"
-            // greys out and comes back while the menu stays open (see the delegate's `off` binding).
-            m.push({ kind: "item", label: I18n.tr("Empty Trash"), confirm: true, liveTrash: true, run: function () { root.emptyTrash(); } });
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
-            return m;
-        }
-        var wins = windowsFor(item.key);
-        if (wins.length > 0) {
-            m.push({ kind: "item", label: I18n.tr("Show All Windows"),
-                     run: function () {
-                         if (root.hub && root.hub.mc) root.hub.mc.openExpose(item.appId || item.key, "");
-                     } });
-            m.push({ kind: "sep" });
-            for (var i = 0; i < wins.length && i < 8; i++) {
-                (function (w) {
-                    var t = w.title && w.title.length > 0 ? w.title : item.name;
-                    m.push({ kind: "item", label: (w.activated ? "\u2713  " : "") + t,
-                             run: function () { w.activate(); } });
-                })(wins[i]);
-            }
-            m.push({ kind: "sep" });
-        }
-        if (item.entry) {
-            m.push({ kind: "item", label: item.pinned ? I18n.tr("Remove from Dock") : I18n.tr("Keep in Dock"),
-                     run: function () { togglePin(item); } });
-            if (item.recent) {
-                m.push({ kind: "item", label: I18n.tr("Remove from Recent"),
-                         run: function () { removeRecentApp(item.key); } });
-            }
-            m.push({ kind: "item", label: wins.length > 0 ? I18n.tr("New Window") : I18n.tr("Open"),
-                     run: function () { activate(item, true); } });
-        }
-        if (wins.length > 0) {
-            m.push({ kind: "sep" });
-            m.push({ kind: "item", label: I18n.tr("Quit"), run: function () {
-                var ws = windowsFor(item.key);
-                var closeAll = function () { for (var j = 0; j < ws.length; j++) { try { if (ws[j]) ws[j].close(); } catch (err) { } } };
-                if (root.hub) root.hub.closeQuietly(closeAll); else closeAll();
-            } });
-        }
-        
-        m.push({ kind: "sep" });
-        m.push({ kind: "item", label: I18n.tr("Settings\u2026"), run: function() { root.openPrefs(); } });
-
-        return m;
-    }
+    function menuFor(item) { var b = root.dockBackend(); return b ? b.menuFor(item) : []; }
 
     // Coalesce startup/toplevel/settings bursts into one rebuild per frame without losing events.
     property bool rebuildQueued: false
@@ -2394,7 +2197,7 @@ Scope {
                                     glassOn: !ui.tucked && gw.overlap
                                     want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null
                                     // Event-/motion-paced live bursts (1.3 s smooth 60 fps on any
-                                    // window/workspace/focus/dock activity, then 0.4 Hz idle refresh while static).
+                                    // window/workspace/focus/dock activity, then a few settle snaps and quiet while static).
                                     paceIdle: true
                                     activityTick: root.glassBurstTick + ui.glassBurstTick
                                     // Real-time glass ON: a window that reaches the Dock STREAMS (live: every

@@ -11,7 +11,7 @@ assert.ok(wm.includes("stageManager") && wm.includes("hotCornerTL") && wm.includ
 assert.ok(mc.includes("openMission") && mc.includes("openExpose"), "Mission Control / App Expose parity missing");
 
 // 2. Menu Bar & Control Center parity
-const bar = ["MacBar", "MacBarScreen", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub", "AppMenuDropdown"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
+const bar = ["MacBar", "MacBarScreen", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub", "AppMenuDropdown"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml") : read(`MacShell/${f}.qml`)).join("\n");
 assert.ok(bar.includes("appmenu-bridge.py") && bar.includes("helpSearchInput"), "macOS Global Menu + searchable Help missing");
 assert.ok(bar.includes("barAutoHide") && bar.includes("barRevealEdge"), "macOS Auto-hide Menu Bar missing");
 assert.ok(bar.includes("barReorderMa") && bar.includes("hideBadgeT"), "macOS drag reorder + Hide indicator missing");
@@ -19,7 +19,7 @@ assert.ok(bar.includes("liveActBtn") && bar.includes("focusPillBtn"), "macOS Liv
 assert.ok(bar.includes("ccFocusPage") && bar.includes("ccMirrorPage") && bar.includes("cKbBacklight") && bar.includes("cAirDrop"), "macOS Control Center modules missing");
 
 // 3. Dock parity (Left/Right outward magnification, vertical glass capture, Stacks, Badges, Recents, Drop)
-const dock = read("MacShell/MacDock.qml");
+const dock = qmlSource("MacDock.qml");
 assert.ok(dock.includes('root.dockPosition === "left"') && dock.includes('root.dockPosition === "right"'), "Vertical Left/Right Dock positioning missing");
 assert.ok(dock.includes("stackPopLoader") && dock.includes("fanItemTransform"), "macOS Dock Folder Stacks missing");
 assert.ok(dock.includes("badgePill") && dock.includes("recentApps") && dock.includes("DropArea"), "macOS Dock badges/recents/drop missing");
@@ -62,6 +62,7 @@ assert.ok(lock.includes("aerialFreezeT") && !lock.includes("MacShell/"), "MacLoc
 // Zero literal float font.pixelSize assignments (Qt6 QML fails at runtime with "int expected")
 import { readdirSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 for (const dir of ["MacShell", "MacLock"]) {
     for (const f of readdirSync(new URL(`../${dir}`, import.meta.url))) {
         if (!f.endsWith(".qml")) continue;

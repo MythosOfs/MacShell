@@ -6,6 +6,7 @@ import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const between = (text, start, end) => {
@@ -47,7 +48,7 @@ const between = (text, start, end) => {
     assert.match(read("MacLock/shell.qml"), /target: Quickshell; function onScreensChanged\(\) \{ root\.pickPrimary\(\); \}/);
 }
 
-const bar = read("MacShell/MacBar.qml");
+const bar = qmlSource("MacBar.qml", "root.");
 
 // MAC-028: notification app / summary / body are plain text (no Rich Text from unescaped client strings)
 {

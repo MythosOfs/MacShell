@@ -252,6 +252,8 @@ function extractBlock(src, header) {
     const burstMs = Number(burstMsMatch[1]);
     const idleSnapMs = Number(idleSnapMsMatch[1]);
     const idleSnapMaxMs = Number(idleSnapMaxMsMatch[1]);
+    const idleSnapLimit = Number(/property int idleSnapLimit:\s*(\d+)/.exec(glassCapQml)?.[1]);
+    assert.ok(idleSnapLimit >= 1 && idleSnapLimit <= 3, `idleSnapLimit (${idleSnapLimit}) must stop the idle snaps after a few settle shots`);
     assert.ok(initialBurstMs >= 150 && initialBurstMs <= 600, `initialBurstMs (${initialBurstMs}) must be within 150..600 ms`);
     assert.ok(burstMs >= 1200 && burstMs <= 1500, `burstMs (${burstMs}) must be within 1200..1500 ms`);
     assert.ok(idleSnapMs >= 2000 && idleSnapMs <= 3000, `idleSnapMs (${idleSnapMs}) must be within 2000..3000 ms (<=0.5 Hz)`);
@@ -281,6 +283,7 @@ function extractBlock(src, header) {
         idleSnapCount: 0,
         idleSnapMs,
         idleSnapMaxMs,
+        idleSnapLimit,
         keepOk: true,
         keepDue: false,
     };
@@ -343,6 +346,11 @@ function extractBlock(src, header) {
     state.idleSnapCount = 2;
     assert.equal(evalIdleSnapInterval(), idleSnapMaxMs, "steady-state idle snap caps at idleSnapMaxMs (10 s)");
     assert.equal(state.keepOk && (evalStreamLive() || state.keepDue), false, "keepT stays stopped in static overlap-idle");
+    state.idleSnapCount = idleSnapLimit - 1;
+    assert.equal(evalIdleSnapRunning(), true, "the last settle snap is still taken");
+    state.idleSnapCount = idleSnapLimit;
+    assert.equal(evalIdleSnapRunning(), false, "a static overlap takes no further idle snaps after idleSnapLimit");
+    assert.equal(evalStreamLive(), false, "and no live stream either: the capture is quiet until the next activity");
 
     // Subsequent window drag / hover / focus event re-enters smooth 60 fps burst synchronously and resets backoff
     bNow += 5000;
@@ -352,6 +360,9 @@ function extractBlock(src, header) {
     assert.equal(burstInterval, initialBurstMs);
     assert.equal(evalStreamLive(), true, "next event immediately restores 60 fps live stream");
     assert.equal(evalIdleSnapRunning(), false);
+    fireBurstTimeout();
+    assert.equal(evalIdleSnapRunning(), true, "after the next burst the settle snaps run again");
+    bCtx.triggerBurst();
 
     // Hold or null want refuses burst
     state.burstActive = false;

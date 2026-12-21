@@ -4,6 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ", env = {}) {
@@ -143,7 +144,7 @@ assert.deepEqual(
     ],
     "normalizeLocalPaths decodes file:// and file://localhost URLs and preserves plain paths"
 );
-const dock = read("MacShell/MacDock.qml");
+const dock = qmlSource("MacDock.qml");
 assert.match(
     dock,
     /function dropFilesOnApp\(appKey, paths\)\s*\{[\s\S]*?DockLogic\.normalizeLocalPaths\(paths\)[\s\S]*?mv -n -- \\"\$f\\" \\"\$d\/\$n\\"[\s\S]*?\.concat\(clean\)/,
@@ -166,7 +167,7 @@ const wmgmt = read("MacShell/WindowMgmt.qml");
 assert.match(wmgmt, /c\.fullscreen === true \|\| \(typeof c\.fullscreen === "number" && \(c\.fullscreen & 2\) !== 0\)/, "WindowMgmt.screenHasFullscreen checks fullscreen bit (2|3, not maximized 1)");
 
 // ── 6. MacBar ccMaxRows & ClockApp updateAlarm ──
-const bar = read("MacShell/MacBar.qml");
+const bar = qmlSource("MacBar.qml");
 const catalog = {
     wifi: { id: "wifi", w: 2, h: 1 },
     bluetooth: { id: "bluetooth", w: 2, h: 1 },

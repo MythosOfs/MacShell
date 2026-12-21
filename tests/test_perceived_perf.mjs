@@ -7,14 +7,15 @@
 // 6. Mission Control immediate pre-arm scrim + Dock bounce on Spotlight app launch
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = ["MacBar","MacBarScreen","ControlCenterPanel","SpotlightPanel","MacHub","BatteryPopover","WeatherPopover","VolumePopover","KeyboardLayoutPopover","NotificationPopups","AppMenuDropdown","TrayMenuPopup","MenuBarOverflow","WifiContent","BluetoothContent","SystemMonitorPopover","CalendarPopover","WindowSwitcherPanel","Backdrop","LGlass","AudioRow"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
+const bar = ["MacBar","MacBarScreen","ControlCenterPanel","SpotlightPanel","MacHub","BatteryPopover","WeatherPopover","VolumePopover","KeyboardLayoutPopover","NotificationPopups","AppMenuDropdown","TrayMenuPopup","MenuBarOverflow","WifiContent","BluetoothContent","SystemMonitorPopover","CalendarPopover","WindowSwitcherPanel","Backdrop","LGlass","AudioRow"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml", "root.") : read(`MacShell/${f}.qml`)).join("\n");
 const spot = read("MacShell/SpotlightContent.qml");
 const settings = read("MacShell/SettingsWindow.qml");
 const minFx = read("MacShell/MinimizeFx.qml");
 const mc = read("MacShell/MissionControl.qml");
-const dock = read("MacShell/MacDock.qml");
+const dock = qmlSource("MacDock.qml");
 
 function extractFn(src, name) {
     const marker = `function ${name}(`;
@@ -138,7 +139,7 @@ function extractFn(src, name) {
     const updateFileSearch = new Function(
         ...updSpec.params,
         "fileDebounce", "s",
-        updSpec.body.replace(/\b(fileQuery|fileHits|fileSearchFor|fileSearchPending)\b/g, "s.$1"),
+        updSpec.body.replace(/\b(?:root\.)?(fileQuery|fileHits|fileSearchFor|fileSearchPending)\b/g, "s.$1"),
     );
     updateFileSearch("repo", fDebMock, fState);
     assert.equal(fState.fileHits.length, 1, "prefix extension keeps stale fileHits");

@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Hyprland
+import Quickshell.Wayland
 
 Scope {
     property var barCtx: null
@@ -45,4 +46,44 @@ Scope {
     // The switcher layer holds EXCLUSIVE keyboard focus while open, and Hyprland can refuse to focus / switch
     // workspace while an exclusive layer is up. So: close the layer first, then dispatch a moment later.
     function swCancel() { barCtx.swOpen = false; }
+    function swBuild() {
+        var vals = ToplevelManager.toplevels.values, all = [];
+        for (var i = 0; i < vals.length; i++) all.push(vals[i]);
+        var order = [];
+        if (barCtx.activeTl && all.indexOf(barCtx.activeTl) >= 0) order.push(barCtx.activeTl);
+        for (var m = 0; m < barCtx.swMru.length; m++) if (all.indexOf(barCtx.swMru[m]) >= 0 && order.indexOf(barCtx.swMru[m]) < 0) order.push(barCtx.swMru[m]);
+        for (var j = 0; j < all.length; j++) if (order.indexOf(all[j]) < 0) order.push(all[j]);
+        var windows = [];
+        for (var k = 0; k < order.length; k++) {
+            var t = order[k], id = t.appId || "";
+            // MacShell's own windows share an app ID but use different icons.
+            if (id === "org.quickshell") id = t.title === "Clock" ? "macshell-clock"
+                                             : (t.title === "App Store" ? "macshell-appstore"
+                                             : (t.title === "macshell Settings" ? "systemsettings" : id));
+            var e = barCtx.lookup(id);
+            windows.push({ appId: id, name: e ? e.name : (id || I18n.tr("Window")),
+                           icon: id === "systemsettings" ? "preferences-system" : (id === "org.quickshell" ? barCtx.logoPath : (e ? e.icon : "")), win: t });
+        }
+        return windows;
+    }
+    function swCommit() {
+        if (!barCtx.swOpen) return;
+        var target = barCtx.swWindows[barCtx.swIndex];
+        barCtx.swOpen = false;
+        if (!target || !target.win || ToplevelManager.toplevels.values.indexOf(target.win) < 0) return;
+        // Class and title can both be identical for two windows.
+        var hit = Hyprland.toplevels.values.find(t => t.wayland === target.win);
+        if (hit && hit.address) {
+            var ws = 0;
+            var addr = "" + hit.address;
+            if (addr.indexOf("0x") !== 0) addr = "0x" + addr;
+            var w = hit.workspace;
+            if (w && w.id > 0) ws = w.id;
+            else if (hit.lastIpcObject && hit.lastIpcObject.workspace && hit.lastIpcObject.workspace.id > 0) ws = hit.lastIpcObject.workspace.id;
+            barCtx.swPending = { addr: addr, ws: ws };
+        } else {
+            barCtx.swPending = { win: target.win };
+        }
+        barCtx.lazyIds.swFocusTimer.restart();
+    }
 }

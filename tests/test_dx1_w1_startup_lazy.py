@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 20_200
+STARTUP_LINE_BUDGET = 15_000
 LAZY_FILES = (
     "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
@@ -534,18 +534,19 @@ QtObject {
 class BarServiceStubTests(unittest.TestCase):
     """Until the bar services load, readers get closed/empty stand-ins and calls that need a service load it first."""
 
-    def stub_trace(self, bar: str) -> dict[str, str]:
+    def stub_trace(self, bar: str, spot: str) -> dict[str, str]:
         lines = "".join(re.search(r"^    %s.*\n" % re.escape(s), bar, re.M).group(0) for s in (
             "readonly property var spotContent:", "readonly property var screenshotSearch:", "readonly property var notifAi:",
-            "function loadSpotlight()"))
+            "readonly property bool screenshotSearchLoaded:", "function loadSpotlight()"))
         code = lines + "".join(block(bar, "QtObject {\n        id: %s" % i, "MacBar.qml")
                                for i in ("spotContentStub", "screenshotSearchStub", "notifAiStub"))
-        code += block(bar, "function screenshotItems(q)", "MacBar.qml").replace("I18n.tr(", "tr(")
+        # screenshotItems runs in the lazy Spotlight backend; its barCtx is the bar (this harness root)
+        code += block(spot, "function screenshotItems(q)", "MacBarSpotlightBackend.qml").replace("I18n.tr(", "tr(").replace("barCtx.", "root.")
         out = run_qml(BAR_STUB_HARNESS % {"code": code}, "STUB")
         return dict(e.split(": ", 1) for e in out.split(";"))
 
     def test_early_reads_and_calls_never_hit_a_missing_service(self):
-        self.assertEqual(self.stub_trace(read("MacBar")), {
+        self.assertEqual(self.stub_trace(read("MacBar"), read("MacBarSpotlightBackend")), {
             "reads": "false,false,0,0,false,0,0,0,false,,0,,0,false,false,false,false,false,,false 000",
             "shotRow": "Searching screenshots… 000",
             "spotlightClick": "ensureConfig true 110",   # the bar icon opens Spotlight without spotOpen()
@@ -557,12 +558,14 @@ class BarServiceStubTests(unittest.TestCase):
         })
 
     def test_harness_catches_null_services(self):
-        bar = read("MacBar")
-        old = bar.replace("!screenshotSearchL.item || q !== screenshotSearch.request", "q !== screenshotSearch.request", 1)
+        bar, spot = read("MacBar"), read("MacBarSpotlightBackend")
+        old_spot = spot.replace("!barCtx.screenshotSearchLoaded || q !== barCtx.screenshotSearch.request", "q !== barCtx.screenshotSearch.request", 1)
+        self.assertNotEqual(old_spot, spot)
+        old = bar
         for s in ("spotContent", "screenshotSearch", "notifAi"):
             old = old.replace("readonly property var %s: %sL.item || %sStub" % (s, s, s), "readonly property var %s: %sL.item" % (s, s), 1)
         self.assertNotEqual(old, bar)
-        trace = self.stub_trace(old)
+        trace = self.stub_trace(old, old_spot)
         for case in ("reads", "shotRow", "spotlightClick", "shotQuery", "notifSettings"):
             self.assertIn("ERR TypeError", trace[case], case)
 

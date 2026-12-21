@@ -4,9 +4,10 @@
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
-const bar = read("../MacShell/MacBar.qml");
+const bar = qmlSource("MacBar.qml", "root.");
 const settings = Object.values(loadSources()).join("\n");
 const lua = read("../MacShell/macshell.lua");
 
@@ -126,11 +127,12 @@ function onResult(text, state) {
 const actionBody = block(bar, "function actionItems(q, prefixOnly)").slice(1, -1);
 function spot(q, state) {
     const calls = [];
-    const root = { iphoneMirroring: false, mirrorState: "", hidState: "", iphoneControl: false, ...state,
+    const openSettings = (id) => calls.push(`settings:${id}`);
+    const root = { iphoneMirroring: false, mirrorState: "", hidState: "", iphoneControl: false, ...state, openSettings,
                    toggleIphoneMirroring: () => calls.push("mirror"), toggleIphoneControl: () => calls.push("toggle"),
                    hidSignal: (c) => calls.push(`signal:${c}`) };
     const items = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", actionBody)(
-        q, root, (id) => calls.push(`settings:${id}`), () => {}, { tr: (s) => s }, false);
+        q, root, openSettings, () => {}, { tr: (s) => s }, false);
     return { items, item: items.find((i) => i.title === "iPhone Control (Bluetooth)"), calls };
 }
 for (const q of ["iphone control", "control iphone", "bluetooth keyboard", "assistivetouch"]) {

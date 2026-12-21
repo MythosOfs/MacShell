@@ -1,8 +1,9 @@
 // Runs btSinkScan from MacBar.qml on canned PipeWire node lists.   node tests/test_bt_autoswitch.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacBar.qml");
 const start = qml.indexOf("{", qml.indexOf("function btSinkScan(")) + 1;
 let end = start;
 for (let depth = 1; depth > 0; end++) depth += qml[end] === "{" ? 1 : qml[end] === "}" ? -1 : 0;

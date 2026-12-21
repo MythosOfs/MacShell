@@ -1,9 +1,10 @@
 // Item 492: @screen / @sel context and ~ semantic search wiring in Spotlight.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const content = readFileSync(new URL("../MacShell/SpotlightContent.qml", import.meta.url), "utf8");
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 const panel = readFileSync(new URL("../MacShell/SpotlightPanel.qml", import.meta.url), "utf8");
 
 function qmlFunction(src, name) {

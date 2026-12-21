@@ -574,9 +574,15 @@ ShellRoot {
         Timer { id: geoCool; interval: 1500; onTriggered: { sharedHub.geoHot = false; sharedHub.geoWarm = true; geoWarmT.restart(); } }
         Timer { id: geoWarmT; interval: 5000; onTriggered: sharedHub.geoWarm = false }
         // new geometry arrived: unless it is the first read after a reset (start, kickGeo) or an event's layout landing inside its settle
-        // window, it is an unannounced change (a drag) and the polling goes hot
+        // window, it is an unannounced change. The polling goes hot only when the window keeps moving (a drag): the first change
+        // the idle safety poll finds is probed with the settle reads, so a window that moved once and then sits still costs five
+        // reads instead of 1.5 s of 60 Hz plus 5 s of 4 Hz.
+        property double geoProbeUntil: 0
         function geoChanged() {
-            if (geoLast !== "" && (geoHot || Date.now() >= geoSettleUntil)) { geoHot = true; geoCool.restart(); }
+            if (geoLast === "") return;
+            var t = Date.now();
+            if (geoHot || t < geoProbeUntil || (geoWarm && t >= geoSettleUntil)) { geoHot = true; geoCool.restart(); }
+            else if (t >= geoSettleUntil) { geoSettle(); geoProbeUntil = geoSettleUntil; }
         }
         // After a window / workspace / layer event: read at 16, 50, 120, 250 and 500 ms, then back to the idle rate.
         property double geoSettleUntil: 0
@@ -584,6 +590,7 @@ ShellRoot {
         readonly property var settleSteps: [16, 34, 70, 130, 250]
         function geoSettle() {
             if (!geoWanted) return;
+            geoProbeUntil = 0;
             geoSettleUntil = Date.now() + 600;
             if (settleT.running && settleT.interval <= 50) return;        // a read is due within a frame or two anyway
             settlePass = 0; settleT.interval = settleSteps[0]; settleT.restart();

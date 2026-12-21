@@ -17,8 +17,9 @@ import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
+import { qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacDock.qml");
 const frag = readFileSync(new URL("../MacShell/dockglass.frag", import.meta.url), "utf8");
 const posix = process.platform !== "win32";
 

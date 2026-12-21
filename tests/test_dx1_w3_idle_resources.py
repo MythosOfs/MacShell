@@ -20,6 +20,9 @@ SHELL = ROOT / "MacShell"
 ASSETS = SHELL / "assets"
 MACBAR = (SHELL / "MacBar.qml").read_text(encoding="utf-8")
 SPOT = (SHELL / "SpotlightContent.qml").read_text(encoding="utf-8")
+# cold MacBar actions run in lazy backends (barCtx is the bar)
+HUB_BACKEND = (SHELL / "MacBarHubBackend.qml").read_text(encoding="utf-8")
+SPOT_BACKEND = (SHELL / "MacBarSpotlightBackend.qml").read_text(encoding="utf-8")
 BRIDGE = ASSETS / "appmenu-bridge.py"
 
 
@@ -279,14 +282,14 @@ class MacBarIdleGates(unittest.TestCase):
         self.assertIn("readonly property bool airplane: rfRadios > 0 && (airplaneOpt >= 0 ? airplaneOpt === 1 : rfBlocked === rfRadios)", MACBAR)
         self.assertIn("/sys/class/rfkill/rfkill*/soft", MACBAR)
         for fn in ("toggleWifi", "toggleBt"):
-            self.assertIn("root.airplaneOpt = -1;", qml_function(MACBAR, fn))
+            self.assertIn("barCtx.airplaneOpt = -1;", qml_function(HUB_BACKEND, fn))
 
     def test_default_control_center_packs_full_rows(self):
         cat = {m[0]: (int(m[1]), int(m[2])) for m in re.findall(r'\{ id: "(\w+)",.*?w: (\d), h: (\d)', MACBAR)}
         ids = json.loads(re.search(r"readonly property var ccDefault: (\[.*?\])", MACBAR).group(1))
         sizes = json.loads(re.search(r"readonly property var ccDefaultSizes: (\[.*?\])", MACBAR).group(1))
         self.assertIn("property var ccSizes: " + json.dumps(sizes).replace('","', '", "'), MACBAR)
-        self.assertIn("ccSizes = ccDefaultSizes.slice();", MACBAR)
+        self.assertIn("barCtx.ccSizes = barCtx.ccDefaultSizes.slice();", qml_function(HUB_BACKEND, "resetSettings"))
         for s in sizes:
             i, w, h = s.split(":")
             cat[i] = (int(w), int(h))
@@ -377,8 +380,8 @@ class MacBarIdleGates(unittest.TestCase):
 
     def test_spotlight_clients_idle_only_while_closed(self):
         self.assertIn("onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()", MACBAR)
-        pre = qml_function(MACBAR, "prewarmSpotlightSearch")
-        self.assertIn("fileSearchProc.running = true;", pre)
+        pre = qml_function(SPOT_BACKEND, "prewarmSpotlightSearch")
+        self.assertIn("barCtx.lazyIds.fileSearchProc.running = true;", pre)
         opened = qml_function(SPOT, "onPanelOpened")
         self.assertIn("sc.panelOpen = true;", opened)
         self.assertIn("clientIdleTimer.stop();", opened)

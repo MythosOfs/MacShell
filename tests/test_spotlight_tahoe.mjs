@@ -1,6 +1,7 @@
 // Unit tests for Roadmap #4 (Spotlight Tahoe: Full-Text Search, Quick Look Pane, Quick Keys, Knowledge Cards).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 function loadPragmaLib(relPath, exportsList) {
     const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
@@ -60,7 +61,7 @@ assert.equal(dict.word, "test");
 assert.equal(dict.defs[0].pos, "noun");
 
 // Wiring checks in MacBar.qml
-const bar = ["MacBar", "SpotlightPanel"].map((f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar", "SpotlightPanel"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml") : readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8")).join("\n");
 assert.ok(bar.includes("spotlight-search.py"), "Full-text spotlight-search.py missing");
 assert.ok(bar.includes("spPreviewPane"), "Quick Look split preview pane missing");
 assert.ok(bar.includes("spotlightActions"), "Custom Spotlight actions setting missing");

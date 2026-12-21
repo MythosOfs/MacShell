@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { hostFunction, qmlSource } from "./qml_source.mjs";
 
-const qml = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
+const qml = qmlSource("MacBar.qml", "root.") + "\n" + readFileSync(new URL("../MacShell/NotificationPopups.qml", import.meta.url), "utf8");
 const FileUrl = (() => {
     const src = readFileSync(new URL("../shared/FileUrl.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
     const ctx = vm.createContext({ encodeURI });
@@ -21,7 +22,7 @@ function fn(name, ...globals) {
     let depth = 0;
     for (let i = bodyStart; i < qml.length; i++) {
         if (qml[i] === "{") depth++;
-        else if (qml[i] === "}" && --depth === 0) return new Function(...params, ...globals, qml.slice(bodyStart + 1, i));
+        else if (qml[i] === "}" && --depth === 0) return globals.includes("root") ? hostFunction([...params, ...globals], qml.slice(bodyStart + 1, i)) : new Function(...params, ...globals, qml.slice(bodyStart + 1, i));
     }
     throw new Error(`Unclosed function ${name}`);
 }
