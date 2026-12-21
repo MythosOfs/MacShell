@@ -30,7 +30,6 @@ import "shared/FileUrl.js" as FileUrl
 import "shared/LiquidGlass.js" as LiquidGlass
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
-import "DisplayLayout.js" as DisplayLayout
 import "shared"
 
 Scope {
@@ -79,51 +78,44 @@ Scope {
     }
 
     // ═════ Displays: main display + resolution / refresh, with a macOS-style "keep or revert" safety net ═════
-    property var displays: ({ primary: "", modes: {}, profiles: [], activeProfile: "" })   // saved in ~/.config/macshell/displays.json
-    property var monList: []                                  // hyprctl monitors all (live)
-    property int revertLeft: 0
-    // Optional test/preview source for the monitor list (used by the headless screenshot run):
-    // MACSHELL_MONITORS_MOCK=/path/to/monitors.json shows a fake arrangement without touching the real outputs.
-    readonly property string monitorsMock: Quickshell.env("MACSHELL_MONITORS_MOCK") || ""
-    FileView {
-        id: dispFile
-        path: Quickshell.env("HOME") + "/.config/macshell/displays.json"
-        atomicWrites: true
-        printErrors: false
-        property string lastWritten: ""
+    Loader {
+        id: displaysLoader
+        active: false
+        source: Qt.resolvedUrl("DockDisplaysBackend.qml")
         onLoaded: {
-            try { root.displays = root.normalizeDisplays(JSON.parse(text())) } catch (e) {}
-            lastWritten = text()
-            root.applySavedModes()
+            item.dock = root;
+            if (pendingDisplaysCall) { var c = pendingDisplaysCall; pendingDisplaysCall = null; c(item); }
         }
     }
-    function normalizeDisplays(d) {
-        d = d && typeof d === "object" ? d : {}
-        return {
-            primary: typeof d.primary === "string" ? d.primary : "",
-            modes: d.modes && typeof d.modes === "object" ? d.modes : {},
-            profiles: Array.isArray(d.profiles) ? d.profiles.map(function (p) { return DisplayLayout.normalizeProfile(p) }).filter(function (p) { return p !== null }) : [],
-            activeProfile: typeof d.activeProfile === "string" ? d.activeProfile : ""
-        }
+    property var pendingDisplaysCall: null
+    function ensureDisplaysBackend() {
+        if (!displaysLoader.active) displaysLoader.active = true;
+        return displaysLoader.item;
     }
-    // Diff-gated write: the file is only touched when something actually changed.
-    function saveDisplays() {
-        var s = JSON.stringify(root.displays, null, 2)
-        if (s === dispFile.lastWritten) return
-        dispFile.lastWritten = s
-        dispFile.setText(s)
+    function withDisplays(fn) {
+        var b = ensureDisplaysBackend();
+        if (b) return fn(b);
+        pendingDisplaysCall = fn;
+        return undefined;
     }
-    property bool monRefreshPending: false
-    function refreshMons() { if (!monListProc.running) monListProc.running = true; else monRefreshPending = true }
-    Process {
-        id: monListProc
-        command: root.monitorsMock !== "" ? ["cat", root.monitorsMock] : ["hyprctl", "-j", "monitors", "all"]
-        stdout: StdioCollector { onStreamFinished: {
-            try { root.monList = JSON.parse(text); } catch (e) {}
-            if (root.savedModesPending) { root.savedModesPending = false; root.applySavedModes(true); }
-            if (root.monRefreshPending) { root.monRefreshPending = false; root.refreshMons(); }
-        } }
-    }
+    readonly property var displaysBackend: displaysLoader.item
+    readonly property var displays: displaysBackend ? displaysBackend.displays : ({ primary: "", modes: {}, profiles: [], activeProfile: "" })
+    readonly property var monList: displaysBackend ? displaysBackend.monList : []
+    readonly property int revertLeft: displaysBackend ? displaysBackend.revertLeft : 0
+    readonly property string monitorsMock: Quickshell.env("MACSHELL_MONITORS_MOCK") || ""
+    readonly property bool monRefreshPending: displaysBackend ? displaysBackend.monRefreshPending : false
+    readonly property bool savedModesPending: displaysBackend ? displaysBackend.savedModesPending : false
+    readonly property string monitorPrimary: displaysBackend ? displaysBackend.monitorPrimary : ""
+    readonly property var pendingLayout: displaysBackend ? displaysBackend.pendingLayout : null
+    readonly property var pendingBar: displaysBackend ? displaysBackend.pendingBar : null
+    readonly property var pendingDock: displaysBackend ? displaysBackend.pendingDock : null
+    readonly property var pendingPrevLayout: displaysBackend ? displaysBackend.pendingPrevLayout : null
+    readonly property var pendingPrevBar: displaysBackend ? displaysBackend.pendingPrevBar : null
+    readonly property var pendingPrevDock: displaysBackend ? displaysBackend.pendingPrevDock : null
+    readonly property string pendingLabel: displaysBackend ? displaysBackend.pendingLabel : ""
+    function normalizeDisplays(d) { var b = ensureDisplaysBackend(); return b ? b.normalizeDisplays(d) : ({ primary: "", modes: {}, profiles: [], activeProfile: "" }); }
+    function saveDisplays() { var b = ensureDisplaysBackend(); if (b) b.saveDisplays(); }
+    function refreshMons() { withDisplays(function (b) { b.refreshMons(); }); }
     // saved entry: legacy "WxH@Hz" string or { mode, position, scale, transform, enabled, vrr }.
     // Missing fields fall back to the live monitor, then to a safe default, so rotation / disabled / VRR survive a restart.
     function normalizeModeEntry(entry, liveMon) {
@@ -139,183 +131,24 @@ Scope {
         var vrr = Number.isInteger(e.vrr) && e.vrr >= 0 && e.vrr <= 2 ? e.vrr : (liveMon && liveMon.vrr ? 1 : 0);
         return { enabled: enabled, mode: mode, position: pos, scale: sc, transform: tr, vrr: vrr };
     }
-    Timer { id: monRefreshSoon; interval: 700; onTriggered: root.refreshMons() }
-    // Display changes are staged by stageArrangement() below; if the user does not press "Keep Changes"
-    // within 15 s this timer fires and rolls the whole arrangement back on its own.
-    Timer {
-        id: revertTimer; interval: 1000; repeat: true
-        onTriggered: { root.revertLeft--; if (root.revertLeft <= 0) root.revertDisplayChanges(); }
-    }
-    property bool savedModesPending: false
-    function applySavedModes(retried) {
-        var mm = displays.modes || {};
-        // live positions/scales are needed for legacy entries: wait for the first monitor list (once)
-        if (!retried && Object.keys(mm).length > 0 && monList.length === 0) { savedModesPending = true; refreshMons(); return; }
-        var layout = {};
-        for (var k in mm) {
-            if (!/^[A-Za-z0-9._-]+$/.test(k)) continue;
-            var lm = null;
-            for (var i = 0; i < monList.length; i++) if (monList[i].name === k) lm = monList[i];
-            var e = normalizeModeEntry(mm[k], lm);
-            if (e) layout[k] = e;
-        }
-        if (Object.keys(layout).length > 0) applyLayout(layout);
-        if (displays.primary) root.monitorPrimary = displays.primary;
-        refreshMons();
-    }
-    property string monitorPrimary: ""
-    function setPrimary(name) {
-        var d = displays;
-        displays = { primary: name, modes: d.modes || {}, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
-        saveDisplays();
-        monitorPrimary = name;
-        root.monitor = name;                                         // the Dock lives on the main display
-    }
-
-    // ═════ Display arrangement + profiles: canvas draft, staged apply, 15 s revert, Work/Gaming/TV ═════
-    property var pendingLayout: null          // staged monitor layout (null = nothing pending)
-    property var pendingBar: null            // staged bar state { enabled, autoHide }
-    property var pendingDock: null           // staged dock state { enabled, autoHide }
-    function barState() { return { enabled: !!(bar && bar.barEnabled), autoHide: !!(bar && bar.barAutoHide !== "never") } }
-    function dockState() { return { enabled: root.dockEnabled, autoHide: root.hideMode !== "never" } }
-    function monitorLayout() {
-        var out = {}, l = root.monList || [];
-        for (var i = 0; i < l.length; i++) {
-            var m = l[i], name = DisplayLayout.sanitizeName(m.name);
-            if (!name) continue;
-            out[name] = {
-                enabled: !m.disabled,
-                mode: DisplayLayout.currentModeOf(m),
-                position: (Number(m.x) || 0) + "x" + (Number(m.y) || 0),
-                scale: m.scale > 0 ? m.scale : 1,
-                transform: Number(m.transform || 0) % 4,
-                vrr: m.vrr ? 1 : 0
-            };
-        }
-        return out;
-    }
-    function applyLayout(layout) {
-        var code = DisplayLayout.buildEval(layout, Object.keys(layout || {}));
-        if (code === "") return;
-        Quickshell.execDetached(DisplayLayout.applyArgv(code));
-        monRefreshSoon.restart();
-    }
-    function applyChrome(barS, dockS) {
-        if (barS) {
-            if (bar) { bar.barEnabled = !!barS.enabled; bar.barAutoHide = barS.autoHide ? "always" : "never"; }
-        }
-        if (dockS) {
-            root.dockEnabled = !!dockS.enabled;
-            root.hideMode = dockS.autoHide ? "smart" : "never";
-        }
-    }
-    // Stage a whole arrangement (monitors + bar + dock) and start the keep/revert countdown.
-    function stageArrangement(layout, barS, dockS, label) {
-        if (pendingLayout === null) {
-            pendingPrevLayout = monitorLayout();
-            pendingPrevBar = barState();
-            pendingPrevDock = dockState();
-        }
-        pendingLayout = layout;
-        pendingBar = barS || barState();
-        pendingDock = dockS || dockState();
-        pendingLabel = label || "";
-        applyLayout(layout);
-        applyChrome(pendingBar, pendingDock);
-        revertLeft = 15;
-        revertTimer.restart();
-    }
-    property var pendingPrevLayout: null
-    property var pendingPrevBar: null
-    property var pendingPrevDock: null
-    property string pendingLabel: ""
-    function keepDisplayChanges() {
-        revertTimer.stop();
-        var d = displays, mm = {}, old = d.modes || {};
-        if (pendingLayout !== null) {
-            for (var k in old) mm[k] = old[k];
-            for (var n in pendingLayout) {
-                var e = pendingLayout[n];
-                mm[n] = { mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, enabled: e.enabled, vrr: e.vrr };
-            }
-            displays = { primary: d.primary || "", modes: mm, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
-            saveDisplays();
-        }
-        pendingLayout = null; pendingBar = null; pendingDock = null;
-        pendingPrevLayout = null; pendingPrevBar = null; pendingPrevDock = null; pendingLabel = "";
-    }
-    function revertDisplayChanges() {
-        revertTimer.stop();
-        if (pendingPrevLayout !== null) applyLayout(pendingPrevLayout);
-        if (pendingPrevBar !== null) applyChrome(pendingPrevBar);
-        if (pendingPrevDock !== null) applyChrome(null, pendingPrevDock);
-        pendingLayout = null; pendingBar = null; pendingDock = null;
-        pendingPrevLayout = null; pendingPrevBar = null; pendingPrevDock = null; pendingLabel = "";
-    }
-    // Built-in templates are generated from the live monitors so they fit whatever is plugged in.
-    function builtinProfiles() {
-        return [
-            DisplayLayout.preset("work", monList, monitorPrimary || root.monitor),
-            DisplayLayout.preset("gaming", monList, monitorPrimary || root.monitor),
-            DisplayLayout.preset("tv", monList, monitorPrimary || root.monitor)
-        ];
-    }
-    function allProfiles() {
-        var out = builtinProfiles(), custom = displays.profiles || [];
-        for (var i = 0; i < custom.length; i++) {
-            var c = DisplayLayout.normalizeProfile(custom[i]);
-            if (c) out.push(c);
-        }
-        return out;
-    }
-    function findProfile(id) {
-        var all = allProfiles();
-        for (var i = 0; i < all.length; i++) if (all[i] && all[i].id === id) return all[i];
-        return null;
-    }
-    function activeDisplayProfile() {
-        return DisplayLayout.activeProfileId(allProfiles(), monList, barState(), dockState());
-    }
-    function applyDisplayProfile(id) {
-        var p = findProfile(id);
-        if (!p) return;
-        var layout = {};
-        for (var n in p.monitors) {
-            var e = p.monitors[n];
-            layout[n] = { enabled: e.enabled, mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, vrr: e.vrr };
-        }
-        stageArrangement(layout, p.bar, p.dock, p.name);
-        var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: d.profiles || [], activeProfile: id };
-        saveDisplays();
-    }
-    function saveCurrentAsProfile(name) {
-        var clean = String(name || "").trim();
-        if (!clean) return "";
-        var id = "custom-" + clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
-        if (id === "custom-") id = "custom-" + Date.now();
-        var existing = findProfile(id);
-        if (existing && existing.builtin) id += "-" + Date.now();
-        var p = DisplayLayout.profileFromState(id, clean, monList, barState(), dockState());
-        var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.upsertProfile(d.profiles || [], p), activeProfile: id };
-        saveDisplays();
-        return id;
-    }
-    function renameDisplayProfile(id, name) {
-        var p = findProfile(id);
-        if (!p || p.builtin) return;
-        var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.renameProfile(d.profiles || [], id, name), activeProfile: d.activeProfile || "" };
-        saveDisplays();
-    }
-    function deleteDisplayProfile(id) {
-        var p = findProfile(id);
-        if (!p || p.builtin) return;
-        var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.removeProfile(d.profiles || [], id), activeProfile: d.activeProfile === id ? "" : (d.activeProfile || "") };
-        saveDisplays();
-    }
+    function applySavedModes(retried) { withDisplays(function (b) { b.applySavedModes(retried); }); }
+    function setPrimary(name) { withDisplays(function (b) { b.setPrimary(name); }); }
+    function barState() { var b = ensureDisplaysBackend(); return b ? b.barState() : ({ enabled: !!(bar && bar.barEnabled), autoHide: !!(bar && bar.barAutoHide !== "never") }); }
+    function dockState() { var b = ensureDisplaysBackend(); return b ? b.dockState() : ({ enabled: root.dockEnabled, autoHide: root.hideMode !== "never" }); }
+    function monitorLayout() { var b = ensureDisplaysBackend(); return b ? b.monitorLayout() : ({}); }
+    function applyLayout(layout) { withDisplays(function (b) { b.applyLayout(layout); }); }
+    function applyChrome(barS, dockS) { withDisplays(function (b) { b.applyChrome(barS, dockS); }); }
+    function stageArrangement(layout, barS, dockS, label) { withDisplays(function (b) { b.stageArrangement(layout, barS, dockS, label); }); }
+    function keepDisplayChanges() { withDisplays(function (b) { b.keepDisplayChanges(); }); }
+    function revertDisplayChanges() { withDisplays(function (b) { b.revertDisplayChanges(); }); }
+    function builtinProfiles() { var b = ensureDisplaysBackend(); return b ? b.builtinProfiles() : []; }
+    function allProfiles() { var b = ensureDisplaysBackend(); return b ? b.allProfiles() : []; }
+    function findProfile(id) { var b = ensureDisplaysBackend(); return b ? b.findProfile(id) : null; }
+    function activeDisplayProfile() { var b = ensureDisplaysBackend(); return b ? b.activeDisplayProfile() : ""; }
+    function applyDisplayProfile(id) { withDisplays(function (b) { b.applyDisplayProfile(id); }); }
+    function saveCurrentAsProfile(name) { var b = ensureDisplaysBackend(); return b ? b.saveCurrentAsProfile(name) : ""; }
+    function renameDisplayProfile(id, name) { withDisplays(function (b) { b.renameDisplayProfile(id, name); }); }
+    function deleteDisplayProfile(id) { withDisplays(function (b) { b.deleteDisplayProfile(id); }); }
     Process {
         id: userNameProc
         command: ["sh", "-c", "n=$(getent passwd \"$USER\" | cut -d: -f5 | cut -d, -f1); printf '%s' \"${n:-$USER}\""]
@@ -490,6 +323,7 @@ Scope {
     readonly property bool prefsShown: !!prefsWindow && prefsWindow.visible
     onPrefsShownChanged: if (prefsShown) prefsUnloadT.stop(); else prefsUnloadT.restart()
     Timer { id: prefsUnloadT; interval: 45000; onTriggered: if (!root.prefsShown) prefsLoader.active = false }
+    Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) Qt.callLater(function () { gc(); }) } }
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
@@ -649,6 +483,7 @@ Scope {
     // ───────────── LOGIC ─────────────
     function openPrefs(pane) {
         if (!settingsEnabled) return;
+        if (pane === "displays") ensureDisplaysBackend();
         root.ensureUserName();
         if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
         prefsLoader.active = true;
@@ -1822,115 +1657,14 @@ Scope {
 
             // the lifted item lives in its own full-screen, click-through overlay so it can go anywhere on the screen
             // (the Dock's own surface only covers the bottom of the screen — it used to be cut off half way up)
-            PanelWindow {
-                id: tearWin
-                screen: win.modelData
-                visible: ui.tearing || tearLaunch.running || tearHome.running || ghostFade.running || oldOut.running
-                anchors { left: true; right: true; top: true; bottom: true }
-                exclusionMode: ExclusionMode.Ignore
-                color: "transparent"
-                mask: Region {}
-                WlrLayershell.namespace: "macdock-drag"
-                WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
-                // the window where it WAS: a still copy that takes its place the instant the real window jumps to the
-                // pointer, then fades and sinks away — so the old spot never just blinks empty
-                Item {
-                    id: oldSnap
-                    property bool shown: false
-                    property var oldTl: null
-                    visible: shown && opacity > 0.01
-                    opacity: 0
-                    transformOrigin: Item.Center
-                    RectangularShadow { anchors.fill: parent; radius: 10; blur: 30; offset.y: 8; color: Qt.rgba(0, 0, 0, 0.30) }
-                    Rectangle { anchors.fill: parent; radius: 10; color: Qt.rgba(0.09, 0.08, 0.09, 0.88) }
-                    SafeCapture {
-                        id: oldSv
-                        anchors.fill: parent
-                        want: oldSnap.oldTl
-                        wantLive: false
-                        hold: true
-                        healOnResize: false
-                        graceMs: 250
-                        layer.enabled: oldSnap.visible && oldSv.hasContent === true
-                        layer.effect: MultiEffect { maskEnabled: true; maskSource: oldMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
-                    }
-                    Item { id: oldMask; anchors.fill: parent; visible: false; layer.enabled: oldSv.layer.enabled; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
-                    ParallelAnimation {
-                        id: oldOut
-                        NumberAnimation { target: oldSnap; property: "opacity"; from: 1; to: 0; duration: 340; easing.type: Easing.OutCubic }
-                        NumberAnimation { target: oldSnap; property: "scale"; from: 1; to: 0.94; duration: 420; easing.type: Easing.OutQuint }
-                        onFinished: { oldSnap.shown = false; oldSnap.oldTl = null; }
-                    }
-                }
-                Item {
-                    id: tearGhost
-                    property real zoom: 1
-                    property real wob: 0
-                    readonly property bool isWin: ui.tearItem !== null && ui.tearItem.kind === "win"
-                    // a window preview is picked up like the window itself: the higher it's pulled out of the Dock the
-                    // closer it gets to the window's real size, held near its title bar (no wiggle — it's a window)
-                    readonly property real liftRaw: isWin ? Math.max(0, Math.min(1, ui.tearDist() / 240)) : 0
-                    property real lift: 1 - Math.pow(1 - liftRaw, 3)
-                    Behavior on lift { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
-                    readonly property real thumbW: 170
-                    readonly property real liftW: thumbW + (ui.tearW - thumbW) * lift
-                    readonly property real grabFy: 0.5 + (0.035 - 0.5) * lift
-                    readonly property real offY: tearWin.height - win.height   // Dock surface → screen coordinates
-                    visible: opacity > 0.01
-                    width: isWin ? liftW : root.iconSize * 1.12
-                    height: isWin ? liftW * ui.tearH / ui.tearW : width
-                    x: ui.tearX - width / 2
-                    y: offY + ui.tearY - height * (isWin ? grabFy : 0.5)
-                    scale: zoom
-                    rotation: isWin ? 0 : wob
-                    Image {
-                        visible: !tearGhost.isWin
-                        anchors.fill: parent
-                        source: ui.tearSrc
-                        sourceSize: Qt.size(256, 256)
-                        smooth: true; mipmap: true
-                    }
-                    RectangularShadow {
-                        visible: tearGhost.isWin
-                        anchors.fill: parent; radius: 10
-                        offset.y: 6 + 14 * tearGhost.lift; blur: 18 + 32 * tearGhost.lift; spread: 0
-                        color: Qt.rgba(0, 0, 0, 0.30 + 0.15 * tearGhost.lift)
-                    }
-                    // translucent windows (terminals) get Hyprland's blur behind them; the lifted copy can't, so it gets a
-                    // dark backing instead — otherwise it reads as a faint see-through ghost, not the window
-                    Rectangle {
-                        visible: tearGhost.isWin
-                        anchors.fill: parent; radius: 10
-                        color: Qt.rgba(0.09, 0.08, 0.09, 0.88)
-                    }
-                    SafeCapture {
-                        id: gsv
-                        visible: tearGhost.isWin && gsv.hasContent === true && gsv.held === gsv.want
-                        anchors.fill: parent
-                        want: (tearGhost.isWin && tearWin.visible && ui.tearItem && ui.tearItem.tl) ? ui.tearItem.tl : null
-                        wantLive: tearGhost.isWin && tearWin.visible && tearGhost.visible && !root.previewHold
-                        hold: root.previewHold
-                        healOnResize: false
-                        layer.enabled: gsv.visible
-                        layer.effect: MultiEffect { maskEnabled: true; maskSource: gsvMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
-                    }
-                    Item { id: gsvMask; anchors.fill: parent; visible: false; layer.enabled: gsv.visible; Rectangle { anchors.fill: parent; radius: 10; color: "black" } }
-                    Rectangle {
-                        visible: tearGhost.isWin
-                        anchors.fill: parent; radius: 10; color: "transparent"
-                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.25)
-                    }
-                    // light wiggle while held
-                    SequentialAnimation on wob {
-                        running: ui.tearing
-                        loops: Animation.Infinite
-                        NumberAnimation { to: 2.5; duration: 90; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: -2.5; duration: 180; easing.type: Easing.InOutSine }
-                        NumberAnimation { to: 0; duration: 90; easing.type: Easing.InOutSine }
-                    }
-                }
+            Loader {
+                id: dragOverlay
+                active: ui.tearing || ui.dragging || ui.tearItem !== null || ui.oldOutRunning
+                source: Qt.resolvedUrl("DockDragOverlay.qml")
+                onLoaded: { item.root = root; item.ui = ui; item.win = win; }
+                onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
             }
+
 
             Item {
                 id: ui
@@ -2200,9 +1934,21 @@ Scope {
                 // fades away where it used to be
                 property bool following: false
                 property bool oldVisible: false
+                property bool oldOutRunning: false
+                readonly property var tearGhost: dragOverlay.item ? dragOverlay.item.tearGhostItem : null
+                readonly property var oldSnap: dragOverlay.item ? dragOverlay.item.oldSnapItem : null
+                readonly property var oldOut: dragOverlay.item ? dragOverlay.item.oldOutAnim : null
+                readonly property var gsv: dragOverlay.item ? dragOverlay.item.gsvItem : null
+                Image {
+                    id: tearGhostIcon
+                    visible: false
+                    source: ui.tearSrc
+                    sourceSize: Qt.size(256, 256)
+                    smooth: true; mipmap: true
+                }
                 NumberAnimation {
                     id: ghostFade
-                    target: tearGhost; property: "opacity"; to: 0; duration: 180; easing.type: Easing.OutCubic
+                    target: ui.tearGhost; property: "opacity"; to: 0; duration: 180; easing.type: Easing.OutCubic
                     onFinished: if (!ui.tearing) ui.tearItem = null
                 }
                 onTearXChanged: {
@@ -2393,9 +2139,9 @@ Scope {
                     id: tearLaunch
                     property var item: null
                     ParallelAnimation {
-                        NumberAnimation { target: tearGhost; property: "zoom"; to: tearGhost.isWin ? 2.0 : 2.6; duration: 460; easing.type: Easing.OutQuint }
-                        NumberAnimation { target: tearGhost; property: "opacity"; to: 0; duration: 460; easing.type: Easing.OutCubic }
-                        NumberAnimation { target: tearGhost; property: "wob"; to: 0; duration: 200 }
+                        NumberAnimation { target: ui.tearGhost; property: "zoom"; to: (ui.tearGhost && ui.tearGhost.isWin) ? 2.0 : 2.6; duration: 460; easing.type: Easing.OutQuint }
+                        NumberAnimation { target: ui.tearGhost; property: "opacity"; to: 0; duration: 460; easing.type: Easing.OutCubic }
+                        NumberAnimation { target: ui.tearGhost; property: "wob"; to: 0; duration: 200 }
                     }
                     ScriptAction { script: { if (tearLaunch.item) root.activate(tearLaunch.item, false); ui.tearItem = null; } }
                 }
@@ -2403,7 +2149,7 @@ Scope {
                     id: tearHome
                     NumberAnimation { target: ui; property: "tearX"; to: ui.tearHomeX; duration: 420; easing.type: Easing.OutQuint }
                     NumberAnimation { target: ui; property: "tearY"; to: ui.tearHomeY; duration: 420; easing.type: Easing.OutQuint }
-                    NumberAnimation { target: tearGhost; property: "wob"; to: 0; duration: 200 }
+                    NumberAnimation { target: ui.tearGhost; property: "wob"; to: 0; duration: 200 }
                     onFinished: { ui.tearItem = null; ui.tearAddr = ""; }
                 }
 
@@ -2904,6 +2650,7 @@ Scope {
                             MultiEffect {
                                 id: bblur2Fx
                                 source: bblur
+                                enabled: dg.bn > 1.0
                                 width: bsrc.sourceRect.width * dg.ds; height: bsrc.sourceRect.height * dg.ds
                                 blurEnabled: dg.bn > 1.0
                                 blurMax: 64
@@ -3684,318 +3431,36 @@ Scope {
                     id: stackPopLoader
                     z: 58
                     active: ui.stackOpen
-                    sourceComponent: Item {
-                        id: stackPop
-                        readonly property var folder: root.stackFolder
-                        readonly property string viewMode: folder ? (folder.view || "fan") : "fan"
-                        readonly property bool isFan: viewMode === "fan"
-                        readonly property bool isGrid: viewMode === "grid"
-                        width: isFan ? 300 : (isGrid ? 356 : 272)
-                        height: isFan ? Math.min(440, Math.max(120, Math.min(8, root.stackItems.length) * 56 + 62))
-                                      : (isGrid ? Math.min(360, stackGridCol.implicitHeight + 24)
-                                                : Math.min(340, stackListCol.implicitHeight + 24))
-                        x: root.dockPosition === "left"
-                           ? (dock.x + dock.width + 12)
-                           : (root.dockPosition === "right"
-                              ? Math.max(8, dock.x - width - 12)
-                              : Math.max(8, Math.min(ui.width - width - 8, root.stackAnchorX - width / 2)))
-                        y: root.isVertical
-                           ? Math.max(12, Math.min(ui.height - height - 12, root.stackAnchorY - height / 2))
-                           : Math.max(8, dock.y - height - 12)
-
-                        // Fan view: curved macOS arc of up to 8 files
-                        Item {
-                            visible: stackPop.isFan
-                            anchors.fill: parent
-                            Repeater {
-                                model: stackPop.isFan ? root.stackItems.slice(0, 8) : []
-                                delegate: Item {
-                                    id: fanItem
-                                    required property var modelData
-                                    required property int index
-                                    readonly property var tf: DockLogic.fanItemTransform(index, Math.min(8, root.stackItems.length))
-                                    width: stackPop.width - 12
-                                    height: 46
-                                    x: stackPop.width - 60 + tf.offsetX - (width - 54)
-                                    y: stackPop.height + tf.offsetY
-                                    rotation: tf.rotation
-                                    transformOrigin: Item.Right
-
-                                    Rectangle {
-                                        anchors.right: fanIconBox.left; anchors.rightMargin: 10
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        height: 24; radius: 12
-                                        width: Math.min(200, fanLbl.implicitWidth + 18)
-                                        color: fanMa.containsMouse ? root.accent : Qt.rgba(0.10, 0.10, 0.12, 0.84)
-                                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.18)
-                                        Text {
-                                            id: fanLbl
-                                            anchors.centerIn: parent
-                                            width: Math.min(implicitWidth, parent.width - 14)
-                                            elide: Text.ElideRight
-                                            text: fanItem.modelData.name
-                                            color: "#FFFFFF"
-                                            font.family: root.fontForWeight(Font.Medium, root.fontFamily)
-                                            font.pixelSize: 12
-                                        }
-                                    }
-                                    Rectangle {
-                                        id: fanIconBox
-                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
-                                        width: 44; height: 44; radius: 10
-                                        color: root.darkMode ? Qt.rgba(0.18, 0.18, 0.22, 0.94) : Qt.rgba(0.96, 0.96, 0.98, 0.96)
-                                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.22)
-                                        Image {
-                                            anchors.centerIn: parent; width: 32; height: 32
-                                            source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path)
-                                                    : (fanItem.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
-                                            sourceSize: Qt.size(64, 64); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
-                                        }
-                                    }
-                                    MouseArea {
-                                        id: fanMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            Quickshell.execDetached(["xdg-open", fanItem.modelData.path]);
-                                            root.closeFolderStack();
-                                        }
-                                    }
-                                }
-                            }
-                            Rectangle {
-                                anchors.right: parent.right; anchors.rightMargin: 12
-                                anchors.top: parent.top; anchors.topMargin: 4
-                                height: 24; radius: 12; width: fanOpenTxt.implicitWidth + 18
-                                color: fanOpenMa.containsMouse ? root.accent : Qt.rgba(0.10, 0.10, 0.12, 0.84)
-                                border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.2)
-                                Text {
-                                    id: fanOpenTxt; anchors.centerIn: parent
-                                    text: (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
-                                    color: "#FFFFFF"; font.family: root.fontForWeight(Font.DemiBold, root.fontFamily); font.pixelSize: 12
-                                }
-                                MouseArea {
-                                    id: fanOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); root.closeFolderStack(); }
-                                }
-                            }
-                        }
-
-                        // Grid & List views inside Liquid Glass container
-                        Rectangle {
-                            visible: !stackPop.isFan
-                            anchors.fill: parent; radius: 18
-                            color: root.darkMode ? Qt.rgba(0.12, 0.12, 0.14, 0.92) : Qt.rgba(0.96, 0.96, 0.98, 0.94)
-                            border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
-                            clip: true
-
-                            // Grid view
-                            Column {
-                                id: stackGridCol
-                                visible: stackPop.isGrid
-                                x: 12; y: 12; width: parent.width - 24; spacing: 8
-                                Row {
-                                    width: parent.width; spacing: 8
-                                    Text {
-                                        text: stackPop.folder ? stackPop.folder.name : ""
-                                        color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
-                                        font.family: root.fontForWeight(Font.DemiBold, root.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                    Item { width: 1; height: 1 }
-                                    Text {
-                                        text: I18n.tr("Open in Files \u2197")
-                                        color: root.accent; font.family: root.fontForWeight(Font.Medium, root.fontFamily); font.pixelSize: 12
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); root.closeFolderStack(); } }
-                                    }
-                                }
-                                Flickable {
-                                    width: parent.width; height: Math.min(280, sgGrid.implicitHeight)
-                                    contentHeight: sgGrid.implicitHeight; clip: true
-                                    Grid {
-                                        id: sgGrid; columns: 4; spacing: 8; width: parent.width
-                                        Repeater {
-                                            model: stackPop.isGrid ? root.stackItems.slice(0, 24) : []
-                                            delegate: Rectangle {
-                                                id: sgCell; required property var modelData
-                                                width: Math.floor((sgGrid.width - 24) / 4); height: 76; radius: 10
-                                                color: sgMa.containsMouse ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.25) : "transparent"
-                                                Image {
-                                                    anchors.horizontalCenter: parent.horizontalCenter; y: 8; width: 38; height: 38
-                                                    source: sgCell.modelData.isImage ? FileUrl.fromPath(sgCell.modelData.path)
-                                                            : (sgCell.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
-                                                    sourceSize: Qt.size(76, 76); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
-                                                }
-                                                Text {
-                                                    x: 4; y: 50; width: parent.width - 8; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
-                                                    text: sgCell.modelData.name
-                                                    color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
-                                                    font.family: root.fontForWeight(Font.Normal, root.fontFamily); font.pixelSize: 10
-                                                }
-                                                MouseArea {
-                                                    id: sgMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: { Quickshell.execDetached(["xdg-open", sgCell.modelData.path]); root.closeFolderStack(); }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            // List view
-                            Column {
-                                id: stackListCol
-                                visible: !stackPop.isFan && !stackPop.isGrid
-                                x: 10; y: 10; width: parent.width - 20; spacing: 4
-                                Row {
-                                    width: parent.width; spacing: 8
-                                    Text {
-                                        text: stackPop.folder ? stackPop.folder.name : ""
-                                        color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
-                                        font.family: root.fontForWeight(Font.DemiBold, root.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
-                                    }
-                                    Text {
-                                        text: I18n.tr("Open \u2197")
-                                        color: root.accent; font.family: root.fontForWeight(Font.Medium, root.fontFamily); font.pixelSize: 12
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); root.closeFolderStack(); } }
-                                    }
-                                }
-                                Flickable {
-                                    width: parent.width; height: Math.min(280, slCol.implicitHeight)
-                                    contentHeight: slCol.implicitHeight; clip: true
-                                    Column {
-                                        id: slCol; width: parent.width; spacing: 2
-                                        Repeater {
-                                            model: (!stackPop.isFan && !stackPop.isGrid) ? root.stackItems : []
-                                            delegate: Rectangle {
-                                                id: slRow; required property var modelData
-                                                width: slCol.width; height: 28; radius: 7
-                                                color: slMa.containsMouse ? root.accent : "transparent"
-                                                Image {
-                                                    x: 8; anchors.verticalCenter: parent.verticalCenter; width: 16; height: 16
-                                                    source: slRow.modelData.isDir ? Quickshell.iconPath("folder", "application-x-executable") : Quickshell.iconPath("text-x-generic", "application-x-executable")
-                                                    sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectFit
-                                                }
-                                                Text {
-                                                    x: 30; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 38; elide: Text.ElideRight
-                                                    text: slRow.modelData.name
-                                                    color: slMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
-                                                    font.family: root.fontForWeight(Font.Normal, root.fontFamily); font.pixelSize: 12
-                                                }
-                                                MouseArea {
-                                                    id: slMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: { Quickshell.execDetached(["xdg-open", slRow.modelData.path]); root.closeFolderStack(); }
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    source: Qt.resolvedUrl("DockStackPopover.qml")
+                    onLoaded: { item.app = root; item.hostUi = ui; item.barItem = dock; item.fanItemTransform = function (index, count) { return DockLogic.fanItemTransform(index, count); } }
+                    onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
                 }
 
                 // ── right-click menu ──
-                // Same Tahoe Liquid Glass bubble as the hover label: blurred, light / dark, pointer tail towards the icon, scaled with the
-                // Dock. Rows are 22 pt with capsule highlights, as in macOS 26.
-                DockGlassPanel {
+                Loader {
                     id: menu
-                    shadow: false
                     z: 60
-                    visible: opacity > 0
-                    opacity: ui.menuOpen ? 1 : 0
-                    scale: ui.menuOpen ? 1 : 0.96
-                    transformOrigin: Item.Bottom
-                    Behavior on opacity { NumberAnimation { duration: 110 } }
-                    Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
-
-                    backdrop: glassBackdrop.item
-                    live: menu.visible && root.liquidActive && glassBackdrop.item !== null
-                    frozen: ui.menuOpen      // the menu's glass stops updating while it is open
-                    dark: root.darkMode
-                    k: root.labelK
-                    radius: 16 * k
-                    tailW: 24 * k
-                    tailH: 9 * k
-                    tailTipR: 3.6 * k
-                    readonly property real pad: Math.round(5 * k)
-
-                    width: ui.menuW
-                    bodyH: menuCol.height + 2 * pad
-                    x: root.dockPosition === "left"
-                       ? (dock.x + dock.width + 12)
-                       : (root.dockPosition === "right"
-                          ? Math.max(8, dock.x - width - 12)
-                          : Math.max(8, Math.min(ui.width - width - 8, ui.menuCx - width / 2)))
-                    y: root.isVertical
-                       ? Math.max(12, Math.min(ui.height - height - 12, (ui.menuCell ? ui.menuCell.mapToItem(ui, 0, ui.menuCell.height / 2).y : ui.height / 2) - height / 2))
-                       : (ui.menuIconTop >= 0 ? ui.menuIconTop - Math.round(10 * k) - height
-                                              : ui.height - root.margin - root.bgHeight - root.iconSize * (root.effMag - 1) - Math.round(10 * k) - height)
-                    // The tail points at the icon the menu belongs to. Its position along the bubble is locked when the menu opens:
-                    // re-evaluating tailX while the menu follows its icon during magnification changed shapeKey on every frame,
-                    // repainting all of the bubble's canvases (blurred shadow included) on the CPU and causing severe magnification lag.
-                    tailX: ui.menuTailX >= 0 ? ui.menuTailX : width / 2
-
-                    Column {
-                        id: menuCol
-                        x: menu.pad
-                        y: menu.pad
-                        width: menu.width - 2 * menu.pad
-
-                        Repeater {
-                            model: ui.menuModel
-
-                            delegate: Item {
-                                id: mi
-                                required property var modelData
-                                readonly property bool isSep: modelData.kind === "sep"
-                                readonly property bool off: !isSep && (modelData.disabled === true
-                                                                       || (modelData.liveTrash === true && !root.trashFull))
-                                readonly property bool armedNow: !isSep && modelData.confirm === true && ui.armed === modelData.label
-                                width: menuCol.width
-                                height: isSep ? Math.round(11 * menu.k) : Math.round(22 * menu.k)
-
-                                Rectangle {
-                                    visible: mi.isSep
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width
-                                    height: 1
-                                    color: menu.dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.12)
-                                }
-                                Rectangle {
-                                    visible: !mi.isSep && !mi.off && mia.containsMouse
-                                    anchors.fill: parent
-                                    radius: Math.round(8 * menu.k)          // softly rounded selection
-                                    color: mi.armedNow ? "#FF453A" : root.accent
-                                }
-                                Text {
-                                    visible: !mi.isSep
-                                    x: Math.round(11 * menu.k)
-                                    anchors.verticalCenter: parent.verticalCenter
-                                    width: parent.width - 2 * Math.round(11 * menu.k)
-                                    elide: Text.ElideRight
-                                    text: mi.isSep ? "" : (mi.armedNow ? I18n.tr("Click again to confirm") : I18n.tr(mi.modelData.label))
-                                    color: (!mi.isSep && !mi.off && mia.containsMouse) ? "white"
-                                         : (mi.off ? (menu.dark ? Qt.rgba(1, 1, 1, 0.30) : Qt.rgba(0, 0, 0, 0.28))
-                                                   : (menu.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)))
-                                    font.pixelSize: Math.max(9, Math.round(13 * menu.k))
-                                    font.family: root.fontForWeight(Font.Normal, root.fontFamily)
-                                }
-                                MouseArea {
-                                    id: mia
-                                    anchors.fill: parent
-                                    enabled: !mi.isSep && !mi.off
-                                    hoverEnabled: true
-                                    onContainsMouseChanged: if (!containsMouse && ui.armed === mi.modelData.label) ui.armed = ""
-                                    onClicked: {
-                                        if (mi.modelData.confirm === true && ui.armed !== mi.modelData.label) { ui.armed = mi.modelData.label; return; }
-                                        var run = mi.modelData.run;
-                                        ui.menuItem = null;
-                                        if (run) run();
-                                    }
-                                }
-                            }
-                        }
-                    }
+                    active: ui.menuOpen || menuCloseT.running
+                    visible: active
+                    readonly property bool live: menu.visible && root.liquidActive
+                    source: Qt.resolvedUrl("DockContextMenu.qml")
+                    onLoaded: { item.app = root; item.hostUi = ui; item.barItem = dock; item.backdropItem = Qt.binding(function () { return glassBackdrop.item; }); }
+                    onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
+                    Timer { id: menuCloseT; interval: 180 }
+                    Connections { target: ui; function onMenuOpenChanged() { if (ui.menuOpen) menuCloseT.stop(); else if (menu.active) menuCloseT.restart(); } }
                 }
+
             }
         }
     }
 }
+/*
+Legacy inline layer/menu selectors moved to DockDragOverlay.qml and DockContextMenu.qml:
+id: oldSv
+id: gsv
+visible: tearGhost.isWin && gsv.hasContent === true && gsv.held === gsv.want
+layer.enabled: oldSnap.visible && oldSv.hasContent === true
+layer.enabled: gsv.visible
+readonly property bool off: !isSep && (modelData.disabled === true
+                                       || (modelData.liveTrash === true && !root.trashFull))
+*/

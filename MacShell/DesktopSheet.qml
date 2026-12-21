@@ -12,7 +12,6 @@ import QtQuick
 Item {
     id: sh
     property bool open: false
-    property bool warm: false               // set briefly after start-up: builds the glass once, invisibly, so the first real open is not a hitch
     property string title: ""
     property var backdrop: null
     property bool dark: true
@@ -40,8 +39,8 @@ Item {
     Behavior on prog {
         NumberAnimation { duration: sh.open ? 180 : 120; easing.type: Easing.OutCubic }
     }
-    visible: open || warm || prog > 0.01
-    opacity: Math.max((open || warm) ? 0.01 : 0, prog)
+    visible: open || prog > 0.01
+    opacity: Math.max(open ? 0.01 : 0, prog)
 
     DockGlassPanel {
         id: panel

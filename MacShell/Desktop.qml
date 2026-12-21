@@ -68,7 +68,9 @@ Scope {
     onUseStacksChanged: stackTick()
     onStackGroupByChanged: stackTick()
     property var places: ({})               // "screen::name" → { x, y }
-    property bool sheetsWarmed: false       // one screen's sheets were warmed up this process (see PanelWindow.warm)
+    property bool anySheetOpen: false
+    property bool desktopMenuOpen: false
+    property bool dragActive: false
 
     // ── selection (path → true) ──
     property var selection: ({})
@@ -695,9 +697,13 @@ Scope {
 
     Variants {
         model: root.enabled ? Quickshell.screens : []
-        PanelWindow {
-            id: w
+        Loader {
+            id: winL
             required property var modelData
+            active: root.items.length > 0 || root.anySheetOpen || root.desktopMenuOpen || root.dragActive
+            sourceComponent: PanelWindow {
+            id: w
+            property var modelData: winL.modelData
             screen: modelData
             property int widgetRevision: root.hub && root.hub.widgets ? root.hub.widgets.rev : 0
             property real widgetScale: root.hub && root.hub.widgets ? root.hub.widgets.widgetScale : 1
@@ -710,7 +716,7 @@ Scope {
             color: "transparent"
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
-            WlrLayershell.keyboardFocus: (emojiSheet.open && !root.picking)
+            WlrLayershell.keyboardFocus: (emojiSheetL.open && !root.picking)
                                          ? WlrKeyboardFocus.Exclusive
                                          : (root.selectionCount > 0 ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None)
 
@@ -735,21 +741,14 @@ Scope {
                 }
             }
 
-            // any glass (a sheet of this window) on screen?
-            readonly property bool glassNeeded: previewSheet.visible || picSheet.visible || glyphSheet.visible || emojiSheet.visible
-            // Shortly after start-up every sheet is shown once at opacity 0.01: the glass (shaders, blur and mask objects, canvases) gets
-            // built and compiled then, instead of during the first real Quick Preview. Only one screen does that at start-up; the
-            // others (and windows re-made after a monitor change) warm up the first time the pointer reaches them.
-            property bool warm: false
-            property bool warmed: false
-            function warmUp() { if (warmed) return; warmed = true; root.sheetsWarmed = true; warm = true; warmOff.start(); }
-            Timer { running: !root.sheetsWarmed; interval: 3000; onTriggered: if (!root.sheetsWarmed) w.warmUp() }
-            Timer { id: warmOff; interval: 1500; onTriggered: w.warm = false }
+            readonly property bool glassNeeded: previewSheetL.active || picSheetL.active || glyphSheetL.active || emojiSheetL.active
             // the right-click menu's window (DesktopContextOverlay.qml) while it is loaded, and whether its Rename / Add Folder sheet is open
             readonly property var ctxOverlay: ctxL.item
             readonly property bool ctxSheetOpen: !!ctxOverlay && ctxOverlay.sheetOpen
-            readonly property bool sheetOpen: ctxSheetOpen || previewSheet.open || picSheet.open || glyphSheet.open || emojiSheet.open
-            function closeSheets() { if (ctxOverlay) ctxOverlay.closeSheets(); previewSheet.open = false; picSheet.open = false; glyphSheet.open = false; emojiSheet.open = false; }
+            readonly property bool sheetOpen: ctxSheetOpen || previewSheetL.open || picSheetL.open || glyphSheetL.open || emojiSheetL.open
+            onSheetOpenChanged: root.anySheetOpen = sheetOpen
+            onDragActiveChanged: root.dragActive = dragActive
+            function closeSheets() { if (ctxOverlay) ctxOverlay.closeSheets(); previewSheetL.open = false; picSheetL.open = false; glyphSheetL.open = false; emojiSheetL.open = false; }
             // puts a sheet in the middle of the band between the top bar and the Dock, off the widgets
             function placeSheet(sh) {
                 var top = root.barBottom() + 8;
@@ -882,9 +881,6 @@ Scope {
             Item {
                 id: iconLayer
                 anchors.fill: parent
-                HoverHandler { enabled: !w.warmed; onHoveredChanged: if (hovered) w.warmUp() }
-
-
                 // A local monitor-sized wallpaper copy is the source for the sheets' glass.
                 // It is never visible on screen: opacity 0 (a ShaderEffectSource ignores its source's own opacity, the same idiom the
                 // Bar's backdrop uses). Drawn normally it was a full-screen opaque picture that covered the desktop widgets, which is
@@ -1167,6 +1163,7 @@ Scope {
                     id: dctx
                     property var item: undefined
                     readonly property bool open: item !== undefined
+                    onOpenChanged: root.desktopMenuOpen = open
                     property real clickX: 0
                     property real clickY: 0
                     signal shown()          // a new right-click: the overlay places the menu for it
@@ -1210,8 +1207,8 @@ Scope {
                         }
                         else if (k === "ql" && it) {
                             if (a.hub && a.hub.quickLook && !it.isStack) a.hub.quickLook.openPath(it.path);
-                            else if (it.kind === "Image") picSheet.begin(it);
-                            else previewSheet.begin(it);
+                            else if (it.kind === "Image") picSheetL.begin(it);
+                            else previewSheetL.begin(it);
                         }
                         else if (k === "stacks") { a.useStacks = !a.useStacks; a.activeStack = null; }
                         else if (k === "stackmode") { a.stackGroupBy = a.stackGroupBy === "kind" ? "date" : "kind"; a.activeStack = null; }
@@ -1219,8 +1216,8 @@ Scope {
                         else if (k === "link") w.ctxOverlay.beginLink();
                         else if (k === "settings" && a.dock) a.dock.openPrefs("dock");
                         else if (k === "widgets" && a.dock) a.dock.openPrefs("widgets");
-                        else if (k === "glyph") glyphSheet.begin(sel.filter(function (s2) { return s2.isDir; }).map(function (s2) { return s2.path; }));
-                        else if (k === "emoji") emojiSheet.begin(sel.filter(function (s2) { return s2.isDir; }));
+                        else if (k === "glyph") glyphSheetL.begin(sel.filter(function (s2) { return s2.isDir; }).map(function (s2) { return s2.path; }));
+                        else if (k === "emoji") emojiSheetL.begin(sel.filter(function (s2) { return s2.isDir; }));
                         else if (k.indexOf("color:") === 0) {
                             var dirs = sel.filter(function (s2) { return s2.isDir; }).map(function (s2) { return s2.path; });
                             a.setFolderColor(dirs, k.substring(6));
@@ -1257,9 +1254,23 @@ Scope {
                 }
 
                 // ───────── Quick Preview ─────────
-                DesktopSheet {
-                    warm: w.warm
+                Loader {
+                    id: previewSheetL
+                    property bool open: false
+                    property alias settleTimer: previewSettleT
+                    property var pendingBegin: null
+                    readonly property int probeCap: 4096
+                    active: open || settleTimer.running
+                    onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    function begin(it) {
+                        settleTimer.restart();
+                        if (item) item.begin(it); else pendingBegin = it;
+                    }
+                    onLoaded: if (pendingBegin !== null) { var it = pendingBegin; pendingBegin = null; item.begin(it); }
+                    Timer { id: previewSettleT; interval: 30000; onTriggered: if (!previewSheetL.open) Qt.callLater(function () { gc(); }) }
+                    sourceComponent: DesktopSheet {
                     id: previewSheet
+                    open: previewSheetL.open
                     z: 60
                     property var item: null
                     title: I18n.tr("Quick Preview")
@@ -1274,7 +1285,7 @@ Scope {
                     property int lockedRows: 4
                     property bool pending: false
                     contentH: 96 + lockedRows * 20 + 18
-                    onCloseRequested: open = false
+                    onCloseRequested: previewSheetL.open = false
                     function begin(it) {
                         item = it;
                         pending = true;
@@ -1288,7 +1299,7 @@ Scope {
                         w.placeSheet(previewSheet);
                         var c = w.iconCenter(item);
                         ox = c.x - x; oy = c.y - y;
-                        open = true;
+                        previewSheetL.open = true;
                     }
                     Timer { id: pvWait; interval: 400; onTriggered: previewSheet.openNow() }
                     Connections { target: root; function onInfoChanged() { if (previewSheet.pending && root.info && root.info.ready) previewSheet.openNow(); } }
@@ -1376,13 +1387,27 @@ Scope {
                         }
                     }
                 }
+                }
 
                 // ───────── Quick Preview of a picture ─────────
                 // Light weight on purpose (see PictureSheet.qml): the glass sheet repaints CPU canvases whenever it changes size, which
                 // is what made big pictures lag.
-                PictureSheet {
-                    warm: w.warm
+                Loader {
+                    id: picSheetL
+                    property bool open: false
+                    property alias settleTimer: picSettleT
+                    property var pendingBegin: null
+                    active: open || settleTimer.running
+                    onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    function begin(it) {
+                        settleTimer.restart();
+                        if (item) item.begin(it); else pendingBegin = it;
+                    }
+                    onLoaded: if (pendingBegin !== null) { var it = pendingBegin; pendingBegin = null; item.begin(it); }
+                    Timer { id: picSettleT; interval: 30000; onTriggered: if (!picSheetL.open) Qt.callLater(function () { gc(); }) }
+                    sourceComponent: PictureSheet {
                     id: picSheet
+                    open: picSheetL.open
                     z: 60
                     backdrop: desktopGlassBackdrop
                     dark: root.darkMode
@@ -1391,7 +1416,7 @@ Scope {
                     maxW: w.width * 0.30 - 2 * pad
                     maxH: w.height * 0.30 - headH - pad - Math.round(2 * k)
                     property bool pending: false
-                    onCloseRequested: open = false
+                    onCloseRequested: picSheetL.open = false
                     function begin(it) {
                         item = it;
                         var url = FileUrl.fromPath(it.path);
@@ -1405,26 +1430,40 @@ Scope {
                     function openNow() {
                         pending = false; pendTimer.stop();
                         w.placeSheet(picSheet);
-                        open = true;
+                        picSheetL.open = true;
                     }
                     // a picture that cannot be read (or takes far too long) falls back to the info card
                     function fallback() {
                         var it = item;
                         pending = false; pendTimer.stop();
-                        if (it) previewSheet.begin(it);
+                        if (it) previewSheetL.begin(it);
                     }
                     onPictureReady: if (pending) openNow()
                     onPictureFailed: if (pending) fallback()
                     Timer { id: pendTimer; interval: 3000; onTriggered: picSheet.fallback() }
                     // once it has closed, let go of the picture so it does not stay in memory
-                    Timer { id: freeTimer; interval: 600; onTriggered: if (!picSheet.open && !picSheet.pending) picSheet.source = "" }
+                    Timer { id: freeTimer; interval: 600; onTriggered: if (!picSheetL.open && !picSheet.pending) picSheet.source = "" }
                     onOpenChanged: { if (open) freeTimer.stop(); else freeTimer.restart(); }
+                }
                 }
 
                 // ───────── Folder Icon (pick the symbol on a folder) ─────────
-                DesktopSheet {
-                    warm: w.warm
+                Loader {
+                    id: glyphSheetL
+                    property bool open: false
+                    property alias settleTimer: glyphSettleT
+                    property var pendingBegin: null
+                    active: open || settleTimer.running
+                    onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    function begin(p) {
+                        settleTimer.restart();
+                        if (item) item.begin(p); else pendingBegin = p;
+                    }
+                    onLoaded: if (pendingBegin !== null) { var p = pendingBegin; pendingBegin = null; item.begin(p); }
+                    Timer { id: glyphSettleT; interval: 30000; onTriggered: if (!glyphSheetL.open) Qt.callLater(function () { gc(); }) }
+                    sourceComponent: DesktopSheet {
                     id: glyphSheet
+                    open: glyphSheetL.open
                     z: 60
                     property var paths: []
                     readonly property int cols: 6
@@ -1439,8 +1478,8 @@ Scope {
                     k: root.dock ? root.dock.labelK : 1
                     contentW: cols * 64 + 28
                     contentH: rows * 76 + 14
-                    onCloseRequested: open = false
-                    onHeightChanged: if (open) w.placeSheet(glyphSheet)
+                    onCloseRequested: glyphSheetL.open = false
+                    onHeightChanged: if (open) w.placeSheet(gs)
                     function begin(p) {
                         if (!p || p.length === 0) return;
                         if (!glyphScan.requested) {
@@ -1448,11 +1487,11 @@ Scope {
                             glyphScan.running = true;
                         }
                         paths = p;
-                        w.placeSheet(glyphSheet);
+                        w.placeSheet(gs);
                         ox = width / 2; oy = height / 2;
-                        open = true;
+                        glyphSheetL.open = true;
                     }
-                    function pick(g) { root.setFolderGlyph(paths, g); open = false; }
+                    function pick(g) { root.setFolderGlyph(paths, g); glyphSheetL.open = false; }
                     Grid {
                         x: Math.round(14 * glyphSheet.k); y: Math.round(4 * glyphSheet.k)
                         columns: glyphSheet.cols
@@ -1494,13 +1533,27 @@ Scope {
                         }
                     }
                 }
+                }
 
                 // ───────── Folder Emoji (put any emoji on a folder) ─────────
                 // A live preview of the folder on top, a search / paste bar, the category tabs and the full emoji set. Tapping an emoji puts it
                 // on the folder at once (tap the chosen one again, or "Remove Emoji", to take it off). The sheet stays open until Done.
-                DesktopSheet {
-                    warm: w.warm
+                Loader {
+                    id: emojiSheetL
+                    property bool open: false
+                    property alias settleTimer: emojiSettleT
+                    property var pendingBegin: null
+                    active: open || settleTimer.running
+                    onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    function begin(list) {
+                        settleTimer.restart();
+                        if (item) item.begin(list); else pendingBegin = list;
+                    }
+                    onLoaded: if (pendingBegin !== null) { var list = pendingBegin; pendingBegin = null; item.begin(list); }
+                    Timer { id: emojiSettleT; interval: 30000; onTriggered: if (!emojiSheetL.open) Qt.callLater(function () { gc(); }) }
+                    sourceComponent: DesktopSheet {
                     id: emojiSheet
+                    open: emojiSheetL.open
                     z: 60
                     property var items: []
                     property var paths: []
@@ -1525,15 +1578,15 @@ Scope {
                     k: root.dock ? root.dock.labelK : 1
                     contentW: 372
                     contentH: 424
-                    onCloseRequested: open = false
+                    onCloseRequested: emojiSheetL.open = false
                     function begin(list) {
                         if (!list || list.length === 0) return;
                         items = list;
                         paths = list.map(function (it) { return it.path; });
                         cat = 0; query = ""; emojiIn.text = "";
-                        w.placeSheet(emojiSheet);
+                        w.placeSheet(es);
                         ox = width / 2; oy = height / 2;
-                        open = true;
+                        emojiSheetL.open = true;
                         Qt.callLater(function () { emojiIn.forceActiveFocus(); });
                     }
                     function apply(e) { root.setFolderEmoji(paths, e); }
@@ -1613,8 +1666,8 @@ Scope {
                                     text = ""; emojiSheet.query = "";
                                 }
                             }
-                            Keys.onEscapePressed: emojiSheet.open = false
-                            onAccepted: emojiSheet.open = false
+                            Keys.onEscapePressed: emojiSheetL.open = false
+                            onAccepted: emojiSheetL.open = false
                             Text {
                                 visible: emojiIn.text === ""
                                 anchors.verticalCenter: parent.verticalCenter
@@ -1743,10 +1796,12 @@ Scope {
                             color: "white"
                             font.family: root.fam; font.weight: Font.DemiBold; font.pixelSize: Math.max(10, Math.round(13 * emojiSheet.k))
                         }
-                        MouseArea { id: dnMa; anchors.fill: parent; onClicked: emojiSheet.open = false }
+                        MouseArea { id: dnMa; anchors.fill: parent; onClicked: emojiSheetL.open = false }
                     }
                 }
+                }
 
+            }
             }
         }
     }
