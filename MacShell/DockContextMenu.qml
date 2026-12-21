@@ -35,7 +35,7 @@ DockGlassPanel {
                           ? Math.max(8, barItem.x - width - 12)
                           : Math.max(8, Math.min(hostUi.width - width - 8, hostUi.menuCx - width / 2)))
                     y: app.isVertical
-                       ? Math.max(12, Math.min(hostUi.height - height - 12, (hostUi.menuCell ? hostUi.menuCell.mapToItem(ui, 0, hostUi.menuCell.height / 2).y : hostUi.height / 2) - height / 2))
+                       ? Math.max(12, Math.min(hostUi.height - height - 12, (hostUi.menuCell ? hostUi.menuCell.mapToItem(hostUi, 0, hostUi.menuCell.height / 2).y : hostUi.height / 2) - height / 2))
                        : (hostUi.menuIconTop >= 0 ? hostUi.menuIconTop - Math.round(10 * k) - height
                                               : hostUi.height - app.margin - app.bgHeight - app.iconSize * (app.effMag - 1) - Math.round(10 * k) - height)
                     // The tail points at the icon the menu belongs to. Its position along the bubble is locked when the menu opens:

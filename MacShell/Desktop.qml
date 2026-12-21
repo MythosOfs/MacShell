@@ -1479,7 +1479,7 @@ Scope {
                     contentW: cols * 64 + 28
                     contentH: rows * 76 + 14
                     onCloseRequested: glyphSheetL.open = false
-                    onHeightChanged: if (open) w.placeSheet(gs)
+                    onHeightChanged: if (open) w.placeSheet(glyphSheet)
                     function begin(p) {
                         if (!p || p.length === 0) return;
                         if (!glyphScan.requested) {
@@ -1487,7 +1487,7 @@ Scope {
                             glyphScan.running = true;
                         }
                         paths = p;
-                        w.placeSheet(gs);
+                        w.placeSheet(glyphSheet);
                         ox = width / 2; oy = height / 2;
                         glyphSheetL.open = true;
                     }
@@ -1584,7 +1584,7 @@ Scope {
                         items = list;
                         paths = list.map(function (it) { return it.path; });
                         cat = 0; query = ""; emojiIn.text = "";
-                        w.placeSheet(es);
+                        w.placeSheet(emojiSheet);
                         ox = width / 2; oy = height / 2;
                         emojiSheetL.open = true;
                         Qt.callLater(function () { emojiIn.forceActiveFocus(); });

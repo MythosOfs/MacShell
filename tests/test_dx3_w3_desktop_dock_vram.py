@@ -60,6 +60,30 @@ class DesktopDockVramTests(unittest.TestCase):
         self.assertRegex(dock, r"sourceItem:\s*dg\.bn > 1\.0 \? bblur2Fx : null")
         self.assertRegex(dock, r"live:\s*dg\.bn > 1\.0 && dg\.fboLive")
 
+    def test_desktop_placesheet_only_uses_declared_ids(self):
+        src = read("Desktop.qml")
+        ids = set(re.findall(r"\bid:\s*([A-Za-z_]\w*)", src))
+        calls = re.findall(r"\.placeSheet\(\s*([A-Za-z_]\w*)\s*\)", src)
+        self.assertGreaterEqual(len(calls), 5, "placeSheet calls missing")
+        for arg in calls:
+            self.assertIn(arg, ids, f"placeSheet({arg}) references an unknown id")
+        for loader_id in ("previewSheetL", "picSheetL", "glyphSheetL", "emojiSheetL"):
+            self.assertIn(loader_id, ids)
+
+    def test_extracted_dock_files_declare_context_properties(self):
+        context = {
+            "DockDisplaysBackend.qml": ("dock", "bar"),
+            "DockDragOverlay.qml": ("root", "ui", "win"),
+            "DockStackPopover.qml": ("app", "hostUi", "barItem", "fanItemTransform"),
+            "DockContextMenu.qml": ("app", "hostUi", "barItem", "backdropItem"),
+        }
+        for name, props in context.items():
+            src = read(name)
+            for prop in props:
+                self.assertRegex(src, rf"property\s+(?:var|Item|QtObject)\s+{prop}\b", f"{name}: missing context property {prop}")
+        for name in ("DockStackPopover.qml", "DockContextMenu.qml"):
+            self.assertNotRegex(read(name), r"(?<![\w.])ui\.", f"{name}: unresolved ui context")
+
 
 if __name__ == "__main__":
     unittest.main()
