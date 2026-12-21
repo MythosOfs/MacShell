@@ -107,6 +107,13 @@ PanelWindow {
                     Qt.callLater(menu.placeNow);
                 }
             }
+            // Opened by `ipc call desktopmenu menu` before the desktop window had its first configure, the host was still at its
+            // default size (100, then 500 px) when the menu was placed: the clamp put it near the top-left instead of at the pointer.
+            Connections {
+                target: ov.host
+                function onWidthChanged() { if (menu.placed) menu.positionAt(); }
+                function onHeightChanged() { if (menu.placed) menu.positionAt(); }
+            }
             Column {
                 id: col
                 x: menu.pad; y: menu.pad; width: menu.width - 2 * menu.pad

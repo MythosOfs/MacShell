@@ -30,15 +30,16 @@ Item {
     // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
     // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
     // sustained motion like drag/resize/hover sweep), then drops `cap.wantLive` to false while keeping the
-    // capture source attached and refreshing via a few single-shot settle snaps with backoff (`idleSnapMs` 2.5 s
-    // -> 5 s -> `idleSnapMaxMs` 10 s). After `idleSnapLimit` snaps it stays quiet until the next activity: every
-    // snap wakes several threads (~60-90 wakeups), so endless 10 s snaps alone kept a static overlap at ~7 wakeups/s.
+    // capture source attached and refreshing via one single-shot settle snap `idleSnapMs` 2.5 s later (the backoff
+    // to `idleSnapMaxMs` only matters with a higher `idleSnapLimit`). After `idleSnapLimit` snaps it stays quiet until
+    // the next activity: every snap wakes several threads (~60-90 wakeups); three settle snaps and a 200 ms first burst
+    // added ~9 wakeups/s to the first 40 s of a static overlap.
     property bool paceIdle: false
-    property int initialBurstMs: 200
+    property int initialBurstMs: 150
     property int burstMs: 1300
     property int idleSnapMs: 2500
     property int idleSnapMaxMs: 10000
-    property int idleSnapLimit: 3
+    property int idleSnapLimit: 1
     property int activityTick: 0
     property bool burstActive: false
     property real burstStartedAt: 0
@@ -66,6 +67,10 @@ Item {
     function kick() { if (!settling && !hold) cap.kick(); }
     function triggerBurst() {
         if (!paceIdle || !wantLive || hold || cap.want === null) return;
+        // attached but no picture yet: Quickshell requests the first frame of a new capture itself, and that frame already shows
+        // where the window is. Streaming on top of it (the Dock created the capture because a window just reached it) was ~10
+        // frames of capture + glass redraw for a window that sits still.
+        if (cap.held && cap.hasContent !== true) return;
         const now = Date.now();
         idleSnapCount = 0;
         if (!burstActive) {
@@ -220,6 +225,9 @@ Item {
             if (cap.held !== null && glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
         }
         function onHasContentChanged() {
+            // the first picture of a new capture was taken after the window got there: it is the settled frame, no settle snap
+            // needed (motion from here on starts a burst, and the settle snap after it, as usual)
+            if (glassCap.hasContent && glassCap.paceIdle && !glassCap.burstActive) glassCap.idleSnapCount = glassCap.idleSnapLimit;
             if (!glassCap.fx) return;
             if (glassCap.hasContent) {
                 lostT.stop();

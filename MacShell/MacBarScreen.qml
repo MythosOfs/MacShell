@@ -100,7 +100,9 @@ Scope {
         z: 10
         active: false
         onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
-        Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) { popLoader.active = false; gc(); } }
+        Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) { popLoader.active = false; gc(); popFrameT.start(); } }
+        // the render thread frees the dropped tree's textures only when the window draws its next frame
+        Timer { id: popFrameT; interval: 250; onTriggered: if (popLoader.Window.window) popLoader.Window.window.update() }
     }
     // overlay (window switcher, wallpaper picker, OSD, Spotlight UI, notification popups): built while open, dropped 45 s after
     // it closed (cancelled by reopening), then the JS heap is collected so the dropped tree's memory goes back as well
@@ -110,7 +112,8 @@ Scope {
         active: false
         onOpenChanged: if (open) { overlayIdleT.stop(); active = true; } else if (active) overlayIdleT.restart()
         Component.onCompleted: if (open) active = true
-        Timer { id: overlayIdleT; interval: 45000; onTriggered: if (!overlayLoader.open) { overlayLoader.active = false; gc(); } }
+        Timer { id: overlayIdleT; interval: 45000; onTriggered: if (!overlayLoader.open) { overlayLoader.active = false; gc(); overlayFrameT.start(); } }
+        Timer { id: overlayFrameT; interval: 250; onTriggered: if (overlayLoader.Window.window) overlayLoader.Window.window.update() }
     }
     // geometry of a PopLoader's popover under the id NotificationPopups looks up (menuPop, cal, trayPop, kbPop)
     component PopGeom: QtObject {
@@ -733,7 +736,6 @@ Scope {
                         menuSubStack = [];
                         if (String(pop).indexOf("dbus:") === 0) { var dm = barRef.dbusMenus[parseInt(String(pop).substring(5), 10)]; if (dm) barRef.dbusAboutToShow(dm.id); }
                         if (pop !== "help") helpQuery = "";
-                        else helpFocusT.restart();
                         if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
                         if (pop !== "cc") ccEdit = false;
                         if (pop !== "cc") ccPage = "";
@@ -2497,7 +2499,6 @@ Scope {
                     }
 
                     // ═════════ dropdown menu (Apple / app / File / Edit / … + Searchable Help + DBusMenu submenus) ═════════
-                    Timer { id: helpFocusT; interval: 40; onTriggered: if (ui.pop === "help" && menuPopL.item && menuPopL.item.focusHelpSearch) menuPopL.item.focusHelpSearch() }
                     PopLoader {
                         id: menuPopL
                         open: ui.isMenu

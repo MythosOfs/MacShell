@@ -57,7 +57,7 @@ class LazyWindows(unittest.TestCase):
     def test_unload_collects_the_js_heap(self):
         bar = read("MacBarScreen.qml")
         for timer in ("popIdleT", "overlayIdleT"):
-            self.assertRegex(bar, rf"id: {timer}; interval: 45000; onTriggered: if \(![a-zA-Z]+\.open\) \{{ [a-zA-Z]+\.active = false; gc\(\); \}}")
+            self.assertRegex(bar, rf"id: {timer}; interval: 45000; onTriggered: if \(![a-zA-Z]+\.open\) \{{ [a-zA-Z]+\.active = false; gc\(\); [a-z]+FrameT\.start\(\); \}}")
 
     def test_spotlight_window_keeps_layer_and_focus(self):
         win = read("SpotlightWindow.qml")

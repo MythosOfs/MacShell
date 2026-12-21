@@ -20,7 +20,7 @@ export function qmlSource(file, prefix = "") {
     const unprefix = (text, ctx) => text.split(`${ctx}.lazyIds.`).join("")
         .split(`${ctx}.`).join(prefix);
     const backends = {};
-    for (const m of host.matchAll(/Loader \{ id: (\w+)L;[^\n]*?source: "(\w+\.qml)"; onLoaded: item\.(\w+) = root \}/g))
+    for (const m of host.matchAll(/Loader \{ id: (\w+)L;[^\n]*?setSource\(Qt\.resolvedUrl\("(\w+\.qml)"\), \{ (\w+): root \}\) \}/g))
         backends[m[1]] = { file: m[2], ctx: m[3], src: read(m[2]), used: new Set() };
     let out = "";
     let pos = 0;

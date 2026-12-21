@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 15_000
+STARTUP_LINE_BUDGET = 14_500
 LAZY_FILES = (
     "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
@@ -118,7 +118,8 @@ class LazyWiringTests(unittest.TestCase):
             self.assertRegex(bar, r'PopLoader \{\n\s*id: %s\n[\s\S]*?\n\s*Component\.onCompleted: %s\.setSource\(Qt\.resolvedUrl\("%s\.qml"\), \{'
                              % (lid, lid, file))
         self.assertRegex(bar, r"onOpenChanged: if \(open\) \{ popIdleT\.stop\(\); active = true; \} else popIdleT\.restart\(\)")
-        self.assertRegex(bar, r"interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); \}")
+        self.assertRegex(bar, r"interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); popFrameT\.start\(\); \}")
+        self.assertRegex(bar, r"id: popFrameT; interval: 250; onTriggered: if \(popLoader\.Window\.window\) popLoader\.Window\.window\.update\(\)")
         dock = read("MacDock")
         self.assertRegex(dock, r"onPrefsShownChanged: if \(prefsShown\) prefsUnloadT\.stop\(\); else prefsUnloadT\.restart\(\)")
         self.assertRegex(dock, r"interval: 45000; onTriggered: if \(!root\.prefsShown\) prefsLoader\.active = false")

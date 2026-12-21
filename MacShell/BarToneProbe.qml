@@ -8,11 +8,9 @@ Loader {
     property var probeScreen: null
     property bool usable: false
     sourceComponent: barRef ? barRef.toneProbeComp : null
-    onLoaded: {
-        item.tex = Qt.binding(function () { return probeLoader.tex; });
-        item.screen = Qt.binding(function () { return probeLoader.probeScreen; });
-        item.usable = Qt.binding(function () { return probeLoader.usable; });
-        barRef.toneProbeAdd(item);
-    }
+    Binding { target: probeLoader.item; property: "tex"; value: probeLoader.tex; when: probeLoader.item !== null }
+    Binding { target: probeLoader.item; property: "screen"; value: probeLoader.probeScreen; when: probeLoader.item !== null }
+    Binding { target: probeLoader.item; property: "usable"; value: probeLoader.usable; when: probeLoader.item !== null }
+    onLoaded: barRef.toneProbeAdd(item);
     Component.onDestruction: if (item) barRef.toneProbeDrop(item);
 }

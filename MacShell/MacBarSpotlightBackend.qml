@@ -12,13 +12,6 @@ import "MenuBar.js" as MenuBar
 
 Scope {
     property var barCtx: null
-    function updateScreenshotRenameSince() {
-        if (!barCtx.settingsReady) return;
-        if (!barCtx.screenshotSearchEnabled || !barCtx.screenshotAutoRename) barCtx.screenshotRenameSince = 0;
-        else if (barCtx.screenshotRenameSince === 0) barCtx.screenshotRenameSince = Date.now();
-    }
-    Connections { target: barCtx; function onScreenshotAutoRenameChanged() { updateScreenshotRenameSince(); } }
-    Connections { target: barCtx; function onScreenshotSearchEnabledChanged() { updateScreenshotRenameSince(); } }
     // recent files / folders for the Files button (assets/recent-files.sh)
     Process {
         id: recentProc

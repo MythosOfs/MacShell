@@ -8,11 +8,11 @@ Item {
     property var root: null
     property var ui: null
     property var win: null
-    readonly property Item tearGhostItem: tearGhost
-    readonly property Item oldSnapItem: oldSnap
-    readonly property var oldOutAnim: oldOut
-    readonly property Item gsvItem: gsv
     Binding { target: overlay.ui; property: "oldOutRunning"; value: oldOut.running; when: overlay.ui !== null }
+    Binding { target: overlay.ui; property: "tearGhost"; value: tearGhost; when: overlay.ui !== null }
+    Binding { target: overlay.ui; property: "oldSnap"; value: oldSnap; when: overlay.ui !== null }
+    Binding { target: overlay.ui; property: "oldOut"; value: oldOut; when: overlay.ui !== null }
+    Binding { target: overlay.ui; property: "gsv"; value: gsv; when: overlay.ui !== null }
     PanelWindow {
                 id: tearWin
                 screen: win.modelData

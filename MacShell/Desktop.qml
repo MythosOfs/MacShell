@@ -1379,14 +1379,17 @@ Scope {
                     readonly property int probeCap: 4096
                     active: open || settleTimer.running
                     onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    // the sheet takes the request itself, at once or as soon as it is built
                     function begin(it) {
                         settleTimer.restart();
-                        if (item) item.begin(it); else pendingBegin = it;
+                        pendingBegin = it;
                     }
-                    onLoaded: if (pendingBegin !== null) { var it = pendingBegin; pendingBegin = null; item.begin(it); }
                     Timer { id: previewSettleT; interval: 30000; onTriggered: if (!previewSheetL.open) Qt.callLater(function () { gc(); }) }
                     sourceComponent: DesktopSheet {
                     id: previewSheet
+                    function takeBegin() { var v = previewSheetL.pendingBegin; if (v === null) return; previewSheetL.pendingBegin = null; previewSheet.begin(v); }
+                    Component.onCompleted: takeBegin()
+                    Connections { target: previewSheetL; function onPendingBeginChanged() { previewSheet.takeBegin(); } }
                     open: previewSheetL.open
                     z: 60
                     property var item: null
@@ -1516,14 +1519,17 @@ Scope {
                     property var pendingBegin: null
                     active: open || settleTimer.running
                     onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    // the sheet takes the request itself, at once or as soon as it is built
                     function begin(it) {
                         settleTimer.restart();
-                        if (item) item.begin(it); else pendingBegin = it;
+                        pendingBegin = it;
                     }
-                    onLoaded: if (pendingBegin !== null) { var it = pendingBegin; pendingBegin = null; item.begin(it); }
                     Timer { id: picSettleT; interval: 30000; onTriggered: if (!picSheetL.open) Qt.callLater(function () { gc(); }) }
                     sourceComponent: PictureSheet {
                     id: picSheet
+                    function takeBegin() { var v = picSheetL.pendingBegin; if (v === null) return; picSheetL.pendingBegin = null; picSheet.begin(v); }
+                    Component.onCompleted: takeBegin()
+                    Connections { target: picSheetL; function onPendingBeginChanged() { picSheet.takeBegin(); } }
                     open: picSheetL.open
                     z: 60
                     backdrop: desktopGlassBackdrop
@@ -1572,14 +1578,17 @@ Scope {
                     property var pendingBegin: null
                     active: open || settleTimer.running
                     onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    // the sheet takes the request itself, at once or as soon as it is built
                     function begin(p) {
                         settleTimer.restart();
-                        if (item) item.begin(p); else pendingBegin = p;
+                        pendingBegin = p;
                     }
-                    onLoaded: if (pendingBegin !== null) { var p = pendingBegin; pendingBegin = null; item.begin(p); }
                     Timer { id: glyphSettleT; interval: 30000; onTriggered: if (!glyphSheetL.open) Qt.callLater(function () { gc(); }) }
                     sourceComponent: DesktopSheet {
                     id: glyphSheet
+                    function takeBegin() { var v = glyphSheetL.pendingBegin; if (v === null) return; glyphSheetL.pendingBegin = null; glyphSheet.begin(v); }
+                    Component.onCompleted: takeBegin()
+                    Connections { target: glyphSheetL; function onPendingBeginChanged() { glyphSheet.takeBegin(); } }
                     open: glyphSheetL.open
                     z: 60
                     property var paths: []
@@ -1662,14 +1671,17 @@ Scope {
                     property var pendingBegin: null
                     active: open || settleTimer.running
                     onOpenChanged: { if (open) settleTimer.stop(); else if (active) settleTimer.restart(); }
+                    // the sheet takes the request itself, at once or as soon as it is built
                     function begin(list) {
                         settleTimer.restart();
-                        if (item) item.begin(list); else pendingBegin = list;
+                        pendingBegin = list;
                     }
-                    onLoaded: if (pendingBegin !== null) { var list = pendingBegin; pendingBegin = null; item.begin(list); }
                     Timer { id: emojiSettleT; interval: 30000; onTriggered: if (!emojiSheetL.open) Qt.callLater(function () { gc(); }) }
                     sourceComponent: DesktopSheet {
                     id: emojiSheet
+                    function takeBegin() { var v = emojiSheetL.pendingBegin; if (v === null) return; emojiSheetL.pendingBegin = null; emojiSheet.begin(v); }
+                    Component.onCompleted: takeBegin()
+                    Connections { target: emojiSheetL; function onPendingBeginChanged() { emojiSheet.takeBegin(); } }
                     open: emojiSheetL.open
                     z: 60
                     property var items: []

@@ -247,7 +247,13 @@ Scope {
     function txParseJson(raw) { var b = root.transcribeBackend(); return b ? b.txParseJson(raw) : undefined; }
     function txToggle() { var b = root.transcribeBackend(); return b ? b.txToggle() : undefined; }
     function updateFocusProfile(id, patch) { var b = root.spotlightBackend(); return b ? b.updateFocusProfile(id, patch) : undefined; }
-    function updateScreenshotRenameSince() { var b = root.spotlightBackend(); return b ? b.updateScreenshotRenameSince() : undefined; }
+    function updateScreenshotRenameSince() {
+        if (!root.settingsReady) return;
+        if (!root.screenshotSearchEnabled || !root.screenshotAutoRename) root.screenshotRenameSince = 0;
+        else if (root.screenshotRenameSince === 0) root.screenshotRenameSince = Date.now();
+    }
+    onScreenshotAutoRenameChanged: updateScreenshotRenameSince()
+    onScreenshotSearchEnabledChanged: updateScreenshotRenameSince()
     function wpApplyAppearance() { var b = root.wallPickerBackend(); return b ? b.wpApplyAppearance() : undefined; }
     function wpIsVideo(p) { var b = root.wallPickerBackend(); return b ? b.wpIsVideo(p) : undefined; }
     function wpMergeThumbs(text) { var b = root.wallPickerBackend(); return b ? b.wpMergeThumbs(text) : undefined; }
@@ -264,73 +270,38 @@ Scope {
 
     // Objects the lazy backends drive (ids are not visible across files)
     readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, connectionRefresh: connectionRefresh, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, audioOptTimer: audioOptTimer })
-    // Lazy URL-loaded cold-path backends (barCtx gives each its MacBar public API)
-    Loader { id: spotlightBackendL; active: false; source: "MacBarSpotlightBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: globalMenuBackendL; active: !!root.hub && root.hub.moduleStage >= 4; source: "MacBarGlobalMenuBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: transcribeBackendL; active: false; source: "MacBarTranscribeBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: updateBackendL; active: false; source: "MacBarUpdateBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: wallPickerBackendL; active: false; source: "MacBarWallPickerBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: screenshotBackendL; active: false; source: "MacBarScreenshotBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: hubBackendL; active: false; source: "MacBarHubBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: iphoneBackendL; active: false; source: "MacBarIPhoneBackend.qml"; onLoaded: item.barCtx = root }
-    Loader { id: switcherBackendL; active: false; source: "MacBarSwitcherBackend.qml"; onLoaded: item.barCtx = root }
-    function spotlightBackend() {
-        var ld = spotlightBackendL;
-        if (!ld.item) {
+    // Lazy URL-loaded cold-path backends, created on first use with barCtx (their MacBar public API) set before they complete
+    Loader { id: spotlightBackendL; active: false; Component.onCompleted: spotlightBackendL.setSource(Qt.resolvedUrl("MacBarSpotlightBackend.qml"), { barCtx: root }) }
+    Loader { id: globalMenuBackendL; active: !!root.hub && root.hub.moduleStage >= 4; Component.onCompleted: globalMenuBackendL.setSource(Qt.resolvedUrl("MacBarGlobalMenuBackend.qml"), { barCtx: root }) }
+    Loader { id: transcribeBackendL; active: false; Component.onCompleted: transcribeBackendL.setSource(Qt.resolvedUrl("MacBarTranscribeBackend.qml"), { barCtx: root }) }
+    Loader { id: updateBackendL; active: false; Component.onCompleted: updateBackendL.setSource(Qt.resolvedUrl("MacBarUpdateBackend.qml"), { barCtx: root }) }
+    Loader { id: wallPickerBackendL; active: false; Component.onCompleted: wallPickerBackendL.setSource(Qt.resolvedUrl("MacBarWallPickerBackend.qml"), { barCtx: root }) }
+    Loader { id: screenshotBackendL; active: false; Component.onCompleted: screenshotBackendL.setSource(Qt.resolvedUrl("MacBarScreenshotBackend.qml"), { barCtx: root }) }
+    Loader { id: hubBackendL; active: false; Component.onCompleted: hubBackendL.setSource(Qt.resolvedUrl("MacBarHubBackend.qml"), { barCtx: root }) }
+    Loader { id: iphoneBackendL; active: false; Component.onCompleted: iphoneBackendL.setSource(Qt.resolvedUrl("MacBarIPhoneBackend.qml"), { barCtx: root }) }
+    Loader { id: switcherBackendL; active: false; Component.onCompleted: switcherBackendL.setSource(Qt.resolvedUrl("MacBarSwitcherBackend.qml"), { barCtx: root }) }
+    // Bindings ask for backends too (barCustomLogoUrl, audioOutputs, ...). Activating a Loader emits itemChanged at once (even
+    // before setSource ran), so a binding that read `item` before activating it would see its own dependency change: a binding
+    // loop. The first request is remembered outside any QML property and `item` is read only after activating.
+    property var lazyStarted: []
+    function lazyBackend(ld) {
+        if (lazyStarted.indexOf(ld) < 0) {
+            lazyStarted.push(ld);
             ld.active = true;
         }
         return ld.item;
     }
-    function globalMenuBackend() { var ld = globalMenuBackendL; if (!ld.item) ld.active = true; return ld.item; }
-    function transcribeBackend() {
-        var ld = transcribeBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function updateBackend() {
-        var ld = updateBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function wallPickerBackend() {
-        var ld = wallPickerBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function screenshotBackend() {
-        var ld = screenshotBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function hubBackend() {
-        var ld = hubBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function iphoneBackend() {
-        var ld = iphoneBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
-    function switcherBackend() {
-        var ld = switcherBackendL;
-        if (!ld.item) {
-            ld.active = true;
-        }
-        return ld.item;
-    }
+    // Spotlight's backend is compiled once the shell modules are staged: off the startup path, still before the first search
+    Connections { target: root.hub; function onModuleStageChanged() { if (root.hub.moduleStage >= 4) root.spotlightBackend(); } }
+    function spotlightBackend() { return root.lazyBackend(spotlightBackendL); }
+    function globalMenuBackend() { return root.lazyBackend(globalMenuBackendL); }
+    function transcribeBackend() { return root.lazyBackend(transcribeBackendL); }
+    function updateBackend() { return root.lazyBackend(updateBackendL); }
+    function wallPickerBackend() { return root.lazyBackend(wallPickerBackendL); }
+    function screenshotBackend() { return root.lazyBackend(screenshotBackendL); }
+    function hubBackend() { return root.lazyBackend(hubBackendL); }
+    function iphoneBackend() { return root.lazyBackend(iphoneBackendL); }
+    function switcherBackend() { return root.lazyBackend(switcherBackendL); }
 
     // ───────────── CONFIG (all persisted to settings.json) ─────────────
     property bool barEnabled: true           // the menu bar strip itself

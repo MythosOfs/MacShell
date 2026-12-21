@@ -64,13 +64,13 @@ class LazyBackendTests(unittest.TestCase):
                 self.assertRegex(
                     self.bar,
                     r'Loader \{ id: globalMenuBackendL; active: !!root\.hub && root\.hub\.moduleStage >= 4; '
-                    r'source: "MacBarGlobalMenuBackend\.qml"; onLoaded: item\.barCtx = root \}',
+                    r'Component\.onCompleted: globalMenuBackendL\.setSource\(Qt\.resolvedUrl\("MacBarGlobalMenuBackend\.qml"\), \{ barCtx: root \}\) \}',
                 )
             else:
                 self.assertRegex(
                     self.bar,
-                    r'Loader \{ id: %s; active: false; source: "%s"; onLoaded: item\.barCtx = root \}'
-                    % (re.escape(loader_id), re.escape(filename)),
+                    r'Loader \{ id: %s; active: false; Component\.onCompleted: %s\.setSource\(Qt\.resolvedUrl\("%s"\), \{ barCtx: root \}\) \}'
+                    % (re.escape(loader_id), re.escape(loader_id), re.escape(filename)),
                 )
 
     def test_backend_forwarders_target_existing_methods(self):

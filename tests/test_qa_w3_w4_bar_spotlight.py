@@ -3,7 +3,7 @@
 QML has no unit runner here, so the handlers are extracted with a brace matcher and checked as logic:
   * BUG-06: after ``uiCtx.pop = ""`` the Spotlight delegates are torn down, so a handler must not touch a delegate or
     context name (``barCtx``, ``cell``, ``ec``) afterwards; they have to be copied to locals first.
-  * BUG-05: ``helpSearchInput`` is only in scope inside AppMenuDropdown.qml; MacBarScreen reaches it through a method.
+  * BUG-05: ``helpSearchInput`` is only in scope inside AppMenuDropdown.qml, which focuses it itself when Help opens.
   * BUG-08: a left click on the keyboard indicator / a tray icon closes the open popover first.
   * BUG-10: leaving Control Center always resets the Edit mode (the state that kept the edit overlay alive).
 """
@@ -83,11 +83,11 @@ class HelpSearchFocusTest(unittest.TestCase):
         self.assertIn('uiRef.pop === "help"', body)
         self.assertIn("helpSearchInput.forceActiveFocus()", body)
 
-    def test_timer_calls_method_through_loaded_item_only(self):
-        line = next(l for l in BAR.splitlines() if "id: helpFocusT" in l)
-        self.assertIn('ui.pop === "help"', line)
-        self.assertIn("menuPopL.item && menuPopL.item.focusHelpSearch", line)
-        self.assertIn("menuPopL.item.focusHelpSearch()", line)
+    def test_timer_lives_in_dropdown_and_restarts_when_help_opens(self):
+        line = next(l for l in MENU.splitlines() if "id: helpFocusT" in l)
+        self.assertIn("onTriggered: menuPop.focusHelpSearch()", line)
+        self.assertRegex(MENU, r'function onPopChanged\(\) \{[^\n]*if \(uiRef\.pop === "help"\) helpFocusT\.restart\(\);')
+        self.assertNotIn("focusHelpSearch", BAR)
 
     def test_late_loaded_dropdown_focuses_itself(self):
         # the loader builds the dropdown after the 40 ms timer may already have fired

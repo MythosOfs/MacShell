@@ -574,6 +574,7 @@ Loader {
                 sourceComponent: Component {
                     Popup {
                         id: appPicker
+                        Component.onCompleted: open()
                         parent: Overlay.overlay
                         width: 480; height: 530
                         x: Math.round((parent.width - width) / 2)
@@ -717,7 +718,6 @@ Loader {
                         }
                     }
                 }
-                onLoaded: if (item) item.open()
             }
         }
     }

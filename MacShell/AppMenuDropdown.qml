@@ -14,10 +14,11 @@ import "shared/Fonts.js" as Fonts
                     readonly property bool showingHelpSearch: uiRef.pop === "help" && uiRef.helpQuery.trim() !== ""
                     width: uiRef.pop === "help" ? 292 : 260
                     height: Math.min(menuCol.height + 14, Math.max(40, barRef.popRoom - 16))
-                    // the Help search box lives in this file, so MacBarScreen asks for focus through here
+                    // the Help search box lives in this file, so the dropdown focuses it itself when Help opens
                     function focusHelpSearch() {
                         if (uiRef && uiRef.pop === "help") helpSearchInput.forceActiveFocus();
                     }
+                    Timer { id: helpFocusT; interval: 40; onTriggered: menuPop.focusHelpSearch() }
                     Component.onCompleted: if (uiRef && uiRef.pop === "help") Qt.callLater(focusHelpSearch)
                     function ensureKbVisible() {
                         var idx = uiRef ? uiRef.menuKbIdx : -1;
@@ -35,7 +36,7 @@ import "shared/Fonts.js" as Fonts
                     Connections {
                         target: uiRef
                         function onMenuKbIdxChanged() { menuPop.ensureKbVisible(); }
-                        function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; }
+                        function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; if (uiRef.pop === "help") helpFocusT.restart(); }
                         function onMenuSubStackChanged() { menuFlick.contentY = 0; }
                     }
                     x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 6, uiRef.menuDropX - 4))

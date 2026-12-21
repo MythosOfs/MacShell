@@ -38,7 +38,7 @@ assert.ok(bar.slice(spot.open - 7, spot.open) !== "Overlay", "spotUi lives insid
 assert.match(read("MacBarScreen"), /OverlayLoader \{\s*\n\s*id: spotWinL\n\s*open: ui\.pop === "spot"\n\s*Component\.onCompleted: spotWinL\.setSource\(Qt\.resolvedUrl\("SpotlightWindow\.qml"\), \{/, "Spotlight window is not an OverlayLoader of SpotlightWindow.qml");
 assert.match(spot.text, /^Loader \{\n\s*id: spotUi\n[\s\S]*?Component\.onCompleted: spotUi\.setSource\(Qt\.resolvedUrl\("SpotlightPanel\.qml"\), \{/, "Spotlight tree is not the external SpotlightPanel file loaded by URL");
 assert.doesNotMatch(bar, /\bSpotlightPanel \{/, "SpotlightPanel must not be instantiated statically (compiled at startup)");
-assert.match(bar, /component OverlayLoader: Loader \{[\s\S]*?Timer \{ id: overlayIdleT; interval: 45000; onTriggered: if \(!overlayLoader\.open\) \{ overlayLoader\.active = false; gc\(\); \} \}/, "Spotlight is not dropped 45 s after it closed");
+assert.match(bar, /component OverlayLoader: Loader \{[\s\S]*?Timer \{ id: overlayIdleT; interval: 45000; onTriggered: if \(!overlayLoader\.open\) \{ overlayLoader\.active = false; gc\(\); overlayFrameT\.start\(\); \} \}/, "Spotlight is not dropped 45 s after it closed");
 assert.match(spotPanel, /id: spotRoot/, "SpotlightPanel.qml has no spotRoot id");
 // first open: ui.onPopChanged ran before the tree existed, so the tree kicks the search focus itself
 assert.match(spotPanel, /Component\.onCompleted: if \(uiCtx\.pop === "spot"\) spFocusTimer\.restart\(\)/, "first open loses search focus");
@@ -70,7 +70,7 @@ const popLoader = bar.match(/component PopLoader: Loader \{[\s\S]*?\n    \}/)?.[
 assert.ok(popLoader, "PopLoader component missing");
 assert.match(popLoader, /\n\s*active: false\n/, "popovers must start inactive");
 assert.match(popLoader, /onOpenChanged: if \(open\) \{ popIdleT\.stop\(\); active = true; \} else popIdleT\.restart\(\)/);
-assert.match(popLoader, /Timer \{ id: popIdleT; interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); \} \}/);
+assert.match(popLoader, /Timer \{ id: popIdleT; interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); popFrameT\.start\(\); \} \}/);
 assert.match(bar, /PopLoader \{\s*\n\s*id: menuPopL\n\s*open: ui\.isMenu\n\s*Component\.onCompleted: menuPopL\.setSource\(Qt\.resolvedUrl\("AppMenuDropdown\.qml"\), \{/);
 for (const [pidL, [name, type, innerId]] of Object.entries(EXTRACTED)) {
     const l = loaderBlock(pidL);

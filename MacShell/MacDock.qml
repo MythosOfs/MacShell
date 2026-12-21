@@ -81,15 +81,13 @@ Scope {
     Loader {
         id: displaysLoader
         active: false
-        source: Qt.resolvedUrl("DockDisplaysBackend.qml")
-        onLoaded: {
-            item.dock = root;
-            if (pendingDisplaysCall) { var c = pendingDisplaysCall; pendingDisplaysCall = null; c(item); }
-        }
+        Component.onCompleted: displaysLoader.setSource(Qt.resolvedUrl("DockDisplaysBackend.qml"), { dock: root })
+        onLoaded: if (pendingDisplaysCall) { var c = pendingDisplaysCall; pendingDisplaysCall = null; c(item); }
     }
     property var pendingDisplaysCall: null
     function ensureDisplaysBackend() {
-        if (!displaysLoader.active) displaysLoader.active = true;
+        if (!displaysLoader.active)
+            displaysLoader.active = true;
         return displaysLoader.item;
     }
     function withDisplays(fn) {
@@ -315,7 +313,7 @@ Scope {
 
     // Cold actions live in MacDockBackend.qml, loaded on their first use
     readonly property var lazyIds: ({ store: store, stackListProc: stackListProc, trashAfterEmpty: trashAfterEmpty })
-    Loader { id: dockBackendL; active: false; source: "MacDockBackend.qml"; onLoaded: item.dockCtx = root }
+    Loader { id: dockBackendL; active: false; Component.onCompleted: dockBackendL.setSource(Qt.resolvedUrl("MacDockBackend.qml"), { dockCtx: root }) }
     function dockBackend() { var ld = dockBackendL; if (!ld.item) ld.active = true; return ld.item; }
     // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup.
     LazyLoader {
@@ -1463,8 +1461,7 @@ Scope {
             Loader {
                 id: dragOverlay
                 active: ui.tearing || ui.dragging || ui.tearItem !== null || ui.oldOutRunning
-                source: Qt.resolvedUrl("DockDragOverlay.qml")
-                onLoaded: { item.root = root; item.ui = ui; item.win = win; }
+                Component.onCompleted: dragOverlay.setSource(Qt.resolvedUrl("DockDragOverlay.qml"), { root: root, ui: ui, win: win })
                 onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
             }
 
@@ -1738,10 +1735,11 @@ Scope {
                 property bool following: false
                 property bool oldVisible: false
                 property bool oldOutRunning: false
-                readonly property var tearGhost: dragOverlay.item ? dragOverlay.item.tearGhostItem : null
-                readonly property var oldSnap: dragOverlay.item ? dragOverlay.item.oldSnapItem : null
-                readonly property var oldOut: dragOverlay.item ? dragOverlay.item.oldOutAnim : null
-                readonly property var gsv: dragOverlay.item ? dragOverlay.item.gsvItem : null
+                // the drag overlay's pieces, bound by DockDragOverlay while it is loaded (null otherwise)
+                property var tearGhost: null
+                property var oldSnap: null
+                property var oldOut: null
+                property var gsv: null
                 Image {
                     id: tearGhostIcon
                     visible: false
@@ -3234,8 +3232,7 @@ Scope {
                     id: stackPopLoader
                     z: 58
                     active: ui.stackOpen
-                    source: Qt.resolvedUrl("DockStackPopover.qml")
-                    onLoaded: { item.app = root; item.hostUi = ui; item.barItem = dock; item.fanItemTransform = function (index, count) { return DockLogic.fanItemTransform(index, count); } }
+                    Component.onCompleted: stackPopLoader.setSource(Qt.resolvedUrl("DockStackPopover.qml"), { app: root, hostUi: ui, barItem: dock, fanItemTransform: function (index, count) { return DockLogic.fanItemTransform(index, count); } })
                     onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
                 }
 
@@ -3246,8 +3243,7 @@ Scope {
                     active: ui.menuOpen || menuCloseT.running
                     visible: active
                     readonly property bool live: menu.visible && root.liquidActive
-                    source: Qt.resolvedUrl("DockContextMenu.qml")
-                    onLoaded: { item.app = root; item.hostUi = ui; item.barItem = dock; item.backdropItem = Qt.binding(function () { return glassBackdrop.item; }); }
+                    Component.onCompleted: menu.setSource(Qt.resolvedUrl("DockContextMenu.qml"), { app: root, hostUi: ui, barItem: dock, backdropItem: Qt.binding(function () { return glassBackdrop.item; }) })
                     onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
                     Timer { id: menuCloseT; interval: 180 }
                     Connections { target: ui; function onMenuOpenChanged() { if (ui.menuOpen) menuCloseT.stop(); else if (menu.active) menuCloseT.restart(); } }
