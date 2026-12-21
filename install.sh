@@ -18,6 +18,7 @@
 #                                                                   plus the standalone Hyprland session config, hypridle / hyprlock files;
 #                                                                   your own custom/ folder is never overwritten)
 #      app launchers to        ~/.local/share/applications          (Finder, Photos, Clock ... entries for macshell-*.desktop)
+#      MacPreview + MacText to ~/.local/share/macshell              (launchers: mac-preview, mac-text in ~/.local/bin)
 #      icons to                ~/.local/share/icons/hicolor/scalable/apps
 #      the Apple emoji font rule to ~/.config/fontconfig/conf.d
 #      sounds to               ~/.local/share/sounds/macshell       (shipped ones, plus the rest synthesized by macshell-make-sounds.py)
@@ -55,6 +56,7 @@
 #       --no-verify       start MacShell without waiting to see whether it stays up
 #       --low-power       settings for older computers (no live window capture, no magnification, plain blur)
 #       --no-autostart    do not touch the Hyprland config
+#       --set-default-apps  open images in MacPreview and text files in MacText (xdg-mime defaults; never done without this option)
 #       --no-rules        do not add the Liquid Glass layer rules to the Hyprland config
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
 #       --terminal-glass  Liquid Glass look for the terminal (kitty), no blur: see-through kitty, rounded edge, hairline, faint rim
@@ -142,6 +144,7 @@ DEPS_ONLY=0
 SKIP_SERVICES=0
 SKIP_AUTOSTART=0
 SKIP_RULES=0
+SET_DEFAULT_APPS=0
 SKIP_FLOAT=""
 TERM_GLASS=""
 GLASS_PLUGIN=""
@@ -254,6 +257,7 @@ while [ $# -gt 0 ]; do
         --low-power) LOW_POWER=1 ;;
         --no-autostart) SKIP_AUTOSTART=1 ;;
         --no-rules) SKIP_RULES=1 ;;
+        --set-default-apps) SET_DEFAULT_APPS=1 ;;
         --no-lock) SKIP_LOCK=1 ;;
         --login-screen) LOGIN_ACTION=setup; SKIP_DEPS=1; MODE_FLAG=1 ;;
         --remove-login-screen) LOGIN_ACTION=remove; SKIP_DEPS=1; MODE_FLAG=1 ;;
@@ -535,6 +539,8 @@ do_uninstall() {
         warn "the login screen is still set up: run  macshell-install --remove-login-screen  first if you want your old login screen back"
     fi
     rm -rf "$GREETER_DEST"; rm -f "$LINK_DIR/macshell-greeter-sync" "$BIN_DIR/macshell-greeter-sync"
+    rm -rf "$STATE_DIR/MacPreview" "$STATE_DIR/MacText"
+    rm -f "$LINK_DIR/mac-preview" "$LINK_DIR/mac-text" "$BIN_DIR/mac-preview" "$BIN_DIR/mac-text" "$APPS_DIR/macshell-preview.desktop" "$APPS_DIR/macshell-text.desktop" "$ICONS_DIR/macshell-preview.svg" "$ICONS_DIR/macshell-text.svg"
     rm -rf "$GUI_DEST"; rm -f "$LINK_DIR/macshell-installer" "$BIN_DIR/macshell-installer" "$APPS_DIR/macshell-installer.desktop"
     rm -f "$LINK_DIR/macshell-update" "$LINK_DIR/macshell-start" "$BIN_DIR/macshell-update" "$BIN_DIR/macshell-start" "$STATE_DIR/state.env"
     ok "removed the update and start tools"
@@ -2486,6 +2492,9 @@ hl.config({
         shadow = { enabled = true, range = 36, render_power = 3, offset = "0 12",
             color = "rgba(0000008c)", color_inactive = "rgba(00000026)" } },
 })
+-- MacPreview and MacText (own Quickshell windows, matched by title): always floating, Dock radius
+hl.window_rule({ name = "macshell-preview", match = { title = "^Preview$" }, float = true, rounding = 18 })
+hl.window_rule({ name = "macshell-text", match = { title = "^.* \u{2014} MacText$" }, float = true, rounding = 18 })
 WINLOOK_LUA
         if [ "$glass" = 1 ] && [ "$GLASS_PLUGIN" = 1 ]; then
             cat <<'GLASSPLUGIN_HEAD'
@@ -2663,6 +2672,75 @@ Categories=System;Settings;
 DESK
     have update-desktop-database && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
     ok "graphical installer -> $GUI_DEST  (open it any time with: macshell-installer)"
+    return 0
+}
+
+# one launcher: POSIX sh, hands the file to the app through <envvar> (never through a shell string), more files = more windows
+write_mac_launcher() { # write_mac_launcher <command name> <env var> <app dir>
+    local cmd="$1" envvar="$2" app="$3" q
+    q=$(printf '%s' "$app" | sed "s/'/'\\\\''/g")
+    cat > "$BIN_DIR/.$cmd.new" <<LAUNCH
+#!/bin/sh
+# $cmd: opens files in the MacShell app at $app (written by install.sh)
+APP_DEST='$q'
+case "\${1-}" in
+    -h|--help) printf 'usage: $cmd [FILE...]\n  every FILE opens in its own window; without FILE an empty window opens\n'; exit 0 ;;
+    --) shift ;;
+esac
+command -v qs >/dev/null 2>&1 || { echo "$cmd: qs (quickshell) not found" >&2; exit 127; }
+[ -f "\$APP_DEST/shell.qml" ] || { echo "$cmd: \$APP_DEST is missing, run macshell-install" >&2; exit 1; }
+if [ \$# -eq 0 ]; then
+    unset $envvar
+    exec qs -p "\$APP_DEST"
+fi
+first=\$1; shift
+for f do
+    $envvar=\$f qs -p "\$APP_DEST" >/dev/null 2>&1 &
+done
+$envvar=\$first; export $envvar
+exec qs -p "\$APP_DEST"
+LAUNCH
+    chmod +x "$BIN_DIR/.$cmd.new" && mv -f "$BIN_DIR/.$cmd.new" "$BIN_DIR/$cmd" && ln -sf "$BIN_DIR/$cmd" "$LINK_DIR/$cmd"
+}
+
+# MacPreview (image viewer) + MacText (text editor): own Quickshell configs next to MacInstaller, launchers, desktop entries, icons
+install_mac_apps() { # install_mac_apps <source root>
+    local src="$1" name root dest cmd envvar n=0 f
+    mkdir -p "$BIN_DIR" "$LINK_DIR"
+    for name in MacPreview MacText; do
+        root=$(find_component_root "$src" "$name" || true)
+        if [ -z "$root" ]; then warn "$name was not found in the source: skipped"; continue; fi
+        dest=$(safe_dest "$STATE_DIR/$name" "$name destination" "$DATA_HOME/macshell") || continue
+        sync_files "$root" "$dest" .git shared || { warn "could not copy $name"; continue; }
+        sync_shared "$root" "$dest" || warn "could not install shared/ for $name"
+        case "$name" in MacPreview) cmd=mac-preview; envvar=MACPREVIEW_FILE ;; *) cmd=mac-text; envvar=MACTEXT_FILE ;; esac
+        write_mac_launcher "$cmd" "$envvar" "$dest" && ok "$name -> $dest  (open with: $cmd [file])"
+        n=$((n+1))
+    done
+    [ "$n" -gt 0 ] || return 0
+    mkdir -p "$APPS_DIR" "$ICONS_DIR"
+    for f in macshell-preview macshell-text; do
+        [ -f "$src/applications/$f.desktop" ] && cp -f "$src/applications/$f.desktop" "$APPS_DIR/"
+        [ -f "$src/icons/$f.svg" ] && cp -f "$src/icons/$f.svg" "$ICONS_DIR/"
+    done
+    have update-desktop-database && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
+    have gtk-update-icon-cache && gtk-update-icon-cache -q -t "$DATA_HOME/icons/hicolor" >/dev/null 2>&1 || true
+    return 0
+}
+
+# opt-in (--set-default-apps): the MIME types listed in the desktop entries open in MacPreview / MacText.
+# The default is never touched otherwise: it replaces the browser / editor that handles these types today.
+set_default_apps() {
+    have xdg-mime || { warn "xdg-mime is missing: default apps not set"; return 0; }
+    local d m n=0
+    for d in macshell-preview macshell-text; do
+        [ -f "$APPS_DIR/$d.desktop" ] || continue
+        for m in $(sed -n 's/^MimeType=//p' "$APPS_DIR/$d.desktop" | tr ';' ' '); do
+            xdg-mime default "$d.desktop" "$m" && n=$((n+1))
+        done
+    done
+    ok "$n file type(s) now open in MacPreview / MacText (undo: xdg-mime default <app>.desktop <type>)"
+    say "  WebP, AVIF, HEIC and JPEG XL images need the optional packages: qt6-imageformats kimageformats"
     return 0
 }
 
@@ -2852,6 +2930,8 @@ fix_modes "$DEST"
 install_extras "$SRC_ROOT"
 apply_compat "$SRC_ROOT" "$DEST" "${LOCK_ROOT:+$LOCK_DEST}"
 if [ -n "$GUI_ROOT" ]; then install_gui_files || true; fi
+install_mac_apps "$SRC_ROOT" || true
+[ "$SET_DEFAULT_APPS" = 1 ] && set_default_apps
 setup_python_deps
 build_shaders "$DEST"
 build_optional_helpers "$SRC_ROOT"

@@ -211,6 +211,12 @@ Scope {
     property string menuKind: ""
     property string tipText: ""
     function hlx(expr) { Quickshell.execDetached(["hyprctl", "dispatch", expr]); }
+    // Hyprland window selector for a title: regex-escape the title (RE2), then escape it for the Lua string it is pasted into.
+    function titleSelector(title) {
+        var re = String(title).replace(/[\\^$.*+?()[\]{}|]/g, "\\$&");
+        var lua = re.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/\n/g, "\\n").replace(/\r/g, "\\r");
+        return 'window = "title:^(' + lua + ')$"';
+    }
     function showTip(t) { root.tipText = t || ""; tipTimer.restart(); }
     function hideTip() { root.tipText = ""; }
     Timer { id: tipTimer; interval: 1800; onTriggered: root.tipText = "" }
@@ -739,7 +745,7 @@ Scope {
             interval: 60
             repeat: true
             onTriggered: {
-                var sel = 'window = "title:^(' + String(win.title) + ')$"';
+                var sel = root.titleSelector(win.title);
                 try {
                     root.hlx('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
                     root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');

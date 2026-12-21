@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Preview
+GenericName=Image Viewer
+Comment=View images with MacShell Liquid Glass
+Exec=mac-preview %F
+Icon=macshell-preview
+Terminal=false
+StartupNotify=false
+Categories=Graphics;Viewer;
+MimeType=image/png;image/jpeg;image/gif;image/webp;image/svg+xml;image/avif;image/heif;image/jxl;image/bmp;image/tiff;
+Keywords=image;picture;photo;viewer;

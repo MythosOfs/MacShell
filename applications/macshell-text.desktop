@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Text
+GenericName=Text Editor
+Comment=Edit plain text with MacShell Liquid Glass
+Exec=mac-text %F
+Icon=macshell-text
+Terminal=false
+StartupNotify=false
+Categories=Utility;TextEditor;
+MimeType=text/plain;text/markdown;application/json;application/x-shellscript;text/x-python;text/x-toml;application/x-yaml;text/xml;text/css;text/javascript;
+Keywords=editor;notes;markdown;

@@ -418,6 +418,12 @@ llama-server -m ~/models/macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.ggu
 
 Set `MACSHELL_SCREENSHOT_VISION_PORT=18193` in the environment that starts MacShell, then start a new shell process. Only point this at a server that runs inference on your machine. MacShell sends screenshots only to `127.0.0.1`, does not download models, and does not need a server for text search. The local index stores recognized text, descriptions and tags under `${XDG_CACHE_HOME:-$HOME/.cache}/macbar/screenshot-search/`. To remove the index, turn off screenshot search before deleting that directory.
 
+## MacPreview and MacText
+
+`install.sh` also installs two standalone apps (own `qs` process each) to `~/.local/share/macshell/{MacPreview,MacText}`, with launchers `mac-preview <image>` and `mac-text <file>`, `.desktop` entries and icons. Both float with rounded corners via window rules in `macshell.lua`.
+
+The installer never changes your default apps. Add `--set-default-apps` to register them for image and plain-text/JSON types through `xdg-mime`. Optional packages for more image formats: `qt6-imageformats` (WebP, TIFF, ...) and `kimageformats` (AVIF, HEIC, JXL, ...).
+
 ## MacLock
 
 A macOS-style lock screen using the same Liquid Glass look (see the [screenshots](#maclock-1) above). Each lock runs in
