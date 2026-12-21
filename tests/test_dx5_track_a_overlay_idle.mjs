@@ -40,6 +40,8 @@ function makeGlass() {
         get armed() { return this.hasContent; },
     };
     let now = 1000;
+    const flips = [];
+    let streams = () => false;
     const ctx = vm.createContext({
         Date: { now: () => now },
         Math,
@@ -47,17 +49,26 @@ function makeGlass() {
         glassCap: g,
         burstT: { interval: 0, restart: () => { timers.burstRestarts++; }, stop() {} },
         lostT: { stop() {}, restart() {} },
+        startT: { running: false, restart() { this.running = true; flips.push(streams()); } },
     });
     for (const k of Object.keys(g)) {
         Object.defineProperty(ctx, k, { get: () => g[k], set: (v) => { g[k] = v; } });
     }
     vm.runInContext(block("function triggerBurst()"), ctx);
+    // cap.wantLive as shipped, also evaluated the moment burstActive changes (a QML binding does that at once)
+    const liveExpr = expr(/SafeCapture \{[\s\S]*?\n        wantLive: ([^\n]+)/, src);
+    g.streamLive = false;
+    Object.defineProperty(g, "streamLive", { get: () => g.wantLive && (!g.paceIdle || g.burstActive) });
+    streams = () => vm.runInContext(`(${liveExpr})`, ctx);
+    let burst = g.burstActive;
+    Object.defineProperty(g, "burstActive", { get: () => burst, set: (v) => { burst = v; flips.push(streams()); } });
     const onHasContent = vm.runInContext(`(${block("function onHasContentChanged()")})`, ctx);
     const idleSnapBlock = block("Timer {\n        id: idleSnapT");
     const idleRunning = expr(/running:\s*([\s\S]*?)\n        onTriggered:/, idleSnapBlock);
     const burstEnd = expr(/onTriggered:\s*\{([^\n]+)\}/, block("Timer {\n        id: burstT"));
     return {
-        cap, g, timers,
+        cap, g, timers, flips, streams,
+        startElapsed() { ctx.startT.running = false; },
         triggerBurst: () => ctx.triggerBurst(),
         attach() { cap.held = cap.want; },
         firstPicture() { cap.hasContent = true; onHasContent(); },
@@ -107,4 +118,16 @@ test("a picture that arrives during a burst keeps the settle snap after it", () 
     m.firstPicture();
     m.burstTimeout();
     assert.equal(m.idleSnapRunning(), true, "the frame taken mid-motion is not the settled one");
+});
+
+test("activity does not request a frame at once: a window closed by that activity is already gone in Hyprland", () => {
+    const m = makeGlass();
+    m.cap.hasContent = true;
+    m.attach();
+    m.triggerBurst();
+    assert.ok(m.flips.length >= 2);
+    assert.ok(m.flips.every((live) => !live), "the stream is never live between the activity and the start delay");
+    assert.ok(num("startDelayMs") >= 30);
+    m.startElapsed();
+    assert.equal(m.streams(), true);
 });

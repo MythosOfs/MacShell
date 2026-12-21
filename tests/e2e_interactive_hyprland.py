@@ -46,6 +46,7 @@ TOOLS = ["mutter", "Hyprland", "hyprctl", "qs", "grim", "awww", "awww-daemon", "
 FAULT_RE = re.compile(
     r"\b(?:ReferenceError|TypeError|RangeError|SyntaxError)\b|Binding loop detected|Maximum call stack size exceeded"
     r"|is not defined|is not a function|Cannot read property|Unable to assign|wl_display|[Pp]rotocol error"
+    r"|Wayland connection experienced a fatal error"
     r"|error in client communication|Segmentation fault|core dumped|has crashed|QQmlComponent: Component is not ready"
     r"|Cannot assign|Invalid property|non-existent property")
 WARN_RE = re.compile(r"\b(WARN|ERROR|CRIT|FATAL)\b|[Ww]arning:|qml: .*(?:Error|error)")
@@ -2049,6 +2050,42 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
         w = ctx.wins.pop(k, None)
         if w and w.alive():
             w.proc.send("quit")
+    dock_close_capture_safety(ctx, sc)
+
+
+def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3):
+    """Windows over a live-glass Dock die together after a quiet moment: the first close event pokes the Dock's captures
+    while the other windows are already gone in Hyprland. A frame requested for one of them kills the Wayland connection
+    ("wl_display#1: error 0: invalid object"), so the stream must not start in that instant."""
+    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macdock/settings.json"
+    orig = cfg.read_text()
+
+    def restart():
+        ctx.stop_shell()
+        ctx.start_shell()
+        time.sleep(4.0)
+
+    cfg.write_text(json.dumps(dict(json.loads(orig), hideMode="never", glassLive=True)) + "\n")
+    try:
+        restart()
+        m = ctx.log_mark()
+        for r in range(rounds):
+            wins = [ctx.window(f"DC{i}", f"fw-close{i}", f"Close {i}", "4a90c0", (500 + 300 * i, 1080), (900, 600))
+                    for i in range(4)]
+            ctx.move_neutral()
+            time.sleep(6.0)          # past the burst and the settle snap: the captures are attached and quiet
+            for w in wins:
+                w.proc.p.send_signal(signal.SIGKILL)
+            time.sleep(2.0)
+            for i in range(4):
+                ctx.wins.pop(f"DC{i}", None)
+            if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r + 1})", ctx.qs_alive()):
+                break
+        bad = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
+        sc.check("no wl_display / fatal Wayland error after closing captured windows", not bad, bad[:3])
+    finally:
+        cfg.write_text(orig)
+        restart()
 
 
 def s8_settings(ctx: Ctx, sc: Scenario):
