@@ -435,7 +435,7 @@ INDEX_MAX_RAM_BYTES = 64 * 1024 * 1024
 INDEX_MAX_ROOTS = 4
 INOTIFY_FALLBACK_INTERVAL = 2.0
 INOTIFY_FALLBACK_MIN_FILES = 64
-INDEX_BUILD_WAIT = 1.0
+INDEX_BUILD_WAIT = 0.08
 
 _INDEX_ENABLED = False
 _INDEX_LOCK = threading.Lock()
@@ -783,6 +783,18 @@ def _snapshot_path(prefix: str, key: bytes) -> str | None:
     return _index_core().snapshot_path(prefix, key)
 
 
+def _trim_heap() -> None:
+    _index_core().trim_heap()
+
+
+def _snapshot_marshal_head_paths(path: str) -> list[str] | None:
+    return _index_core().snapshot_marshal_head_paths(path)
+
+
+def _snapshot_gc(directory: str, keep_path: str) -> None:
+    _index_core().snapshot_gc(directory, keep_path)
+
+
 def _encode_snapshot_dirs(dir_mtimes: dict[str, int]) -> bytes:
     return _index_core().encode_snapshot_dirs(dir_mtimes)
 
@@ -849,6 +861,7 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
             fh.write(trailer)
         os.replace(tmp_path, path)
         tmp_path = None
+        _snapshot_gc(directory, path)
     except OSError:
         pass
     finally:
@@ -1395,6 +1408,7 @@ def _build_root_index(root: str) -> dict:
     }
     if not over_entry_cap and not over_text_cap:
         _save_search_snapshot(root, _idx)
+    _idx["fresh_build"] = True
     return _idx
 
 
@@ -1503,6 +1517,9 @@ def _start_index_build(root: str) -> threading.Event | None:
                     old_evicted.append(prev)
             for old in old_evicted:
                 _close_root_inotify(old)
+            if idx.get("fresh_build"):
+                _start_entry_trigram_warm(idx)
+            _trim_heap()
         finally:
             done_ev = None
             with _INDEX_LOCK:
@@ -2055,6 +2072,9 @@ def _handle_client_request(req: dict) -> tuple[dict, bool]:
     return {"id": req_id, "ok": False, "error": f"unknown op: {op}"}, False
 
 
+_IDLE_TRIM_AFTER = 20.0
+
+
 def client_loop(*, already_ready: bool = False) -> int:
     """Persistent stdin/stdout NDJSON client: eliminates per-keystroke/preview Python forks."""
     def write_line(text: str) -> bool:
@@ -2078,16 +2098,28 @@ def client_loop(*, already_ready: bool = False) -> int:
     idle = _client_idle()
     pending = b""
     dropping = False
+    quiet_since = time.monotonic()
+    trimmed = False
+    _start_index_build(os.path.expanduser("~"))
     try:
         while True:
+            rem = quiet_since + idle - time.monotonic()
+            if rem <= 0:
+                return 0
             try:
-                ready, _, _ = select.select([stdin_fd], [], [], idle)
+                ready, _, _ = select.select([stdin_fd], [], [], rem if trimmed else min(rem, _IDLE_TRIM_AFTER))
             except InterruptedError:
                 continue
             except (OSError, ValueError):
                 return 0
             if not ready:
-                return 0
+                if trimmed or rem <= _IDLE_TRIM_AFTER:
+                    return 0
+                trimmed = True
+                _trim_heap()
+                continue
+            quiet_since = time.monotonic()
+            trimmed = False
             try:
                 chunk = os.read(stdin_fd, 65536)
             except InterruptedError:

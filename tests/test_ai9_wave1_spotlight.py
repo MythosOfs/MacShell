@@ -240,6 +240,8 @@ class SearchSnapshotV4Tests(unittest.TestCase):
         ss = self.ss
         ss._INDEX_ENABLED = True
         ss._INDEX_LOCK = threading.Lock()
+        self.addCleanup(setattr, ss, "INDEX_BUILD_WAIT", ss.INDEX_BUILD_WAIT)
+        ss.INDEX_BUILD_WAIT = 1.0
         self.addCleanup(setattr, ss, "_INDEX_ENABLED", False)
         orig_build = ss._build_root_index
         started = threading.Event()

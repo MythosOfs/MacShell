@@ -13,6 +13,7 @@ import stat
 import struct
 import sys
 import threading
+import time
 
 SNAP_MAX_DIRTY_DIRS = 16
 
@@ -297,6 +298,138 @@ def discard_corrupt_snapshot(path: str) -> None:
     """Best-effort unlink of a corrupt snapshot file."""
     try:
         os.unlink(path)
+    except OSError:
+        pass
+
+
+def trim_heap() -> None:
+    """Return freed arenas to the OS after big index builds (allocator fragmentation)."""
+    import gc
+    gc.collect()
+    try:
+        import ctypes
+        ctypes.CDLL("libc.so.6").malloc_trim(0)
+    except (OSError, AttributeError, ImportError, ValueError, TypeError):
+        pass
+
+
+SNAP_MAX_AGE_S = 14 * 86400
+SNAP_CACHE_CAP_BYTES = 512 * 1024 * 1024
+SNAP_HEAD_READ = 4096
+SNAP_HEADER_SIZE = struct.calcsize("<8sIIQ")
+SNAP_MAGICS = (b"MSAISRCH", b"MSAICONT")
+
+
+def snapshot_marshal_head_paths(path: str) -> list[str] | None:
+    """Decode the first payload element (root str or tuple of dir strs) without loading the snapshot."""
+    fd = -1
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            return None
+        raw = os.read(fd, SNAP_HEADER_SIZE + SNAP_HEAD_READ)
+    except OSError:
+        return None
+    finally:
+        if fd >= 0:
+            os.close(fd)
+    if len(raw) < SNAP_HEADER_SIZE + 2 or raw[:8] not in SNAP_MAGICS:
+        return None
+    try:
+        return decode_snapshot_head(raw[SNAP_HEADER_SIZE:])
+    except (UnicodeDecodeError, IndexError, struct.error):
+        return None
+
+
+def decode_snapshot_head(buf: bytes) -> list[str] | None:
+    if (buf[0] & 0x7F) == 0x28:
+        pos = 5
+    elif (buf[0] & 0x7F) == 0x29:
+        pos = 2
+    else:
+        return None
+    if pos >= len(buf):
+        return None
+
+    def read_str(at: int) -> tuple[str, int] | None:
+        tag = buf[at] & 0x7F if at < len(buf) else 0
+        if tag in (0x7A, 0x5A):
+            if at + 2 > len(buf):
+                return None
+            n, start = buf[at + 1], at + 2
+        elif tag in (0x75, 0x61, 0x41, 0x74):
+            if at + 5 > len(buf):
+                return None
+            n, start = struct.unpack_from("<I", buf, at + 1)[0], at + 5
+        else:
+            return None
+        if start + n > len(buf):
+            return None
+        return buf[start:start + n].decode("utf-8", errors="surrogatepass"), start + n
+
+    if pos >= len(buf):
+        return None
+    tag = buf[pos] & 0x7F
+    if tag in (0x28, 0x29):
+        if tag == 0x29:
+            if pos + 2 > len(buf):
+                return None
+            count, pos = buf[pos + 1], pos + 2
+        else:
+            if pos + 5 > len(buf):
+                return None
+            count, pos = struct.unpack_from("<I", buf, pos + 1)[0], pos + 5
+        out: list[str] = []
+        for _ in range(count):
+            item = read_str(pos)
+            if item is None:
+                return None
+            out.append(item[0])
+            pos = item[1]
+        return out
+    one = read_str(pos)
+    return None if one is None else [one[0]]
+
+
+def snapshot_gc(directory: str, keep_path: str) -> None:
+    """Drop expired/orphaned snapshots and cap the cache dir; never follows symlinks."""
+    try:
+        now = time.time()
+        files: list[tuple[float, int, str]] = []
+        with os.scandir(directory) as it:
+            for entry in it:
+                try:
+                    if not entry.name.endswith(".snap") or entry.is_symlink() or not entry.is_file(follow_symlinks=False):
+                        continue
+                    st = entry.stat(follow_symlinks=False)
+                except OSError:
+                    continue
+                path = os.path.join(directory, entry.name)
+                if path == keep_path:
+                    continue
+                roots = snapshot_marshal_head_paths(path)
+                stale = now - st.st_mtime > SNAP_MAX_AGE_S
+                orphan = bool(roots) and not any(os.path.exists(r) for r in roots)
+                if stale or orphan:
+                    try:
+                        os.unlink(path)
+                    except OSError:
+                        pass
+                    continue
+                files.append((st.st_mtime, st.st_size, path))
+        try:
+            keep_size = os.lstat(keep_path).st_size
+        except OSError:
+            keep_size = 0
+        total = keep_size + sum(sz for _, sz, _ in files)
+        for _mt, sz, path in sorted(files):
+            if total <= SNAP_CACHE_CAP_BYTES:
+                break
+            try:
+                os.unlink(path)
+                total -= sz
+            except OSError:
+                pass
     except OSError:
         pass
 

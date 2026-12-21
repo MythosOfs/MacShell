@@ -9,13 +9,18 @@ var DECIMAL_COMMA_RE = /,(\d)/g;
 var DIMENSION_RE = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i;
 var DIVIDE_SIGN_RE = /÷/g;
 var DURATION_MS_RE = /(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
-var HAS_DIGIT_RE = /[0-9]/;
 var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i;
 var LEADING_EQ_RE = /^=\s*/;
-var MATH_CHARSET_RE = /^[0-9+\-*/%.()\s]+$/;
-var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)/;
-var MATH_OPERATOR_RE = /[+\-*/%()]/;
-var MULTIPLY_SIGN_RE = /[xX×]/g;
+var EU_NUMBER_RE = /\d{1,3}(?:\.\d{3})+,\d+/g;
+var MATH_CHARSET_RE = /^[0-9a-z+\-*/%^!.()\s]+$/;
+var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/;
+var MATH_OPERATOR_RE = /[+\-*/%^!()]/;
+var MATH_WORD_RE = /^[a-z]+/;
+var MATH_MAX_DEPTH = 64;
+var MATH_MAX_LENGTH = 200;
+var MULTIPLY_SIGN_RE = /×/g;
+var MULTIPLY_X_RE = /(\d|\))\s*x(?=\s*[\d.(])/gi;
+var MATH_IMPLICIT_RE = /\d[a-z]|[a-z]\d/i;
 var PERCENT_DELTA_RE = /^(\d+(?:\.\d+)?)\s*([+\-])\s*(\d+(?:\.\d+)?)\s*%$/;
 var PERCENT_OF_RE = /^(\d+(?:\.\d+)?)\s*%\s*(?:of|von)\s*(\d+(?:\.\d+)?)$/i;
 var QA_DEFINE_RE = /^(?:define|def|dict)\s+([a-zA-Z\-]{2,40})$/i;
@@ -267,34 +272,84 @@ function parseDimension(q) {
 
 // Arithmetic on numbers with + - * / % ( ) and a leading =; × ÷ and a decimal comma are accepted.
 function evalMath(expr) {
-    var t = String(expr || "").replace(LEADING_EQ_RE, "").replace(MULTIPLY_SIGN_RE, "*").replace(DIVIDE_SIGN_RE, "/").replace(DECIMAL_COMMA_RE, ".$1").trim();
-    if (!MATH_CHARSET_RE.test(t) || !HAS_DIGIT_RE.test(t)) return null;
-    var i = 0;
+    var t = String(expr || "").replace(LEADING_EQ_RE, "").replace(MULTIPLY_SIGN_RE, "*").replace(MULTIPLY_X_RE, "$1*").replace(DIVIDE_SIGN_RE, "/").trim().toLowerCase();
+    if (t.length > MATH_MAX_LENGTH) return null;
+    t = t.replace(EU_NUMBER_RE, function (n) { return n.replace(/\./g, "").replace(",", "."); }).replace(DECIMAL_COMMA_RE, ".$1");
+    if (!MATH_CHARSET_RE.test(t)) return null;
+    var i = 0, depth = 0;
     function ws() { while (i < t.length && WS_TEST_RE.test(t[i])) i++; }
+    function enter() { if (++depth > MATH_MAX_DEPTH) throw 0; }
+    function factorial(n) {
+        if (n < 0 || n > 170 || Math.floor(n) !== n) throw 0;
+        var f = 1;
+        for (var k = 2; k <= n; k++) f *= k;
+        return f;
+    }
     function atom() {
         ws();
-        if (t[i] === "+") { i++; return atom(); }
-        if (t[i] === "-") { i++; return -atom(); }
         if (t[i] === "(") { i++; var v = sum(); ws(); if (t[i] !== ")") throw 0; i++; return v; }
         var m = t.substring(i).match(MATH_NUMBER_RE);
-        if (!m) throw 0;
-        i += m[0].length;
-        return Number(m[0]);
+        if (m) { i += m[0].length; return Number(m[0]); }
+        var w = t.substring(i).match(MATH_WORD_RE);
+        if (!w) throw 0;
+        i += w[0].length;
+        if (w[0] === "pi") return Math.PI;
+        if (w[0] === "e") return Math.E;
+        ws();
+        if (t[i] !== "(") throw 0;
+        var a = atom();
+        switch (w[0]) {
+        case "sqrt": return Math.sqrt(a);
+        case "abs": return Math.abs(a);
+        case "sin": return Math.sin(a);
+        case "cos": return Math.cos(a);
+        case "ln": return Math.log(a);
+        case "log": return Math.log10(a);
+        default: throw 0;
+        }
     }
-    function term() {
+    function power() {
         var v = atom();
         for (;;) {
             ws();
+            if (t[i] !== "!") break;
+            i++;
+            v = factorial(v);
+        }
+        if (t[i] === "^" || (t[i] === "*" && t[i + 1] === "*")) {
+            i += t[i] === "^" ? 1 : 2;
+            return Math.pow(v, unary());
+        }
+        return v;
+    }
+    function unary() {
+        ws();
+        enter();
+        var v;
+        if (t[i] === "+") { i++; v = unary(); }
+        else if (t[i] === "-") { i++; v = -unary(); }
+        else v = power();
+        depth--;
+        return v;
+    }
+    function term() {
+        var v = unary();
+        for (;;) {
+            ws();
             var op = t[i];
+            var implicit = op === "(" || (op !== undefined && op >= "a" && op <= "z");
+            if (implicit) { v = v * unary(); continue; }
+            if (op === "*" && t[i + 1] === "*") break;
             if (op !== "*" && op !== "/" && op !== "%") break;
             i++;
-            var r = atom();
+            var r = unary();
             if ((op === "/" || op === "%") && r === 0) throw 0;
             v = op === "*" ? v * r : (op === "/" ? v / r : v % r);
         }
         return v;
     }
     function sum() {
+        enter();
         var v = term();
         for (;;) {
             ws();
@@ -304,6 +359,7 @@ function evalMath(expr) {
             var r = term();
             v = op === "+" ? v + r : v - r;
         }
+        depth--;
         return v;
     }
     try {
@@ -384,10 +440,9 @@ function parseCalculator(q, liveRates) {
     }
     var pc = evalPercent(s);
     if (pc) return { kind: "percent", valueText: fmtNumber(pc.value), detail: pc.label, copy: fmtNumber(pc.value), card: { kind: "percent", title: fmtNumber(pc.value), subtitle: pc.label, body: pc.label + " = " + fmtNumber(pc.value) } };
-    if (!HAS_DIGIT_RE.test(s)) return null;
     var v = evalMath(s);
     if (v === null) return null;
-    if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s)) return null;      // a bare number is not a calculation
+    if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s) && !MATH_IMPLICIT_RE.test(s)) return null;      // a bare number is not a calculation
     return { kind: "math", valueText: fmtNumber(v), detail: "= " + s.replace(LEADING_EQ_RE, ""), copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: s.replace(LEADING_EQ_RE, "") + " = " + fmtNumber(v) + "\nReturn copies the result" } };
 }
 

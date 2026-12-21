@@ -1515,6 +1515,18 @@ def _snapshot_path(prefix: str, key: bytes) -> str | None:
     return _index_core().snapshot_path(prefix, key)
 
 
+def _trim_heap() -> None:
+    _index_core().trim_heap()
+
+
+def _snapshot_marshal_head_paths(path: str) -> list[str] | None:
+    return _index_core().snapshot_marshal_head_paths(path)
+
+
+def _snapshot_gc(directory: str, keep_path: str) -> None:
+    _index_core().snapshot_gc(directory, keep_path)
+
+
 def _discard_corrupt_snapshot(path: str) -> None:
     _index_core().discard_corrupt_snapshot(path)
 
@@ -1584,6 +1596,7 @@ def _save_content_snapshot(dirs: tuple[str, ...], state: dict) -> None:
             fh.write(trailer)
         os.replace(tmp_path, path)
         tmp_path = None
+        _snapshot_gc(directory, path)
     except OSError:
         pass
     finally:
@@ -2239,6 +2252,7 @@ def _start_content_build(dirs: tuple[str, ...]) -> None:
                     old_state = state
             if old_state is not None and old_state is not state:
                 _close_content_inotify(old_state)
+            _trim_heap()
         finally:
             with _CONTENT_IDX_LOCK:
                 if _CONTENT_IDX["building_key"] == dirs:
@@ -2761,6 +2775,9 @@ def _daemon_call(req: dict, timeout: float = 30.0):
     raise OSError(f"spotlight daemon call failed: {last_err}")
 
 
+_IDLE_TRIM_AFTER = 20.0
+
+
 def client_loop(*, already_ready: bool = False) -> int:
     """Persistent stdin/stdout NDJSON client for SpotlightContent.qml (0 forks per keystroke)."""
     if not already_ready:
@@ -2775,6 +2792,7 @@ def client_loop(*, already_ready: bool = False) -> int:
     pending = b""
     dropping = False
     quiet_since = time.monotonic()
+    trimmed = False
 
     def drop_sock() -> None:
         nonlocal sock
@@ -2839,13 +2857,18 @@ def client_loop(*, already_ready: bool = False) -> int:
             rem = (quiet_since + idle) - now
             if rem <= 0:
                 return 0
-            ready, _, _ = select.select([0], [], [], rem)
+            ready, _, _ = select.select([0], [], [], rem if trimmed else min(rem, _IDLE_TRIM_AFTER))
             if not ready:
-                return 0
+                if trimmed or rem <= _IDLE_TRIM_AFTER:
+                    return 0
+                trimmed = True
+                _trim_heap()
+                continue
             data = os.read(0, 65536)
             if not data:
                 return 0
             quiet_since = time.monotonic()
+            trimmed = False
             buf = pending + data
             if b"\n" not in buf:
                 if dropping or len(buf) > CLIENT_MAX_LINE_BYTES:

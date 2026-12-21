@@ -6454,6 +6454,7 @@ class RepoInvariantsTest(unittest.TestCase):
         """
         from array import array
         import importlib.util
+        import struct
         import tempfile
 
         canon_rel = "MacShell/assets/spotlight_index_core.py"
@@ -6472,6 +6473,10 @@ class RepoInvariantsTest(unittest.TestCase):
             "_snapshot_cache_dir",
             "_snapshot_path",
             "_discard_corrupt_snapshot",
+            "_trim_heap",
+            "_snapshot_marshal_head_paths",
+            "_decode_snapshot_head",
+            "_snapshot_gc",
         }
 
         def _is_thin_index_delegator(fn: ast.FunctionDef) -> bool:
@@ -6531,8 +6536,27 @@ class RepoInvariantsTest(unittest.TestCase):
             "encode_snapshot_dirs",
             "decode_snapshot_dirs",
             "snapshot_dirty_dirs",
+            "trim_heap",
+            "snapshot_marshal_head_paths",
+            "decode_snapshot_head",
+            "snapshot_gc",
         ):
             self.assertTrue(hasattr(mod, attr), f"{canon_rel} must export {attr}")
+        for rel in (
+            "MacShell/assets/spotlight_providers_core.py",
+            "MacShell/assets/spotlight_search_core.py",
+        ):
+            src = _read_repo_text(ROOT / rel)
+            for const in ("_SNAP_MAX_AGE_S", "_SNAP_CACHE_CAP_BYTES", "_SNAP_HEAD_READ"):
+                self.assertNotRegex(
+                    src, rf"(?m)^{const}\s*=", f"{rel}: {const} belongs in {canon_rel}"
+                )
+            header = re.search(r'(?m)^_SNAP_HEADER = struct\.Struct\("([^"]+)"\)', src)
+            magic = re.search(r'(?m)^_SNAP_MAGIC = (b"[^"]+")', src)
+            self.assertIsNotNone(header, f"{rel}: _SNAP_HEADER layout not found")
+            self.assertIsNotNone(magic, f"{rel}: _SNAP_MAGIC not found")
+            self.assertEqual(struct.calcsize(header.group(1)), mod.SNAP_HEADER_SIZE, f"{rel}: header size drifted from snapshot GC decoder")
+            self.assertIn(ast.literal_eval(magic.group(1)), mod.SNAP_MAGICS, f"{rel}: snapshot magic unknown to snapshot GC decoder")
 
         # Behavioral roundtrip + edge cases
         sample = {"/tmp/a": 123456789, "/tmp/b/c": 987654321}
