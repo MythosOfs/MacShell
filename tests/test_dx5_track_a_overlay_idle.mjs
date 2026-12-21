@@ -32,7 +32,7 @@ function makeGlass() {
     const timers = { burstRestarts: 0 };
     const g = {
         paceIdle: true, wantLive: true, hold: false, settling: false,
-        burstActive: false, burstStartedAt: 0, idleSnapCount: 0,
+        burstActive: false, burstStartedAt: 0, idleSnapCount: 0, startPending: false,
         initialBurstMs: num("initialBurstMs"), burstMs: num("burstMs"),
         idleSnapMs: num("idleSnapMs"), idleSnapMaxMs: num("idleSnapMaxMs"), idleSnapLimit: num("idleSnapLimit"),
         fx: false,
@@ -49,7 +49,6 @@ function makeGlass() {
         glassCap: g,
         burstT: { interval: 0, restart: () => { timers.burstRestarts++; }, stop() {} },
         lostT: { stop() {}, restart() {} },
-        startT: { running: false, restart() { this.running = true; flips.push(streams()); } },
     });
     for (const k of Object.keys(g)) {
         Object.defineProperty(ctx, k, { get: () => g[k], set: (v) => { g[k] = v; } });
@@ -68,7 +67,7 @@ function makeGlass() {
     const burstEnd = expr(/onTriggered:\s*\{([^\n]+)\}/, block("Timer {\n        id: burstT"));
     return {
         cap, g, timers, flips, streams,
-        startElapsed() { ctx.startT.running = false; },
+        startElapsed() { g.startPending = false; },
         triggerBurst: () => ctx.triggerBurst(),
         attach() { cap.held = cap.want; },
         firstPicture() { cap.hasContent = true; onHasContent(); },
@@ -125,7 +124,7 @@ test("activity does not request a frame at once: a window closed by that activit
     m.cap.hasContent = true;
     m.attach();
     m.triggerBurst();
-    assert.ok(m.flips.length >= 2);
+    assert.ok(m.flips.length >= 1);
     assert.ok(m.flips.every((live) => !live), "the stream is never live between the activity and the start delay");
     assert.ok(num("startDelayMs") >= 30);
     m.startElapsed();

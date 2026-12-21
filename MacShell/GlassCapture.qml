@@ -37,6 +37,7 @@ Item {
     property bool paceIdle: false
     property int initialBurstMs: 150
     property int startDelayMs: 50
+    property bool startPending: false
     property int burstMs: 1300
     property int idleSnapMs: 2500
     property int idleSnapMaxMs: 10000
@@ -75,7 +76,7 @@ Item {
         const now = Date.now();
         idleSnapCount = 0;
         if (!burstActive) {
-            startT.restart();       // before burstActive: the stream binding must never see the burst without the delay
+            startPending = true;    // before burstActive: the stream binding must never see the burst without the delay
             burstActive = true;
             burstStartedAt = now;
             burstT.interval = Math.max(100, initialBurstMs);
@@ -119,7 +120,7 @@ Item {
     // The activity that starts a burst is often a window closing (and with it others). Hyprland has destroyed such a window before
     // its `closed` event reaches us; a frame requested for it then ends in "wl_display#1: error 0: invalid object" and the shell
     // dies. So the stream starts a moment after the activity, when the closed windows are known to be gone.
-    Timer { id: startT; interval: glassCap.startDelayMs }
+    Timer { running: glassCap.startPending; interval: glassCap.startDelayMs; onTriggered: glassCap.startPending = false }
     Timer {
         id: burstT
         interval: Math.max(100, glassCap.initialBurstMs)
@@ -172,7 +173,7 @@ Item {
             cap.heal();
             if (glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
             if (cap.hasContent !== true) cap.kick();
-            else if (!cap.wantLive && cap.armed) cap.snap();
+            else if (!glassCap.streamLive && cap.armed) cap.snap();
         }
     }
 
@@ -295,7 +296,7 @@ Item {
     SafeCapture {
         id: cap
         anchors.fill: parent
-        wantLive: glassCap.streamLive && !startT.running && !glassCap.settling && !glassCap.hold
+        wantLive: glassCap.streamLive && !glassCap.settling && !glassCap.hold && !glassCap.startPending
         hold: glassCap.settling || glassCap.hold
         opacity: (cap.held !== null && cap.held === cap.want) ? glassCap.fadeIn : 0.02
     }
