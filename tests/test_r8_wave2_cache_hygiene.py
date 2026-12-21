@@ -43,6 +43,7 @@ def _clean_env(cache_dir: Path, deptrace_lib: str | None = None) -> dict[str, st
         env.pop(k, None)
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["MACSHELL_CACHE_DIR"] = str(cache_dir)
+    env.pop("MACSHELL_CHECK_NOCACHE", None)
     if deptrace_lib:
         env["MACSHELL_DEPTRACE_LIB"] = deptrace_lib
     else:

@@ -138,6 +138,41 @@ class WatchdogIdleTests(unittest.TestCase):
         self.assertTrue(wd.event.is_set(), "grab stop did not wake the watchdog")
 
 
+class BridgeBeatWakeTests(unittest.TestCase):
+    def test_beat_does_not_wake_an_idle_watchdog(self):
+        class Capture:
+            devices = []
+            give_back_calls = []
+
+            def give_back(self, now=False):
+                self.give_back_calls.append(now)
+
+        class Watchdog:
+            fired = False
+            wakes = 0
+
+            def wake(self):
+                self.wakes += 1
+
+        bridge = hid.Bridge.__new__(hid.Bridge)
+        bridge.capture = Capture()
+        bridge.watchdog = Watchdog()
+        with mock.patch.object(hid, "_reap_notify_procs"):
+            bridge.beat()
+            self.assertEqual(bridge.watchdog.wakes, 0, "idle 250 ms beat must not wake the watchdog thread")
+
+            bridge.capture.devices = [object()]
+            bridge.beat()
+            self.assertEqual(bridge.watchdog.wakes, 1, "active grab must keep the heartbeat timeout refreshed")
+
+            bridge.capture.devices = []
+            bridge.watchdog.fired = True
+            bridge.beat()
+            self.assertEqual(bridge.watchdog.wakes, 2, "a fired watchdog must be woken to finish the release")
+            self.assertFalse(bridge.watchdog.fired)
+            self.assertEqual(bridge.capture.give_back_calls, [True])
+
+
 class _FakeStdout:
     def __init__(self, fd):
         self._fd = fd

@@ -889,7 +889,8 @@ class Bridge:
     def beat(self):
         _reap_notify_procs()
         self.watchdog.beat = time.monotonic()
-        self.watchdog.wake()
+        if self.capture.devices or self.watchdog.fired:
+            self.watchdog.wake()
         if self.watchdog.fired:                # the loop is back after a stall: finish the release properly
             self.watchdog.fired = False
             self.capture.give_back(now=True)

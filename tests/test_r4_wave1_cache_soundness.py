@@ -1212,6 +1212,7 @@ class DeptraceParserHookTests(unittest.TestCase):
             self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_DIR", fp)
             self.assertNotIn("MACSHELL_DEPTRACE_MIRROR_NESTED", fp)
 
+    @mock.patch.dict(os.environ, {"MACSHELL_CHECK_NOCACHE": "0"})
     def test_qt_qml_disk_cache_churn_is_derived_output_and_never_invalidates_warm_hit(self):
         """R6-Wave 9A anti-regression: Qt's qmlcache dir is a derived output, not an input.
 
