@@ -1618,10 +1618,11 @@ Scope {
                                                 var p = tray.mapToItem(ui, 0, 0);
                                                 if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && tray.modelData.onlyMenu))
                                                     ui.openTray(tray.modelData, p.x);
-                                                else if (mouse.button === Qt.MiddleButton)
-                                                    tray.modelData.secondaryActivate();
-                                                else
-                                                    tray.modelData.activate();
+                                                else {
+                                                    ui.pop = "";
+                                                    if (mouse.button === Qt.MiddleButton) tray.modelData.secondaryActivate();
+                                                    else tray.modelData.activate();
+                                                }
                                             }
                                         }
                                     }
@@ -2001,7 +2002,7 @@ Scope {
                                     acceptedButtons: Qt.LeftButton | Qt.RightButton
                                     onClicked: mouse => {
                                         if (mouse.button === Qt.RightButton) ui.openPop("kb", kbBtn.mapToItem(ui, 0, 0).x + kbBtn.width / 2);
-                                        else barRef.cycleKeyboardLayout(1);
+                                        else { ui.pop = ""; barRef.cycleKeyboardLayout(1); }
                                     }
                                     onWheel: wheel => barRef.cycleKeyboardLayout(wheel.angleDelta.y > 0 ? -1 : 1)
                                 }
@@ -2500,7 +2501,7 @@ Scope {
                     }
 
                     // ═════════ dropdown menu (Apple / app / File / Edit / … + Searchable Help + DBusMenu submenus) ═════════
-                    Timer { id: helpFocusT; interval: 40; onTriggered: if (ui.pop === "help") helpSearchInput.forceActiveFocus() }
+                    Timer { id: helpFocusT; interval: 40; onTriggered: if (ui.pop === "help" && menuPopL.item && menuPopL.item.focusHelpSearch) menuPopL.item.focusHelpSearch() }
                     PopLoader {
                         id: menuPopL
                         open: ui.isMenu

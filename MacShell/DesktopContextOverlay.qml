@@ -104,7 +104,7 @@ PanelWindow {
                 // a new right-click: placed once the rows for it are laid out
                 function onShown() {
                     menu.placed = false;
-                    Qt.callLater(placeNow);
+                    Qt.callLater(menu.placeNow);
                 }
             }
             Column {

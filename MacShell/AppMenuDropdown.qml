@@ -14,6 +14,11 @@ import "shared/Fonts.js" as Fonts
                     readonly property bool showingHelpSearch: uiRef.pop === "help" && uiRef.helpQuery.trim() !== ""
                     width: uiRef.pop === "help" ? 292 : 260
                     height: Math.min(menuCol.height + 14, Math.max(40, barRef.popRoom - 16))
+                    // the Help search box lives in this file, so MacBarScreen asks for focus through here
+                    function focusHelpSearch() {
+                        if (uiRef && uiRef.pop === "help") helpSearchInput.forceActiveFocus();
+                    }
+                    Component.onCompleted: if (uiRef && uiRef.pop === "help") Qt.callLater(focusHelpSearch)
                     function ensureKbVisible() {
                         var idx = uiRef ? uiRef.menuKbIdx : -1;
                         if (idx < 0 || idx >= menuRep.count) return;

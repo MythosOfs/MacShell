@@ -40,7 +40,7 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertRegex(ov, r"function placeNow\(\)\s*\{[^}]*menu\.positionAt\(\);\s*menu\.placed\s*=\s*true;")
         self.assertRegex(ov, r"Component\.onCompleted:\s*if\s*\(ov\.ctx\.open\)\s*\{[^}]*placeNow\(\)")
         self.assertRegex(ov, r"visible:\s*ov\.ctx\.open\s*&&\s*placed")
-        self.assertRegex(ov, r"function onShown\(\)\s*\{[\s\S]*?Qt\.callLater\(placeNow\)")
+        self.assertRegex(ov, r"function onShown\(\)\s*\{[\s\S]*?Qt\.callLater\(menu\.placeNow\)")
 
     def test_filled_desktop_click_away_closes_overlay_cleanly(self):
         ov = self.ov

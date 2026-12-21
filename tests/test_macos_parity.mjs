@@ -11,7 +11,7 @@ assert.ok(wm.includes("stageManager") && wm.includes("hotCornerTL") && wm.includ
 assert.ok(mc.includes("openMission") && mc.includes("openExpose"), "Mission Control / App Expose parity missing");
 
 // 2. Menu Bar & Control Center parity
-const bar = ["MacBar", "MacBarScreen", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
+const bar = ["MacBar", "MacBarScreen", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub", "AppMenuDropdown"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
 assert.ok(bar.includes("appmenu-bridge.py") && bar.includes("helpSearchInput"), "macOS Global Menu + searchable Help missing");
 assert.ok(bar.includes("barAutoHide") && bar.includes("barRevealEdge"), "macOS Auto-hide Menu Bar missing");
 assert.ok(bar.includes("barReorderMa") && bar.includes("hideBadgeT"), "macOS drag reorder + Hide indicator missing");

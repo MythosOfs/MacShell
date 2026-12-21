@@ -105,7 +105,7 @@ Item {
                                     NumberAnimation { target: clipGhost; property: "opacity"; to: 0; duration: 460; easing.type: Easing.OutCubic }
                                     NumberAnimation { target: clipGhost; property: "wob"; to: 0; duration: 200 }
                                 }
-                                ScriptAction { script: { var e = clipGhost.en; clipGhost.en = null; uiCtx.pop = ""; if (e) barCtx.clipOpen(e); } }
+                                ScriptAction { script: { var e = clipGhost.en; var bar = barCtx; clipGhost.en = null; uiCtx.pop = ""; if (e && bar) bar.clipOpen(e); } }
                             }
                             SequentialAnimation {
                                 id: clipBack
@@ -223,7 +223,7 @@ Item {
                                         height: 22; radius: 6; width: qlOpenT.implicitWidth + 14
                                         color: qlOpenMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
                                         Text { id: qlOpenT; anchors.centerIn: parent; text: I18n.tr("Open"); color: qlOpenMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
-                                        MouseArea { id: qlOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; uiCtx.pop = ""; barCtx.openPath(p); } }
+                                        MouseArea { id: qlOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var bar = barCtx; var p = spPreviewPane.item.filePath; uiCtx.pop = ""; if (bar) bar.openPath(p); } }
                                     }
                                     Rectangle {
                                         height: 22; radius: 6; width: qlCopyT.implicitWidth + 14
@@ -235,7 +235,7 @@ Item {
                                         height: 22; radius: 6; width: qlFullT.implicitWidth + 14
                                         color: qlFullMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
                                         Text { id: qlFullT; anchors.centerIn: parent; text: I18n.tr("Quick Look"); color: qlFullMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
-                                        MouseArea { id: qlFullMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var p = spPreviewPane.item.filePath; uiCtx.pop = ""; if (barCtx.hub && barCtx.hub.quickLook) barCtx.hub.quickLook.openPath(p); } }
+                                        MouseArea { id: qlFullMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var bar = barCtx; var p = spPreviewPane.item.filePath; uiCtx.pop = ""; if (bar && bar.hub && bar.hub.quickLook) bar.hub.quickLook.openPath(p); } }
                                     }
                                 }
                             }
@@ -1319,7 +1319,7 @@ Item {
                                             acceptedButtons: Qt.LeftButton | Qt.RightButton
                                             onClicked: (mouse) => {
                                                 if (mouse.button === Qt.RightButton) { if (uiCtx.spSel !== ec.index) uiCtx.spSel = ec.index; uiCtx.spEmojiForActions = ec.modelData; uiCtx.spOpenActions(); }
-                                                else { uiCtx.pop = ""; barCtx.emojiPick(ec.modelData); }
+                                                else { var bar = barCtx; var em = ec.modelData; uiCtx.pop = ""; if (bar) bar.emojiPick(em); }
                                             }
                                         }
                                     }
@@ -1533,7 +1533,7 @@ Item {
                                                                 id: cma
                                                                 anchors.fill: parent
                                                                 hoverEnabled: true
-                                                                onClicked: { uiCtx.pop = ""; barCtx.launchApp(cell.e); }
+                                                                onClicked: { var bar = barCtx; var app = cell.e; uiCtx.pop = ""; if (bar && app) bar.launchApp(app); }
                                                             }
                                                         }
                                                     }
