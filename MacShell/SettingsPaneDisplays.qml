@@ -25,8 +25,8 @@ Column {
         return out;
     }
     readonly property var selectedMonitor: {
-        for (var i = 0; i < activeMonitors.length; i++) if (activeMonitors[i].name === selected) return activeMonitors[i];
-        return activeMonitors.length > 0 ? activeMonitors[0] : null;
+        for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === selected) return root.monList[i];
+        return root.monList.length > 0 ? root.monList[0] : null;
     }
     readonly property var selectedEntry: selectedMonitor ? entryOf(selectedMonitor.name) : ({ enabled: true, mode: "", position: "auto", scale: 1, transform: 0, vrr: 0 })
 
@@ -85,7 +85,7 @@ Column {
     }
     function allRects() {
         var out = [];
-        for (var i = 0; i < activeMonitors.length; i++) out.push(rectOf(activeMonitors[i]));
+        for (var i = 0; i < root.monList.length; i++) out.push(rectOf(root.monList[i]));
         return out;
     }
     function initDraft() {
@@ -108,7 +108,7 @@ Column {
         }
         draft = o;
         draftReady = true;
-        if (selected === "" && activeMonitors.length > 0) selected = activeMonitors[0].name;
+        if (selected === "") selected = root.monList[0].name;
     }
     function rectOf2(name, e) {
         var m = null;
@@ -170,7 +170,7 @@ Column {
             }
         }
         Repeater {
-            model: dispPane.activeMonitors
+            model: root.monList
             delegate: Rectangle {
                 id: monBox
                 required property var modelData

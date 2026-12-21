@@ -41,17 +41,28 @@ class QaW7SettingsPolishTest(unittest.TestCase):
         self.assertIn("y + h > bottom", body)
         self.assertRegex(src, r'x: navItem\.isRow \? 34 : 32\s*\n\s*width: parent\.width - x - 12')
 
-    def test_bug13_disabled_outputs_filtered_from_arrangement_and_main_picker(self):
+    def test_bug13_disabled_outputs_filtered_only_from_main_picker(self):
         src = (SHELL / "SettingsPaneDisplays.qml").read_text(encoding="utf-8")
         self.assertIn("readonly property var activeMonitors", src)
         self.assertIn("if (entryOf(m.name).enabled !== false) out.push(m);", src)
-        self.assertIn("model: dispPane.activeMonitors", src)
-        self.assertIn("visible: dispPane.activeMonitors.length > 1", src)
+        # Arrangement and selection must keep draft-disabled monitors so the switch can turn them back on
+        # and the Off badge stays reachable.
+        self.assertIn("Repeater {\n            model: root.monList\n            delegate: Rectangle {\n                id: monBox", src)
+        self.assertIn("for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === selected) return root.monList[i];", src)
+        self.assertIn("for (var i = 0; i < root.monList.length; i++) out.push(rectOf(root.monList[i]));", src)
+        self.assertIn('if (selected === "") selected = root.monList[0].name;', src)
+        self.assertIn('visible: !monBox.entry.enabled && monBox.height >= 64', src)
+        self.assertIn('(!monBox.entry.enabled && monBox.height < 64) ? " · " + I18n.tr("Off") : ""', src)
+        # Only the Main display picker filters to active outputs.
         self.assertIn("model: dispPane.activeMonitors.map(function (m) { return m.name; })", src)
         self.assertIn("if (dispPane.activeMonitors[i]) root.setPrimary(dispPane.activeMonitors[i].name);", src)
         self.assertIn("return dispPane.activeMonitors.length > 0 ? 0 : -1;", src)
+        self.assertNotIn("model: dispPane.activeMonitors\n", src)
         self.assertNotIn("root.monList.map(function (m) { return m.name; })", src)
-        self.assertNotIn("for (var i = 0; i < root.monList.length; i++) out.push(rectOf(root.monList[i]));", src)
+        # Switching a selected monitor off must not deselect it; setEntry only patches draft.
+        self.assertIn("onToggled: v => { if (dispPane.selectedMonitor) dispPane.setEntry(dispPane.selectedMonitor.name, { enabled: v }); }", src)
+        self.assertIn("function setEntry(name, patch) {", src)
+        self.assertNotIn("selected = activeMonitors", src)
 
     def test_bug19_window_regains_focus_when_reactivated(self):
         src = (SHELL / "SettingsWindow.qml").read_text(encoding="utf-8")
