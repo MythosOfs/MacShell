@@ -74,7 +74,9 @@ class LazyBackendTests(unittest.TestCase):
                 )
 
     def test_backend_forwarders_target_existing_methods(self):
-        for receiver, method in re.findall(r"root\.(\w+Backend)\(\)\.(\w+)", self.bar):
+        pairs = re.findall(r"var b = root\.(\w+Backend)\(\); return b \? b\.(\w+)\(", self.bar)
+        self.assertGreater(len(pairs), 100)
+        for receiver, method in pairs:
             filename = BACKENDS[receiver + "L"]
             body = (QML / filename).read_text(encoding="utf-8")
             self.assertRegex(
@@ -82,6 +84,19 @@ class LazyBackendTests(unittest.TestCase):
                 r"(?m)^\s*function\s+%s\s*\(" % re.escape(method),
                 f"{receiver}().{method} has no definition in {filename}",
             )
+
+    def test_forwarders_survive_a_null_backend(self):
+        # hot-reload / teardown: a lazy Loader has no item, so no forwarder may throw
+        lines = re.findall(r"(?m)^    (function \w+\([^)]*\) \{ var b = root\.\w+Backend\(\);.*)$", self.bar)
+        self.assertGreater(len(lines), 100)
+        js = "var root = { " + ", ".join(f"{r}Backend: function () {{ return null; }}" for r in
+            ("spotlight", "globalMenu", "transcribe", "update", "wallPicker", "screenshot", "hub", "iphone", "switcher")) + " };\n"
+        js += "\n".join(lines) + "\nvar bad = [];\n"
+        for name in re.findall(r"function (\w+)\(", "\n".join(lines)):
+            js += f"try {{ {name}(); }} catch (e) {{ bad.push('{name}: ' + e.message); }}\n"
+        js += "if (bad.length) { console.log(bad.join('\\n')); process.exit(1); }"
+        proc = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
+        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
 
     def test_backends_are_not_statically_referenced(self):
         names = [Path(f).stem for f in BACKENDS.values()]

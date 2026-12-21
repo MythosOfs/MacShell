@@ -1883,6 +1883,8 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
     gone, glat = ctx.wait(lambda: ctx.diff(base, ctx.grab(TOAST_BOX)) < 1500, 25.0, 0.2)
     sc.lat("burst_all_expired", round(ms_since(t0), 1) if gone else None)
     sc.check("toasts expire by themselves", gone)
+    # the toast text is gone before the last banner leaves the model; the layer shrinks a few frames after that
+    ctx.wait(lambda: 0 < ctx.bar_h() <= 60, 3.0, 0.05)
     sc.info["bar_h_after_toasts"] = ctx.bar_h()
     sc.check("bar layer back to the strip after the toasts", 0 < ctx.bar_h() <= 60, f"h={ctx.bar_h()}")
     # notification centre via IPC: opens, Escape closes

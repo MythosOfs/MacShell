@@ -126,8 +126,8 @@ Scope {
     }
     function adapterEnabled(bt) { var a = bt ? bt.defaultAdapter : null; return a ? !!a.enabled : false; }
     readonly property var pipewireNodesModel: Pipewire.nodes
-    function aboutActive(aw, n) { return root.spotlightBackend().aboutActive(aw, n); }
-    function appByKey(key) { return root.hubBackend().appByKey(key); }
+    function aboutActive(aw, n) { var b = root.spotlightBackend(); return b ? b.aboutActive(aw, n) : undefined; }
+    function appByKey(key) { var b = root.hubBackend(); return b ? b.appByKey(key) : undefined; }
     function appCategory(e) {
         var c = e.categories || [];
         for (var i = 0; i < appCats.length; i++)
@@ -135,133 +135,133 @@ Scope {
                 if (c[j] === appCats[i][0]) return appCats[i][1];
         return "Utilities";
     }
-    function appIconFor(app) { return root.hubBackend().appIconFor(app); }
-    function appKind(id) { return root.spotlightBackend().appKind(id); }
-    function appRunner(e) { return root.spotlightBackend().appRunner(e); }
-    function appSearchSection(q) { return root.spotlightBackend().appSearchSection(q); }
-    function applyExternalScheme(s) { return root.hubBackend().applyExternalScheme(s); }
-    function applyFocusWallpaper(path) { return root.spotlightBackend().applyFocusWallpaper(path); }
-    function applyInput() { return root.hubBackend().applyInput(); }
-    function applyLockClockPreset(name) { return root.hubBackend().applyLockClockPreset(name); }
-    function audioApps() { return root.hubBackend().audioApps(); }
-    function audioDevices(wantOutput) { return root.hubBackend().audioDevices(wantOutput); }
-    function audioKind(n, isOut) { return root.hubBackend().audioKind(n, isOut); }
-    function audioSplit(d) { return root.hubBackend().audioSplit(d); }
-    function autoIsDark() { return root.hubBackend().autoIsDark(); }
-    function barMode(id) { return root.hubBackend().barMode(id); }
-    function barShownOn(name) { return root.hubBackend().barShownOn(name); }
-    function btIconFor(name) { return root.hubBackend().btIconFor(name); }
-    function ccFitsSize(id, w, h) { return root.hubBackend().ccFitsSize(id, w, h); }
-    function ccFreeze(plan, skipId, moveId, mc, mr) { return root.hubBackend().ccFreeze(plan, skipId, moveId, mc, mr); }
-    function ccMove(id, snap) { return root.hubBackend().ccMove(id, snap); }
-    function ccNoteOutside(id, on) { return root.hubBackend().ccNoteOutside(id, on); }
-    function ccPinGlyph(id) { return root.hubBackend().ccPinGlyph(id); }
-    function ccRemove(id) { return root.hubBackend().ccRemove(id); }
-    function ccSizeForDrag(id, wantCols, wantRows) { return root.hubBackend().ccSizeForDrag(id, wantCols, wantRows); }
-    function ccSnap(id, tx, ty, cw) { return root.hubBackend().ccSnap(id, tx, ty, cw); }
-    function clearNotifAppBadge(appName) { return root.hubBackend().clearNotifAppBadge(appName); }
-    function clipClear() { return root.spotlightBackend().clipClear(); }
-    function clipDelete(en) { return root.spotlightBackend().clipDelete(en); }
-    function clipPick(en, paste) { return root.spotlightBackend().clipPick(en, paste); }
-    function clipRefresh() { return root.spotlightBackend().clipRefresh(); }
-    function computePrivacy() { return root.hubBackend().computePrivacy(); }
-    function connPendingEntry(name) { return root.hubBackend().connPendingEntry(name); }
-    function connectBt(mac, connected) { return root.hubBackend().connectBt(mac, connected); }
+    function appIconFor(app) { var b = root.hubBackend(); return b ? b.appIconFor(app) : undefined; }
+    function appKind(id) { var b = root.spotlightBackend(); return b ? b.appKind(id) : undefined; }
+    function appRunner(e) { var b = root.spotlightBackend(); return b ? b.appRunner(e) : undefined; }
+    function appSearchSection(q) { var b = root.spotlightBackend(); return b ? b.appSearchSection(q) : undefined; }
+    function applyExternalScheme(s) { var b = root.hubBackend(); return b ? b.applyExternalScheme(s) : undefined; }
+    function applyFocusWallpaper(path) { var b = root.spotlightBackend(); return b ? b.applyFocusWallpaper(path) : undefined; }
+    function applyInput() { var b = root.hubBackend(); return b ? b.applyInput() : undefined; }
+    function applyLockClockPreset(name) { var b = root.hubBackend(); return b ? b.applyLockClockPreset(name) : undefined; }
+    function audioApps() { var b = root.hubBackend(); return b ? b.audioApps() : undefined; }
+    function audioDevices(wantOutput) { var b = root.hubBackend(); return b ? b.audioDevices(wantOutput) : undefined; }
+    function audioKind(n, isOut) { var b = root.hubBackend(); return b ? b.audioKind(n, isOut) : undefined; }
+    function audioSplit(d) { var b = root.hubBackend(); return b ? b.audioSplit(d) : undefined; }
+    function autoIsDark() { var b = root.hubBackend(); return b ? b.autoIsDark() : undefined; }
+    function barMode(id) { var b = root.hubBackend(); return b ? b.barMode(id) : undefined; }
+    function barShownOn(name) { var b = root.hubBackend(); return b ? b.barShownOn(name) : undefined; }
+    function btIconFor(name) { var b = root.hubBackend(); return b ? b.btIconFor(name) : undefined; }
+    function ccFitsSize(id, w, h) { var b = root.hubBackend(); return b ? b.ccFitsSize(id, w, h) : undefined; }
+    function ccFreeze(plan, skipId, moveId, mc, mr) { var b = root.hubBackend(); return b ? b.ccFreeze(plan, skipId, moveId, mc, mr) : undefined; }
+    function ccMove(id, snap) { var b = root.hubBackend(); return b ? b.ccMove(id, snap) : undefined; }
+    function ccNoteOutside(id, on) { var b = root.hubBackend(); return b ? b.ccNoteOutside(id, on) : undefined; }
+    function ccPinGlyph(id) { var b = root.hubBackend(); return b ? b.ccPinGlyph(id) : undefined; }
+    function ccRemove(id) { var b = root.hubBackend(); return b ? b.ccRemove(id) : undefined; }
+    function ccSizeForDrag(id, wantCols, wantRows) { var b = root.hubBackend(); return b ? b.ccSizeForDrag(id, wantCols, wantRows) : undefined; }
+    function ccSnap(id, tx, ty, cw) { var b = root.hubBackend(); return b ? b.ccSnap(id, tx, ty, cw) : undefined; }
+    function clearNotifAppBadge(appName) { var b = root.hubBackend(); return b ? b.clearNotifAppBadge(appName) : undefined; }
+    function clipClear() { var b = root.spotlightBackend(); return b ? b.clipClear() : undefined; }
+    function clipDelete(en) { var b = root.spotlightBackend(); return b ? b.clipDelete(en) : undefined; }
+    function clipPick(en, paste) { var b = root.spotlightBackend(); return b ? b.clipPick(en, paste) : undefined; }
+    function clipRefresh() { var b = root.spotlightBackend(); return b ? b.clipRefresh() : undefined; }
+    function computePrivacy() { var b = root.hubBackend(); return b ? b.computePrivacy() : undefined; }
+    function connPendingEntry(name) { var b = root.hubBackend(); return b ? b.connPendingEntry(name) : undefined; }
+    function connectBt(mac, connected) { var b = root.hubBackend(); return b ? b.connectBt(mac, connected) : undefined; }
     function convertDbusItems(list) { var b = root.globalMenuBackend(); return b ? b.convertDbusItems(list) : []; }
-    function copyWithFeedback(text) { return root.spotlightBackend().copyWithFeedback(text); }
-    function cycleKeyboardLayout(step) { return root.hubBackend().cycleKeyboardLayout(step); }
-    function desktopFileFor(e) { return root.spotlightBackend().desktopFileFor(e); }
-    function dis(item, off) { return root.spotlightBackend().dis(item, off); }
-    function discordAction(subcmd, arg) { return root.hubBackend().discordAction(subcmd, arg); }
-    function earbudsAction(subcmd, arg) { return root.hubBackend().earbudsAction(subcmd, arg); }
-    function emojiItems(q, cat) { return root.spotlightBackend().emojiItems(q, cat); }
-    function emojiLoad(out) { return root.spotlightBackend().emojiLoad(out); }
-    function emojiPick(en, paste) { return root.spotlightBackend().emojiPick(en, paste); }
-    function hwMute() { return root.hubBackend().hwMute(); }
-    function hwVolume(d) { return root.hubBackend().hwVolume(d); }
+    function copyWithFeedback(text) { var b = root.spotlightBackend(); return b ? b.copyWithFeedback(text) : undefined; }
+    function cycleKeyboardLayout(step) { var b = root.hubBackend(); return b ? b.cycleKeyboardLayout(step) : undefined; }
+    function desktopFileFor(e) { var b = root.spotlightBackend(); return b ? b.desktopFileFor(e) : undefined; }
+    function dis(item, off) { var b = root.spotlightBackend(); return b ? b.dis(item, off) : undefined; }
+    function discordAction(subcmd, arg) { var b = root.hubBackend(); return b ? b.discordAction(subcmd, arg) : undefined; }
+    function earbudsAction(subcmd, arg) { var b = root.hubBackend(); return b ? b.earbudsAction(subcmd, arg) : undefined; }
+    function emojiItems(q, cat) { var b = root.spotlightBackend(); return b ? b.emojiItems(q, cat) : undefined; }
+    function emojiLoad(out) { var b = root.spotlightBackend(); return b ? b.emojiLoad(out) : undefined; }
+    function emojiPick(en, paste) { var b = root.spotlightBackend(); return b ? b.emojiPick(en, paste) : undefined; }
+    function hwMute() { var b = root.hubBackend(); return b ? b.hwMute() : undefined; }
+    function hwVolume(d) { var b = root.hubBackend(); return b ? b.hwVolume(d) : undefined; }
     function isMenuPopId(name) {
         if (!name) return false;
         if (String(name).indexOf("dbus:") === 0) return true;
         return ["apple", "app", "file", "edit", "view", "window", "help"].indexOf(name) >= 0;
     }
-    function launchActive() { return root.spotlightBackend().launchActive(); }
-    function launchAppNew(e) { return root.spotlightBackend().launchAppNew(e); }
-    function launchCastTool(tool) { return root.hubBackend().launchCastTool(tool); }
-    function loadRecents() { return root.spotlightBackend().loadRecents(); }
-    function loaderHeight(ld, fallback) { return root.hubBackend().loaderHeight(ld, fallback); }
-    function loaderProp(ld, name) { return root.hubBackend().loaderProp(ld, name); }
-    function mchk(label, shortcut, checked, run) { return root.spotlightBackend().mchk(label, shortcut, checked, run); }
-    function measureAround(scr, panelRect, fresh) { return root.hubBackend().measureAround(scr, panelRect, fresh); }
-    function measureTone(sx, sy, sw, sh) { return root.hubBackend().measureTone(sx, sy, sw, sh); }
-    function msep() { return root.spotlightBackend().msep(); }
-    function nmErr(t) { return root.hubBackend().nmErr(t); }
-    function notifForget(id) { return root.hubBackend().notifForget(id); }
-    function notifRefreshSummaries() { return root.hubBackend().notifRefreshSummaries(); }
-    function notifRepliesFor(id) { return root.hubBackend().notifRepliesFor(id); }
-    function notifRequestReplies(rec, id) { return root.hubBackend().notifRequestReplies(rec, id); }
-    function openUpdateLink() { return root.updateBackend().openUpdateLink(); }
-    function openWithPath(p) { return root.spotlightBackend().openWithPath(p); }
-    function osdQuiet(kind, ms) { return root.hubBackend().osdQuiet(kind, ms); }
-    function parseSysRes(text) { return root.hubBackend().parseSysRes(text); }
-    function pasteSoon() { return root.spotlightBackend().pasteSoon(); }
-    function pathItem(path, isDir, subPrefix, snippet, sizeBytes) { return root.spotlightBackend().pathItem(path, isDir, subPrefix, snippet, sizeBytes); }
-    function pickColor() { return root.transcribeBackend().pickColor(); }
-    function quitActive() { return root.spotlightBackend().quitActive(); }
-    function recTime() { return root.hubBackend().recTime(); }
-    function refreshDiscord() { return root.hubBackend().refreshDiscord(); }
-    function refreshEarbuds() { return root.hubBackend().refreshEarbuds(); }
-    function refreshHubAll() { return root.hubBackend().refreshHubAll(); }
-    function registerLayerRule(force) { return root.hubBackend().registerLayerRule(force); }
-    function relTime(t) { return root.spotlightBackend().relTime(t); }
-    function reloadFileView(fv) { return root.hubBackend().reloadFileView(fv); }
-    function repItem(rep, i) { return root.hubBackend().repItem(rep, i); }
-    function resolvedBarLogoUrl() { return root.hubBackend().resolvedBarLogoUrl(); }
-    function runEntry(e) { return root.spotlightBackend().runEntry(e); }
-    function scanWifi() { return root.hubBackend().scanWifi(); }
-    function setAppVolume(app, v) { return root.hubBackend().setAppVolume(app, v); }
-    function setAppearance(mode) { return root.hubBackend().setAppearance(mode); }
-    function setBarMode(id, mode) { return root.hubBackend().setBarMode(id, mode); }
-    function setBarWidget(id, enabled) { return root.hubBackend().setBarWidget(id, enabled); }
-    function setKbBrightness(v) { return root.hubBackend().setKbBrightness(v); }
-    function setMicVolume(v) { return root.hubBackend().setMicVolume(v); }
-    function setTrayAllowed(id, on) { return root.hubBackend().setTrayAllowed(id, on); }
-    function setVolume(v) { return root.hubBackend().setVolume(v); }
-    function shotClose() { return root.screenshotBackend().shotClose(); }
-    function shotFinish(geom, tmpPath, meta) { return root.screenshotBackend().shotFinish(geom, tmpPath, meta); }
-    function shotStart() { return root.screenshotBackend().shotStart(); }
-    function shotWindow(aw) { return root.spotlightBackend().shotWindow(aw); }
-    function sigLevel(s) { return root.hubBackend().sigLevel(s); }
-    function swCancel() { return root.switcherBackend().swCancel(); }
-    function swIcon(a) { return root.switcherBackend().swIcon(a); }
-    function swNext(dir) { return root.switcherBackend().swNext(dir); }
+    function launchActive() { var b = root.spotlightBackend(); return b ? b.launchActive() : undefined; }
+    function launchAppNew(e) { var b = root.spotlightBackend(); return b ? b.launchAppNew(e) : undefined; }
+    function launchCastTool(tool) { var b = root.hubBackend(); return b ? b.launchCastTool(tool) : undefined; }
+    function loadRecents() { var b = root.spotlightBackend(); return b ? b.loadRecents() : undefined; }
+    function mchk(label, shortcut, checked, run) { var b = root.spotlightBackend(); return b ? b.mchk(label, shortcut, checked, run) : undefined; }
+    function measureAround(scr, panelRect, fresh) { var b = root.hubBackend(); return b ? b.measureAround(scr, panelRect, fresh) : undefined; }
+    function measureTone(sx, sy, sw, sh) { var b = root.hubBackend(); return b ? b.measureTone(sx, sy, sw, sh) : undefined; }
+    function msep() { var b = root.spotlightBackend(); return b ? b.msep() : undefined; }
+    function nmErr(t) { var b = root.hubBackend(); return b ? b.nmErr(t) : undefined; }
+    function notifForget(id) { var b = root.hubBackend(); return b ? b.notifForget(id) : undefined; }
+    function notifRefreshSummaries() { var b = root.hubBackend(); return b ? b.notifRefreshSummaries() : undefined; }
+    function notifRepliesFor(id) { var b = root.hubBackend(); return b ? b.notifRepliesFor(id) : undefined; }
+    function notifRequestReplies(rec, id) { var b = root.hubBackend(); return b ? b.notifRequestReplies(rec, id) : undefined; }
+    function openUpdateLink() { var b = root.updateBackend(); return b ? b.openUpdateLink() : undefined; }
+    function openWithPath(p) { var b = root.spotlightBackend(); return b ? b.openWithPath(p) : undefined; }
+    function osdQuiet(kind, ms) { var b = root.hubBackend(); return b ? b.osdQuiet(kind, ms) : undefined; }
+    function parseSysRes(text) { var b = root.hubBackend(); return b ? b.parseSysRes(text) : undefined; }
+    function pasteSoon() { var b = root.spotlightBackend(); return b ? b.pasteSoon() : undefined; }
+    function pathItem(path, isDir, subPrefix, snippet, sizeBytes) { var b = root.spotlightBackend(); return b ? b.pathItem(path, isDir, subPrefix, snippet, sizeBytes) : undefined; }
+    function pickColor() { var b = root.transcribeBackend(); return b ? b.pickColor() : undefined; }
+    function quitActive() { var b = root.spotlightBackend(); return b ? b.quitActive() : undefined; }
+    function recTime() { var b = root.hubBackend(); return b ? b.recTime() : undefined; }
+    function refreshDiscord() { var b = root.hubBackend(); return b ? b.refreshDiscord() : undefined; }
+    function refreshEarbuds() { var b = root.hubBackend(); return b ? b.refreshEarbuds() : undefined; }
+    function refreshHubAll() { var b = root.hubBackend(); return b ? b.refreshHubAll() : undefined; }
+    function registerLayerRule(force) { var b = root.hubBackend(); return b ? b.registerLayerRule(force) : undefined; }
+    function relTime(t) { var b = root.spotlightBackend(); return b ? b.relTime(t) : undefined; }
+    function reloadFileView(fv) { var b = root.hubBackend(); return b ? b.reloadFileView(fv) : undefined; }
+    function resolvedBarLogoUrl() { var b = root.hubBackend(); return b ? b.resolvedBarLogoUrl() : undefined; }
+    function runEntry(e) { var b = root.spotlightBackend(); return b ? b.runEntry(e) : undefined; }
+    function scanWifi() { var b = root.hubBackend(); return b ? b.scanWifi() : undefined; }
+    function setAppVolume(app, v) { var b = root.hubBackend(); return b ? b.setAppVolume(app, v) : undefined; }
+    function setAppearance(mode) { var b = root.hubBackend(); return b ? b.setAppearance(mode) : undefined; }
+    function setBarMode(id, mode) { var b = root.hubBackend(); return b ? b.setBarMode(id, mode) : undefined; }
+    function setBarWidget(id, enabled) { var b = root.hubBackend(); return b ? b.setBarWidget(id, enabled) : undefined; }
+    function setKbBrightness(v) { var b = root.hubBackend(); return b ? b.setKbBrightness(v) : undefined; }
+    function setMicVolume(v) { var b = root.hubBackend(); return b ? b.setMicVolume(v) : undefined; }
+    function setTrayAllowed(id, on) { var b = root.hubBackend(); return b ? b.setTrayAllowed(id, on) : undefined; }
+    function setVolume(v) { var b = root.hubBackend(); return b ? b.setVolume(v) : undefined; }
+    function shotClose() { var b = root.screenshotBackend(); return b ? b.shotClose() : undefined; }
+    function shotFinish(geom, tmpPath, meta) { var b = root.screenshotBackend(); return b ? b.shotFinish(geom, tmpPath, meta) : undefined; }
+    function shotStart() { var b = root.screenshotBackend(); return b ? b.shotStart() : undefined; }
+    function shotWindow(aw) { var b = root.spotlightBackend(); return b ? b.shotWindow(aw) : undefined; }
+    function sigLevel(s) { var b = root.hubBackend(); return b ? b.sigLevel(s) : undefined; }
+    function swCancel() { var b = root.switcherBackend(); return b ? b.swCancel() : undefined; }
+    function swIcon(a) { var b = root.switcherBackend(); return b ? b.swIcon(a) : undefined; }
+    function swNext(dir) { var b = root.switcherBackend(); return b ? b.swNext(dir) : undefined; }
     function swTrack() { var b = root.switcherBackend(); if (b) return b.swTrack(); }
-    function syncAppKeys() { return root.hubBackend().syncAppKeys(); }
-    function ticked(tick, value) { return root.hubBackend().ticked(tick, value); }
-    function toggleDnd() { return root.spotlightBackend().toggleDnd(); }
-    function toggleMicMute() { return root.hubBackend().toggleMicMute(); }
-    function toggleMute() { return root.hubBackend().toggleMute(); }
-    function toggleNotifGroup(appKey) { return root.hubBackend().toggleNotifGroup(appKey); }
-    function toggleRecording() { return root.hubBackend().toggleRecording(); }
-    function trashPath(p) { return root.spotlightBackend().trashPath(p); }
-    function trayAllowed(item) { return root.hubBackend().trayAllowed(item); }
-    function txOpen() { return root.transcribeBackend().txOpen(); }
-    function txParseJson(raw) { return root.transcribeBackend().txParseJson(raw); }
-    function txToggle() { return root.transcribeBackend().txToggle(); }
-    function updateFocusProfile(id, patch) { return root.spotlightBackend().updateFocusProfile(id, patch); }
-    function updateScreenshotRenameSince() { return root.spotlightBackend().updateScreenshotRenameSince(); }
-    function wpApplyAppearance() { return root.wallPickerBackend().wpApplyAppearance(); }
-    function wpIsVideo(p) { return root.wallPickerBackend().wpIsVideo(p); }
-    function wpMergeThumbs(text) { return root.wallPickerBackend().wpMergeThumbs(text); }
+    function syncAppKeys() { var b = root.hubBackend(); return b ? b.syncAppKeys() : undefined; }
+    function toggleDnd() { var b = root.spotlightBackend(); return b ? b.toggleDnd() : undefined; }
+    function toggleMicMute() { var b = root.hubBackend(); return b ? b.toggleMicMute() : undefined; }
+    function toggleMute() { var b = root.hubBackend(); return b ? b.toggleMute() : undefined; }
+    function toggleNotifGroup(appKey) { var b = root.hubBackend(); return b ? b.toggleNotifGroup(appKey) : undefined; }
+    function toggleRecording() { var b = root.hubBackend(); return b ? b.toggleRecording() : undefined; }
+    function trashPath(p) { var b = root.spotlightBackend(); return b ? b.trashPath(p) : undefined; }
+    function loaderHeight(ld, fallback) { var b = root.hubBackend(); return b ? b.loaderHeight(ld, fallback) : undefined; }
+    function loaderProp(ld, name) { var b = root.hubBackend(); return b ? b.loaderProp(ld, name) : undefined; }
+    function repItem(rep, i) { var b = root.hubBackend(); return b ? b.repItem(rep, i) : undefined; }
+    function ticked(tick, value) { var b = root.hubBackend(); return b ? b.ticked(tick, value) : undefined; }
+    function trayAllowed(item) { var b = root.hubBackend(); return b ? b.trayAllowed(item) : undefined; }
+    function txOpen() { var b = root.transcribeBackend(); return b ? b.txOpen() : undefined; }
+    function txParseJson(raw) { var b = root.transcribeBackend(); return b ? b.txParseJson(raw) : undefined; }
+    function txToggle() { var b = root.transcribeBackend(); return b ? b.txToggle() : undefined; }
+    function updateFocusProfile(id, patch) { var b = root.spotlightBackend(); return b ? b.updateFocusProfile(id, patch) : undefined; }
+    function updateScreenshotRenameSince() { var b = root.spotlightBackend(); return b ? b.updateScreenshotRenameSince() : undefined; }
+    function wpApplyAppearance() { var b = root.wallPickerBackend(); return b ? b.wpApplyAppearance() : undefined; }
+    function wpIsVideo(p) { var b = root.wallPickerBackend(); return b ? b.wpIsVideo(p) : undefined; }
+    function wpMergeThumbs(text) { var b = root.wallPickerBackend(); return b ? b.wpMergeThumbs(text) : undefined; }
     function wpPairOf(path) { var b = root.wallPickerBackend(); return b ? b.wpPairOf(path) : null; }
-    function wpPickFolder() { return root.wallPickerBackend().wpPickFolder(); }
-    function wpRebuild() { return root.wallPickerBackend().wpRebuild(); }
-    function wpRefresh() { return root.wallPickerBackend().wpRefresh(); }
-    function wpResolveDir() { return root.wallPickerBackend().wpResolveDir(); }
-    function wpSetDir(d) { return root.wallPickerBackend().wpSetDir(d); }
-    function wpShow(path) { return root.wallPickerBackend().wpShow(path); }
-    function wpToggle() { return root.wallPickerBackend().wpToggle(); }
-    function wpToggleFav(path) { return root.wallPickerBackend().wpToggleFav(path); }
-    function wsOccupied(id) { return root.switcherBackend().wsOccupied(id); }
+    function wpPickFolder() { var b = root.wallPickerBackend(); return b ? b.wpPickFolder() : undefined; }
+    function wpRebuild() { var b = root.wallPickerBackend(); return b ? b.wpRebuild() : undefined; }
+    function wpRefresh() { var b = root.wallPickerBackend(); return b ? b.wpRefresh() : undefined; }
+    function wpResolveDir() { var b = root.wallPickerBackend(); return b ? b.wpResolveDir() : undefined; }
+    function wpSetDir(d) { var b = root.wallPickerBackend(); return b ? b.wpSetDir(d) : undefined; }
+    function wpShow(path) { var b = root.wallPickerBackend(); return b ? b.wpShow(path) : undefined; }
+    function wpToggle() { var b = root.wallPickerBackend(); return b ? b.wpToggle() : undefined; }
+    function wpToggleFav(path) { var b = root.wallPickerBackend(); return b ? b.wpToggleFav(path) : undefined; }
+    function wsOccupied(id) { var b = root.switcherBackend(); return b ? b.wsOccupied(id) : undefined; }
 
     // Lazy URL-loaded cold-path backends (barCtx gives each its MacBar public API)
     Loader { id: spotlightBackendL; active: false; source: "MacBarSpotlightBackend.qml"; onLoaded: item.barCtx = root }
