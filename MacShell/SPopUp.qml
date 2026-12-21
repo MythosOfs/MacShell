@@ -38,7 +38,7 @@ Item {
         }
     }
     function openMenu() { menu.open(); }
-    MouseArea { id: puMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: menu.open() }
+    MouseArea { id: puMa; anchors.fill: parent; hoverEnabled: true; enabled: pu.enabled; cursorShape: Qt.PointingHandCursor; onClicked: menu.open() }
 
     Popup {
         id: menu

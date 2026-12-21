@@ -107,6 +107,14 @@ function queryHome(q, { apps = [], wins = [], enabled = true, translate = I18n.t
     assert.deepEqual(opened, ["network"]);
 }
 
+// Login Items keyword synonym still finds the renamed Autostart Apps pane
+{
+    const { items, opened } = query("login items");
+    assert.equal(items[0].title, "Autostart Apps");
+    items[0].run();
+    assert.deepEqual(opened, ["loginitems"]);
+}
+
 // homeItems(): "Lock Screen" keeps the session lock action first, with Lock Screen settings second
 {
     const res = queryHome("Lock Screen");

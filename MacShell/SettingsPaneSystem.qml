@@ -1,10 +1,12 @@
-// The system pages of System Settings: Applications, Storage, Privacy, Accessibility, Login Items, Date & Time, Printers, Sharing, Software Update, About.
+// The system pages of System Settings: Applications, Storage, Privacy, Accessibility, Autostart Apps, Date & Time, Printers, Sharing, Software Update, About.
 // SettingsWindow loads this file by URL into its content Loader; paneId picks the page.
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
 import "shared/I18n.js" as I18n
+import "SearchCore.js" as SearchCore
 import "SystemSettingsPanes.js" as SysPanes
 
 Loader {
@@ -326,66 +328,396 @@ Loader {
         }
     }
 
-    // ── Login Items / Autostart ──
+    // ── Autostart Apps / XDG Autostart ──
     Component {
         id: paneLoginItems
         Column {
             id: loginPaneCol
             spacing: 10
             property var entries: []
-            property var toggleQueue: []
-            Component.onCompleted: liProc.running = true
-            function enqueueToggle(path, hiddenVal) {
-                toggleQueue = toggleQueue.concat([{ path: path, val: hiddenVal }]);
-                if (!liToggleProc.running) runNextToggle();
+            property var writeQueue: []
+            property bool pickerOpen: false
+            property bool pickerLoaded: false
+            property string pickerQuery: ""
+            property var pickerCatalog: []
+            property var pickerIndex: []
+
+            readonly property var liveMonitors: {
+                var out = [], seen = {}, ml = root ? (root.monList || []) : [];
+                function descOf(name) {
+                    for (var j = 0; j < ml.length; j++) if (ml[j] && ml[j].name === name) return String(ml[j].description || "");
+                    return "";
+                }
+                var qs = (typeof Quickshell !== "undefined" && Quickshell.screens) ? Quickshell.screens : [];
+                for (var i = 0; i < qs.length; i++) {
+                    var q = qs[i] || {}, nm = String(q.name || q.model || "").trim();
+                    if (!nm || seen[nm]) continue;
+                    seen[nm] = true;
+                    out.push({ name: nm, description: descOf(nm) });
+                }
+                for (var k = 0; k < ml.length; k++) {
+                    var m = ml[k] || {}, n = String(m.name || "").trim();
+                    if (!n || seen[n] || m.disabled) continue;
+                    seen[n] = true;
+                    out.push({ name: n, description: String(m.description || "") });
+                }
+                return out;
             }
-            function runNextToggle() {
-                if (toggleQueue.length === 0) return;
-                var job = toggleQueue[0];
-                toggleQueue = toggleQueue.slice(1);
-                liToggleProc.command = ["sh", "-c",
-                    "f=\"$1\"; v=\"$2\"; t=$(mktemp \"${f}.XXXXXX\") || exit 1; trap 'rm -f \"$t\"' EXIT; " +
-                    "awk -v val=\"$v\" 'BEGIN{in_de=0; wrote=0} " +
-                    "/^\\[/{if(in_de && !wrote){print \"Hidden=\" val; wrote=1} in_de=($0==\"[Desktop Entry]\"); print; next} " +
-                    "in_de && tolower($0) ~ /^hidden=/{if(!wrote){print \"Hidden=\" val; wrote=1} next} " +
-                    "{print} END{if(in_de && !wrote) print \"Hidden=\" val}' \"$f\" > \"$t\" && mv -f \"$t\" \"$f\"",
-                    "sh", job.path, job.val];
+            readonly property var pickerResults: {
+                if (!pickerOpen || !pickerLoaded) return [];
+                var q = pickerQuery.trim();
+                if (q === "") return pickerCatalog.slice(0, 80);
+                return SearchCore.searchApps(pickerIndex, q, ({})).slice(0, 80);
+            }
+
+            Component.onCompleted: {
+                if (root) root.refreshMons();
+                liProc.running = true;
+            }
+            function monitorOptionsFor(saved) {
+                return SysPanes.autostartMonitorOptions(liveMonitors, saved || "", I18n.tr("Default"), I18n.tr("(disconnected)"));
+            }
+            function monitorLabels(saved) {
+                return monitorOptionsFor(saved).map(function (o) { return o.label; });
+            }
+            function monitorIndex(saved) {
+                var opts = monitorOptionsFor(saved), s = saved || "";
+                for (var i = 0; i < opts.length; i++) if (opts[i].name === s) return i;
+                return 0;
+            }
+            function monitorNameAt(saved, idx) {
+                var opts = monitorOptionsFor(saved);
+                return opts[idx] ? opts[idx].name : "";
+            }
+            function enqueueWrite(path, content) {
+                writeQueue = writeQueue.concat([{ path: path, content: content }]);
+                if (!liToggleProc.running) runNextWrite();
+            }
+            function runNextWrite() {
+                if (writeQueue.length === 0) return;
+                var job = writeQueue[0];
+                writeQueue = writeQueue.slice(1);
+                if (job.content === null) {
+                    liToggleProc.command = ["sh", "-c", "rm -f -- \"$1\"", "sh", job.path];
+                } else {
+                    var body = String(job.content).replace(/\n+$/, "");
+                    liToggleProc.command = ["sh", "-c",
+                        "umask 077; f=\"$1\"; shift; mkdir -p -- \"${f%/*}\" || exit 1; " +
+                        "t=$(mktemp \"${f}.XXXXXX\") || exit 1; trap 'rm -f -- \"$t\"' EXIT; " +
+                        "printf '%s\\n' \"$@\" > \"$t\" && mv -f -- \"$t\" \"$f\"",
+                        "sh", job.path].concat(body === "" ? [""] : body.split("\n"));
+                }
                 liToggleProc.running = true;
             }
+            function refresh() { if (!liProc.running) liProc.running = true; }
+            function updateEntry(entry, patch) {
+                var next = {};
+                for (var k in entry) next[k] = entry[k];
+                for (var p in patch) next[p] = patch[p];
+                var base = next.originalExec || next.exec;
+                var wrapped = !next.background && !!next.monitor;
+                var execVal = wrapped ? SysPanes.autostartExecValue(base, next.monitor) : base;
+                var raw = SysPanes.updateDesktopEntry(next.raw, {
+                    "Hidden": next.enabled ? "false" : "true",
+                    "Exec": execVal,
+                    "X-MacShell-Background": next.background ? "true" : "",
+                    "X-MacShell-Monitor": next.monitor || "",
+                    "X-MacShell-Exec": wrapped ? base : ""
+                });
+                next.exec = execVal;
+                next.originalExec = base;
+                next.raw = raw;
+                var copy = entries.slice();
+                for (var i = 0; i < copy.length; i++) if (copy[i].path === next.path) { copy[i] = next; break; }
+                entries = copy;
+                enqueueWrite(next.path, raw);
+            }
+            function removeEntry(entry) {
+                var copy = entries.filter(function (e) { return e.path !== entry.path; });
+                entries = copy;
+                enqueueWrite(entry.path, null);
+            }
+            function ensurePickerCatalog() {
+                if (pickerLoaded) return;
+                var vals = DesktopEntries.applications.values || [], list = [];
+                for (var i = 0; i < vals.length; i++) if (!vals[i].noDisplay) list.push(vals[i]);
+                list.sort(function (a, b) { return String(a.name || "").localeCompare(String(b.name || "")); });
+                pickerCatalog = list;
+                pickerIndex = SearchCore.buildAppIndex(list);
+                pickerLoaded = true;
+            }
+            function autostartPathFor(app) {
+                return Quickshell.env("HOME") + "/.config/autostart/" + SysPanes.autostartFileName(app.id || app.name);
+            }
+            function isAppAdded(app) {
+                var path = autostartPathFor(app);
+                for (var i = 0; i < entries.length; i++) if (entries[i].path === path) return true;
+                return false;
+            }
+            function addApp(app) {
+                if (!app || isAppAdded(app)) return;
+                var cmd = app.command ? Array.prototype.slice.call(app.command) : [];
+                var exec = SysPanes.desktopExecFromArgv(cmd);
+                if (!exec.trim()) return;
+                var content = SysPanes.buildAutostartFile({
+                    name: app.name || app.id || "Application",
+                    comment: app.comment || "",
+                    icon: app.icon || "",
+                    exec: exec
+                });
+                pickerOpen = false;
+                enqueueWrite(autostartPathFor(app), content);
+            }
+            function closePicker() { pickerOpen = false; pickerQuery = ""; }
+
             Process {
                 id: liToggleProc
                 onExited: {
-                    if (loginPaneCol.toggleQueue.length > 0) loginPaneCol.runNextToggle();
-                    else if (!liProc.running) liProc.running = true;
+                    if (loginPaneCol.writeQueue.length > 0) loginPaneCol.runNextWrite();
+                    else loginPaneCol.refresh();
                 }
             }
             Process {
                 id: liProc
                 command: ["sh", "-c",
-                    "for f in \"$HOME/.config/autostart\"/*.desktop; do [ -f \"$f\" ] || continue; " +
-                    "n=$(awk 'BEGIN{in_de=0} /^\\[/{in_de=($0==\"[Desktop Entry]\"); next} in_de && /^Name=/{print substr($0,6); exit}' \"$f\"); " +
-                    "h=$(awk 'BEGIN{in_de=0; h=0} /^\\[/{in_de=($0==\"[Desktop Entry]\"); next} in_de && tolower($0) ~ /^hidden=/{v=tolower(substr($0,8)); gsub(/[[:space:]]/,\"\",v); h=(v==\"true\")?1:0} END{print h}' \"$f\"); " +
-                    "printf '%s\\t%s\\t%s\\n' \"$f\" \"$n\" \"$h\"; done"]
-                stdout: StdioCollector { onStreamFinished: loginPaneCol.entries = SysPanes.parseAutostartList(text) }
+                    "d=\"$HOME/.config/autostart\"; [ -d \"$d\" ] || exit 0; " +
+                    "for f in \"$d\"/*.desktop; do [ -f \"$f\" ] || continue; " +
+                    "printf '\\036%s\\037' \"$f\"; cat -- \"$f\"; done"]
+                stdout: StdioCollector { onStreamFinished: loginPaneCol.entries = SysPanes.parseAutostartFiles(text) }
             }
+
             SettingsControls.SCard {
                 t: pal
                 SettingsControls.SRow {
-                    t: pal; title: I18n.tr("XDG Autostart Entries")
-                    subtitle: loginPaneCol.entries.length + " " + I18n.tr("items in ~/.config/autostart")
-                    SettingsControls.SButton { t: pal; text: I18n.tr("Refresh"); onClicked: if (!liProc.running) liProc.running = true }
+                    t: pal; title: I18n.tr("Autostart Apps")
+                    subtitle: loginPaneCol.entries.length + " " + I18n.tr("apps in ~/.config/autostart")
+                    Row {
+                        spacing: 8
+                        SettingsControls.SButton { t: pal; text: I18n.tr("Refresh"); onClicked: loginPaneCol.refresh() }
+                        SettingsControls.SButton { t: pal; text: I18n.tr("Add App"); onClicked: loginPaneCol.pickerOpen = true }
+                    }
                 }
                 Repeater {
                     model: loginPaneCol.entries
-                    delegate: SettingsControls.SRow {
-                        id: liRow; required property var modelData
-                        t: pal; title: modelData.name; subtitle: modelData.path
-                        SettingsControls.SSwitch {
-                            t: pal; checked: liRow.modelData.enabled
-                            onToggled: v => loginPaneCol.enqueueToggle(liRow.modelData.path, v ? "false" : "true")
+                    delegate: Column {
+                        id: liEntry
+                        required property var modelData
+                        width: parent ? parent.width : 0
+                        SettingsControls.SRow {
+                            t: pal
+                            title: liEntry.modelData.name
+                            subtitle: liEntry.modelData.path
+                            subtitleOneLine: true
+                            iconSource: liEntry.modelData.icon ? root.iconSrc(liEntry.modelData.icon) : root.iconSrc("")
+                            Row {
+                                spacing: 8
+                                SettingsControls.SButton {
+                                    t: pal; text: I18n.tr("Remove"); destructive: true
+                                    onClicked: loginPaneCol.removeEntry(liEntry.modelData)
+                                }
+                                SettingsControls.SSwitch {
+                                    t: pal; checked: liEntry.modelData.enabled
+                                    onToggled: v => loginPaneCol.updateEntry(liEntry.modelData, { enabled: v })
+                                }
+                            }
+                        }
+                        Item {
+                            width: parent.width; height: 46
+                            Rectangle { x: 14; y: 0; width: parent.width - 28; height: 1; color: pal.sep }
+                            Row {
+                                x: 54
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Target Display")
+                                    color: pal.text; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                }
+                                SPopUp {
+                                    id: liMonPop
+                                    readonly property bool bg: liEntry.modelData.background
+                                    readonly property var opts: loginPaneCol.monitorOptionsFor(liEntry.modelData.monitor)
+                                    t: pal
+                                    width: 190; height: 24; menuWidth: 240
+                                    enabled: !bg
+                                    opacity: enabled ? 1 : 0.35
+                                    model: loginPaneCol.monitorLabels(liEntry.modelData.monitor)
+                                    current: loginPaneCol.monitorIndex(liEntry.modelData.monitor)
+                                    onPicked: function (idx) {
+                                        loginPaneCol.updateEntry(liEntry.modelData, { monitor: loginPaneCol.monitorNameAt(liEntry.modelData.monitor, idx) });
+                                    }
+                                }
+                            }
+                            Row {
+                                anchors.right: parent.right
+                                anchors.rightMargin: 14
+                                anchors.verticalCenter: parent.verticalCenter
+                                spacing: 8
+                                Text {
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: I18n.tr("Background")
+                                    color: pal.text; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                                }
+                                SettingsControls.SSwitch {
+                                    t: pal; checked: liEntry.modelData.background
+                                    onToggled: v => loginPaneCol.updateEntry(liEntry.modelData, { background: v })
+                                }
+                            }
                         }
                     }
                 }
+            }
+
+            Loader {
+                id: pickerLoader
+                active: loginPaneCol.pickerOpen
+                sourceComponent: Component {
+                    Popup {
+                        id: appPicker
+                        parent: Overlay.overlay
+                        width: 480; height: 530
+                        x: Math.round((parent.width - width) / 2)
+                        y: Math.round((parent.height - height) / 2)
+                        padding: 0
+                        modal: true; focus: true
+                        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+                        onOpened: {
+                            loginPaneCol.ensurePickerCatalog();
+                            Qt.callLater(function () { pickerSearch.forceActiveFocus(); });
+                        }
+                        onClosed: loginPaneCol.closePicker()
+                        background: Item {
+                            RectangularShadow { anchors.fill: parent; radius: 14; blur: 28; offset.y: 8; color: Qt.rgba(0, 0, 0, pal.dark ? 0.5 : 0.25) }
+                            Rectangle {
+                                anchors.fill: parent; radius: 14
+                                color: pal.card; border.width: 1; border.color: pal.cardBorder
+                            }
+                        }
+                        contentItem: Item {
+                            Column {
+                                anchors.fill: parent
+                                anchors.margins: 0
+                                Item {
+                                    width: parent.width; height: 54
+                                    Text {
+                                        x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Add App")
+                                        color: pal.text
+                                        font.family: root.fontForWeight(Font.DemiBold, pal.fam)
+                                        font.pixelSize: 15; font.weight: Font.DemiBold
+                                    }
+                                    SettingsControls.SButton {
+                                        anchors.right: parent.right; anchors.rightMargin: 16
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        t: pal; text: I18n.tr("Cancel")
+                                        onClicked: appPicker.close()
+                                    }
+                                    Rectangle { x: 14; y: parent.height - 1; width: parent.width - 28; height: 1; color: pal.sep }
+                                }
+                                Item {
+                                    width: parent.width; height: 46
+                                    Rectangle {
+                                        x: 18; y: 8; width: parent.width - 36; height: 30; radius: 8
+                                        color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
+                                        TextInput {
+                                            id: pickerSearch
+                                            anchors.fill: parent
+                                            anchors.leftMargin: 10; anchors.rightMargin: 10
+                                            verticalAlignment: TextInput.AlignVCenter
+                                            clip: true; selectByMouse: true
+                                            color: pal.text; selectionColor: pal.accent
+                                            font.family: root.fontForWeight(Font.Normal, pal.fam)
+                                            font.pixelSize: 13
+                                            text: loginPaneCol.pickerQuery
+                                            onTextChanged: loginPaneCol.pickerQuery = text
+                                            Keys.onEscapePressed: ev => { appPicker.close(); ev.accepted = true; }
+                                        }
+                                        Text {
+                                            visible: pickerSearch.text === ""
+                                            anchors.fill: pickerSearch
+                                            anchors.leftMargin: 0
+                                            verticalAlignment: Text.AlignVCenter
+                                            text: I18n.tr("Search apps…")
+                                            color: pal.text3
+                                            font: pickerSearch.font
+                                        }
+                                    }
+                                }
+                                Item {
+                                    width: parent.width; height: 34
+                                    Text {
+                                        x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        text: I18n.tr("Choose an app to start at login")
+                                        color: pal.text2
+                                        font.family: root.fontForWeight(Font.Normal, pal.fam)
+                                        font.pixelSize: 12
+                                    }
+                                }
+                                Item {
+                                    width: parent.width; height: parent.height - 54 - 46 - 34
+                                    ListView {
+                                        id: pickerList
+                                        anchors.fill: parent
+                                        anchors.leftMargin: 12; anchors.rightMargin: 12
+                                        clip: true
+                                        model: loginPaneCol.pickerResults
+                                        spacing: 2
+                                        delegate: Item {
+                                            id: pickerRow
+                                            required property var modelData
+                                            readonly property bool added: loginPaneCol.isAppAdded(modelData)
+                                            width: pickerList.width; height: 46
+                                            Rectangle {
+                                                anchors.fill: parent; radius: 8
+                                                color: rowMa.containsMouse && !pickerRow.added ? pal.hover : "transparent"
+                                            }
+                                            SettingsControls.SRow {
+                                                width: parent.width; height: parent.height
+                                                t: pal
+                                                title: pickerRow.modelData.name || ""
+                                                subtitle: pickerRow.modelData.genericName || pickerRow.modelData.comment || ""
+                                                subtitleOneLine: true
+                                                iconSource: pickerRow.modelData.icon ? root.iconSrc(pickerRow.modelData.icon) : root.iconSrc("")
+                                                Text {
+                                                    visible: pickerRow.added
+                                                    text: I18n.tr("Added")
+                                                    color: pal.text3
+                                                    font.family: root.fontForWeight(Font.Normal, pal.fam)
+                                                    font.pixelSize: 12
+                                                }
+                                            }
+                                            MouseArea {
+                                                id: rowMa
+                                                anchors.fill: parent
+                                                hoverEnabled: true
+                                                enabled: !pickerRow.added
+                                                cursorShape: Qt.PointingHandCursor
+                                                onClicked: loginPaneCol.addApp(pickerRow.modelData)
+                                            }
+                                        }
+                                    }
+                                    Rectangle {
+                                        anchors.bottom: parent.bottom
+                                        width: parent.width; height: 26
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: Qt.rgba(pal.card.r, pal.card.g, pal.card.b, 0) }
+                                            GradientStop { position: 1.0; color: pal.card }
+                                        }
+                                    }
+                                    Text {
+                                        anchors.centerIn: parent
+                                        visible: loginPaneCol.pickerResults.length === 0
+                                        text: I18n.tr("No apps found")
+                                        color: pal.text2
+                                        font.family: root.fontForWeight(Font.Normal, pal.fam)
+                                        font.pixelSize: 13
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                onLoaded: if (item) item.open()
             }
         }
     }

@@ -75,9 +75,9 @@ function extractFn(src, name) {
     assert.match(sw, /"hyprctl",\s*"eval",\s*"hl\.config\(\{ cursor = \{ zoom_factor = /, "uses Lua hl.config cursor.zoom_factor");
     // BUG-034: resize console.log gated behind MACSHELL_DEBUG
     assert.match(sw, /Quickshell\.env\("MACSHELL_DEBUG"\)\s*===\s*"1"\)\s*\n\s*console\.log\('\[macshell-settings\]/);
-    // BUG-038: Login item toggle queues write and re-reads only in onExited, scoped to [Desktop Entry]
+    // BUG-038: Autostart toggle queues write and re-reads only in onExited, scoped to [Desktop Entry]
     assert.match(sw, /id:\s*liToggleProc[\s\S]{0,400}onExited:/);
-    assert.match(sw, /in_de=\(\$0==\\"\[Desktop Entry\]\\"\)/);
+    assert.match(read("MacShell/SystemSettingsPanes.js"), /function updateDesktopEntry\([\s\S]*?inDE = line\.trim\(\) === "\[Desktop Entry\]"/);
     // BUG-039: systemctl is-active -q per unit
     assert.match(sw, /systemctl is-active -q sshd/);
     assert.match(sw, /systemctl is-active -q ssh\b/);

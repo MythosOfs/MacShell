@@ -233,26 +233,24 @@ class Wave17HelperExecutionTests(unittest.TestCase):
 
     def test_login_item_awk_scopes_hidden_to_desktop_entry(self):
         """BUG-038: toggling Hidden= only modifies [Desktop Entry], never [Desktop Action ...]."""
-        awk_prog = (
-            'BEGIN{in_de=0; wrote=0} '
-            '/^\\[/{if(in_de && !wrote){print "Hidden=" val; wrote=1} in_de=($0=="[Desktop Entry]"); print; next} '
-            'in_de && tolower($0) ~ /^hidden=/{if(!wrote){print "Hidden=" val; wrote=1} next} '
-            '{print} END{if(in_de && !wrote) print "Hidden=" val}'
+        panes = ROOT / "MacShell" / "SystemSettingsPanes.js"
+        src = panes.read_text(encoding="utf-8")
+        self.assertRegex(src, r'function updateDesktopEntry\([\s\S]*?inDE = line\.trim\(\) === "\[Desktop Entry\]"')
+        sample = "[Desktop Entry]\nName=Demo\nExec=demo\n\n[Desktop Action Open]\nName=Open\nHidden=true\n"
+        script = (
+            'const fs = require("fs");'
+            'const src = fs.readFileSync(process.argv[1], "utf8").replace(/^\\s*\\.pragma\\s+library\\s*/m, "");'
+            'const fn = new Function(src + "\\nreturn updateDesktopEntry;")();'
+            'process.stdout.write(fn(process.argv[2], { Hidden: "false" }));'
         )
-        sw = "\n".join(p.read_text(encoding="utf-8") for p in [SETTINGS, SETTINGS.with_name("SettingsControls.qml"), *sorted(SETTINGS.parent.glob("SettingsPane*.qml"))])
-        self.assertIn(r'in_de=($0==\"[Desktop Entry]\")', sw)
-        with tempfile.TemporaryDirectory() as d:
-            f = pathlib.Path(d) / "demo.desktop"
-            f.write_text(
-                "[Desktop Entry]\nName=Demo\nExec=demo\n\n[Desktop Action Open]\nName=Open\nHidden=true\n",
-                encoding="utf-8",
-            )
-            out = subprocess.run(
-                ["awk", "-v", "val=false", awk_prog, str(f)],
-                capture_output=True, text=True, check=True,
-            ).stdout
-            self.assertIn("Name=Demo\nExec=demo\n\nHidden=false\n[Desktop Action Open]", out)
-            self.assertIn("[Desktop Action Open]\nName=Open\nHidden=true\n", out)
+        res = subprocess.run(
+            ["node", "-e", script, str(panes), sample],
+            capture_output=True, text=True, check=True,
+        )
+        self.assertEqual(
+            res.stdout,
+            "[Desktop Entry]\nName=Demo\nExec=demo\nHidden=false\n\n[Desktop Action Open]\nName=Open\nHidden=true\n",
+        )
 
     def test_sharing_probe_handles_debian_unit_names(self):
         """BUG-039: systemctl is-active -q per unit reports active even when primary unit is inactive."""

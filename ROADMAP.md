@@ -75,7 +75,7 @@ This roadmap tracks features bringing **MacShell** (Hyprland + Quickshell) to fu
   - [x] **Storage** — Color-coded disk usage breakdown bar and Trash / MacShell cache cleanup helpers.
   - [x] **Privacy & Security** — Active mic/camera/screen consumers and firewall (`ufw`/`firewall-cmd`) status.
   - [x] **Accessibility** — Reduce Motion, Hyprland screen zoom slider, and cursor size controls.
-  - [x] **Login Items / Autostart** — Manage `~/.config/autostart/*.desktop` entries (`Hidden` toggle).
+  - [x] **Autostart Apps** — Spotlight-style app picker over `DesktopEntries.applications`, XDG `~/.config/autostart/*.desktop` entries (`Hidden` toggle, background start, per-app target monitor via Hyprland Lua dispatch).
   - [x] **Date & Time** — Timezone display, NTP toggle (`timedatectl`), and 24-hour/date/seconds options.
   - [x] **Printers & Scanners** — CUPS printer status (`lpstat`) and CUPS Admin quick launch.
   - [x] **Sharing** — Hostname and SSH, SMB/Samba, and Screen Sharing (`wayvnc`) controls.

@@ -60,3 +60,219 @@ function parseUpdatesCount(text) {
     var lines = String(text || "").trim().split("\n").filter(function (x) { return x.trim() !== ""; });
     return { count: lines.length, sample: lines.slice(0, 12) };
 }
+
+function parseDesktopEntry(text) {
+    var out = { name: "", exec: "", icon: "", comment: "", hidden: false, background: false, monitor: "", originalExec: "", type: "Application" };
+    var lines = String(text || "").split(/\r?\n/), inDE = false;
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (/^\s*\[/.test(line)) { inDE = line.trim() === "[Desktop Entry]"; continue; }
+        if (!inDE) continue;
+        var eq = line.indexOf("=");
+        if (eq < 1) continue;
+        var key = line.substring(0, eq).trim(), val = line.substring(eq + 1).trim();
+        if (key === "Name") out.name = val;
+        else if (key === "Exec") out.exec = val;
+        else if (key === "Icon") out.icon = val;
+        else if (key === "Comment") out.comment = val;
+        else if (key === "Type") out.type = val;
+        else if (key === "Hidden") out.hidden = val.toLowerCase() === "true";
+        else if (key === "X-MacShell-Background") out.background = val.toLowerCase() === "true";
+        else if (key === "X-MacShell-Monitor") out.monitor = val;
+        else if (key === "X-MacShell-Exec") out.originalExec = val;
+    }
+    return out;
+}
+
+function parseAutostartFiles(text) {
+    var out = [], blocks = String(text || "").split("\u001e");
+    for (var i = 0; i < blocks.length; i++) {
+        var b = blocks[i];
+        if (!b) continue;
+        var sep = b.indexOf("\u001f");
+        if (sep < 1) continue;
+        var path = b.substring(0, sep), raw = b.substring(sep + 1);
+        var f = parseDesktopEntry(raw);
+        out.push({
+            path: path,
+            name: f.name || path.split("/").pop().replace(/\.desktop$/i, ""),
+            enabled: !f.hidden,
+            icon: f.icon,
+            comment: f.comment,
+            exec: f.exec,
+            background: f.background,
+            monitor: f.monitor,
+            originalExec: f.originalExec || f.exec,
+            type: f.type,
+            raw: raw
+        });
+    }
+    out.sort(function (a, b) { return a.name.localeCompare(b.name) || a.path.localeCompare(b.path); });
+    return out;
+}
+
+function updateDesktopEntry(text, updates) {
+    var lines = String(text || "").split(/\r?\n/);
+    var out = [], inDE = false, sawDE = false, applied = {};
+    function appendMissing(tail) {
+        for (var k in updates) {
+            if (applied[k]) continue;
+            applied[k] = true;
+            var v = updates[k];
+            if (v !== "" && v !== null && v !== undefined) out.push(k + "=" + String(v).replace(/[\r\n]+/g, " "));
+        }
+        if (tail) for (var i = 0; i < tail.length; i++) out.push(tail[i]);
+    }
+    for (var i = 0; i < lines.length; i++) {
+        var line = lines[i];
+        if (/^\s*\[/.test(line)) {
+            var tail = [];
+            if (inDE) {
+                while (out.length > 0 && out[out.length - 1].trim() === "") tail.unshift(out.pop());
+                appendMissing(tail);
+            }
+            inDE = line.trim() === "[Desktop Entry]";
+            if (inDE) sawDE = true;
+            out.push(line);
+            continue;
+        }
+        if (inDE) {
+            var eq = line.indexOf("=");
+            var key = eq > 0 ? line.substring(0, eq).trim() : "";
+            if (key && Object.prototype.hasOwnProperty.call(updates, key)) {
+                applied[key] = true;
+                var val = updates[key];
+                if (val !== "" && val !== null && val !== undefined) out.push(key + "=" + String(val).replace(/[\r\n]+/g, " "));
+                continue;
+            }
+        }
+        out.push(line);
+    }
+    if (inDE) {
+        while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();
+        appendMissing([]);
+    }
+    if (!sawDE) {
+        var fresh = ["[Desktop Entry]"];
+        for (var u in updates) if (updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + String(updates[u]).replace(/[\r\n]+/g, " "));
+        return fresh.join("\n") + "\n";
+    }
+    while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();
+    return out.join("\n") + "\n";
+}
+
+function cleanDesktopValue(v) { return String(v === undefined || v === null ? "" : v).replace(/[\r\n]+/g, " "); }
+
+function desktopQuote(s) {
+    return '"' + String(s).replace(/([\\"`$])/g, "\\$1").replace(/%/g, "%%") + '"';
+}
+
+function stripFieldCodes(s) {
+    var out = "", str = String(s);
+    for (var i = 0; i < str.length; i++) {
+        if (str.charAt(i) === "%" && i + 1 < str.length) {
+            var n = str.charAt(i + 1);
+            if (n === "%") { out += "%"; i++; continue; }
+            if ("fFuUdDnNickvm".indexOf(n) >= 0) { i++; continue; }
+        }
+        out += str.charAt(i);
+    }
+    return out;
+}
+
+function desktopExecToArgv(exec) {
+    var s = String(exec || ""), args = [], cur = "", quoted = false, has = false;
+    for (var i = 0; i < s.length; i++) {
+        var ch = s.charAt(i);
+        if (quoted) {
+            if (ch === "\\" && i + 1 < s.length) {
+                var nx = s.charAt(i + 1);
+                if (nx === '"' || nx === "`" || nx === "$" || nx === "\\") { cur += nx; i++; continue; }
+                cur += ch; continue;
+            }
+            if (ch === '"') { quoted = false; continue; }
+            cur += ch; has = true;
+            continue;
+        }
+        if (ch === '"') { quoted = true; has = true; continue; }
+        if (/\s/.test(ch)) {
+            if (has) { var w = stripFieldCodes(cur); if (w !== "" || cur === "") args.push(w); cur = ""; has = false; }
+            continue;
+        }
+        cur += ch; has = true;
+    }
+    if (has) { var w2 = stripFieldCodes(cur); if (w2 !== "" || cur === "") args.push(w2); }
+    return args;
+}
+
+function desktopExecFromArgv(argv) {
+    if (!Array.isArray(argv)) return "";
+    var out = [];
+    for (var i = 0; i < argv.length; i++) {
+        var arg = String(argv[i]).replace(/[\r\n]+/g, " ");
+        if (/^%[fFuUdDnNickvm]$/.test(arg)) continue;
+        out.push(desktopQuote(stripFieldCodes(arg)));
+    }
+    return out.join(" ");
+}
+
+function shellQuote(s) {
+    return "'" + String(s).replace(/'/g, "'\\''") + "'";
+}
+
+function luaQuote(s) {
+    var out = '"', str = String(s);
+    for (var i = 0; i < str.length; i++) {
+        var ch = str.charAt(i), code = str.charCodeAt(i);
+        if (ch === "\\") out += "\\\\";
+        else if (ch === '"') out += '\\"';
+        else if (ch === "\n") out += "\\n";
+        else if (ch === "\r") out += "\\r";
+        else if (ch === "\t") out += "\\t";
+        else if (code < 32 || code === 127) out += "\\" + ("00" + code).slice(-3);
+        else out += ch;
+    }
+    return out + '"';
+}
+
+function autostartExecValue(baseExec, monitor) {
+    var base = cleanDesktopValue(baseExec);
+    if (!monitor) return base;
+    var argv = desktopExecToArgv(base);
+    if (argv.length === 0) return base;
+    var cmd = argv.map(shellQuote).join(" ");
+    var lua = "hl.dispatch(hl.dsp.exec_cmd(" + luaQuote(cmd) + ", { monitor = " + luaQuote(monitor) + " }))";
+    return "hyprctl eval " + desktopQuote(lua);
+}
+
+function autostartFileName(id) {
+    var s = String(id || "").trim().replace(/\.desktop$/i, "").replace(/[^A-Za-z0-9._-]+/g, "-").replace(/^-+|-+$/g, "");
+    return (s || "app") + ".desktop";
+}
+
+function buildAutostartFile(fields) {
+    var f = fields || {};
+    var lines = ["[Desktop Entry]", "Type=" + (cleanDesktopValue(f.type) || "Application"),
+        "Name=" + cleanDesktopValue(f.name || "Application")];
+    if (f.comment) lines.push("Comment=" + cleanDesktopValue(f.comment));
+    if (f.icon) lines.push("Icon=" + cleanDesktopValue(f.icon));
+    lines.push("Exec=" + cleanDesktopValue(f.exec));
+    lines.push("Hidden=" + (f.enabled === false ? "true" : "false"));
+    if (f.background) lines.push("X-MacShell-Background=true");
+    if (f.monitor) lines.push("X-MacShell-Monitor=" + cleanDesktopValue(f.monitor));
+    if (f.originalExec && f.originalExec !== f.exec) lines.push("X-MacShell-Exec=" + cleanDesktopValue(f.originalExec));
+    return lines.join("\n") + "\n";
+}
+
+function autostartMonitorOptions(monitors, saved, defaultLabel, disconnectedLabel) {
+    var out = [{ name: "", label: defaultLabel || "Default", disconnected: false }], seen = {};
+    for (var i = 0; i < (monitors || []).length; i++) {
+        var m = monitors[i] || {}, name = String(m.name || "");
+        if (!name || seen[name]) continue;
+        seen[name] = true;
+        var desc = cleanDesktopValue(m.description || "").trim();
+        out.push({ name: name, label: desc && desc !== name ? desc + " (" + name + ")" : name, disconnected: false });
+    }
+    if (saved && !seen[saved]) out.push({ name: saved, label: saved + " " + (disconnectedLabel || "(disconnected)"), disconnected: true });
+    return out;
+}

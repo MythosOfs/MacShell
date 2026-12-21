@@ -449,7 +449,7 @@ Scope {
         { id: "storage",    sec: 2, name: "Storage",         wg: "disk",       c1: "#8E8E93", c2: "#636366", keys: "disk space cleanup trash cache usage breakdown" },
         { id: "sysupdate",  sec: 2, name: "Software Update", wg: "refresh",    c1: "#8E8E93", c2: "#636366", keys: "updates packages pacman apt dnf upgrade macshell" },
         { id: "datetime",   sec: 2, name: "Date & Time",     wg: "clock",      c1: "#8E8E93", c2: "#636366", keys: "timezone ntp clock 24 hour date format" },
-        { id: "loginitems", sec: 2, name: "Login Items",     wg: "play",       c1: "#8E8E93", c2: "#636366", keys: "autostart startup background services xdg" },
+        { id: "loginitems", sec: 2, name: "Autostart Apps",  wg: "play",       c1: "#8E8E93", c2: "#636366", keys: "autostart apps login items startup background services xdg monitor display screen picker" },
         { id: "sharing",    sec: 2, name: "Sharing",         wg: "ethernet",   c1: "#3D9BFF", c2: "#0A6CFF", keys: "ssh samba smb screen sharing wayvnc remote iphone ipad mirroring airplay uxplay" },
         { id: "accessibility", sec: 2, name: "Accessibility", wg: "smile",     c1: "#0A84FF", c2: "#0055D4", keys: "zoom cursor size reduce motion contrast filter" },
         { id: "appearance", sec: 2, name: "Appearance",      glyph: "appearance", c1: "#3A3A3C", c2: "#1C1C1E", keys: "theme dark light auto mode accent color glass liquid apple style blur font spotlight top bar menus" },

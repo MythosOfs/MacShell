@@ -14,5 +14,19 @@ var strings = {
     "Off – press Return to turn on": "Aus – Eingabetaste schaltet ein",
     "Reduce transparency": "Transparenz reduzieren",
     "Solid menu bar, menus and Control Center instead of Liquid Glass. Saves GPU memory, animations stay": "Feste Menüleiste, Menüs und Control Center statt Liquid Glass. Spart GPU-Speicher, die Animationen bleiben",
-    "A separate layer (macbarbg) so Hyprland can blur it. Needs: hl.layer_rule({ name = \"macbarbg\", match = { namespace = \"macbarbg\" }, blur = true, ignore_alpha = 0.05 })": "Eine separate Ebene (macbarbg), damit Hyprland sie weichzeichnen kann. Benötigt: hl.layer_rule({ name = \"macbarbg\", match = { namespace = \"macbarbg\" }, blur = true, ignore_alpha = 0.05 })"
+    "A separate layer (macbarbg) so Hyprland can blur it. Needs: hl.layer_rule({ name = \"macbarbg\", match = { namespace = \"macbarbg\" }, blur = true, ignore_alpha = 0.05 })": "Eine separate Ebene (macbarbg), damit Hyprland sie weichzeichnen kann. Benötigt: hl.layer_rule({ name = \"macbarbg\", match = { namespace = \"macbarbg\" }, blur = true, ignore_alpha = 0.05 })",
+    "Autostart Apps": "Autostart Apps",
+    "Add App": "App hinzufügen",
+    "Cancel": "Abbrechen",
+    "Remove": "Entfernen",
+    "Refresh": "Aktualisieren",
+    "Added": "Hinzugefügt",
+    "Background": "Hintergrund",
+    "Target Display": "Zielbildschirm",
+    "Default": "Standard",
+    "(disconnected)": "(getrennt)",
+    "Search apps…": "Apps suchen…",
+    "No apps found": "Keine Apps gefunden",
+    "Choose an app to start at login": "App auswählen, die bei der Anmeldung starten soll",
+    "apps in ~/.config/autostart": "Apps in ~/.config/autostart"
 };

@@ -166,7 +166,7 @@ var INDEX = [
     {"p":"datetime","t":"24-hour time"},
     {"p":"datetime","t":"Show date in menu bar"},
     {"p":"datetime","t":"Show seconds"},
-    {"p":"loginitems","t":"XDG Autostart Entries"},
+    {"p":"loginitems","t":"Autostart Apps"},
     {"p":"sharing","t":"Local Hostname"},
     {"p":"sharing","t":"Remote Login (SSH)"},
     {"p":"sharing","t":"File Sharing (SMB / Samba)"},
