@@ -96,7 +96,7 @@ const settings = Object.values(loadSources()).join("\n");
     const pick = (app) => new Function("nb", "fallbackIcons", fn)({ app }, new Function(`return ${list};`)());
     const glyphs = read("MacShell/Glyph.qml");
     const cases = {
-        Messages: "smile", Mail: "doc", Thunderbird: "doc", Calendar: "clock", Reminders: "check", Terminal: "cpu",
+        Messages: "smile", Mail: "mail", Thunderbird: "mail", Calendar: "clock", Reminders: "check", Terminal: "cpu",
         ghostty: "cpu", Music: "note", Spotify: "note", System: "gear", Settings: "gear", Downloads: "folder",
         Browser: "globe", Firefox: "globe", Discord: "gamepad", Slack: "briefcase", NetworkManager: "wifi",
     };

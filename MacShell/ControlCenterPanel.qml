@@ -254,15 +254,38 @@ Item {
                         }
                         Component {
                             id: cMirroring
+                            // the title wraps to two lines ("Screen Mirroring" does not fit one line of a 2x1 tile), so the
+                            // tile's own title is blanked and drawn here at the same position and style
                             CCButton { barCtx: cc.barCtx;
+                                id: mirBtn
                                 t: ccPalCtx; gx: ccg
                                 on: barCtx.mirroringActive
                                 kind: "mirror"; onTint: String(barCtx.accent)
-                                title: I18n.tr("Screen Mirroring")
-                                subtitle: barCtx.mirroringActive ? (barCtx.mirrorSource + " \u2192 " + barCtx.mirrorDest) : I18n.tr("Displays")
+                                title: ""
                                 hasArrow: true
                                 onClicked: { if (barCtx.mirroringActive) barCtx.stopMirroring(); else uiCtx.ccPage = "mirroring"; }
                                 onArrowClicked: uiCtx.ccPage = "mirroring"
+                                Column {
+                                    visible: !mirBtn.isSmall
+                                    x: mirBtn.isBig ? 14 : 54
+                                    y: mirBtn.isBig ? mirBtn.height - height - 13 : (mirBtn.height - height) / 2
+                                    property real rightReserve: mirBtn.arrowShown && mirBtn.isWide ? 28 : 12
+                                    Behavior on rightReserve { NumberAnimation { duration: (barCtx && barCtx.reduceMotion) ? 0 : 180; easing.type: Easing.OutCubic } }
+                                    width: Math.max(0, mirBtn.width - x - rightReserve)
+                                    spacing: 1
+                                    Text {
+                                        width: parent.width
+                                        wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                                        text: I18n.tr("Screen Mirroring"); color: mirBtn.fg
+                                        font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        width: parent.width; elide: Text.ElideRight
+                                        text: barCtx.mirroringActive ? (barCtx.mirrorSource + " \u2192 " + barCtx.mirrorDest) : I18n.tr("Displays")
+                                        color: mirBtn.fg2
+                                        font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
+                                    }
+                                }
                             }
                         }
                         Component {

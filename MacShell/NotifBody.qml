@@ -42,7 +42,7 @@ Item {
         // without a loadable icon the tile still tells apps apart: a glyph and colour picked from the app name
         readonly property var fallbackIcons: [
             { m: ["message", "telegram", "signal", "whatsapp", "element", "chat"], g: "smile", c: "#30D158" },
-            { m: ["mail", "thunderbird", "evolution", "geary"], g: "doc", c: "#0A84FF" },
+            { m: ["mail", "thunderbird", "evolution", "geary"], g: "mail", c: "#0A84FF" },
             { m: ["calendar", "event"], g: "clock", c: "#FF453A" },
             { m: ["reminder", "todo", "task"], g: "check", c: "#FF9F0A" },
             { m: ["alarm", "timer", "clock"], g: "clock", c: "#FF9F0A" },

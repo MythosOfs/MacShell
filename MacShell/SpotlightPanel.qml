@@ -478,21 +478,21 @@ Item {
                                     Rectangle {                                     // smoke: a little denser on top, translucent towards the bottom
                                         anchors.fill: parent; radius: height / 2
                                         gradient: Gradient {
-                                            GradientStop { position: 0.0; color: Qt.rgba(0, 0, 0, spot.smokeLow + 0.12) }
-                                            GradientStop { position: 0.45; color: Qt.rgba(0, 0, 0, spot.smokeLow + 0.06) }
-                                            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, spot.smokeLow) }
+                                            GradientStop { position: 0.0; color: barCtx.panelDarkMode ? Qt.rgba(0, 0, 0, spot.smokeLow + 0.12) : Qt.rgba(1, 1, 1, 0.62) }
+                                            GradientStop { position: 0.45; color: barCtx.panelDarkMode ? Qt.rgba(0, 0, 0, spot.smokeLow + 0.06) : Qt.rgba(1, 1, 1, 0.54) }
+                                            GradientStop { position: 1.0; color: barCtx.panelDarkMode ? Qt.rgba(0, 0, 0, spot.smokeLow) : Qt.rgba(1, 1, 1, 0.46) }
                                         }
                                     }
                                     Item {                                          // light rim along the upper edge only
                                         width: parent.width; height: parent.height / 2
                                         clip: true
-                                        Rectangle { width: spPill.width; height: spPill.height; radius: height / 2; color: "transparent"; border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.16) }
+                                        Rectangle { width: spPill.width; height: spPill.height; radius: height / 2; color: "transparent"; border.width: 1; border.color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(1, 1, 1, 0.7) }
                                     }
-                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: height / 2; dark: true; tint: barCtx.menuBorderColor }
+                                    MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: height / 2; dark: barCtx.panelDarkMode; tint: barCtx.menuBorderColor }
                                     Glyph {
                                         x: 19; anchors.verticalCenter: parent.verticalCenter
                                         width: 18; height: 18
-                                        kind: "search"; color: Qt.rgba(1, 1, 1, 0.78)
+                                        kind: "search"; color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.78) : "#1D1D1F"
                                     }
                                     // Files / Actions hot-word mode: a small tag in front of the field (Backspace on an empty field or Esc leaves it)
                                     Rectangle {
@@ -501,16 +501,16 @@ Item {
                                         visible: files || uiCtx.spMode === "actions"
                                         x: 44; anchors.verticalCenter: parent.verticalCenter
                                         width: tagRow.implicitWidth + 18; height: 28; radius: 14
-                                        color: Qt.rgba(1, 1, 1, 0.14)
+                                        color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)
                                         Row {
                                             id: tagRow
                                             anchors.centerIn: parent
                                             spacing: 6
-                                            Glyph { anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: spTag.files ? "folder" : "layers"; color: "white" }
+                                            Glyph { anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: spTag.files ? "folder" : "layers"; color: barCtx.panelDarkMode ? "white" : "#1D1D1F" }
                                             Text {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 text: I18n.tr(spTag.files ? "Files" : "Actions")
-                                                color: Qt.rgba(1, 1, 1, 0.85)
+                                                color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.85) : "#1D1D1F"
                                                 font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 14
                                             }
                                         }
@@ -525,7 +525,7 @@ Item {
                                         duration: 460
                                         blurMax: 48
                                         text: I18n.tr(spTag.visible ? "Search" : "Search or Ask")
-                                        color: Qt.rgba(1, 1, 1, 0.72)
+                                        color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(29 / 255, 29 / 255, 31 / 255, 0.52)
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         elide: Text.ElideRight
                                     }
@@ -535,7 +535,7 @@ Item {
                                         width: parent.width - x - 84          // constant width while typing (right: hit icon + clear)
                                         anchors.verticalCenter: parent.verticalCenter
                                         clip: true
-                                        color: "white"
+                                        color: barCtx.panelDarkMode ? "white" : "#1D1D1F"
                                         selectionColor: barCtx.accent
                                         selectedTextColor: "white"
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
@@ -574,7 +574,7 @@ Item {
                                         width: Math.min(compText.implicitWidth + 12, room)
                                         height: compText.implicitHeight + 4
                                         radius: 8
-                                        color: Qt.rgba(1, 1, 1, 0.08)
+                                        color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.06)
                                         visible: shown
                                         Text {
                                             id: compText
@@ -583,7 +583,7 @@ Item {
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: spPill.hit ? "\u2014 " + spPill.hit.title : ""
-                                            color: Qt.rgba(1, 1, 1, 0.7)
+                                            color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(29 / 255, 29 / 255, 31 / 255, 0.56)
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         }
                                     }
@@ -609,8 +609,8 @@ Item {
                                         Rectangle {                                 // glyph results (settings, actions, files) get a small glass tile
                                             visible: spHitIcon.ico === ""
                                             anchors.fill: parent; radius: 8
-                                            color: Qt.rgba(1, 1, 1, 0.12)
-                                            Glyph { anchors.centerIn: parent; width: 18; height: 18; kind: (spPill.hit && spPill.hit.glyph) ? spPill.hit.glyph : ""; color: "white" }
+                                            color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.07)
+                                            Glyph { anchors.centerIn: parent; width: 18; height: 18; kind: (spPill.hit && spPill.hit.glyph) ? spPill.hit.glyph : ""; color: barCtx.panelDarkMode ? "white" : "#1D1D1F" }
                                         }
                                     }
                                     // clear button: appears once there is a query; keeps focus in the field
@@ -625,10 +625,10 @@ Item {
                                         Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 140; easing.type: Easing.OutCubic } }
                                         Rectangle {
                                             anchors.fill: parent; radius: 11
-                                            color: Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14)
+                                            color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, clearMa.containsMouse ? 0.24 : 0.14) : Qt.rgba(0, 0, 0, clearMa.containsMouse ? 0.14 : 0.08)
                                             Behavior on color { ColorAnimation { duration: barCtx.reduceMotion ? 0 : 120 } }
                                         }
-                                        Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: Qt.rgba(1, 1, 1, 0.62) }
+                                        Glyph { anchors.centerIn: parent; width: 14; height: 14; kind: "close"; color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.62) : Qt.rgba(29 / 255, 29 / 255, 31 / 255, 0.62) }
                                         MouseArea {
                                             id: clearMa
                                             anchors.fill: parent

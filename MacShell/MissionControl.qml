@@ -1486,12 +1486,19 @@ Scope {
                             }
                         }
 
-                        Text {
+                        Rectangle {
                             visible: root.mode === "mission"
                             anchors.centerIn: parent
-                            text: I18n.tr("Drag a window onto a Desktop above to move it \u00b7 Press Esc to close")
-                            color: Qt.rgba(1, 1, 1, 0.48)
-                            font.pixelSize: 11
+                            width: mcHint.implicitWidth + 28; height: mcHint.implicitHeight + 12; radius: height / 2
+                            color: Qt.rgba(0, 0, 0, 0.32)
+                            border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.10)
+                            Text {
+                                id: mcHint
+                                anchors.centerIn: parent
+                                text: I18n.tr("Drag a window onto a Desktop above to move it \u00b7 Press Esc to close")
+                                color: Qt.rgba(1, 1, 1, 0.82)
+                                font.pixelSize: 11
+                            }
                         }
                     }
 

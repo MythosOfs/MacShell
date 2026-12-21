@@ -349,6 +349,9 @@ Canvas {
                 poly([10.2, 2.2, 10.2, 5.8, 13.8, 5.8], false);
                 line(6.8, 9.6, 11.6, 9.6);
                 line(6.8, 12.4, 11.6, 12.4);
+            } else if (k === "mail") {
+                rrect(2.4, 4, 13.2, 10, 2); ctx.stroke();
+                poly([2.9, 5, 9, 9.8, 15.1, 5], false);
             } else if (k === "link") {
                 ctx.save(); ctx.translate(9, 9); ctx.rotate(-PI / 4);
                 rrect(-7.2, -2.7, 8.2, 5.4, 2.7); ctx.stroke();
