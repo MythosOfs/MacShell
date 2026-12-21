@@ -95,12 +95,16 @@ PanelWindow {
                 for (var i = 1; i < opts.length; i++) if (opts[i].score < r.score) r = opts[i];
                 x = r.x; y = r.y;
             }
+            function placeNow() { if (ov.ctx.open) { menu.positionAt(); menu.placed = true; } }
+            // The overlay is created lazily on the first right-click, after dctx.show() already emitted shown():
+            // place the already-open menu here so it is never visible-but-empty while its full-screen click-away eats clicks.
+            Component.onCompleted: if (ov.ctx.open) { placeNow(); Qt.callLater(placeNow); }
             Connections {
                 target: ov.ctx
                 // a new right-click: placed once the rows for it are laid out
                 function onShown() {
                     menu.placed = false;
-                    Qt.callLater(function () { if (ov.ctx.open) { menu.positionAt(); menu.placed = true; } });
+                    Qt.callLater(placeNow);
                 }
             }
             Column {

@@ -71,6 +71,11 @@ Scope {
     property bool anySheetOpen: false
     property bool desktopMenuOpen: false
     property bool dragActive: false
+    property var pendingMenu: null
+    function openMenuAt(screenName, it, mx, my) {
+        pendingMenu = { screen: screenName, item: it, x: mx, y: my };
+        desktopMenuOpen = true;
+    }
 
     // ── selection (path → true) ──
     property var selection: ({})
@@ -695,6 +700,31 @@ Scope {
     function rescanSoon() { rescan.restart(); }
     Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll && root.xdgDesktop !== ""; triggeredOnStart: true; onTriggered: root.scan() }
 
+    // On an empty desktop the full macdesktop window stays unmounted; this bare input surface catches the right-click
+    // that opens its menu, without any glass/backdrop or sheet content.
+    Variants {
+        model: (root.enabled && root.items.length === 0 && !root.widgetsEditing
+                && !root.anySheetOpen && !root.desktopMenuOpen && !root.dragActive) ? Quickshell.screens : []
+        PanelWindow {
+            id: emptyWin
+            required property var modelData
+            screen: modelData
+            anchors { top: true; bottom: true; left: true; right: true }
+            exclusionMode: ExclusionMode.Ignore
+            color: "transparent"
+            WlrLayershell.namespace: "macdesktopempty"
+            WlrLayershell.layer: WlrLayer.Bottom
+            WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
+            mask: Region { item: emptyPtr }
+            MouseArea {
+                id: emptyPtr
+                anchors.fill: parent
+                acceptedButtons: Qt.RightButton
+                onPressed: mouse => root.openMenuAt(emptyWin.modelData.name, null, mouse.x, mouse.y)
+            }
+        }
+    }
+
     Variants {
         model: root.enabled ? Quickshell.screens : []
         Loader {
@@ -714,6 +744,11 @@ Scope {
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
+            Component.onCompleted: if (root.pendingMenu && root.pendingMenu.screen === modelData.name) {
+                var pm = root.pendingMenu;
+                root.pendingMenu = null;
+                dctx.show(pm.item, pm.x, pm.y);
+            }
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
             WlrLayershell.keyboardFocus: (emojiSheetL.open && !root.picking)

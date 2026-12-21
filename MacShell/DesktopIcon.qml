@@ -2,6 +2,7 @@
 //
 // Selected look: a frosted, translucent grey rounded square behind the icon with a light rim (no accent colour).
 import QtQuick
+import QtQuick.Effects
 
 Item {
     id: ic
@@ -112,9 +113,16 @@ Item {
         y: ic.boxH + 3
         width: parent.width - 8
         horizontalAlignment: Text.AlignHCenter
-        maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideMiddle
+        maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight
         text: ic.item ? (ic.item.isApp ? ic.item.name.replace(/\.desktop$/i, "") : ic.item.name) : ""
         color: "white"; font.family: ic.fam; font.pixelSize: 11
-        style: Text.Outline; styleColor: Qt.rgba(0, 0, 0, 0.55)
+        layer.enabled: text !== ""
+        layer.effect: MultiEffect {
+            shadowEnabled: true
+            shadowColor: "#000000"
+            shadowBlur: 0.55
+            shadowOpacity: 0.85
+            shadowVerticalOffset: 1
+        }
     }
 }
