@@ -473,6 +473,7 @@ var strings = {
     "No networks found": "Sin redes",
     "Connected": "Conectado",
     "Not Connected": "No conectado",
+    "Disconnected": "Desconectado",
     "Not connected": "No conectado",
     "Connect": "Conectar",
     "Disconnect": "Desconectar",

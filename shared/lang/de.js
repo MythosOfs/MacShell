@@ -3,6 +3,7 @@
 // German interface strings (TV Mode and shared On/Off labels); everything else falls back to English.
 var strings = {
     "Off": "Aus",
+    "Disconnected": "Getrennt",
     "On": "An",
     "TV Mode": "TV-Modus",
     "TV scale": "TV-Skalierung",

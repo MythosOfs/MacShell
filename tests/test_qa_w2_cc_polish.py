@@ -32,6 +32,18 @@ class QaW2CcPolishTest(unittest.TestCase):
         # "Disconnected" is narrower than the old "Not Connected" and fits the default 2-column tile text area
         self.assertLess(len("Disconnected"), len("Not Connected"))
 
+    def test_disconnected_subtitle_translated_in_all_languages(self):
+        lang_dir = SHELL / "shared" / "lang"
+        files = sorted(lang_dir.glob("*.js"))
+        self.assertTrue(files, "expected at least one language file")
+        for path in files:
+            text = path.read_text(encoding="utf-8")
+            self.assertRegex(
+                text,
+                r'"Disconnected"\s*:\s*"[^"]+"',
+                f"{path.name} must translate the Disconnected subtitle",
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

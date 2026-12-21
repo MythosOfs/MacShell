@@ -474,6 +474,7 @@ var strings = {
     "No networks found": "Сети не найдены",
     "Connected": "Подключено",
     "Not Connected": "Не подключено",
+    "Disconnected": "Отключено",
     "Not connected": "Не подключено",
     "Connect": "Подключить",
     "Disconnect": "Отключить",
