@@ -351,6 +351,7 @@ class NotifDaemon:
         self._stopping = False      # set in serve()'s cleanup: no new llama-server may start after stop_llama()
         self._lease_cache_obj = _core.SharedLeaseCache()
         self._model_jobs = None     # queue of the model thread while serve() runs
+        self._llama_down = None     # set by serve()'s cleanup after stop_llama(): the model thread waits for it to exit
         self._model_busy = False    # the model thread is running a job: a speculative prewarm must not queue behind it
         self._wake_r = self._wake_w = -1
         self._wake_lock = _lazy("threading").RLock()
@@ -637,6 +638,9 @@ class NotifDaemon:
         while True:
             job = self._model_jobs.get()
             if job is None:                 # shutdown sentinel: the queue must not outlive serve()
+                down = self._llama_down
+                if down is not None:        # llama-server's PDEATHSIG parent: exit only once stop_llama() killed it
+                    down.wait()
                 return
             fn, box, done = job
             self._model_busy = True
@@ -926,6 +930,7 @@ class NotifDaemon:
         # on one thread that lives as long as the daemon; one at a time also fits llama-server's single slot (-np 1).
         # status/stop keep answering on their own connection threads.
         self._model_jobs = _lazy("queue").Queue(maxsize=MAX_QUEUED_JOBS)
+        self._llama_down = threading.Event()
         threading.Thread(target=self._model_worker, daemon=True).start()
         self._wake_r, self._wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
         self._triage_cv = threading.Condition()
@@ -1087,7 +1092,11 @@ class NotifDaemon:
                     jobs.put_nowait(None)
                 except Exception:
                     pass
-            self.stop_llama()
+            try:
+                self.stop_llama()
+            finally:
+                if self._llama_down is not None:
+                    self._llama_down.set()
             if self._triage_cv is not None:
                 with self._triage_cv:
                     self._triage_stop = True

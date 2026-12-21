@@ -463,6 +463,20 @@ class NotifStoppingSafetyTests(unittest.TestCase):
         t.join(2)
         self.assertFalse(t.is_alive(), "the None sentinel must end the model thread")
 
+    def test_model_thread_outlives_stop_llama_on_the_sentinel(self):
+        # llama-server's PDEATHSIG fires when the model thread exits: exiting before stop_llama() sent a second SIGTERM
+        d = notif.NotifDaemon()
+        d._model_jobs = notif._lazy("queue").Queue(maxsize=4)
+        d._llama_down = threading.Event()
+        d._model_jobs.put_nowait(None)
+        t = threading.Thread(target=d._model_worker, daemon=True)
+        t.start()
+        t.join(0.3)
+        self.assertTrue(t.is_alive(), "the model thread exited before stop_llama() was done")
+        d._llama_down.set()
+        t.join(2)
+        self.assertFalse(t.is_alive(), "the model thread must end once stop_llama() is done")
+
     def test_cleanup_sets_stopping_and_queues_the_sentinel(self):
         seen = {}
 
