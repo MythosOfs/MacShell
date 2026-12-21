@@ -17,6 +17,7 @@ import signal
 import subprocess
 import sys
 import time
+import warnings
 from typing import Any
 
 REGISTRAR_NAME = "com.canonical.AppMenu.Registrar"
@@ -763,7 +764,14 @@ def run_watch() -> int:
         loop.quit()
         return False
 
-    sigterm_id = GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_sigterm)
+    try:
+        from gi.repository import GLibUnix  # type: ignore[import-not-found]
+
+        sigterm_id = GLibUnix.signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_sigterm)
+    except (ImportError, AttributeError):
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)
+            sigterm_id = GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, on_sigterm)
 
     own_id = Gio.bus_own_name_on_connection(
         bus,

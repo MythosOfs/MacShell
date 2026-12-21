@@ -369,6 +369,103 @@ def atomic_write_private(path, raw: dict, json_mod=None) -> None:
         raise
 
 
+CORRUPT_BACKUPS_KEPT = 3
+
+
+def _read_json_dict(path: str):
+    """Return (dict, reason, raw bytes); a missing or empty file is a clean start, not corruption."""
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
+    except FileNotFoundError:
+        return {}, None, b""
+    except OSError as exc:
+        return {}, f"unreadable ({type(exc).__name__})", b""
+    try:
+        if not lazy("stat").S_ISREG(os.fstat(fd).st_mode):
+            os.close(fd)
+            return {}, "unreadable (not a regular file)", b""
+        with os.fdopen(fd, "rb") as f:
+            data = f.read()
+    except OSError as exc:
+        return {}, f"unreadable ({type(exc).__name__})", b""
+    if not data:
+        return {}, None, data
+    try:
+        parsed = lazy("json").loads(data.decode("utf-8"))
+    except (ValueError, UnicodeDecodeError, RecursionError) as exc:
+        return {}, f"invalid JSON ({type(exc).__name__})", data
+    if not isinstance(parsed, dict):
+        return {}, f"top-level value is {type(parsed).__name__}, not an object", data
+    return parsed, None, data
+
+
+def _backup_corrupt(path: str, data: bytes, reason: str) -> None:
+    """Keep the raw bytes of an unparsable config next to it (0600, never through a symlink); prune to the newest few.
+
+    Best effort: a failing backup must never stop the config update itself.
+    """
+    parent = os.path.dirname(path) or "."
+    base = os.path.basename(path) + ".corrupt-"
+    re = lazy("re")
+    own = re.compile(re.escape(base) + r"(\d{8}T\d{6}-\d{9})(?:-(\d{3}))?$")
+    now = time.time_ns()
+    stamp = time.strftime("%Y%m%dT%H%M%S", time.gmtime(now // 10**9)) + f"-{now % 10**9:09d}"
+    saved = None
+    if data:
+        tmp_name = None
+        try:
+            fd, tmp_name = lazy("tempfile").mkstemp(prefix=base, suffix=".tmp", dir=parent)
+            try:
+                os.fchmod(fd, 0o600)
+                f = os.fdopen(fd, "wb")
+            except BaseException:
+                os.close(fd)
+                raise
+            with f:
+                f.write(data)
+                f.flush()
+                os.fsync(f.fileno())
+            for _ in range(1000):
+                seqs = [-1 if m.group(2) is None else int(m.group(2))
+                        for m in map(own.match, os.listdir(parent)) if m and m.group(1) == stamp]
+                seq = max(seqs) + 1 if seqs else -1
+                name = base + stamp + (f"-{seq:03d}" if seq >= 0 else "")
+                try:
+                    os.link(tmp_name, os.path.join(parent, name))
+                except FileExistsError:
+                    continue
+                saved = os.path.join(parent, name)
+                break
+        except OSError:
+            pass
+        finally:
+            if tmp_name:
+                try:
+                    os.unlink(tmp_name)
+                except OSError:
+                    pass
+    sys.stderr.write(
+        f"ai_core: {path}: {reason}; "
+        + (f"original saved to {saved}\n" if saved else "could not save a backup\n")
+    )
+    try:
+        keep = os.path.basename(saved) if saved else None
+        found = []
+        for n in os.listdir(parent):
+            m = own.match(n)
+            if m:
+                found.append(((m.group(1), -1 if m.group(2) is None else int(m.group(2))), n))
+        names = [n for _key, n in sorted(found)]
+        for old in names[:-CORRUPT_BACKUPS_KEPT]:
+            if old != keep:
+                try:
+                    os.unlink(os.path.join(parent, old))
+                except OSError:
+                    pass
+    except OSError:
+        pass
+
+
 def locked_update_json(path, mutate) -> dict:
     """Serialise a read-modify-write of a private JSON file; returns the stored dict."""
     path = os.fspath(path)
@@ -378,9 +475,9 @@ def locked_update_json(path, mutate) -> dict:
     lock = os.fdopen(lock_fd, "w")
     try:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        raw = json_load(path)
-        if not isinstance(raw, dict):
-            raw = {}
+        raw, reason, data = _read_json_dict(path)
+        if reason:
+            _backup_corrupt(path, data, reason)
         mutate(raw)
         atomic_write_private(path, raw)
     finally:
