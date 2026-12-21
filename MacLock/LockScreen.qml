@@ -623,6 +623,9 @@ Item {
                 renderType: Text.QtRendering
                 // Primary uses the glass FBO pipeline below (hidden via hideSource); secondary monitors render MorphText directly with 0 FBOs.
                 visible: !ls.isPrimary || !timeGlassLoader.active || !!loaderProp(timeGlassLoader, "shaderError")
+                // soft drop shadow whenever the digits render directly (secondary monitor / shader fallback)
+                layer.enabled: ls.shown && visible
+                layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 1.0; shadowOpacity: 0.6; shadowVerticalOffset: 2 }
             }
             Loader {
                 id: timeGlassLoader

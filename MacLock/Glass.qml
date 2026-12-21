@@ -64,5 +64,8 @@ Item {
         property real dark: gg.dark ? 1 : 0
         property real debug: 0
         property real shadowAmt: gg.shadowAmt
+        property real rimTint: 1
+        property real ringW: 0
+        property real flatInner: 1
     }
 }
