@@ -219,8 +219,38 @@ def find_program(name: str) -> str:
     return _launcher_boot()["which"](name)
 
 
-def window_owner_pid(xid: int) -> int:
+def _pid_is_x11_client(pid: int) -> bool:
+    """True when the process has a connected X11 socket in /proc, so its bus PID can own X11 windows."""
+    if not valid_pid(pid):
+        return False
+    try:
+        x_inodes: set[str] = set()
+        with open("/proc/net/unix", "r", encoding="utf-8", errors="ignore") as fh:
+            for line in fh:
+                if "/tmp/.X11-unix/" not in line and "@/tmp/.X11-unix/" not in line:
+                    continue
+                parts = line.split()
+                if len(parts) >= 7:
+                    x_inodes.add(parts[6])
+        if not x_inodes:
+            return False
+        fd_dir = f"/proc/{pid}/fd"
+        for fd in os.listdir(fd_dir):
+            try:
+                target = os.readlink(os.path.join(fd_dir, fd))
+            except OSError:
+                continue
+            if target.startswith("socket:[") and target[8:-1] in x_inodes:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def window_owner_pid(xid: int, sender_pid: int = 0) -> int:
     """Best-effort _NET_WM_PID of an X11 window, so a client cannot register a menu for someone else's window."""
+    if valid_pid(sender_pid) and _pid_is_x11_client(sender_pid):
+        return sender_pid
     xprop = find_program("xprop")
     if not xprop or xid <= 0:
         return 0
@@ -331,12 +361,15 @@ def run_watch() -> int:
     # Two workers at most: a spamming XWayland app used to spawn one xprop thread per RegisterWindow call.
     owner_pool = concurrent.futures.ThreadPoolExecutor(max_workers=2, thread_name_prefix="appmenu-xprop")
 
-    def window_owner_pid_async(xid: int, on_done) -> None:
-        if xid <= 0 or not find_program("xprop"):
+    def window_owner_pid_async(xid: int, sender_pid: int, on_done) -> None:
+        if xid <= 0:
+            on_done(0)
+            return
+        if not (valid_pid(sender_pid) and _pid_is_x11_client(sender_pid)) and not find_program("xprop"):
             on_done(0)
             return
         def worker() -> None:
-            owner = window_owner_pid(xid)
+            owner = window_owner_pid(xid, sender_pid)
             GLib.idle_add(lambda: (on_done(owner), False)[1])
         try:
             owner_pool.submit(worker)
@@ -504,16 +537,19 @@ def run_watch() -> int:
                     pass
                 notify_changed()
 
-            def got_pid(pid: int) -> None:
-                state["pid"] = pid
-                finish_register()
-
             def got_owner(owner: int) -> None:
                 state["owner"] = owner
                 finish_register()
 
+            def got_pid(pid: int) -> None:
+                state["pid"] = pid
+                if valid_pid(pid) and _pid_is_x11_client(pid):
+                    state["owner"] = pid
+                    finish_register()
+                else:
+                    window_owner_pid_async(wid, pid, got_owner)
+
             sender_pid_async(sender, got_pid)
-            window_owner_pid_async(wid, got_owner)
         elif method_name == "UnregisterWindow":
             (win_id,) = parameters.unpack()
             wid = int(win_id)

@@ -6,17 +6,10 @@ Detects active Discord clients on Hyprland + PipeWire voice streams and synchron
 microphone mute, call audio deafen, and window focus / launch without requiring any
 Discord API tokens or plugins.
 """
-import concurrent.futures
-import contextlib
-import fcntl
 import json
-import math
 import os
-import re
-import shutil
 import subprocess
 import sys
-import tempfile
 
 CACHE_HOME = os.environ.get("XDG_CACHE_HOME") or os.path.expanduser("~/.cache")
 STATE_FILE = os.path.join(CACHE_HOME, "macshell-discord-state.json")
@@ -24,7 +17,7 @@ STATE_FILE = os.path.join(CACHE_HOME, "macshell-discord-state.json")
 CLIENT_NAMES = ("vesktop", "discord", "equibop", "legcord", "webcord", "armcord")
 
 
-def run_cmd(args, timeout=2.5):
+def _run_cmd_impl(args, timeout=2.5):
     try:
         r = subprocess.run(
             args,
@@ -38,8 +31,10 @@ def run_cmd(args, timeout=2.5):
         return ""
 
 
-def get_discord_window():
-    raw = run_cmd(["hyprctl", "-j", "clients"], timeout=1.2)
+run_cmd = _run_cmd_impl
+
+
+def _parse_discord_window(raw):
     if not raw:
         return None
     try:
@@ -53,8 +48,11 @@ def get_discord_window():
     return None
 
 
-def get_pw_state():
-    raw = run_cmd(["pw-dump"], timeout=1.5)
+def get_discord_window():
+    return _parse_discord_window(run_cmd(["hyprctl", "-j", "clients"], timeout=1.2))
+
+
+def _parse_pw_state(raw):
     in_streams = []
     out_streams = []
     if raw:
@@ -100,8 +98,11 @@ def get_pw_state():
     return in_streams, out_streams
 
 
-def get_default_mic():
-    out = run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8)
+def get_pw_state():
+    return _parse_pw_state(run_cmd(["pw-dump"], timeout=1.5))
+
+
+def _parse_default_mic(out):
     muted = "[MUTED]" in out
     vol = 1.0
     for part in out.split():
@@ -111,6 +112,10 @@ def get_default_mic():
         except ValueError:
             pass
     return muted, vol
+
+
+def get_default_mic():
+    return _parse_default_mic(run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8))
 
 
 def load_saved_state():
@@ -126,6 +131,7 @@ def load_saved_state():
 def save_state(st):
     tmp = None
     try:
+        import tempfile
         d = os.path.dirname(STATE_FILE)
         os.makedirs(d, mode=0o700, exist_ok=True)
         with tempfile.NamedTemporaryFile("w", dir=d, delete=False, encoding="utf-8") as f:
@@ -140,24 +146,36 @@ def save_state(st):
                 pass
 
 
-@contextlib.contextmanager
-def _state_lock():
-    lock_path = STATE_FILE + ".lock"
-    d = os.path.dirname(lock_path) or "."
-    os.makedirs(d, mode=0o700, exist_ok=True)
-    fd = _inotify_core().open_lock_fd(lock_path)
-    try:
-        fcntl.flock(fd, fcntl.LOCK_EX)
+class _StateLock:
+    def __enter__(self):
+        import fcntl
+        self._fcntl = fcntl
+        lock_path = STATE_FILE + ".lock"
+        d = os.path.dirname(lock_path) or "."
+        os.makedirs(d, mode=0o700, exist_ok=True)
+        self._fd = _inotify_core().open_lock_fd(lock_path)
         try:
-            yield
+            fcntl.flock(self._fd, fcntl.LOCK_EX)
+        except Exception:
+            os.close(self._fd)
+            raise
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        try:
+            self._fcntl.flock(self._fd, self._fcntl.LOCK_UN)
         finally:
-            fcntl.flock(fd, fcntl.LOCK_UN)
-    finally:
-        os.close(fd)
+            os.close(self._fd)
+        return False
+
+
+def _state_lock():
+    return _StateLock()
 
 
 def _parse_volume(val):
     try:
+        import math
         v = float(val)
     except (TypeError, ValueError):
         return None
@@ -170,21 +188,138 @@ def _pgrep_running():
     return bool(run_cmd(["pgrep", "-xi", "|".join(CLIENT_NAMES)], timeout=0.6))
 
 
+def _proc_discord_running():
+    try:
+        names = set(CLIENT_NAMES)
+        for entry in os.listdir("/proc"):
+            if not entry.isdigit():
+                continue
+            try:
+                with open(f"/proc/{entry}/comm", "r", encoding="utf-8", errors="ignore") as f:
+                    name = f.read().strip().lower()
+            except OSError:
+                continue
+            if name in names:
+                return True
+    except OSError:
+        pass
+    return False
+
+
+def _run_parallel(*fns):
+    import threading
+    results = [None] * len(fns)
+    def worker(i, fn):
+        try:
+            results[i] = fn()
+        except Exception:
+            results[i] = None
+    threads = [threading.Thread(target=worker, args=(i, fn), daemon=True) for i, fn in enumerate(fns)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+    return results
+
+
+def _run_parallel_cmds(specs):
+    import time
+    results = [""] * len(specs)
+    procs = []
+    for i, (args, timeout) in enumerate(specs):
+        try:
+            p = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+            procs.append((i, p, time.monotonic() + timeout))
+        except Exception:
+            pass
+    for i, p, deadline in procs:
+        remaining = deadline - time.monotonic()
+        try:
+            if remaining > 0:
+                out, _ = p.communicate(timeout=remaining)
+            else:
+                p.kill()
+                out, _ = p.communicate(timeout=0.2)
+            results[i] = out.strip()
+        except Exception:
+            try:
+                p.kill()
+            except Exception:
+                pass
+            try:
+                p.wait(timeout=0.2)
+            except Exception:
+                pass
+            try:
+                if p.stdout:
+                    p.stdout.close()
+            except Exception:
+                pass
+    return results
+
+
+_HYPR_ARGS = ["hyprctl", "-j", "clients"]
+_PGREP_ARGS = ["pgrep", "-xi", "|".join(CLIENT_NAMES)]
+_WPCTL_ARGS = ["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"]
+_PW_DUMP_ARGS = ["pw-dump"]
+
+
 def get_status(pw_state=None, default_mic=None):
-    with concurrent.futures.ThreadPoolExecutor(max_workers=4) as pool:
-        win_f = pool.submit(get_discord_window)
-        pgrep_f = pool.submit(_pgrep_running)
-        mic_f = pool.submit(get_default_mic) if default_mic is None else None
-        win = win_f.result()
-        pw_f = None
-        if pw_state is None and (win or pgrep_f.result()):
-            pw_f = pool.submit(get_pw_state)
-        proc_running = bool(win) or pgrep_f.result()
+    proc_hint = pw_state is None and _proc_discord_running()
+    if run_cmd is _run_cmd_impl:
+        pgrep_pre = None
         if pw_state is not None:
-            in_streams, out_streams = pw_state
+            include_pgrep, pw_parallel = True, False
+        elif proc_hint:
+            include_pgrep, pw_parallel = True, True
         else:
-            in_streams, out_streams = pw_f.result() if pw_f else ([], [])
-        mic_muted, mic_vol = default_mic if mic_f is None else mic_f.result()
+            pgrep_pre = bool(_run_parallel_cmds([(_PGREP_ARGS, 0.6)])[0])
+            include_pgrep, pw_parallel = False, pgrep_pre
+        specs = [(_HYPR_ARGS, 1.2)]
+        pgrep_pos = None
+        if include_pgrep:
+            pgrep_pos = len(specs)
+            specs.append((_PGREP_ARGS, 0.6))
+        mic_pos = None
+        if default_mic is None:
+            mic_pos = len(specs)
+            specs.append((_WPCTL_ARGS, 0.8))
+        pw_pos = None
+        if pw_parallel:
+            pw_pos = len(specs)
+            specs.append((_PW_DUMP_ARGS, 1.5))
+        raw = _run_parallel_cmds(specs)
+        win = _parse_discord_window(raw[0])
+        if pgrep_pos is not None:
+            proc_running = bool(win) or bool(raw[pgrep_pos])
+        elif pgrep_pre is not None:
+            proc_running = bool(win) or pgrep_pre
+        else:
+            proc_running = bool(win)
+        if pw_state is None and pw_pos is not None:
+            pw_state = _parse_pw_state(raw[pw_pos])
+        elif pw_state is None and proc_running:
+            pw_state = _parse_pw_state(run_cmd(_PW_DUMP_ARGS, timeout=1.5))
+        mic_muted, mic_vol = default_mic if mic_pos is None else _parse_default_mic(raw[mic_pos])
+    else:
+        jobs = [get_discord_window, _pgrep_running]
+        mic_idx = None
+        if default_mic is None:
+            mic_idx = len(jobs)
+            jobs.append(get_default_mic)
+        pw_idx = None
+        if proc_hint:
+            pw_idx = len(jobs)
+            jobs.append(get_pw_state)
+        res = _run_parallel(*jobs)
+        win = res[0]
+        proc_running = bool(win) or bool(res[1])
+        if pw_state is None and pw_idx is None and proc_running:
+            pw_state = get_pw_state()
+        elif pw_idx is not None:
+            pw_state = res[pw_idx]
+        mic_muted, mic_vol = default_mic if mic_idx is None else res[mic_idx]
+    in_streams, out_streams = pw_state if pw_state is not None else ([], [])
     st = load_saved_state()
 
     in_call = len(in_streams) > 0
@@ -335,6 +470,7 @@ def set_mic_vol(val):
 
 
 def resolve_launch_cmd():
+    import shutil
     for candidate in CLIENT_NAMES:
         if shutil.which(candidate):
             return candidate
@@ -347,12 +483,14 @@ def resolve_launch_cmd():
 
 
 def discord_address():
+    import re
     window = get_discord_window()
     addr = (window or {}).get("address", "")
     return addr if isinstance(addr, str) and re.fullmatch(r"0x[0-9a-fA-F]+", addr) else ""
 
 
 def send_discord_shortcut(key):
+    import re
     if not isinstance(key, str) or not re.fullmatch(r"[A-Za-z0-9_]+", key):
         return False
     addr = discord_address()
