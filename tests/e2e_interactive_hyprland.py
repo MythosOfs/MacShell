@@ -2127,6 +2127,45 @@ def s8b_locale(ctx: Ctx, sc: Scenario):
     sc.check("shell back in the default locale", ctx.startup2.get("layers_ready"))
 
 
+def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
+    """QA-W1: right-click bind (non-consuming, not a bindm) opens the menu on the empty desktop despite the level-0 wallpaper layer."""
+    binds = ctx.hypr("j/binds") or []
+    b273 = [b for b in binds if str(b.get("key")) == "mouse:273"]
+    sc.info["binds_mouse273"] = b273
+    sc.check("hyprctl binds lists the desktop right-click bind", len(b273) == 1, f"{len(b273)} binds")
+    if b273:
+        sc.check("bind is non-consuming (bindn) and not a mouse drag bind (bindm)",
+                 b273[0].get("non_consuming") is True and b273[0].get("mouse") is not True, str(b273[0]))
+    lvl0 = [l for l in ctx.layers() if l.get("level") == 0 or l.get("level_name") == "background"]
+    sc.info["level0_layers"] = [l.get("namespace") for l in lvl0]
+    sc.check("a level-0 wallpaper layer covers the empty desktop", bool(lvl0), str(sc.info["level0_layers"]))
+    ctx.move_neutral()
+    time.sleep(0.4)
+    ctx.inp.click(*NEUTRAL, "r")
+    ok, lat = ctx.wait(lambda: ctx.layer("macdesktop") is not None, 3.0, 0.02)
+    sc.lat("empty_desktop_menu_open", lat)
+    if not ok:
+        sc.info["diag_cursor"] = subprocess.run(["hyprctl", "cursorpos"], capture_output=True, text=True).stdout
+        sc.info["diag_manual_ipc"] = str(ctx.ipc("desktopmenu", "menu"))
+        time.sleep(1.5)
+        sc.info["diag_after_manual_ipc"] = ctx.layer("macdesktop") is not None
+        sc.info["diag_layers"] = [(l.get("namespace"), l.get("level")) for l in ctx.layers()]
+    sc.shot("empty-desktop-menu")
+    sc.check("right click on the empty desktop opens the menu (level-0 layer present)", bool(ok))
+    ctx.inp.key("Escape")
+    ctx.wait(lambda: ctx.layer("macdesktop") is None, 3.0, 0.05)
+    ctx.inp.click(*NEUTRAL)
+    time.sleep(0.5)
+    # a normal window: the click must reach the window and the menu must stay closed
+    wa = ctx.wins["A"]
+    mark = wa.mark()
+    ctx.inp.click(WIN["A"][3][0] + 400, WIN["A"][3][1] + 400, "r")
+    time.sleep(1.2)
+    got = [e for e in wa.events(mark, "button") if e.split(" ")[2:3] == ["273"]]
+    sc.check("right click on a normal window reaches the window (not swallowed)", bool(got), str(got[:2]))
+    sc.check("right click on a normal window does not open the desktop menu", ctx.layer("macdesktop") is None)
+
+
 def s9_idle(ctx: Ctx, sc: Scenario):
     for w in ctx.wins.values():
         pass
@@ -2660,6 +2699,7 @@ SCENARIOS = [
     ("S12", "Spotlight live typing, preview & 0 PauseAnimation warnings", s12_spotlight_live_typing),
     ("S13", "Notifications urgency, cap 4, hover pause & action log", s13_notifications_priority),
     ("S14", "Game Mode fullscreen focus, zero-jank & restore", s14_gamemode_fullscreen),
+    ("S15", "Empty-desktop right click (non-consuming bind)", s15_empty_desktop_rightclick),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 

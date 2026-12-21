@@ -719,7 +719,7 @@ Scope {
     // layers and interactive widgets before opening the overlay menu. Left clicks are not bound and pass through.
     readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing
     function syncEmptyBind() {
-        var bind = 'hl.bind("mouse:273", hl.dsp.exec_cmd("qs -c MacShell ipc call desktop menu"), { mouse = true, non_consuming = true }); macshell_desktop_rc = true';
+        var bind = 'hl.bind("mouse:273", hl.dsp.exec_cmd("qs -c MacShell ipc call desktopmenu menu"), { non_consuming = true }); macshell_desktop_rc = true';
         var lua = root.emptyBindWanted
             ? ('if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end; ' + bind)
             : 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end';
@@ -727,12 +727,13 @@ Scope {
     }
     onEmptyBindWantedChanged: root.syncEmptyBind()
     Component.onCompleted: root.syncEmptyBind()
+    Component.onDestruction: Quickshell.execDetached(["hyprctl", "eval", 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end'])
     Connections {
         target: root.hasHyprHub ? root.hub : null
         function onHyprRawEvent(name, data) { if (name === "configreloaded") root.syncEmptyBind(); }
     }
     IpcHandler {
-        target: "desktop"
+        target: "desktopmenu"
         function menu(): void { root.emptyMenuRequest(); }
     }
     function pointOverInteractiveWidget(x, y, screenName) {
@@ -752,6 +753,23 @@ Scope {
         id: emptyHitProc
         command: ["sh", "-c", 'hyprctl cursorpos; printf "\\n@@@\\n"; hyprctl layers -j; printf "\\n@@@\\n"; hyprctl monitors -j; printf "\\n@@@\\n"; hyprctl clients -j']
         stdout: StdioCollector { onStreamFinished: root.handleEmptyHit(text) }
+    }
+    // Level 0 is Background (wallpaper daemons cover the whole output there), so it never blocks; macwidgets is handled by interactiveRects.
+    function layerBlocksPoint(layers, screenName, gx, gy, lx, ly) {
+        if (!layers || !layers[screenName] || !layers[screenName].levels) return false;
+        var lv = layers[screenName].levels;
+        for (var k in lv) {
+            if (String(k) === "0") continue;
+            var arr = lv[k] || [];
+            for (var n = 0; n < arr.length; n++) {
+                var L = arr[n];
+                if (!L || L.namespace === "macwidgets" || /^(awww-daemon|swww-daemon|hyprpaper|swww|macwall)/.test(String(L.namespace))) continue;
+                var lx0 = Number(L.x) || 0, ly0 = Number(L.y) || 0, lw = Number(L.w) || 0, lh = Number(L.h) || 0;
+                if (lw <= 0 || lh <= 0) continue;
+                if ((gx >= lx0 && gx < lx0 + lw && gy >= ly0 && gy < ly0 + lh) || (lx >= lx0 && lx < lx0 + lw && ly >= ly0 && ly < ly0 + lh)) return true;
+            }
+        }
+        return false;
     }
     function handleEmptyHit(text) {
         var parts = String(text).split("@@@");
@@ -785,21 +803,7 @@ Scope {
             var at = c.at || c.position, sz = c.size;
             if (at && sz && gx >= at[0] && gx < at[0] + sz[0] && gy >= at[1] && gy < at[1] + sz[1]) return;
         }
-        if (layers && layers[screen.name] && layers[screen.name].levels) {
-            var lv = layers[screen.name].levels;
-            for (var k in lv) {
-                var arr = lv[k] || [];
-                for (var n = 0; n < arr.length; n++) {
-                    var L = arr[n];
-                    if (!L || L.namespace === "macwidgets") continue;
-                    var lx0 = Number(L.x) || 0, ly0 = Number(L.y) || 0, lw = Number(L.w) || 0, lh = Number(L.h) || 0;
-                    if (lw <= 0 || lh <= 0) continue;
-                    var inGlobal = gx >= lx0 && gx < lx0 + lw && gy >= ly0 && gy < ly0 + lh;
-                    var inLocal = lx >= lx0 && lx < lx0 + lw && ly >= ly0 && ly < ly0 + lh;
-                    if (inGlobal || inLocal) return;
-                }
-            }
-        }
+        if (root.layerBlocksPoint(layers, screen.name, gx, gy, lx, ly)) return;
         var overWidget = root.pointOverWidget(lx, ly, screen.name);
         Qt.callLater(function () { root.openMenuAt(screen.name, overWidget ? { widget: true } : null, lx, ly); });
     }
