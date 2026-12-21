@@ -75,7 +75,24 @@ Window {
     function go(i) { setNav(Nav.go({ cur: cur, back: backStack, fwd: fwdStack }, i)); }
     function back() { setNav(Nav.back({ cur: cur, back: backStack, fwd: fwdStack })); }
     function forward() { setNav(Nav.forward({ cur: cur, back: backStack, fwd: fwdStack })); }
-    onCurChanged: flick.contentY = 0
+    onCurChanged: { flick.contentY = 0; Qt.callLater(scrollNavToCur); }
+    onQueryChanged: Qt.callLater(scrollNavToCur)
+    function scrollNavToCur() {
+        var m = navModel;
+        if (!m || !navFlick || navFlick.height <= 0) return;
+        var y = 0, h = 0;
+        for (var i = 0; i < m.length; i++) {
+            var isRow = m[i].k === "row";
+            var gap = m[i].sep === true || (i === 0 && acct.visible);
+            if (!isRow && m[i].i === cur) { y += gap ? 13 : 0; h = 32; break; }
+            y += (isRow ? 26 : 32) + (gap ? 13 : 0) + navCol.spacing;
+        }
+        if (!h) return;
+        var top = navFlick.contentY, bottom = top + navFlick.height;
+        var maxY = Math.max(0, navFlick.contentHeight - navFlick.height);
+        if (y < top) navFlick.contentY = Math.max(0, y - 8);
+        else if (y + h > bottom) navFlick.contentY = Math.min(maxY, y + h - navFlick.height + 8);
+    }
 
     // ── jump to a single setting (search hit) ──
     property string jumpTitle: ""        // translated row title to scroll to once the pane is laid out
@@ -169,6 +186,7 @@ Window {
         stdout: StdioCollector { onStreamFinished: prefsWindow.faceExists = text.trim() === "1" }
     }
 
+    onActiveChanged: if (active && !activeFocusItem) windowFrame.forceActiveFocus();
     onVisibleChanged: {
         if (visible) {
             root.registerSettingsRule(false);
@@ -920,8 +938,8 @@ Window {
                             c2: navRow.p.c2
                         }
                         Text {
-                            x: navItem.isRow ? 38 : 36
-                            width: parent.width - x - 8
+                            x: navItem.isRow ? 34 : 32
+                            width: parent.width - x - 12
                             anchors.verticalCenter: parent.verticalCenter
                             text: navItem.isRow ? I18n.tr(navItem.modelData.t) : I18n.tr(navRow.p.name)
                             elide: Text.ElideRight

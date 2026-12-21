@@ -29,7 +29,18 @@ Loader {
             property bool syncing: false
             property string syncNotice: ""
             property string syncOutput: ""
-            Component.onCompleted: slotGet.running = true
+            property bool nunitoFontExists: false
+            property bool serifFontExists: false
+            Component.onCompleted: { slotGet.running = true; lockFontProbe.running = true; }
+            Process {
+                id: lockFontProbe
+                command: ["sh", "-c", "h=\"$HOME/.local/share/fonts\"; n=0; s=0; [ -r \"$h/Nunito/Nunito.ttf\" ] && n=1; [ -r \"$h/NotoSerifDisplay/NotoSerifDisplay.ttf\" ] && s=1; printf '%s %s\\n' \"$n\" \"$s\""]
+                stdout: StdioCollector { onStreamFinished: {
+                    var f = text.trim().split(/\s+/);
+                    lockPane.nunitoFontExists = f[0] === "1";
+                    lockPane.serifFontExists = f[1] === "1";
+                } }
+            }
             // live clock for the previews below; ticks only while this pane is on screen
             property date clockNow: new Date()
             readonly property string clockStr: root.bar && !root.bar.use24h ? ((clockNow.getHours() % 12) || 12) + Qt.formatTime(clockNow, ":mm")
@@ -101,8 +112,12 @@ Loader {
             SettingsControls.SLabel { t: pal; visible: lockPane.syncNotice !== ""; text: lockPane.syncNotice }
             // ── Clock ──
             // the clock fonts, loaded straight from their files so the previews never fall back to another face
-            FontLoader { id: fNunito; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") }
-            FontLoader { id: fSerif; source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/NotoSerifDisplay/NotoSerifDisplay.ttf") }
+            Loader { id: fNunitoLoader; active: lockPane.nunitoFontExists; sourceComponent: FontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/Nunito/Nunito.ttf") } }
+            Loader { id: fSerifLoader; active: lockPane.serifFontExists; sourceComponent: FontLoader { source: FileUrl.fromPath(Quickshell.env("HOME") + "/.local/share/fonts/NotoSerifDisplay/NotoSerifDisplay.ttf") } }
+            readonly property var nunitoFont: fNunitoLoader.item
+            readonly property var serifFont: fSerifLoader.item
+            readonly property string nunitoFam: nunitoFont && nunitoFont.status === FontLoader.Ready ? nunitoFont.name : "Nunito"
+            readonly property string serifFam: serifFont && serifFont.status === FontLoader.Ready ? serifFont.name : "Noto Serif Display"
             SettingsControls.SLabel { t: pal; text: I18n.tr("Clock"); font.weight: Font.DemiBold; topPadding: 6 }
             SettingsControls.SCard {
                 t: pal
@@ -119,8 +134,8 @@ Loader {
                         readonly property real inten: b ? b.lockClockIntensity : 0.6
                         readonly property color tint: b ? b.lockClockTint : "#FFFFFF"
                         readonly property bool solid: !!b && b.lockClockMaterial === "solid"
-                        readonly property string fam: b && b.lockClockFont === "serif" ? (fSerif.status === FontLoader.Ready ? fSerif.name : "Noto Serif Display")
-                                                      : (b && b.lockClockFont === "inter" ? "Open Runde" : (fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito"))
+                        readonly property string fam: b && b.lockClockFont === "serif" ? lockPane.serifFam
+                                                      : (b && b.lockClockFont === "inter" ? "Open Runde" : lockPane.nunitoFam)
                         readonly property int wght: b ? b.lockClockWeight : 680
                         Image {
                             anchors.fill: parent
@@ -178,11 +193,11 @@ Loader {
                         spacing: 10
                         Repeater {
                             model: [
-                                { id: "glass",   name: "Glass",   fam: fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito", w: 680, tall: false, liquid: false },
-                                { id: "classic", name: "Classic", fam: fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito",             w: 640, tall: false, liquid: false },
-                                { id: "serif",   name: "Serif",   fam: fSerif.status === FontLoader.Ready ? fSerif.name : "Noto Serif Display", w: 560, tall: false, liquid: false },
-                                { id: "liquid",  name: "Liquid",  fam: fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito", w: 560, tall: false, liquid: true },
-                                { id: "thin",    name: "Thin",    fam: fNunito.status === FontLoader.Ready ? fNunito.name : "Nunito",             w: 220, tall: false, liquid: true }
+                                { id: "glass",   name: "Glass",   fam: lockPane.nunitoFam, w: 680, tall: false, liquid: false },
+                                { id: "classic", name: "Classic", fam: lockPane.nunitoFam,             w: 640, tall: false, liquid: false },
+                                { id: "serif",   name: "Serif",   fam: lockPane.serifFam, w: 560, tall: false, liquid: false },
+                                { id: "liquid",  name: "Liquid",  fam: lockPane.nunitoFam, w: 560, tall: false, liquid: true },
+                                { id: "thin",    name: "Thin",    fam: lockPane.nunitoFam,             w: 220, tall: false, liquid: true }
                             ]
                             delegate: Column {
                                 id: tile

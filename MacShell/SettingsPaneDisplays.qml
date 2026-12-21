@@ -16,9 +16,17 @@ Column {
     property bool draftReady: false
     property string selected: ""
     property var guides: []
+    readonly property var activeMonitors: {
+        var out = [];
+        for (var i = 0; i < root.monList.length; i++) {
+            var m = root.monList[i];
+            if (entryOf(m.name).enabled !== false) out.push(m);
+        }
+        return out;
+    }
     readonly property var selectedMonitor: {
-        for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === selected) return root.monList[i];
-        return root.monList.length > 0 ? root.monList[0] : null;
+        for (var i = 0; i < activeMonitors.length; i++) if (activeMonitors[i].name === selected) return activeMonitors[i];
+        return activeMonitors.length > 0 ? activeMonitors[0] : null;
     }
     readonly property var selectedEntry: selectedMonitor ? entryOf(selectedMonitor.name) : ({ enabled: true, mode: "", position: "auto", scale: 1, transform: 0, vrr: 0 })
 
@@ -77,7 +85,7 @@ Column {
     }
     function allRects() {
         var out = [];
-        for (var i = 0; i < root.monList.length; i++) out.push(rectOf(root.monList[i]));
+        for (var i = 0; i < activeMonitors.length; i++) out.push(rectOf(activeMonitors[i]));
         return out;
     }
     function initDraft() {
@@ -100,7 +108,7 @@ Column {
         }
         draft = o;
         draftReady = true;
-        if (selected === "") selected = root.monList[0].name;
+        if (selected === "" && activeMonitors.length > 0) selected = activeMonitors[0].name;
     }
     function rectOf2(name, e) {
         var m = null;
@@ -162,7 +170,7 @@ Column {
             }
         }
         Repeater {
-            model: root.monList
+            model: dispPane.activeMonitors
             delegate: Rectangle {
                 id: monBox
                 required property var modelData
@@ -463,16 +471,20 @@ Column {
     // ── main display + chrome ──
     SettingsControls.SCard {
         t: pal
-        visible: root.monList.length > 1
+        visible: dispPane.activeMonitors.length > 1
         SettingsControls.SRow {
             t: pal; title: I18n.tr("Main display")
             subtitle: I18n.tr("The Dock, the lock screen controls and new widgets go here")
             SettingsControls.SSegmented {
                 t: pal
-                model: root.monList.map(function (m) { return m.name; })
+                model: dispPane.activeMonitors.map(function (m) { return m.name; })
                 segWidth: 96
-                current: { var p = root.monitorPrimary || root.monitor; for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === p) return i; return -1; }
-                onPicked: i => root.setPrimary(root.monList[i].name)
+                current: {
+                    var p = root.monitorPrimary || root.monitor;
+                    for (var i = 0; i < dispPane.activeMonitors.length; i++) if (dispPane.activeMonitors[i].name === p) return i;
+                    return dispPane.activeMonitors.length > 0 ? 0 : -1;
+                }
+                onPicked: i => { if (dispPane.activeMonitors[i]) root.setPrimary(dispPane.activeMonitors[i].name); }
             }
         }
     }
