@@ -206,7 +206,7 @@ Item {
                                 kind: "wifi"; level: barCtx.wifiOn ? (barCtx.wifiLevel || 3) : 3
                                 onTint: String(barCtx.accent)
                                 title: I18n.tr("Wi-Fi")
-                                subtitle: !barCtx.wifiOn ? I18n.tr("Off") : (barCtx.wifiSsid !== "" ? barCtx.wifiSsid : I18n.tr("Not Connected"))
+                                subtitle: !barCtx.wifiOn ? I18n.tr("Off") : (barCtx.wifiSsid !== "" ? barCtx.wifiSsid : I18n.tr("Disconnected"))
                                 hasArrow: true
                                 onClicked: barCtx.toggleWifi()
                                 // only the arrow opens the Wi-Fi page inside the Control Center; the rest of the tile switches Wi-Fi on / off
@@ -221,7 +221,7 @@ Item {
                                 kind: "bluetooth"
                                 onTint: String(barCtx.accent)
                                 title: I18n.tr("Bluetooth")
-                                subtitle: !barCtx.btOn ? I18n.tr("Off") : (barCtx.btConnected > 0 ? (barCtx.btConnectedName || (barCtx.btConnected + I18n.tr(" Connected"))) : I18n.tr("Not Connected"))
+                                subtitle: !barCtx.btOn ? I18n.tr("Off") : (barCtx.btConnected > 0 ? (barCtx.btConnectedName || (barCtx.btConnected + I18n.tr(" Connected"))) : I18n.tr("Disconnected"))
                                 hasArrow: true
                                 onClicked: barCtx.toggleBt()
                                 onArrowClicked: { barCtx.btError = ""; barCtx.scanBt(); uiCtx.ccPage = "bt"; }
@@ -641,6 +641,19 @@ Item {
                                     onMoved: v => barCtx.setKbBrightness(v)
                                 }
                             }
+                        }
+
+                        // matte frosted backing under the controls: keeps sharp desktop icons behind the panel from
+                        // showing through the translucent tiles and gaps (theme-aware, like the Notification Center)
+                        Rectangle {
+                            id: ccBacking
+                            anchors.fill: parent
+                            radius: 24
+                            color: ccg.dark
+                                   ? Qt.rgba(0.11, 0.11, 0.13, barCtx.reduceTransparency ? 0.97 : 0.90)
+                                   : Qt.rgba(0.96, 0.96, 0.98, barCtx.reduceTransparency ? 0.97 : 0.92)
+                            border.width: 1
+                            border.color: ccg.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
                         }
 
                         // macOS Control Center: one frosted slab behind everything (the tiles sit on it, instead of each

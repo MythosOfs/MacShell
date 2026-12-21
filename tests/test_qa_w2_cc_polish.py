@@ -1,0 +1,37 @@
+"""QA-W2-CC: Control Center desktop-icon show-through backing and compact Wi-Fi/Bluetooth subtitles."""
+import pathlib
+import re
+import unittest
+
+SHELL = pathlib.Path(__file__).resolve().parents[1] / "MacShell"
+
+
+class QaW2CcPolishTest(unittest.TestCase):
+    def setUp(self):
+        self.src = (SHELL / "ControlCenterPanel.qml").read_text(encoding="utf-8")
+
+    def test_control_center_has_theme_aware_frosted_backing(self):
+        backing = re.search(r"Rectangle \{\s*\n\s*id: ccBacking\b[^}]*?\n\s*\}", self.src, re.S)
+        self.assertIsNotNone(backing, "Control Center needs a frosted backing rectangle")
+        block = backing.group(0)
+        self.assertIn("anchors.fill: parent", block)
+        self.assertIn("ccg.dark", block)
+        self.assertRegex(block, r"Qt\.rgba\(0\.11, 0\.11, 0\.13, [^)]*0\.90\)")
+        self.assertRegex(block, r"Qt\.rgba\(0\.96, 0\.96, 0\.98, [^)]*0\.92\)")
+        # the backing must sit behind the macOS slab / pages / control grid
+        self.assertLess(self.src.index("id: ccBacking"), self.src.index("id: ccWifiPage"))
+        self.assertLess(self.src.index("id: ccBacking"), self.src.index("id: ccCol"))
+
+    def test_wifi_bluetooth_subtitles_avoid_truncation(self):
+        for comp_id in ("cWifi", "cBt"):
+            start = self.src.index(f"id: {comp_id}")
+            block = self.src[start:self.src.index("Component {", start + 1)]
+            self.assertNotIn('I18n.tr("Not Connected")', block, f"{comp_id} subtitle must stay compact")
+            self.assertIn('I18n.tr("Disconnected")', block, f"{comp_id} uses the compact Disconnected label")
+            self.assertIn('I18n.tr("Off")', block, f"{comp_id} still shows Off when disabled")
+        # "Disconnected" is narrower than the old "Not Connected" and fits the default 2-column tile text area
+        self.assertLess(len("Disconnected"), len("Not Connected"))
+
+
+if __name__ == "__main__":
+    unittest.main()
