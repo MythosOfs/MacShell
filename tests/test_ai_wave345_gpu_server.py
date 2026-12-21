@@ -235,26 +235,27 @@ class SharedGpuTextServer(Sandbox):
 
 
 class WritingPromptLayout(unittest.TestCase):
-    """AI-PERF-006: the system prompt is the same for every mode, the text comes before the mode instruction."""
+    """AI-PERF-006: the system prompt is the same for every mode, the mode instruction comes before the text."""
     TEXT = "Hallo Team, morgen ist das Meeting um zehn. Bitte bringt die Zahlen mit."
 
-    def test_system_prompt_is_shared_and_the_text_precedes_the_task(self):
+    def test_system_prompt_is_shared_and_the_task_precedes_the_text(self):
         systems = set()
         for mode in ("concise", "professional", "casual", "proofread", "summary"):
             system, user = (m["content"] for m in writing.build_messages(mode, self.TEXT))
             systems.add(system)
-            self.assertTrue(user.startswith("Text:\n" + self.TEXT + "\n\n"), mode)
-            self.assertTrue(user.endswith(writing.MODE_PROMPTS[mode]), mode)
+            self.assertTrue(user.startswith("Aufgabe (" + writing.MODES[mode] + "): " + writing.MODE_PROMPTS[mode]), mode)
+            self.assertTrue(user.endswith("Text:\n" + self.TEXT), mode)
         self.assertEqual(len(systems), 1, "a mode switch changes the system prompt and drops the cached prefix")
         translate = writing.build_messages("translate", self.TEXT)[0]["content"]
         self.assertTrue(translate.startswith(systems.pop()), "translate does not reuse the shared prefix")
 
-    def test_the_user_text_is_one_shared_prefix_across_modes(self):
+    def test_the_task_is_one_shared_prefix_across_texts(self):
         a = writing.build_messages("concise", self.TEXT)
-        b = writing.build_messages("proofread", self.TEXT, "Für Slack.")
+        b = writing.build_messages("concise", "Ein ganz anderer Text.")
         prefix = os.path.commonprefix([a[1]["content"], b[1]["content"]])
-        self.assertTrue(prefix.startswith("Text:\n" + self.TEXT))
-        self.assertIn("Zusätzliche Anweisung: Für Slack.", b[1]["content"])
+        self.assertTrue(prefix.endswith("\n\nText:\n"))
+        c = writing.build_messages("proofread", self.TEXT, "Für Slack.")
+        self.assertIn("Zusätzliche Anweisung: Für Slack.", c[1]["content"])
 
     def test_requests_ask_for_prompt_caching(self):
         self.assertIs(writing.build_chat_body([], True)["cache_prompt"], True)
@@ -263,7 +264,7 @@ class WritingPromptLayout(unittest.TestCase):
         for text, target in ((self.TEXT, "Englische"), ("Hi team, the meeting is at ten tomorrow. Please bring the "
                                                        "numbers.", "Deutsche")):
             user = writing.build_messages("translate", text, "Für Slack.")[1]["content"]
-            self.assertTrue(user.startswith("Text:\n" + text + "\n\n"))
+            self.assertIn("\n\nText:\n" + text + "\n\n", user)
             self.assertTrue(user.endswith("Gib nur die Übersetzung ins " + target + " aus."), user[-120:])
 
 

@@ -56,15 +56,13 @@ class CompactWritingPrompt(unittest.TestCase):
 
     def test_all_modes_share_the_exact_static_prefix(self):
         systems = set()
-        prefixes = set()
         for mode in ("concise", "professional", "casual", "proofread", "translate", "summary", "custom"):
             instr = "Ins Englische übersetzen." if mode == "custom" else ""
             msgs = writing.build_messages(mode, SAMPLE, instr)
             systems.add(msgs[0]["content"])
-            self.assertTrue(msgs[1]["content"].startswith("Text:\n" + SAMPLE + "\n\n"), mode)
-            prefixes.add(msgs[0]["content"] + "\n" + "Text:\n" + SAMPLE + "\n\n")
+            self.assertTrue(msgs[1]["content"].startswith("Aufgabe (" + writing.MODES[mode] + "): "), mode)
+            self.assertIn("\n\nText:\n" + SAMPLE, msgs[1]["content"], mode)
         self.assertEqual(systems, {writing.COMMON_SYSTEM})
-        self.assertEqual(len(prefixes), 1, "mode switch changed the shared prompt prefix")
         # 100 % prefix identity between concise, translate and custom
         a = writing.build_messages("concise", SAMPLE)[0]["content"]
         b = writing.build_messages("translate", SAMPLE)[0]["content"]

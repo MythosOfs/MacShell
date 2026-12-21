@@ -168,10 +168,18 @@ def detect_language(text: str) -> str:
     return "de" if de > en else "en"
 
 
-# the system prompt is strictly static (COMMON_SYSTEM, ~70 tok) so every mode —
-# including translate and custom — shares 100 % of the cached prefix. The selected text always starts the user
-# message, and the mode instruction (with target language or custom instruction) closes it. A user instruction
-# never enters the system role (prompt-injection protection and zero cache-bust across all 7 modes).
+# the system prompt is strictly static (COMMON_SYSTEM, ~70 tok) and the task block (mode instruction, custom or extra
+# instruction) comes before the selected text, so system + task are one cache prefix for every text of a mode. The
+# text stays fenced behind "Text:" and a user instruction never enters the system role (prompt-injection protection).
+def _task_prefix(mode: str, note: str) -> str:
+    task = "Aufgabe (" + MODES[mode] + "): " + MODE_PROMPTS[mode]
+    if mode == "custom":
+        task += "\nAnweisung: " + note
+    elif note:
+        task += "\nZusätzliche Anweisung: " + note
+    return task + "\n\nText:\n"
+
+
 def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     """Build the system + user messages for one mode. Raises RewriteError on bad input."""
     if mode not in MODES:
@@ -182,17 +190,11 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     note = clean_text(instruction, MAX_INSTRUCTION)
     if mode == "custom" and not note:
         raise RewriteError("custom mode needs an instruction")
-    system = COMMON_SYSTEM
-    task = "Aufgabe (" + MODES[mode] + "): " + MODE_PROMPTS[mode]
-    if mode == "custom":
-        task += "\nAnweisung: " + note
-    elif note:
-        task += "\nZusätzliche Anweisung: " + note
+    user = _task_prefix(mode, note) + body
     if mode == "translate":
         target = "Englisch" if detect_language(body) == "de" else "Deutsch"
-        task += "\nZielsprache: " + target + ". Gib nur die Übersetzung ins " + target + "e aus."
-    user = "Text:\n" + body + "\n\n" + task
-    return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+        user += "\n\nZielsprache: " + target + ". Gib nur die Übersetzung ins " + target + "e aus."
+    return [{"role": "system", "content": COMMON_SYSTEM}, {"role": "user", "content": user}]
 
 
 def clean_output(value: object) -> str:
@@ -732,11 +734,35 @@ class Daemon:
     def _warm_up(self) -> None:
         """One 1-token completion in the background so the first real rewrite does not pay prefill/graph setup."""
         body = {**build_chat_body([{"role": "system", "content": COMMON_SYSTEM},
-                                   {"role": "user", "content": "Text:\n."}], False), "max_tokens": 1}
+                                   {"role": "user", "content": _task_prefix("concise", "") + "."}], False),
+                "max_tokens": 1}
         lock = getattr(self, "_proc_lock", None)
         if lock is None:
             lock = self._proc_lock = _lazy("threading").RLock()
         _core.start_llama_warmup(self, lock, body, thread_name="writing-tools-warmup")
+
+    def prewarm_if_idle(self) -> None:
+        """Load the model in the background for an opening popover, never against a rewrite or the shared GPU server."""
+        cfg = load_config()
+        if not cfg["enabled"] or cfg["endpoint"] or self._stopping:
+            return
+        model = resolve_model(cfg["model"])
+        if not model.endswith(".gguf") or not os.path.isfile(model):
+            return
+
+        if self._gen_lock.locked() or not self._jobs.empty():
+            return
+
+        def run() -> None:
+            if not self._gen_lock.acquire(blocking=False):
+                return
+            try:
+                if not self._stopping and not self._cached_lease(model):
+                    self.prewarm(model)
+            finally:
+                self._gen_lock.release()
+        # the generation worker is the long-lived thread: PR_SET_PDEATHSIG of the spawned llama-server hangs on it
+        self._enqueue_job((None, run, None))
 
     def _ours(self) -> bool:
         """/health carries the Bearer key and every rewrite the selected text, so the listener must be ours:
@@ -1074,6 +1100,14 @@ class Daemon:
             if job is None:
                 return
             conn, req, ticket = job
+            if conn is None:                # speculative prewarm: runs here so the server's parent thread lives on
+                try:
+                    req()
+                except Exception:
+                    pass
+                finally:
+                    self.last = time.monotonic()
+                continue
             try:
                 self._run_generation(conn, req, ticket)
             except Exception:
@@ -1211,6 +1245,9 @@ class Daemon:
         elif op == "cancel":
             self._gate.supersede()
             reply, keep = {"ok": True}, True
+        elif op == "prewarm":
+            self.prewarm_if_idle()
+            reply, keep = {"ok": True}, True
         elif op == "status":
             reply, keep = {"ok": True, "llama": self._proc_alive(), "model": self.model}, True
         elif op == "rewrite" and isinstance(req.get("text"), str) and req["text"].strip():
@@ -1269,6 +1306,12 @@ def _client_request(req: dict, client) -> None:
         except (OSError, ValueError):
             pass
         client.write({"type": op, "id": req_id, "ok": True})
+    elif op == "prewarm":
+        cfg = load_config()
+        if not cfg["enabled"] or cfg["endpoint"]:
+            return
+        client.open(lambda: _with_daemon(lambda: _core.open_unix(str(sock_path()), {"op": "prewarm"}, 5)),
+                    req_id, "prewarm", {"ok": False, "error": "request"}, 5)
     elif op == "rewrite":
         mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
         text = clean_text(req.get("text"), MAX_TEXT)

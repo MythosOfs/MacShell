@@ -74,11 +74,11 @@ class ModesAndPrompts(unittest.TestCase):
         with self.assertRaises(mod.RewriteError):
             mod.build_messages("custom", "Hallo")
         msgs = mod.build_messages("custom", "Hallo", "Mach daraus eine Frage.")
-        # AI2-BUG-012: user instructions never enter the system role; the task closes the user message.
+        # user instructions never enter the system role; the task opens the user message.
         self.assertEqual(msgs[0]["content"], mod.COMMON_SYSTEM)
         self.assertNotIn("Mach daraus eine Frage.", msgs[0]["content"])
         self.assertIn("Mach daraus eine Frage.", msgs[1]["content"])
-        self.assertTrue(msgs[1]["content"].endswith("Anweisung: Mach daraus eine Frage."))
+        self.assertTrue(msgs[1]["content"].endswith("Text:\nHallo"))
 
     def test_extra_instruction_reaches_the_user_turn(self):
         msgs = mod.build_messages("professional", "Hallo", "Für eine E-Mail.")
@@ -273,7 +273,7 @@ class DaemonLifecycle(unittest.TestCase):
         self.assertEqual(body["messages"][0]["role"], "system")
         self.assertEqual(body["messages"][0]["content"], mod.COMMON_SYSTEM)
         user = body["messages"][1]["content"]
-        self.assertTrue(user.startswith("Text:\nhallo welt, bitte besser\n\n"))
+        self.assertTrue(user.endswith("Text:\nhallo welt, bitte besser"))
         self.assertIn("professionell", user.lower())
         self.assertIn("hallo welt", user)
         # CPU-only: no GPU layers

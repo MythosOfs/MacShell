@@ -151,6 +151,7 @@ Scope {
         openScreen = focusedScreen();
         open = true;
         ensureClient();
+        sendClient({ op: "prewarm", id: ++reqSeq });
     }
 
     function closePanel() {

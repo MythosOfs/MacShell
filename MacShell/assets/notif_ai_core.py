@@ -351,6 +351,7 @@ class NotifDaemon:
         self._stopping = False      # set in serve()'s cleanup: no new llama-server may start after stop_llama()
         self._lease_cache_obj = _core.SharedLeaseCache()
         self._model_jobs = None     # queue of the model thread while serve() runs
+        self._model_busy = False    # the model thread is running a job: a speculative prewarm must not queue behind it
         self._wake_r = self._wake_w = -1
         self._wake_lock = _lazy("threading").RLock()
         self._conns: set = set()
@@ -638,12 +639,35 @@ class NotifDaemon:
             if job is None:                 # shutdown sentinel: the queue must not outlive serve()
                 return
             fn, box, done = job
+            self._model_busy = True
             try:
                 box.append(fn())
             except Exception as e:
                 box.append({"ok": False, "error": "request", "detail": e.__class__.__name__})
             finally:
+                self._model_busy = False
                 done.set()
+
+    def prewarm_if_idle(self) -> None:
+        """Load the model in the background for an opening panel, never behind a live request or on the GPU lease."""
+        cfg = config()
+        if not cfg["notifAiEnabled"] or self._stopping:
+            return
+        model = resolve_model(cfg)
+        jobs = self._model_jobs
+        if not model or jobs is None or self._model_busy or not jobs.empty():
+            return
+
+        def run() -> None:
+            try:
+                if not self._stopping and not self._cached_lease(_shared_core(), model):
+                    self.prewarm(model)
+            except Exception:
+                pass
+        try:
+            jobs.put_nowait((run, [], _lazy("threading").Event()))
+        except _lazy("queue").Full:
+            pass
 
     def _triage_one(self, app: str, summary: str, body: str) -> dict:
         out = self._chat(triage_messages(app, summary, body), 8)
@@ -812,6 +836,9 @@ class NotifDaemon:
                     "idleSec": self.idle, "pid": os.getpid()}
         if not config()["notifAiEnabled"]:
             return dict(DISABLED)
+        if op == "prewarm":
+            self.prewarm_if_idle()
+            return {"ok": True}
         app = str(req.get("app") or "")[:80]
         summary = str(req.get("summary") or "")[:300]
         body = str(req.get("body") or "")[:600]
@@ -1139,6 +1166,13 @@ def _client_request(req: dict, client) -> None:
         except (OSError, ValueError):
             pass
         client.write({"type": "done", "id": req_id, "ok": True})
+        return
+    if req.get("op") == "prewarm":
+        # on the client's own long-lived thread: PR_SET_PDEATHSIG of a spawned daemon hangs on the spawning thread
+        if config()["notifAiEnabled"]:
+            client.open(lambda: _core.with_daemon(lambda: _core.open_unix(_sock_path(), {"op": "prewarm"}, 5),
+                                                  _spawn_daemon),
+                        req_id, "prewarm", {"ok": False, "error": "request"}, 5)
         return
     # Opened, not awaited: the client's select loop forwards the answer, so the next notification's request is
     # read and sent while this one's model call still runs.
