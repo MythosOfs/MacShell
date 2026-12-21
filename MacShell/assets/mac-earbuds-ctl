@@ -203,6 +203,127 @@ def bt_hardware_ready() -> bool:
         return False
 
 
+BLUEZ_FALLBACK_SECONDS = 60.0
+BLUEZ_EVENT_DEBOUNCE = 0.25
+
+
+class BlueZMonitor:
+    """Long-lived busctl monitor child; BlueZ D-Bus signals arrive on its stdout pipe."""
+
+    CMD = [
+        "busctl",
+        "--system",
+        "monitor",
+        "--match=type='signal',sender='org.bluez'",
+        "org.bluez",
+    ]
+
+    def __init__(self, popen=None):
+        self._popen = popen
+        self.proc = None
+
+    def start(self):
+        if self.proc is not None and self.proc.poll() is None:
+            return True
+        self.close()
+        if not command_exists("busctl"):
+            return False
+        try:
+            popen = self._popen or subprocess.Popen
+            proc = popen(
+                self.CMD,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.DEVNULL,
+                bufsize=0,
+                close_fds=True,
+            )
+        except (OSError, ValueError):
+            return False
+        try:
+            os.set_blocking(proc.stdout.fileno(), False)
+        except (OSError, ValueError, AttributeError):
+            self._terminate(proc)
+            try:
+                proc.stdout.close()
+            except (OSError, ValueError, AttributeError):
+                pass
+            return False
+        self.proc = proc
+        return True
+
+    def fileno(self):
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
+            return None
+        try:
+            return proc.stdout.fileno()
+        except (OSError, ValueError, AttributeError):
+            return None
+
+    def drain(self):
+        proc = self.proc
+        if proc is None:
+            return False
+        try:
+            fd = proc.stdout.fileno()
+        except (OSError, ValueError, AttributeError):
+            self.close()
+            return False
+        got = False
+        while True:
+            try:
+                chunk = os.read(fd, 4096)
+            except BlockingIOError:
+                break
+            except OSError:
+                self.close()
+                return got
+            if not chunk:
+                self.close()
+                break
+            got = True
+        return got
+
+    def close(self):
+        proc, self.proc = self.proc, None
+        if proc is None:
+            return
+        self._terminate(proc)
+        try:
+            proc.stdout.close()
+        except (OSError, ValueError, AttributeError):
+            pass
+
+    @staticmethod
+    def _terminate(proc):
+        if proc.poll() is not None:
+            try:
+                proc.wait(timeout=0)
+            except Exception:
+                pass
+            return
+        try:
+            proc.terminate()
+        except (OSError, ValueError):
+            pass
+        try:
+            proc.wait(timeout=0.5)
+            return
+        except subprocess.TimeoutExpired:
+            pass
+        except (OSError, ValueError):
+            return
+        try:
+            proc.kill()
+        except (OSError, ValueError):
+            pass
+        try:
+            proc.wait(timeout=0.5)
+        except (subprocess.TimeoutExpired, OSError, ValueError):
+            pass
+
+
 def get_bt_audio_devices():
     if not bt_hardware_ready():
         return []
@@ -734,12 +855,19 @@ def run_daemon():
             connected_mac = ""
             rx_buf = bytearray()
             target_dev = None
-            # Without a matching pair attached this loop used to fork busctl/bluetoothctl every 2 s forever (30/min).
-            # The idle window now grows 2 s -> 5 s -> 15 s -> 30 s and any UI request resets it, so a pair that
-            # shows up is still noticed immediately while a disconnected daemon stays at <= 2 forks/min.
-            idle_delays = (2.0, 5.0, 15.0, 30.0)
-            backoff_step = 0
+            monitor = BlueZMonitor()
+            monitor.start()
             next_bt_check = 0.0
+
+            def handle_monitor_ready():
+                nonlocal next_bt_check
+                if monitor.fileno() is None:
+                    monitor.close()
+                    return
+                if monitor.drain():
+                    next_bt_check = min(next_bt_check, time.monotonic() + BLUEZ_EVENT_DEBOUNCE)
+                if monitor.proc is not None and monitor.fileno() is None:
+                    monitor.close()
 
             def cleanup_rfcomm():
                 nonlocal rfcomm_sock, connected_mac, rx_buf
@@ -759,15 +887,11 @@ def run_daemon():
                 except Exception:
                     pass
 
-            def serve_idle_request(wait):
-                """Wait up to `wait` seconds for a UI request; answer ERR and return True if one arrived."""
-                r, _, _ = select.select([unix_server], [], [], wait)
-                if unix_server not in r:
-                    return False
+            def answer_idle_request():
                 try:
                     conn, _ = unix_server.accept()
                 except OSError:
-                    return True
+                    return
                 if conn is not None:
                     with conn:
                         try:
@@ -775,7 +899,6 @@ def run_daemon():
                             conn.sendall(b"ERR\n")
                         except (TimeoutError, OSError):
                             pass
-                return True
 
             def serve_pending_request():
                 """Answer a UI request without waiting (the RFCOMM sweep must not own the socket)."""
@@ -802,6 +925,8 @@ def run_daemon():
             while True:
                 try:
                     now = time.monotonic()
+                    if monitor.proc is not None and monitor.fileno() is None:
+                        monitor.close()
                     try:
                         current_mtime = os.stat(STATE_PATH).st_mtime_ns
                     except OSError:
@@ -816,18 +941,19 @@ def run_daemon():
                             if d["connected"] and re.search(r"buds|galaxy|samsung", d["name"], re.I):
                                 target_dev = d
                                 break
-                        if target_dev is not None:
-                            backoff_step = 0
-                            next_bt_check = now + 15.0      # link up: recheck BlueZ every 15 s
-                        else:
-                            next_bt_check = now + idle_delays[backoff_step]
-                            backoff_step = min(backoff_step + 1, len(idle_delays) - 1)
+                        next_bt_check = now + BLUEZ_FALLBACK_SECONDS
 
                     if not target_dev:
                         cleanup_rfcomm()
-                        # The poll deadline bounds the wait; a UI request just wakes us (and restarts the poll).
-                        if serve_idle_request(max(0.0, next_bt_check - time.monotonic())):
-                            backoff_step = 0
+                        read_socks = [unix_server]
+                        mfd = monitor.fileno()
+                        if mfd is not None:
+                            read_socks.append(mfd)
+                        r, _, _ = select.select(read_socks, [], [], max(0.0, next_bt_check - time.monotonic()))
+                        if mfd is not None and mfd in r:
+                            handle_monitor_ready()
+                        if unix_server in r:
+                            answer_idle_request()
                             next_bt_check = 0.0
                         continue
 
@@ -841,7 +967,6 @@ def run_daemon():
                         for ch in channels:
                             # A channel probe may block for its 1.2 s timeout: keep the UI answerable between probes.
                             if serve_pending_request():
-                                backoff_step = 0
                                 next_bt_check = 0.0
                             s = None
                             try:
@@ -865,21 +990,19 @@ def run_daemon():
                         if not rfcomm_sock:
                             cleanup_rfcomm()
                             target_dev = None
-                            delay = idle_delays[backoff_step]
-                            # Never sweep the nine RFCOMM channels in a tight loop: pause, but stay reachable.
-                            next_bt_check = time.monotonic() + delay
-                            backoff_step = min(backoff_step + 1, len(idle_delays) - 1)
-                            if serve_idle_request(delay):
-                                backoff_step = 0
-                                next_bt_check = 0.0
+                            next_bt_check = time.monotonic() + BLUEZ_FALLBACK_SECONDS
                             continue
-                        backoff_step = 0
 
                     read_socks = [unix_server]
                     if rfcomm_sock:
                         read_socks.append(rfcomm_sock)
+                    mfd = monitor.fileno()
+                    if mfd is not None:
+                        read_socks.append(mfd)
 
                     r, _, _ = select.select(read_socks, [], [], max(0.0, next_bt_check - time.monotonic()))
+                    if mfd is not None and mfd in r:
+                        handle_monitor_ready()
 
                     # Service local MacShell UI requests
                     if unix_server in r:
@@ -927,10 +1050,14 @@ def run_daemon():
                             chunk = rfcomm_sock.recv(1024)
                             if not chunk:
                                 cleanup_rfcomm()
+                                target_dev = None
+                                next_bt_check = time.monotonic() + BLUEZ_FALLBACK_SECONDS
                                 continue
                             rx_buf.extend(chunk)
                         except Exception:
                             cleanup_rfcomm()
+                            target_dev = None
+                            next_bt_check = time.monotonic() + BLUEZ_FALLBACK_SECONDS
                             continue
 
                         state_changed = False
@@ -1048,6 +1175,10 @@ def run_daemon():
                     sys.stderr.flush()
                     time.sleep(2.0)
         finally:
+            try:
+                monitor.close()
+            except NameError:
+                pass
             cleanup_socket()
             try:
                 cleanup_rfcomm()

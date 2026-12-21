@@ -215,9 +215,10 @@ class Capture:
     WAIT_TRIES = 60        # x 50 ms: hands off the keys before grabbing (3 s)
     RELEASE_TRIES = 40     # x 50 ms: wait for the release combo to be let go before ungrabbing (2 s, then ungrab anyway)
 
-    def __init__(self, open_devices, forwarder, schedule, watch, unwatch, on_change, notify):
+    def __init__(self, open_devices, forwarder, schedule, watch, unwatch, on_change, notify, wake=None):
         self.open_devices, self.fw, self.schedule = open_devices, forwarder, schedule
         self.watch, self.unwatch, self.on_change, self.notify = watch, unwatch, on_change, notify
+        self.wake = wake
         self.devices = []      # grabbed
         self.handles = []
         self.forwarding = False
@@ -271,6 +272,7 @@ class Capture:
                 self.devices = grabbed
             self.handles = [self.watch(d.fd, lambda d=d: self._read(d)) for d in grabbed]
             self.forwarding = True
+            self._wake()
             self.on_change()
             self.notify("Your mouse and keyboard now control the iPhone. Ctrl+Alt+Esc gives them back.")
             return False
@@ -322,12 +324,17 @@ class Capture:
         if try_ungrab():
             self.schedule(50, try_ungrab)
 
+    def _wake(self):
+        if self.wake:
+            self.wake()
+
     def _ungrab(self):
         for h in self.handles:
             self.unwatch(h)
         self.handles = []
         with self.lock:
             devs, self.devices = self.devices, []
+        self._wake()
         for d in devs:
             try:
                 d.ungrab()
@@ -362,6 +369,15 @@ class Watchdog(threading.Thread):
         self.capture, self.limit, self.clock = capture, limit, clock
         self.beat = clock()
         self.fired = False
+        self.event = threading.Event()
+        self._stopped = False
+
+    def wake(self):
+        self.event.set()
+
+    def stop(self):
+        self._stopped = True
+        self.event.set()
 
     def check(self):
         if self.capture.devices and not self.fired and self.clock() - self.beat > self.limit:
@@ -370,9 +386,17 @@ class Watchdog(threading.Thread):
         return self.fired
 
     def run(self):
-        while True:
-            time.sleep(0.5)
-            self.check()
+        while not self._stopped:
+            self.event.clear()
+            if self.check():
+                self.event.wait()
+                continue
+            if not self.capture.devices:
+                self.event.wait()
+                continue
+            remaining = self.limit - (self.clock() - self.beat)
+            if remaining > 0:
+                self.event.wait(remaining)
 
 
 # ── Preflight ───────────────────────────────────────────────────────────────────────────────────────────────────
@@ -724,6 +748,7 @@ class Bridge:
                                lambda fd, fn: GLib.io_add_watch(fd, GLib.IO_IN, lambda *a: fn()),
                                GLib.source_remove, self.write_state, notify)
         self.watchdog = Watchdog(self.capture)
+        self.capture.wake = self.watchdog.wake
         self.bus.add_signal_receiver(self.device_changed, "PropertiesChanged", "org.freedesktop.DBus.Properties",
                                      "org.bluez", path_keyword="path")
 
@@ -864,6 +889,7 @@ class Bridge:
     def beat(self):
         _reap_notify_procs()
         self.watchdog.beat = time.monotonic()
+        self.watchdog.wake()
         if self.watchdog.fired:                # the loop is back after a stall: finish the release properly
             self.watchdog.fired = False
             self.capture.give_back(now=True)
@@ -871,6 +897,7 @@ class Bridge:
 
     def quit(self):
         self.capture.give_back(now=True)
+        self.watchdog.stop()
         self.loop.quit()
 
     def run(self):

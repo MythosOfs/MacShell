@@ -154,6 +154,22 @@ class EarbudsSingleInstanceTests(unittest.TestCase):
             self.assertFalse(os.path.exists(sock_path), "socket not removed when owner daemon exits")
 
 
+class _NoBlueZMonitor:
+    proc = None
+
+    def start(self):
+        return True
+
+    def fileno(self):
+        return None
+
+    def drain(self):
+        return False
+
+    def close(self):
+        pass
+
+
 class EarbudsBatteryTests(unittest.TestCase):
     def test_zero_battery_is_not_replaced_by_fallback(self):
         bat = earbuds.get_earbuds_battery(57, {"batteryL": 0, "batteryR": 0, "batteryCase": 0})
@@ -224,6 +240,7 @@ class EarbudsBatteryTests(unittest.TestCase):
             with mock.patch.object(earbuds, "RUNTIME_DIR", tmp), \
                     mock.patch.object(earbuds, "UNIX_SOCK_PATH", sock_path), \
                     mock.patch.object(earbuds, "STATE_PATH", state_path), \
+                    mock.patch.object(earbuds, "BlueZMonitor", _NoBlueZMonitor), \
                     mock.patch.object(earbuds, "get_bt_audio_devices", side_effect=fake_devices), \
                     mock.patch.object(earbuds.socket, "AF_BLUETOOTH", 31, create=True), \
                     mock.patch.object(earbuds.socket, "BTPROTO_RFCOMM", 3, create=True), \

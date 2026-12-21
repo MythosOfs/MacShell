@@ -504,8 +504,9 @@ class EarbudsHardeningTests(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(len(timeouts), 4)
         for timeout in timeouts:
-            self.assertGreater(timeout, 5.0, "connected wait must follow next_bt_check instead of a fixed 2.5 s")
-            self.assertLessEqual(timeout, 15.0)
+            self.assertGreater(timeout, 59.0,
+                               "connected wait must use the conservative >=60 s fallback instead of a short poll")
+            self.assertLessEqual(timeout, 60.0)
         self.assertLessEqual(reads_while_running, 3,
                              f"connected wakeups re-read state {reads_while_running} times")
         self.assertLess(reads_while_running, len(timeouts),

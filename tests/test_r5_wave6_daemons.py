@@ -1,7 +1,7 @@
 """R5-Wave 6 regression tests for the non-AI daemons and their IPC paths.
 
-  - MacShell/assets/mac-earbuds-ctl: exponential idle backoff instead of a 30/min busctl storm, umask 0177 +
-    S_ISSOCK-guarded socket removal, atomic SPATIAL_PID_FILE, 0700 RUNTIME_DIR
+  - MacShell/assets/mac-earbuds-ctl: event-driven BlueZ monitoring with >=60 s fallback reconcile instead of a
+    30/min busctl storm, umask 0177 + S_ISSOCK-guarded socket removal, atomic SPATIAL_PID_FILE, 0700 RUNTIME_DIR
   - MacShell/assets/appmenu-bridge.py: bounded xprop thread pool, per-window query-map cleanup, registered-menu-only
     activate/aboutToShow, BrokenPipe-safe emit
   - MacShell/sysmon_reader.py: 0 disk writes in --stream, narrowed excepts, du_total > 0 guard
@@ -59,12 +59,28 @@ class _StopDaemon(BaseException):
 
 
 # ── mac-earbuds-ctl ────────────────────────────────────────────────────────────────────────────────────────────
+class _NoBlueZMonitor:
+    proc = None
+
+    def start(self):
+        return True
+
+    def fileno(self):
+        return None
+
+    def drain(self):
+        return False
+
+    def close(self):
+        pass
+
+
 class EarbudsIdleBackoffTests(unittest.TestCase):
-    """Without a matching pair attached the daemon must not fork busctl/bluetoothctl every 2 s forever."""
+    """Without a matching pair attached the daemon must not fork busctl/bluetoothctl periodically."""
 
     SIM_SECONDS = 300.0
 
-    def test_idle_bt_polls_back_off_to_the_two_per_minute_budget(self):
+    def test_idle_bt_reconciles_only_at_the_conservative_fallback_interval(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "earbuds.sock")
             state_path = os.path.join(tmp, "earbuds-state.json")
@@ -96,6 +112,7 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
             with mock.patch.object(earbuds, "RUNTIME_DIR", tmp), \
                     mock.patch.object(earbuds, "UNIX_SOCK_PATH", sock_path), \
                     mock.patch.object(earbuds, "STATE_PATH", state_path), \
+                    mock.patch.object(earbuds, "BlueZMonitor", _NoBlueZMonitor), \
                     mock.patch.object(earbuds, "get_bt_audio_devices", side_effect=fake_devices), \
                     mock.patch.object(earbuds.socket, "AF_BLUETOOTH", 31, create=True), \
                     mock.patch.object(earbuds.select, "select", side_effect=fake_select), \
@@ -110,15 +127,12 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
             self.assertGreaterEqual(len(polls), 5, f"too few polls to judge: {polls}")
 
             gaps = [b - a for a, b in zip(polls, polls[1:])]
-            self.assertAlmostEqual(gaps[0], 2.0, places=1, msg=f"backoff gaps: {gaps}")
-            self.assertAlmostEqual(gaps[1], 5.0, places=1, msg=f"backoff gaps: {gaps}")
-            self.assertAlmostEqual(gaps[2], 15.0, places=1, msg=f"backoff gaps: {gaps}")
-            for gap in gaps[3:]:
-                self.assertGreaterEqual(gap, 29.0, f"idle poll every {gap}s exceeds the 2/min budget: {polls}")
-            forked_per_minute = 60.0 / min(gaps[3:])
-            self.assertLessEqual(forked_per_minute, 2.0, f"{forked_per_minute:.1f} forks/min: {polls}")
+            for gap in gaps:
+                self.assertGreaterEqual(gap, 59.0, f"fallback poll every {gap}s is below the 60 s floor: {polls}")
+            forked_per_minute = 60.0 / min(gaps)
+            self.assertLessEqual(forked_per_minute, 1.0, f"{forked_per_minute:.1f} forks/min: {polls}")
 
-    def test_unix_request_resets_the_backoff_immediately(self):
+    def test_unix_request_resets_the_fallback_window_immediately(self):
         with tempfile.TemporaryDirectory() as tmp:
             sock_path = os.path.join(tmp, "earbuds.sock")
             state_path = os.path.join(tmp, "earbuds-state.json")
@@ -136,16 +150,16 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
 
             def fake_select(rlist, wlist, xlist, timeout=None):
                 waits.append(timeout)
-                if len(waits) == 4:
-                    # A UI request arrives while the daemon is deep in its 30 s idle wait: the socket must be
-                    # readable, so it is served (and the window reset) instead of waiting out the full backoff.
+                if len(waits) == 1:
+                    # A UI request arrives during the 60 s fallback wait: it must be answered and
+                    # trigger an immediate reconcile instead of waiting out the full window.
                     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                     client.settimeout(3.0)
                     client.connect(sock_path)
                     clients.append(client)
                     return list(rlist), [], []
                 clock["t"] += timeout if timeout else 0.1
-                if len(waits) > 6:
+                if len(waits) > 3:
                     raise _StopDaemon()
                 return [], [], []
 
@@ -160,6 +174,7 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
             with mock.patch.object(earbuds, "RUNTIME_DIR", tmp), \
                     mock.patch.object(earbuds, "UNIX_SOCK_PATH", sock_path), \
                     mock.patch.object(earbuds, "STATE_PATH", state_path), \
+                    mock.patch.object(earbuds, "BlueZMonitor", _NoBlueZMonitor), \
                     mock.patch.object(earbuds, "get_bt_audio_devices", side_effect=fake_devices), \
                     mock.patch.object(earbuds.socket, "AF_BLUETOOTH", 31, create=True), \
                     mock.patch.object(earbuds.select, "select", side_effect=fake_select), \
@@ -178,10 +193,9 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
                 for client in clients:
                     client.close()
             self.assertEqual(answered, [b"ERR\n"], "UI request was not answered from the idle branch")
-            # wait sequence: 2, 5, 15, 30 ... then the request resets it to 2 s and the poll happens at once
-            self.assertEqual(waits[:4], [2.0, 5.0, 15.0, 30.0])
-            self.assertIn(2.0, waits[4:], f"backoff was not reset after the UI request: {waits}")
+            self.assertEqual(waits[0], 60.0)
             self.assertEqual(polls[0], 1000.0, "first poll must happen at start-up")
+            self.assertEqual(polls[1], 1000.0, "UI request did not trigger an immediate reconcile")
 
 
 class EarbudsSocketHygieneTests(unittest.TestCase):
