@@ -67,7 +67,6 @@
 // Needs grim (and wl-clipboard for the clipboard copy).
 
 import QtQuick
-import QtQuick.Effects
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
@@ -92,30 +91,16 @@ Scope {
     property var barNotifHist: null
     property var barNotifToasts: null
 
-    component BarToneProbe: Loader {
-        id: probeLoader
-        property var tex: null
-        property var probeScreen: null
-        property bool usable: false
-        sourceComponent: barRef ? barRef.toneProbeComp : null
-        onLoaded: {
-            item.tex = Qt.binding(function () { return probeLoader.tex; });
-            item.screen = Qt.binding(function () { return probeLoader.probeScreen; });
-            item.usable = Qt.binding(function () { return probeLoader.usable; });
-            barRef.toneProbeAdd(item);
-        }
-        Component.onDestruction: if (item) barRef.toneProbeDrop(item);
-    }
     // The popovers and panels below load their file by URL (setSource in Component.onCompleted), so each file is compiled
     // on first use instead of at startup.
-    // popover: built on its first open, dropped again 45 s after it closed (cancelled by reopening)
+    // popover: built on its first open, dropped again 45 s after it closed (cancelled by reopening), then the JS heap is collected
     component PopLoader: Loader {
         id: popLoader
         property bool open: false
         z: 10
         active: false
         onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
-        Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) popLoader.active = false }
+        Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) { popLoader.active = false; gc(); } }
     }
     // overlay (window switcher, wallpaper picker, OSD, Spotlight UI, notification popups): built while open, dropped 45 s after
     // it closed (cancelled by reopening), then the JS heap is collected so the dropped tree's memory goes back as well
@@ -531,10 +516,12 @@ Scope {
                     onSpModeChanged: { barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope)); if (spMode !== "home") barScreenshotSearch.request = ""; }
                     onSpScopeChanged: barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope))
 
+                    function spotPanel() { var w = barRef.loaderItem(spotWinL); return w ? w.panel : null; }
+
                     function spSetMode(m) {
                         spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
                         spCloseActions();
-                        var su = barRef.loaderItem(spotUi);
+                        var su = ui.spotPanel();
                         if (su) su.clearSearchInputs();
                         if (m === "clip") barRef.clipRefresh();
                         if (m === "files") barRef.loadRecents();
@@ -544,7 +531,7 @@ Scope {
                     // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
                     // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
                     function spResetClosed() {
-                        var su = barRef.loaderItem(spotUi);
+                        var su = ui.spotPanel();
                         // the content providers forget the closed session's query too, so reopening shows no stale rows
                         if (typeof barRef.spotContent !== "undefined" && barRef.spotContent) barRef.spotContent.request("");
                         barRef.stopSpotlightSearchClients();
@@ -557,7 +544,7 @@ Scope {
                         if (typeof barRef.spotContent !== "undefined" && barRef.spotContent && barRef.spotContent.asking) barRef.spotContent.cancelAsk();
                         if (spActionOpen) { spCloseActions(); return; }
                         if (clipMenu) clipMenu = false;
-                        else if (spQuery !== "") { var su = barRef.loaderItem(spotUi); if (su) su.clearSearchInputs(); spQuery = ""; }
+                        else if (spQuery !== "") { var su = ui.spotPanel(); if (su) su.clearSearchInputs(); spQuery = ""; }
                         else if (spMode !== "home") spSetMode("home");
                         else pop = "";
                     }
@@ -669,7 +656,7 @@ Scope {
                     function spChipStep(d) {
                         if (spMode === "home" && spQuery.trim() !== "") {
                             var i = spScopes.indexOf(spScopeEff), j = Math.max(0, Math.min(spScopes.length - 1, i + d));
-                            var su = barRef.loaderItem(spotUi);
+                            var su = ui.spotPanel();
                             if (j !== i && su) su.setScope(spScopes[j]);
                             return true;
                         }
@@ -751,9 +738,6 @@ Scope {
                         if (pop !== "cc") ccEdit = false;
                         if (pop !== "cc") ccPage = "";
                         ccKbId = "";
-                        // the Wi-Fi and Bluetooth shells build on the first open on this screen and stay; the other popovers are PopLoaders
-                        var lazyPop = { wifi: wifiPopL, bt: btPopL }[pop];
-                        if (lazyPop) lazyPop.active = true;
                         // Notification Center is a per-screen popover, but notifOpen is global: only the owning
                         // screen may open or close it, so a closing popover on screen B cannot clear screen A's state.
                         if (pop === "notif") { barRef.notifScreen = win.modelData.name; barRef.notifOpen = true; }
@@ -765,7 +749,7 @@ Scope {
                         if (pop === "spot") {
                             barRef.spotContent.ensureConfig();
                             spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = ""; spCloseActions();
-                            var su = barRef.loaderItem(spotUi);
+                            var su = ui.spotPanel();
                             if (su) su.clearSearchInputs();
                             if (su) su.focusSearch();
                         }
@@ -961,12 +945,14 @@ Scope {
                             it.primary = true;      // publishes its flattened copy as the screen's pool.texture
                             it.region = Qt.binding(function () { return ui.glassRect; });
                             it.needed = Qt.binding(function () { return ui.anyVisible || barRef.barGlass || ui.pop !== ""; });
+                            it.stripOnly = Qt.binding(function () { return barRef.barGlass && !ui.anyVisible && ui.pop === "" && !ui.barCaptureWarm; });
                             it.hostShown = Qt.binding(function () { return !(barRef.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
                             it.captureDemand = Qt.binding(function () { return barRef.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                         }
                     }
                     // auto contrast in-process from this backdrop, only while its window captures are kept current
                     BarToneProbe {
+                        barRef: screenRoot.barRef
                         tex: (glassBackdrop.item as Backdrop) ? (glassBackdrop.item as Backdrop).texture : null
                         probeScreen: win.modelData
                         usable: !!(glassBackdrop.item as Backdrop) && (glassBackdrop.item as Backdrop).captureDemand && !barRef.backdropDraining
@@ -1123,6 +1109,8 @@ Scope {
                         dark: !barRef.barTextDark
                         bx: 0; by: 0
                         cornerR: 0
+                        shadowAmt: 0
+                        flatInner: 1
                         tint: barRef.glassOpacity * 0.6
                         thickness: 16
                         strength: 0.9 * barRef.glassLiquid
@@ -1600,6 +1588,7 @@ Scope {
                                             border.color: barBpal.dark ? barRef.a11yBorderDark : barRef.a11yBorderLight
                                         }
                                         Image {
+                                            id: trayImg
                                             anchors.centerIn: parent
                                             width: 16; height: 16
                                             source: tray.modelData.icon
@@ -1607,6 +1596,13 @@ Scope {
                                             fillMode: Image.PreserveAspectFit
                                             asynchronous: true
                                             smooth: true
+                                        }
+                                        Glyph {
+                                            visible: trayImg.status === Image.Error
+                                            anchors.centerIn: parent
+                                            width: 14; height: 14
+                                            kind: "monitor"
+                                            color: barBpal.fg
                                         }
                                         MouseArea {
                                             anchors.fill: parent
@@ -2553,87 +2549,10 @@ Scope {
                     }
 
                     // ═════════ Wi-Fi networks ═════════
-                    Loader {
+                    PopLoader {
                         id: wifiPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through wifiPopL.item
-                        active: false
-                        sourceComponent: Item {
-                            id: wifiPop
-                            z: 10
-                            // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                            // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                            property real mx: 0
-                            readonly property bool latchOn: ui.pop === "wifi" && wifiPopL.status === Loader.Ready
-                            onLatchOnChanged: if (latchOn) mx = ui.menuX
-                            // ── morph: the popover is ONE glass shape that grows out of the Wi-Fi icon (or the Control Center tile)
-                            // into the full menu, while the whole thing starts out of focus and sharpens as it opens. Closing folds it
-                            // back into the icon and blurs it out again.
-                            readonly property real ps: barRef.barPopupScale
-                            readonly property real fullW: 320
-                            readonly property real fullH: barRef.loaderHeight(wifiLoad, 120) + 24
-                            readonly property bool fromCC: wifiPop.mx >= ui.width - 1
-                            // the rectangle it grows from (in screen px)
-                            readonly property real srcW: fromCC ? 44 : 26
-                            readonly property real srcH: fromCC ? 30 : 22
-                            readonly property real srcX: fromCC ? ui.width - 64 : wifiPop.mx + 1
-                            readonly property real srcY: fromCC ? barRef.barH + 36 : Math.max(0, (barRef.barH - 22) / 2)
-                            // the rectangle it grows into
-                            readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, wifiPop.mx + 14 - fullW * ps / 2))
-                            readonly property real dstY: barRef.barH + 6
-
-                            readonly property bool opening: ui.pop === "wifi" && wifiPopL.status === Loader.Ready
-                            // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-                            Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; animated: !barRef.reduceMotion }
-                            readonly property real openT: wifiPopOpenS.value
-                            // clamped copy for things that must not overshoot
-                            readonly property real t: Math.max(0, Math.min(1, openT))
-                            // the size follows openT, the content fades in a little later
-                            readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
-
-                            width: (srcW + (fullW * ps - srcW) * openT) / ps
-                            height: (srcH + (fullH * ps - srcH) * openT) / ps
-                            x: srcX + (dstX - srcX) * openT
-                            y: srcY + (dstY - srcY) * openT
-                            opacity: Math.min(1, t * 4)
-                            visible: openT > 0.002
-                            scale: ps
-                            transformOrigin: Item.TopLeft
-
-                            // morph blur: only exists while the animation runs, so the open popover is drawn directly (crisp text)
-                            readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                            readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                            layer.enabled: morphing
-                            layer.smooth: true
-                            layer.effect: MultiEffect {
-                                blurEnabled: true
-                                blurMax: 48
-                                blur: wifiPop.blurAmt * 0.9
-                                autoPaddingEnabled: true
-                            }
-
-                            PopGlassCtx { barCtx: barRef; id: wifiPopGlass; pop: wifiPop; fromCC: wifiPop.fromCC; frame: ui; source: ui.glassSrc; fullW: wifiPop.fullW; fullH: wifiPop.fullH }
-                            GGlass { anchors.fill: parent; gx: wifiPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * wifiPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
-                            MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * wifiPop.t); dark: wifiPopGlass.ctx.dark; tint: wifiPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
-                            MouseArea { anchors.fill: parent }          // swallow clicks on empty glass so the popover doesn't close
-
-                            // the content keeps its full size and is revealed by the growing glass (clipped), fading in and settling
-                            // up from a few px below, so nothing reflows while the shape morphs
-                            Item {
-                                id: wifiClip
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                clip: true
-                            Loader {
-                                id: wifiLoad
-                                sourceComponent: wifiContent
-                                x: 11; y: 11 + 10 * (1 - wifiPop.contentT)
-                                width: wifiPop.fullW - 24
-                                opacity: wifiPop.contentT
-                            }
-                            }
-                        }
+                        open: ui.pop === "wifi"
+                        Component.onCompleted: wifiPopL.setSource(Qt.resolvedUrl("WifiPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, hostLoader: wifiPopL, contentComp: wifiContent })
                     }
 
                     // ═════════ Bluetooth list (shared by the top-bar popover and the Control Center page) ═════════
@@ -2651,80 +2570,10 @@ Scope {
                     }
 
                     // ═════════ bluetooth popover ═════════
-                    Loader {
+                    PopLoader {
                         id: btPopL
-                        z: 10
-                        // built on the first open on this screen (ui.onPopChanged), kept afterwards (R3-K1); outside code reaches it
-                        // through btPopL.item
-                        active: false
-                        sourceComponent: Item {
-                            id: btPop
-                            z: 10
-                            // anchor X, latched while this popover is open: ui.menuX is shared and is overwritten (e.g. 0 by the Control Center)
-                            // while this one is still folding away, which used to fling its closing animation to the top-left corner
-                            property real mx: 0
-                            readonly property bool latchOn: ui.pop === "bt" && btPopL.status === Loader.Ready
-                            onLatchOnChanged: if (latchOn) mx = ui.menuX
-                            // same morph as the Wi-Fi popover: one glass shape grows out of the bluetooth icon, blurred, and sharpens
-                            // as it opens; closing folds it back into the icon.
-            readonly property real ps: barRef.barPopupScale
-                            readonly property real fullW: 320
-                            readonly property real fullH: barRef.loaderHeight(btLoad, 120) + 24
-                            // the rectangle it grows from (the bar icon, in screen px) and the one it grows into
-                            readonly property real srcW: 26
-                            readonly property real srcH: 22
-                            readonly property real srcX: btPop.mx + 1
-                            readonly property real srcY: Math.max(0, (barRef.barH - srcH) / 2)
-                            readonly property real dstX: Math.max(6, Math.min(ui.width - fullW * ps - 8, btPop.mx + 14 - fullW * ps / 2))
-                            readonly property real dstY: barRef.barH + 6
-
-                            readonly property bool opening: ui.pop === "bt" && btPopL.status === Loader.Ready
-                            // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-                            Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; animated: !barRef.reduceMotion }
-                            readonly property real openT: btPopOpenS.value
-                            readonly property real t: Math.max(0, Math.min(1, openT))
-                            readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
-
-                            width: (srcW + (fullW * ps - srcW) * openT) / ps
-                            height: (srcH + (fullH * ps - srcH) * openT) / ps
-                            x: srcX + (dstX - srcX) * openT
-                            y: srcY + (dstY - srcY) * openT
-                            opacity: Math.min(1, t * 4)
-                            visible: openT > 0.002
-                            scale: ps
-                            transformOrigin: Item.TopLeft
-
-                            // morph blur: only exists while the animation runs, so the open panel is drawn directly (crisp text)
-                            readonly property real blurAmt: Math.pow(1 - t, 1.3)
-                            readonly property bool morphing: openT > 0.002 && Math.abs(openT - 1) > 0.002
-                            layer.enabled: morphing
-                            layer.smooth: true
-                            layer.effect: MultiEffect {
-                                blurEnabled: true
-                                blurMax: 48
-                                blur: btPop.blurAmt * 0.9
-                                autoPaddingEnabled: true
-                            }
-
-                            PopGlassCtx { barCtx: barRef; id: btPopGlass; pop: btPop; frame: ui; source: ui.glassSrc; fullW: btPop.fullW; fullH: btPop.fullH }
-                            GGlass { anchors.fill: parent; gx: btPopGlass.ctx; cornerR: Math.min(26, 8 + 18 * btPop.t); thickness: 22; shadowAmt: 0; flatInner: 1 }
-                            MenuBorder { z: 2; anchors.fill: parent; cornerR: Math.min(26, 8 + 18 * btPop.t); dark: btPopGlass.ctx.dark; tint: btPopGlass.ctx.borderTint; amount: 1 }   // same border as the top-bar menus
-                            MouseArea { anchors.fill: parent }
-
-                            // the content keeps its full size and is revealed by the growing glass (clipped)
-                            Item {
-                                anchors.fill: parent
-                                anchors.margins: 1
-                                clip: true
-                                Loader {
-                                    id: btLoad
-                                    sourceComponent: btContent
-                                    x: 11; y: 11 + 10 * (1 - btPop.contentT)
-                                    width: btPop.fullW - 24
-                                    opacity: btPop.contentT
-                                }
-                            }
-                        }
+                        open: ui.pop === "bt"
+                        Component.onCompleted: btPopL.setSource(Qt.resolvedUrl("BtPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, hostLoader: btPopL, contentComp: btContent })
                     }
 
                     // ═════════ System Monitor Popover (Activity Monitor style) ═════════
@@ -2775,85 +2624,11 @@ Scope {
 
             // ═════════ Spotlight lives in its OWN layer (namespace "macspot") ═════════
             // Hyprland blurs a whole layer or none of it, so Spotlight has its own layer: put the blur layerrule on
-            // "macspot" and leave "macbar" without blur.
-            PanelWindow {
-                id: spotWin
-                screen: perScreen.modelData
-                // Mapped only while open (or fading out) and on the Overlay layer, so it shows above fullscreen windows: changing the
-                // layer of an already-mapped surface is ignored by Hyprland, so it cannot just stay mapped on Top. The glass backdrop
-                // below stays loaded while open and for overlayUnloadMs after closing (bdWarm), so quick reopens find it ready; after that
-                // it is unloaded, so a hidden Spotlight keeps no backdrop copy (FBO + item tree) in its window. If the layer fade
-                // looks off:  layerrule = noanim, macspot
-                visible: barRef.spotlightEnabled && openish
-                function spotItem() { var su = barRef.loaderItem(spotUi); return su ? su.spotItem : null; }
-                readonly property bool openish: ui.pop === "spot" || (spotItem() !== null && spotItem().vis > 0)
-                onOpenishChanged: { barRef.popCount += (openish ? 1 : -1); if (!openish) glassGo = false; bdLinger = true; }     // keeps the window-geometry poller running while Spotlight is open
-                // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
-                // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
-                // backdrop shows the warm single captures (refreshed 4x a second), which is not visible in a half-transparent pop.
-                property bool glassGo: false
-                property bool bdLinger: false
-                readonly property bool bdWarm: openish || bdLinger
-                Timer { interval: barRef.overlayUnloadMs; running: !spotWin.openish && spotWin.bdLinger; onTriggered: spotWin.bdLinger = false }
-                Timer { interval: 420; running: spotWin.openish && !spotWin.glassGo; onTriggered: spotWin.glassGo = true }
-                mask: Region { item: spotWin.openish ? spotShell : spotNoInput }
-                Item { id: spotNoInput; width: 0; height: 0 }
-                // Auto contrast, live: while a panel (menu, Control Center, Spotlight) is open on this screen, the area around it is
-                // re-measured, so opening / closing / switching apps behind it flips it light <-> dark. Windows opening or closing
-                // trigger a measurement at once; otherwise it polls.
-                function panelRect() {
-                    if (ui.pop === "spot") { var s = spotWin.spotItem(); return s ? Qt.rect(perScreen.modelData.x + s.x, perScreen.modelData.y + s.y, s.width, s.height) : null; }
-                    var r = ui.glassRect;
-                    if (r.width <= 128) return null;
-                    return Qt.rect(perScreen.modelData.x + r.x + 64, perScreen.modelData.y + r.y + 64, r.width - 128, r.height - 128);
-                }
-                function measureLive() {
-                    if (!barRef.autoContrast || ui.pop === "" || !ui.toastScreen) return;
-                    var pr = panelRect();
-                    if (pr) barRef.measureAround(perScreen.modelData, pr, false);
-                }
-                Timer { interval: 700; repeat: true; running: barRef.autoContrast && ui.pop !== "" && ui.toastScreen; onTriggered: spotWin.measureLive() }
-                Timer { id: liveKick; interval: 450; onTriggered: spotWin.measureLive() }
-                Connections { target: barRef; function onGlassClientsChanged() { if (ui.pop !== "") liveKick.restart(); } }
-                anchors { left: true; right: true; top: true; bottom: true }
-                color: "transparent"
-                exclusionMode: ExclusionMode.Ignore
-
-                WlrLayershell.namespace: "macspot"
-                WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: ui.pop === "spot" ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
-
-                Item {
-                    id: spotShell
-                    anchors.fill: parent
-
-                    Loader {
-                        id: spotBackdrop
-                        active: barRef.backdropLoaded && spotWin.bdWarm
-                        sourceComponent: backdropComp
-                        onLoaded: { var it = barRef.loaderItem(spotBackdrop); it.regionOnly = true;
-                                    it.hostShown = Qt.binding(function () { return spotWin.openish && !barRef.gaming; });
-                                    it.needed = Qt.binding(function () { return spotWin.openish; });
-                                    it.streamOk = Qt.binding(function () { return spotWin.glassGo; });
-                                    it.region = Qt.binding(function () { var s = spotWin.spotItem(); return s ? Qt.rect(s.x - 128, s.y - 128, s.width + 256, s.height + 256) : Qt.rect(0, 0, 0, 0); }); }
-                    }
-                    // auto contrast around Spotlight in-process from its own backdrop
-                    BarToneProbe {
-                        tex: (spotBackdrop.item as Backdrop) ? (spotBackdrop.item as Backdrop).texture : null
-                        probeScreen: perScreen.modelData
-                        usable: spotWin.openish && !barRef.backdropDraining
-                    }
-
-                    // The Spotlight UI itself is built when it opens on this screen and dropped 45 s after it closed. Only the
-                    // window shell and the auto-contrast timers stay eager (the glass backdrop above loads with each open, see bdWarm). `ui` reaches the search
-                    // fields through the handles below, which are no-ops while the Spotlight UI is not loaded (its fields are empty then).
-                    OverlayLoader {
-                        id: spotUi
-                        anchors.fill: parent
-                        open: ui.pop === "spot"
-                        Component.onCompleted: spotUi.setSource(Qt.resolvedUrl("SpotlightPanel.qml"), { barCtx: barRef, uiCtx: ui, panelPalCtx: barPanelPal, palCtx: barPal, spotBackdropCtx: spotBackdrop, spotWinCtx: spotWin })
-                    }
-                }
+            // "macspot" and leave "macbar" without blur. Built while open, dropped 45 s after it closed.
+            OverlayLoader {
+                id: spotWinL
+                open: ui.pop === "spot"
+                Component.onCompleted: spotWinL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
             }
             }
         }

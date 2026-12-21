@@ -107,7 +107,7 @@ Item {{
             "swWinL": ("barRef.swOpen", "WindowSwitcherWindow.qml"),
             "wpWinL": ("barRef.wpOpen", "WallpaperPickerWindow.qml"),
             "osdWinL": ("barRef.osdVisible", "OsdWindow.qml"),
-            "spotUi": ('ui.pop === "spot"', "SpotlightPanel.qml"),
+            "spotWinL": ('ui.pop === "spot"', "SpotlightWindow.qml"),
             "toastL": ("ui.toastsShown && barRef.notificationsEnabled", "NotificationPopups.qml"),
         }
         for lid, (cond, url) in expect.items():
@@ -349,10 +349,10 @@ Window {{
 """)
         self.assertEqual(res["log"], [
             "true:true",
-            "false:true",                   # not needed, but its window is shown: the copy stays
-            "@grace",
+            "false:true",                   # not needed: the release starts even while the window is still shown
             "true:true",                    # live with the source still set
             "true:false",                   # source dropped while still live
+            "@grace",
             "false:false",
             "@released",
             "false:true",                   # needed again: the source comes back first ...

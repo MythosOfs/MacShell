@@ -43,15 +43,21 @@ import Quickshell
                         // false = nothing is drawing the glass right now (no menu open, no glass bar, no volume popup): the flattened copy below then
                         // stops re-rendering the whole screen every frame (with real-time glass every window streams, so it used to do that all day)
                         property bool needed: true
-                        // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
-                        readonly property real ts: barRef.glassBlur >= 8 ? 0.5 * winRef.devicePixelRatio : 0
+                        // true while only the glass menu bar draws (no popover, panel or toast): the flattened copy then covers just the strip the bar refracts
+                        property bool stripOnly: false
+                        readonly property real stripH: Math.min(height, barRef.barH + 96)
+                        // the glass only reads this copy through a blur of >= 4 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
+                        readonly property real ts: barRef.glassBlur >= 4 ? 0.5 * winRef.devicePixelRatio : 0
                         x: 0; y: 0
                         width: winRef.modelData.width
                         height: winRef.modelData.height
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
                         ShaderEffectSource {
                             id: flatSrc
-                            anchors.fill: parent
+                            x: 0; y: 0
+                            width: parent.width
+                            height: flatRoot.stripOnly ? flatRoot.stripH : parent.height
+                            sourceRect: Qt.rect(0, 0, width, height)
                             textureSize: flatRoot.ts > 0 ? Qt.size(Math.round(width * flatRoot.ts), Math.round(height * flatRoot.ts)) : Qt.size(0, 0)
                             sourceItem: flatRoot.flatReleased ? null : bd
                             live: flatRoot.flatReleasing || (bd.hostShown && flatRoot.needed)
@@ -62,7 +68,7 @@ import Quickshell
                         // the copy is made live first and its source is dropped only after two more frames of this window (the
                         // first may have been synced before the switch); it stays live a moment longer so the empty source is
                         // synced live too. Showing the glass again brings the source back and re-renders it.
-                        readonly property bool flatIdle: !bd.hostShown && !flatRoot.needed
+                        readonly property bool flatIdle: !flatRoot.needed
                         property bool flatReleasing: false
                         property bool flatReleased: false
                         property int flatFrames: 0

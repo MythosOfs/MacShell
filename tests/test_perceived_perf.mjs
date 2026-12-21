@@ -91,7 +91,8 @@ function extractFn(src, name) {
     assert.match(bar, /component PopLoader: Loader \{[^}]*?\n\s*active: false\n/, "popover Loaders must start inactive");
     assert.match(bar, /onVisibleChanged: if \(visible\) Qt\.callLater\(function \(\) \{ if \(cc\.visible\) \{ barCtx\.refreshBrightness\(\); barCtx\.refreshKbBrightness\(\); barCtx\.refreshAirDrop\(\); \} \}\)/);
     assert.doesNotMatch(bar, /onSpotEverChanged:\s*root\.emojiEnsure\(\)/);
-    assert.match(bar, /OverlayLoader \{\s*id: spotUi\s*anchors\.fill: parent\s*open: ui\.pop === "spot"\n/, "Spotlight must stay lazy (no eager preload)");
+    assert.match(read("MacShell/SpotlightWindow.qml"), /Loader \{\s*id: spotUi\s*anchors\.fill: parent\s*Component\.onCompleted: spotUi\.setSource/, "Spotlight must stay lazy (no eager preload)");
+    assert.match(bar, /OverlayLoader \{\s*id: spotWinL\s*open: ui\.pop === "spot"\n/, "Spotlight window must stay lazy (no eager preload)");
 }
 
 // ── 5. Spotlight Search Stale-While-Revalidate + shorter debounce ──

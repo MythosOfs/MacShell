@@ -12,7 +12,7 @@ const mbSrc = read("../MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/
 const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, lruPut };`)();
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`../MacShell/${f}`)).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml", "SpotlightWindow.qml"].map((f) => read(`../MacShell/${f}`)).join("\n");
 const shell = read("../MacShell/shell.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
@@ -136,8 +136,8 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(body("function measureArea("), /if \(measureInProcess\(req, inner \? Qt\.rect\(args\[5\], args\[6\], args\[7\], args\[8\]\) : null\)\) return;\s*if \(panelToneProc\.running\)/);
     has(body("function runPanelTone("), /toneForks\+\+/);
     // both glass windows register a probe on their backdrop's texture
-    has(bar, /component BarToneProbe: Loader \{[\s\S]*?sourceComponent: barRef \? barRef\.toneProbeComp : null[\s\S]*?barRef\.toneProbeAdd\(item\);[\s\S]*?Component\.onDestruction: if \(item\) barRef\.toneProbeDrop\(item\);/);
-    const probes = bar.match(/BarToneProbe \{\s*\n\s*tex:/g) || [];
+    has(read("../MacShell/BarToneProbe.qml"), /Loader \{[\s\S]*?sourceComponent: barRef \? barRef\.toneProbeComp : null[\s\S]*?barRef\.toneProbeAdd\(item\);[\s\S]*?Component\.onDestruction: if \(item\) barRef\.toneProbeDrop\(item\);/);
+    const probes = bar.match(/BarToneProbe \{\s*\n\s*barRef: [^\n]+\n\s*tex:/g) || [];
     assert.equal(probes.length, 2, "ui + Spotlight ToneProbe");
     has(bar, /tex: \(glassBackdrop\.item as Backdrop\) \? \(glassBackdrop\.item as Backdrop\)\.texture : null/);
     has(bar, /tex: \(spotBackdrop\.item as Backdrop\) \? \(spotBackdrop\.item as Backdrop\)\.texture : null/);

@@ -140,9 +140,9 @@ const popups = [
 for (const [file, latch, label] of popups) {
     assert.match(read(file), latch, `${label} (${file}) must close when the click-away clears ui.pop`);
 }
-// Wi-Fi and Bluetooth popovers live inline in MacBar.qml and latch on the same ids.
-assert.match(bar, /ui\.pop === "wifi" && wifiPopL\.status === Loader\.Ready/, "Wi-Fi popover must close on ui.pop = \"\"");
-assert.match(bar, /ui\.pop === "bt" && btPopL\.status === Loader\.Ready/, "Bluetooth popover must close on ui.pop = \"\"");
+// Wi-Fi and Bluetooth popovers latch on the same ids.
+assert.match(read("MacShell/WifiPopover.qml"), /uiRef\.pop === "wifi" && hostLoader\.status === Loader\.Ready/, "Wi-Fi popover must close on ui.pop = \"\"");
+assert.match(read("MacShell/BtPopover.qml"), /uiRef\.pop === "bt" && hostLoader\.status === Loader\.Ready/, "Bluetooth popover must close on ui.pop = \"\"");
 // A press below any of these popups is inside the full-height mask, and it only has to clear ui.pop.
 for (const screenH of [1080, 1440]) {
     const surface = MB.dismissSurfaceHeight(screenH, 28, 900, true, false, 28);

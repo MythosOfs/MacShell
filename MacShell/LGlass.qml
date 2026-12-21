@@ -148,7 +148,7 @@ Item {
                                                              LiquidGlass.srcOffsetY(lg.p + lg.m, 0, lg.p))
                     property real pad: lg.p
                     property real radius: g.cornerR
-                    property real bezel: Math.min(g.height * 0.36, 26)
+                    property real bezel: g.cornerR === 0 ? Math.min(g.height * 0.36, 6) : Math.min(g.height * 0.36, 26)
                     property real thickness: g.thickness * g.strength * 1.6      // bar popovers: boosted to match the stronger dock glass
                     property real dispersion: 0.06 * g.strength * 1.3
                     property real magnify: 0.05 * g.strength * g.magnifyMul * 1.6

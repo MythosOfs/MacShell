@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8");
-const bar = read("MacBar") + "\n" + read("MacBarScreen");
+const bar = read("MacBar") + "\n" + read("MacBarScreen") + "\n" + read("SpotlightWindow");
 
 // the complete `Loader { ... }` that declares `id: <id>`
 function loaderBlock(id) {
@@ -34,8 +34,8 @@ function assertSealed(loader, ids) {
 // ── R4-1: Spotlight (external SpotlightPanel.qml) ──
 const spot = loaderBlock("spotUi");
 const spotPanel = read("SpotlightPanel");
-assert.ok(bar.slice(spot.open - 7, spot.open) === "Overlay", "spotUi is not an OverlayLoader");
-assert.match(spot.text, /open: ui\.pop === "spot"\n/, "Spotlight is not loaded on open");
+assert.ok(bar.slice(spot.open - 7, spot.open) !== "Overlay", "spotUi lives inside the OverlayLoader-managed Spotlight window");
+assert.match(read("MacBarScreen"), /OverlayLoader \{\s*\n\s*id: spotWinL\n\s*open: ui\.pop === "spot"\n\s*Component\.onCompleted: spotWinL\.setSource\(Qt\.resolvedUrl\("SpotlightWindow\.qml"\), \{/, "Spotlight window is not an OverlayLoader of SpotlightWindow.qml");
 assert.match(spot.text, /^Loader \{\n\s*id: spotUi\n[\s\S]*?Component\.onCompleted: spotUi\.setSource\(Qt\.resolvedUrl\("SpotlightPanel\.qml"\), \{/, "Spotlight tree is not the external SpotlightPanel file loaded by URL");
 assert.doesNotMatch(bar, /\bSpotlightPanel \{/, "SpotlightPanel must not be instantiated statically (compiled at startup)");
 assert.match(bar, /component OverlayLoader: Loader \{[\s\S]*?Timer \{ id: overlayIdleT; interval: 45000; onTriggered: if \(!overlayLoader\.open\) \{ overlayLoader\.active = false; gc\(\); \} \}/, "Spotlight is not dropped 45 s after it closed");
@@ -48,7 +48,7 @@ for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
     assert.match(bar.slice(0, spot.open), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
 }
 
-// ── R3-K1: the popovers are external files loaded by URL on their first open (PopLoader); Wi-Fi/Bluetooth shells stay inline ──
+// ── R3-K1: the popovers are external files loaded by URL on their first open (PopLoader); Wi-Fi and Bluetooth included ──
 const EXTRACTED = {
     hubPopL: ["hub", "MacHub", "hubPop"],
     notifPopL: ["notif", "NotifCenterPanel", "notifPop"],
@@ -62,26 +62,16 @@ const EXTRACTED = {
     overflowPopL: ["overflow", "MenuBarOverflow", "overflowPop"],
     sysPopL: ["sys", "SystemMonitorPopover", "sysPop"],
     calL: ["cal", "CalendarPopover", "cal"],
+    wifiPopL: ["wifi", "WifiPopover", "wifiPop"],
+    btPopL: ["bt", "BtPopover", "btPop"],
 };
 // PopLoader: inactive until opened, setSource by URL, unloaded only by its idle timer while closed (reopening cancels it)
 const popLoader = bar.match(/component PopLoader: Loader \{[\s\S]*?\n    \}/)?.[0];
 assert.ok(popLoader, "PopLoader component missing");
 assert.match(popLoader, /\n\s*active: false\n/, "popovers must start inactive");
 assert.match(popLoader, /onOpenChanged: if \(open\) \{ popIdleT\.stop\(\); active = true; \} else popIdleT\.restart\(\)/);
-assert.match(popLoader, /Timer \{ id: popIdleT; interval: 45000; onTriggered: if \(!popLoader\.open\) popLoader\.active = false \}/);
+assert.match(popLoader, /Timer \{ id: popIdleT; interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); \} \}/);
 assert.match(bar, /PopLoader \{\s*\n\s*id: menuPopL\n\s*open: ui\.isMenu\n\s*Component\.onCompleted: menuPopL\.setSource\(Qt\.resolvedUrl\("AppMenuDropdown\.qml"\), \{/);
-const INLINE = { wifiPopL: ["wifi", "wifiPop"], btPopL: ["bt", "btPop"] };
-const onPop = bar.match(/var lazyPop = \{([^}]*)\}\[pop\];\s*\n\s*if \(lazyPop\) lazyPop\.active = true;/);
-assert.ok(onPop, "ui.onPopChanged does not switch the popover Loaders on");
-for (const [pidL, [name, innerId]] of Object.entries(INLINE)) {
-    const l = loaderBlock(pidL);
-    assert.match(onPop[1], new RegExp(`\\b${name}: ${pidL}\\b`), `${pidL} is not activated for "${name}"`);
-    assert.ok(new RegExp(`^Loader \\{\\n\\s*id: ${pidL}\\n\\s*z: 10\\n[\\s\\S]*?active: false\\n\\s*sourceComponent: Item \\{\\n\\s*id: ${innerId}\\n`).test(l.text),
-              `${innerId} is not an inline sourceComponent of an initially inactive Loader`);
-    assert.doesNotMatch(l.text, /createObject|setSource/);
-    assert.doesNotMatch(bar, new RegExp(`${pidL}\\.active = false`), `${pidL} is unloaded again`);
-    assertSealed(l, [innerId]);
-}
 for (const [pidL, [name, type, innerId]] of Object.entries(EXTRACTED)) {
     const l = loaderBlock(pidL);
     assert.ok(bar.slice(l.open - 3, l.open) === "Pop", `${pidL} is not a PopLoader`);

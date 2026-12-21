@@ -320,7 +320,7 @@ class SharedBackdropRuntime(unittest.TestCase):
         self.assertEqual(per, {"DP-1": 1, "HDMI-A-1": 1}, "\n".join(decodes))
         st = self.s["start"]
         self.assertTrue(st["wall1"].endswith("wall-DP-1.png"))
-        self.assertEqual(st["decodeW1"], 1920)
+        self.assertEqual(st["decodeW1"], 960)
 
 
 def _read(rel):
@@ -339,7 +339,7 @@ class SharedBackdropSource(unittest.TestCase):
         self.assertNotIn("function sync()", bd)
 
     def test_spotlight_backdrop_unloads_while_closed(self):
-        bar = _read("MacShell/MacBarScreen.qml")
+        bar = _read("MacShell/SpotlightWindow.qml")
         self.assertRegex(bar, r"id: spotBackdrop\s*\n\s*active: barRef\.backdropLoaded && spotWin\.bdWarm")
         self.assertIn("readonly property bool bdWarm: openish || bdLinger", bar)
         self.assertRegex(bar, r"interval: barRef\.overlayUnloadMs; running: !spotWin\.openish && spotWin\.bdLinger")

@@ -118,7 +118,7 @@ class LazyWiringTests(unittest.TestCase):
             self.assertRegex(bar, r'PopLoader \{\n\s*id: %s\n[\s\S]*?\n\s*Component\.onCompleted: %s\.setSource\(Qt\.resolvedUrl\("%s\.qml"\), \{'
                              % (lid, lid, file))
         self.assertRegex(bar, r"onOpenChanged: if \(open\) \{ popIdleT\.stop\(\); active = true; \} else popIdleT\.restart\(\)")
-        self.assertRegex(bar, r"interval: 45000; onTriggered: if \(!popLoader\.open\) popLoader\.active = false")
+        self.assertRegex(bar, r"interval: 45000; onTriggered: if \(!popLoader\.open\) \{ popLoader\.active = false; gc\(\); \}")
         dock = read("MacDock")
         self.assertRegex(dock, r"onPrefsShownChanged: if \(prefsShown\) prefsUnloadT\.stop\(\); else prefsUnloadT\.restart\(\)")
         self.assertRegex(dock, r"interval: 45000; onTriggered: if \(!root\.prefsShown\) prefsLoader\.active = false")

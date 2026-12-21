@@ -26,9 +26,9 @@ Item {
 
     property Item texture: null                     // set by the bar's own view (Backdrop.primary)
 
-    // the decode every view of this screen shares: the glass only reads the wallpaper through a blur of >= 8 px, where
+    // the decode every view of this screen shares: the glass only reads the wallpaper through a blur of >= 4 px, where
     // half the physical resolution is enough (a quarter of the memory); below that the logical size
-    readonly property real wallScale: !!barRef && barRef.glassBlur >= 8 ? 0.5 * (screen && screen.devicePixelRatio ? screen.devicePixelRatio : 1) : 0
+    readonly property real wallScale: !!barRef && barRef.glassBlur >= 4 ? 0.5 * (screen && screen.devicePixelRatio ? screen.devicePixelRatio : 1) : 0
     readonly property url wallUrl: barRef && name !== "" ? barRef.fileUrl(barRef.wallpaperFor(name)) : ""
     readonly property real wallDecodeW: wallScale > 0 ? screenW * wallScale : screenW
 

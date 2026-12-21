@@ -1182,6 +1182,8 @@ def _client_request(req: dict, client) -> None:
             client.open(lambda: _core.with_daemon(lambda: _core.open_unix(_sock_path(), {"op": "prewarm"}, 5),
                                                   _spawn_daemon),
                         req_id, "prewarm", {"ok": False, "error": "request"}, 5)
+        else:
+            client.write({"type": "prewarm", "id": req_id, "ok": False, "error": "disabled"})
         return
     # Opened, not awaited: the client's select loop forwards the answer, so the next notification's request is
     # read and sent while this one's model call still runs.

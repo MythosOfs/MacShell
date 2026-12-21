@@ -627,9 +627,10 @@ def terminate_group(proc) -> None:
         return
     signal = lazy("signal")
     subprocess = lazy("subprocess")
-    for sig, grace, direct in ((signal.SIGTERM, 10, proc.terminate), (signal.SIGKILL, 5, proc.kill)):
+    for sig, grace, direct in ((signal.SIGTERM, 2, proc.terminate), (signal.SIGKILL, 2, proc.kill)):
         try:
             os.killpg(proc.pid, sig)
+            os.killpg(proc.pid, signal.SIGCONT)     # a stopped group only acts on SIGTERM once continued
         except OSError:
             direct()
         try:

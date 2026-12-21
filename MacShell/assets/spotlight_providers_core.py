@@ -171,25 +171,38 @@ def _spawn_capture(argv: list[str]) -> tuple[int, int] | None:
 
 
 def _reap_child(pid: int, grace: float = CHILD_REAP_GRACE) -> None:
-    """Reap pid without ever blocking forever: WNOHANG loop, SIGKILL fallback."""
-    deadline = time.monotonic() + max(0.0, grace)
-    killed = False
-    while True:
-        try:
-            wpid, _status = os.waitpid(pid, os.WNOHANG)
-        except ChildProcessError:
-            return
-        if wpid == pid:
-            return
-        if not killed and time.monotonic() >= deadline:
-            _kill_pg(pid)
-            killed = True
-            deadline = time.monotonic() + max(0.0, grace)
-        elif killed and time.monotonic() >= deadline:
-            # Child ignored SIGKILL (or is stuck in uninterruptible sleep): do not
-            # block the provider path; the zombie is reclaimed by the next call.
-            return
-        time.sleep(0.002)
+    """Reap pid without ever blocking forever: event wait (pidfd), SIGKILL fallback."""
+    try:
+        pidfd = os.pidfd_open(pid)
+    except (AttributeError, OSError):
+        pidfd = -1
+    try:
+        deadline = time.monotonic() + max(0.0, grace)
+        killed = False
+        while True:
+            try:
+                wpid, _status = os.waitpid(pid, os.WNOHANG)
+            except ChildProcessError:
+                return
+            if wpid == pid:
+                return
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                if killed:
+                    # Child ignored SIGKILL (or is stuck in uninterruptible sleep): do not
+                    # block the provider path; the zombie is reclaimed by the next call.
+                    return
+                _kill_pg(pid)
+                killed = True
+                deadline = time.monotonic() + max(0.0, grace)
+                continue
+            if pidfd >= 0:
+                select.select([pidfd], [], [], remaining)
+            else:
+                time.sleep(min(0.002, remaining))
+    finally:
+        if pidfd >= 0:
+            os.close(pidfd)
 
 
 def _run_child_status(cmd: list[str], timeout: float = CHILD_TIMEOUT) -> tuple[str, bool]:
