@@ -15,15 +15,20 @@ Canvas {
     onWidthChanged: requestPaint()
 
     function cloud(ctx, cx, cy, w, c1, c2) {
+        // Bidirectional contrast: cool light grey with a subtle dark rim reads on both light and dark glass.
+        var rim = "rgba(58, 74, 102, 0.42)";
         var g = ctx.createLinearGradient(0, cy - 0.3 * w, 0, cy + 0.22 * w);
         g.addColorStop(0, c1);
         g.addColorStop(1, c2);
         ctx.fillStyle = g;
+        ctx.strokeStyle = rim;
+        ctx.lineWidth = Math.max(0.8, 0.035 * w);
         ctx.beginPath();
         ctx.arc(cx - 0.22 * w, cy + 0.02 * w, 0.20 * w, 0, 2 * Math.PI);
         ctx.arc(cx - 0.02 * w, cy - 0.10 * w, 0.26 * w, 0, 2 * Math.PI);
         ctx.arc(cx + 0.26 * w, cy + 0.03 * w, 0.18 * w, 0, 2 * Math.PI);
         ctx.fill();
+        ctx.stroke();
         // pill-shaped base
         var l = cx - 0.42 * w, r = cx + 0.44 * w, t = cy - 0.02 * w, b = cy + 0.20 * w, rad = (b - t) / 2;
         ctx.beginPath();
@@ -34,6 +39,7 @@ Canvas {
         ctx.arc(l + rad, t + rad, rad, Math.PI / 2, 3 * Math.PI / 2, false);
         ctx.closePath();
         ctx.fill();
+        ctx.stroke();
     }
 
     function sun(ctx, cx, cy, s, withRays) {
@@ -91,18 +97,18 @@ Canvas {
             break;
         case "partly":
             sun(ctx, 0.38 * s, 0.36 * s, s * 0.9, true);
-            cloud(ctx, 0.56 * s, 0.66 * s, 0.82 * s, "#FFFFFF", "#D5DCE8");
+            cloud(ctx, 0.56 * s, 0.66 * s, 0.82 * s, "#E4EBF5", "#A8B8CE");
             break;
         case "partlyNight":
             moon(ctx, 0.36 * s, 0.34 * s, s * 0.9);
-            cloud(ctx, 0.56 * s, 0.66 * s, 0.82 * s, "#F2F5FA", "#B9C3D3");
+            cloud(ctx, 0.56 * s, 0.66 * s, 0.82 * s, "#DDE5F0", "#98A9C2");
             break;
         case "cloud":
-            cloud(ctx, c, 0.55 * s, 0.94 * s, "#FFFFFF", "#CBD3E0");
+            cloud(ctx, c, 0.55 * s, 0.94 * s, "#E4EBF5", "#A4B5CC");
             break;
         case "fog":
-            cloud(ctx, c, 0.40 * s, 0.84 * s, "#F2F5FA", "#C4CCDA");
-            ctx.strokeStyle = "rgba(255,255,255,0.85)";
+            cloud(ctx, c, 0.40 * s, 0.84 * s, "#DDE5F0", "#9FAFC7");
+            ctx.strokeStyle = "rgba(180,200,225,0.85)";
             ctx.lineWidth = Math.max(1, 0.075 * s);
             ctx.lineCap = "round";
             for (var f = 0; f < 2; f++) {
@@ -113,7 +119,7 @@ Canvas {
             }
             break;
         case "rain":
-            cloud(ctx, c, 0.38 * s, 0.88 * s, "#E6EBF3", "#A9B4C6");
+            cloud(ctx, c, 0.38 * s, 0.88 * s, "#D8E1EE", "#94A5BF");
             ctx.strokeStyle = "#6EC1FF";
             ctx.lineWidth = Math.max(1, 0.08 * s);
             ctx.lineCap = "round";
@@ -125,7 +131,7 @@ Canvas {
             }
             break;
         case "snow":
-            cloud(ctx, c, 0.38 * s, 0.88 * s, "#E6EBF3", "#A9B4C6");
+            cloud(ctx, c, 0.38 * s, 0.88 * s, "#D8E1EE", "#94A5BF");
             ctx.fillStyle = "#FFFFFF";
             for (var n = 0; n < 3; n++) {
                 ctx.beginPath();
@@ -134,7 +140,7 @@ Canvas {
             }
             break;
         case "storm":
-            cloud(ctx, c, 0.36 * s, 0.88 * s, "#C9D0DC", "#8A94A6");
+            cloud(ctx, c, 0.36 * s, 0.88 * s, "#BFC9D9", "#8190A8");
             ctx.fillStyle = "#FFD23F";
             ctx.beginPath();
             ctx.moveTo(0.54 * s, 0.56 * s);

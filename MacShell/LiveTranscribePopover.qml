@@ -8,6 +8,7 @@ Item {
 
     readonly property var _barFallback: ({ reduceTransparency: false })
     readonly property var _pal: palRef ? palRef : ({
+        dark: true,
         fg: "#FFFFFF",
         fg2: Qt.rgba(1, 1, 1, 0.65),
         fg3: Qt.rgba(1, 1, 1, 0.40),
@@ -328,7 +329,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 116; height: 38; radius: 19
                 color: txPop.recording ? "#FF453A" : txPop._pal.accent
-                opacity: (barRef && barRef.txAvailable) || txPop.recording ? 1 : 0.45
+                opacity: (barRef && barRef.txAvailable) || txPop.recording ? 1 : 0.55
                 scale: txMainMa.pressed ? 0.96 : 1
                 Behavior on scale { NumberAnimation { duration: (barRef && barRef.reduceMotion) ? 0 : 110 } }
                 Row {
@@ -337,12 +338,12 @@ Item {
                     Rectangle {
                         width: 10; height: 10; radius: txPop.recording ? 2 : 5
                         anchors.verticalCenter: parent.verticalCenter
-                        color: "white"
+                        color: txPop._pal.dark ? "white" : "#1D1D1F"
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         text: txPop.recording ? "Stop" : "Record"
-                        color: "white"
+                        color: txPop.recording ? "white" : (txPop._pal.dark ? "white" : "#1D1D1F")
                         font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 12
                         font.weight: Font.DemiBold

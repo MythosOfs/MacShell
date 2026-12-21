@@ -103,7 +103,7 @@ PanelWindow {
                 x: 20; anchors.verticalCenter: parent.verticalCenter
                 width: 24; height: 24
                 kind: OsdKinds.glyph(barRef.osdKind)
-                level: barRef.osdKind !== "volume" ? 3 : (barRef.osdValue < 0.34 ? 1 : (barRef.osdValue < 0.67 ? 2 : 3))
+                level: barRef.osdKind !== "volume" ? 3 : ((barRef.muted || barRef.osdValue <= 0.001) ? 0 : (barRef.osdValue < 0.34 ? 1 : (barRef.osdValue < 0.67 ? 2 : 3)))
                 color: barRef.effDark ? "white" : "#1D1D1F"     // follows the glass tint: white on dark glass, dark on light glass
             }
             // segmented level bar: bright segments are filled, the rest are dim

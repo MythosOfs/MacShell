@@ -57,7 +57,7 @@ import "shared/I18n.js" as I18n
                                     readonly property bool effectiveActive: pending ? pendingEntry.target : modelData.active
                                     width: parent.width; height: 30
                                     Rectangle { anchors.fill:parent; radius:8; color:connMa.containsMouse?pp.hover:"transparent" }
-                                    Glyph { x:8; anchors.verticalCenter:parent.verticalCenter; width:14; height:14; kind:(modelData.type==="vpn"||modelData.type==="wireguard")?"lock":"wifi"; color: effectiveActive ? barRef.accent : pp.fg }
+                                    Glyph { x:8; anchors.verticalCenter:parent.verticalCenter; width:14; height:14; kind:(modelData.type==="vpn"||modelData.type==="wireguard")?"lock":((modelData.type==="802-3-ethernet"||modelData.type==="ethernet")?"ethernet":"wifi"); color: effectiveActive ? barRef.accent : pp.fg }
                                     Text {
                                         x:30; anchors.verticalCenter:parent.verticalCenter; width:parent.width-42; elide:Text.ElideRight
                                         text: modelData.name + (pending ? (effectiveActive ? I18n.tr(" · Connecting…") : I18n.tr(" · Disconnecting…")) : (effectiveActive ? I18n.tr(" · Connected") : ""))
