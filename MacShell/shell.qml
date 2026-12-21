@@ -118,6 +118,45 @@ ShellRoot {
         property bool barWantsWallpaper: false
         property bool dockWantsWallpaper: false
         property bool widgetsWantWallpaper: false
+        readonly property int moduleStage: shellRoot.moduleStage
+        property var bootLayerRules: ({})
+        property bool bootWallpaperPending: false
+        property bool wallpaperToolsChecked: false
+        function queueBootLayerRule(name, rule) {
+            var next = {};
+            for (var k in bootLayerRules) next[k] = bootLayerRules[k];
+            next[name] = rule;
+            bootLayerRules = next;
+            bootLayerRuleT.restart();
+        }
+        Timer {
+            id: bootLayerRuleT
+            interval: 20
+            onTriggered: {
+                var rules = sharedHub.bootLayerRules, parts = [];
+                sharedHub.bootLayerRules = ({});
+                for (var k in rules) if (rules[k]) parts.push(k + " = " + k + " or " + rules[k]);
+                if (parts.length > 0) Quickshell.execDetached(["hyprctl", "eval", parts.join("; ")]);
+            }
+        }
+        function ensureWallpaperTools() {
+            if (sharedHub.wallpaperToolsChecked || wallpaperToolCheck.running) return;
+            wallpaperToolCheck.running = true;
+        }
+        Connections {
+            target: macBar
+            function onSettingsReadyChanged() {
+                if (!macBar.settingsReady) return;
+                if (sharedHub.bootWallpaperPending) {
+                    sharedHub.bootWallpaperPending = false;
+                    if (macBar.wallpaperPath === "") sharedHub.refreshWallpaper(true);
+                }
+                if (macBar.wallpaperPath === "" && (macDock.wallpaperPath || "") === "") sharedHub.ensureWallpaperTools();
+            }
+            function onWallpaperPathChanged() {
+                if (macBar.settingsReady && macBar.wallpaperPath === "" && (macDock.wallpaperPath || "") === "") sharedHub.ensureWallpaperTools();
+            }
+        }
 
         // ── built-in MinimizeFx (Genie / Fade / Instant) state and helpers ──
         property var minimizedInfo: ({})
@@ -323,7 +362,7 @@ ShellRoot {
         function onCaptureFail() {
             if (CaptureGate.isStorm()) { stormEnd.restart(); if (!sharedHub.storm) sharedHub.storm = true; }
         }
-        Component.onCompleted: { CaptureGate.registerFailListener(onCaptureFail); wallpaperToolCheck.running = true; }
+        Component.onCompleted: { CaptureGate.registerFailListener(onCaptureFail); }
         Component.onDestruction: CaptureGate.unregisterFailListener(onCaptureFail)
         Timer { id: stormEnd; interval: 1200; onTriggered: sharedHub.storm = false }
         // Dock previews no longer pause as a whole while windows open / close (that froze every preview for ~1.5 s):
@@ -377,7 +416,11 @@ ShellRoot {
         // workspace / monitor events: only look whether the wallpaper changed (wallpaperSwitchProbe); settings files: full re-read
         Timer { id: wpKick; interval: 250; onTriggered: sharedHub.wallpaperSwitchProbe() }
         Timer { id: wpFileKick; interval: 250; onTriggered: sharedHub.refreshWallpaper() }
-        function refreshWallpaper() { if (!wpProc.running) wpProc.running = true; }
+        function refreshWallpaper(force) {
+            if (!macBar.settingsReady) { sharedHub.bootWallpaperPending = true; return; }
+            if (force !== true && macBar.wallpaperPath !== "") return;
+            if (!wpProc.running) wpProc.running = true;
+        }
         FileView {
             path: (Quickshell.env("XDG_STATE_HOME") || (Quickshell.env("HOME") + "/.local/state")) + "/noctalia/settings.toml"
             preload: false
@@ -399,6 +442,7 @@ ShellRoot {
         // fall back to it then (otherwise a hyprpaper change would go unnoticed in the non-liquid idle bar).
         property bool wallpaperToolAvailable: false
         function probeLiveWallpaper() {
+            if (macBar.wallpaperPath !== "") return;
             if (wallpaperToolAvailable) {
                 if (!liveWallpaperProc.running) liveWallpaperProc.running = true;
             } else if (!wpProc.running) {
@@ -413,6 +457,7 @@ ShellRoot {
                 onStreamFinished: {
                     sharedHub.wallpaperTools = text.split("\n").map(function (t) { return t.trim(); }).filter(function (t) { return t !== ""; });
                     sharedHub.wallpaperToolAvailable = sharedHub.wallpaperTools.length > 0;
+                    sharedHub.wallpaperToolsChecked = true;
                     sharedHub.wallpaperSwitchProbe();       // first answer: the baseline later switches compare against
                 }
             }
@@ -919,7 +964,8 @@ ShellRoot {
             // Desktop and Mission Control also read the Dock's automatic wallpaper map.
             // Cap retries so a wallpaperless setup does not fork the full probe forever;
             // FileView watchers and wpKick still re-trigger on real changes.
-            running: (sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper)
+            running: macBar.settingsReady && macDock.settingsReady
+                && (sharedHub.barWantsWallpaper || sharedHub.dockWantsWallpaper || sharedHub.widgetsWantWallpaper)
                 && (macBar.wallpaperPath === "" || macDock.wallpaperPath === "")
                 && sharedHub.wpAttempts < 5
             triggeredOnStart: true
@@ -936,7 +982,9 @@ ShellRoot {
         id: overlayNoAnim
         function register(force) {
             var rule = 'hl.layer_rule({ name = "macshell-overlay-noanim", match = { namespace = "^(macosd|macswitch|macwall|macshell-clock-alert)$" }, no_anim = true })';
-            Quickshell.execDetached(["hyprctl", "eval", force ? ('macshell_overlay_rule = ' + rule) : ('macshell_overlay_rule = macshell_overlay_rule or ' + rule)]);
+            if (force) Quickshell.execDetached(["hyprctl", "eval", 'macshell_overlay_rule = ' + rule]);
+            else if (sharedHub && sharedHub.queueBootLayerRule) sharedHub.queueBootLayerRule("macshell_overlay_rule", rule);
+            else Quickshell.execDetached(["hyprctl", "eval", 'macshell_overlay_rule = macshell_overlay_rule or ' + rule]);
         }
         Component.onCompleted: register(false)
         Timer { id: overlayRuleReload; interval: 400; onTriggered: overlayNoAnim.register(true) }
