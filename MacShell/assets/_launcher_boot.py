@@ -122,3 +122,182 @@ def which(name, env=None, *, cached=False, default_path="/bin:/usr/bin"):
                 cache.clear()
             cache[key] = found
     return found
+
+
+_CACHE_MAGIC = b"MSBC1"
+
+
+def _py_tag():
+    import importlib.util
+    import sys
+    info = sys.version_info
+    return "%d.%d.%d%s%d:%s" % (
+        info.major, info.minor, info.micro, info.releaselevel, info.serial,
+        importlib.util.MAGIC_NUMBER.hex(),
+    )
+
+
+def _cache_dir():
+    import os
+    base = os.environ.get("XDG_CACHE_HOME")
+    if not base:
+        home = os.environ.get("HOME") or os.path.expanduser("~")
+        base = os.path.join(home, ".cache")
+    return os.path.join(base, "macbar", "pyc")
+
+
+def _ready_cache_dir():
+    import os
+    path = _cache_dir()
+    try:
+        os.makedirs(path, mode=0o700, exist_ok=True)
+        st = os.lstat(path)
+        if (st.st_mode & 0o170000) != 0o040000 or st.st_uid != os.getuid():
+            return None
+        if st.st_mode & 0o077:
+            os.chmod(path, 0o700)
+        return path
+    except OSError:
+        return None
+
+
+def _cache_name(name, abspath, tag):
+    import hashlib
+    key = name + "\0" + abspath + "\0" + tag
+    return hashlib.sha256(key.encode("utf-8", "surrogateescape")).hexdigest()[:32] + ".pyc"
+
+
+def _read_cache(cache_dir, cache_name, fields):
+    import hashlib
+    import marshal
+    import os
+    path = os.path.join(cache_dir, cache_name)
+    flags = os.O_RDONLY | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    try:
+        fd = os.open(path, flags)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) != 0o100000 or st.st_uid != os.getuid() or (st.st_mode & 0o077):
+            return None
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        data = b"".join(chunks)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    if len(data) < 9 + 32 or data[:5] != _CACHE_MAGIC:
+        return None
+    header_len = int.from_bytes(data[5:9], "big")
+    if header_len > 4096 or len(data) < 9 + header_len + 32:
+        return None
+    try:
+        header = data[9:9 + header_len].decode("utf-8")
+    except UnicodeDecodeError:
+        return None
+    if header.split("\0") != fields:
+        return None
+    digest = data[9 + header_len:9 + header_len + 32]
+    payload = data[9 + header_len + 32:]
+    if hashlib.sha256(payload).digest() != digest:
+        return None
+    try:
+        code = marshal.loads(payload)
+    except Exception:
+        return None
+    if not hasattr(code, "co_code"):
+        return None
+    return code
+
+
+def _write_cache(cache_dir, cache_name, fields, code):
+    import hashlib
+    import marshal
+    import os
+    try:
+        payload = marshal.dumps(code)
+    except (ValueError, TypeError):
+        return
+    header = "\0".join(fields).encode("utf-8")
+    data = (_CACHE_MAGIC + len(header).to_bytes(4, "big") + header
+            + hashlib.sha256(payload).digest() + payload)
+    tmp = None
+    try:
+        for _ in range(8):
+            candidate = os.path.join(cache_dir, ".tmp-%d-%s" % (os.getpid(), os.urandom(6).hex()))
+            flags = (os.O_WRONLY | os.O_CREAT | os.O_EXCL
+                     | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0))
+            try:
+                fd = os.open(candidate, flags, 0o600)
+                tmp = candidate
+                break
+            except FileExistsError:
+                continue
+        if tmp is None:
+            return
+        try:
+            os.fchmod(fd, 0o600)
+            view = memoryview(data)
+            while view:
+                written = os.write(fd, view)
+                view = view[written:]
+        finally:
+            os.close(fd)
+        os.replace(tmp, os.path.join(cache_dir, cache_name))
+        tmp = None
+    except OSError:
+        pass
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
+
+
+def load_core_module(name, path, namespace=None, *, filename=None):
+    """Load a Python source file through the shared per-user marshal bytecode cache.
+
+    The cache lives under $XDG_CACHE_HOME/macbar/pyc (0700 dir, 0600 files) and is validated against
+    the source SHA-256, size, mtime_ns, module name, Python version and importlib magic number.
+    Missing, corrupt or unwritable cache entries silently fall back to compile().
+    """
+    import hashlib
+    import marshal
+    import os
+    abspath = os.path.abspath(path)
+    with open(path, "rb") as fh:
+        source = fh.read()
+        st = os.fstat(fh.fileno())
+    mtime_ns = getattr(st, "st_mtime_ns", int(st.st_mtime * 1000000000))
+    size = st.st_size
+    source_hash = hashlib.sha256(source).digest()
+    tag = _py_tag()
+    fields = [str(name), tag, str(mtime_ns), str(size), source_hash.hex()]
+    cache_dir = _ready_cache_dir()
+    cache_name = _cache_name(str(name), abspath, tag)
+    code = None
+    if cache_dir is not None:
+        code = _read_cache(cache_dir, cache_name, fields)
+    if code is None:
+        code = compile(source, path, "exec")
+        if cache_dir is not None:
+            _write_cache(cache_dir, cache_name, fields, code)
+    import types
+    if namespace is not None:
+        namespace.setdefault("__name__", name)
+        namespace.setdefault("__file__", filename or path)
+        namespace.setdefault("__package__", None)
+        exec(code, namespace)
+        return namespace
+    module = types.ModuleType(name)
+    module.__file__ = filename or path
+    module.__package__ = None
+    exec(code, module.__dict__)
+    return module

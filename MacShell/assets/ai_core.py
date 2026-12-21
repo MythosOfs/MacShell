@@ -23,20 +23,11 @@ def lazy(name: str):
 
 
 def load_runtime(here: str, script: str = "shell-ai.py"):
-    """Load ai_runtime.py next to the calling script without writing bytecode."""
-    util = lazy("importlib.util")
+    """Load ai_runtime.py next to the calling script through the shared bytecode cache."""
     path = os.path.join(str(here), "ai_runtime.py")
-    spec = util.spec_from_file_location("macshell_ai_runtime", path)
-    if spec is None or spec.loader is None:
+    if not os.path.isfile(path):
         raise RuntimeError(f"ai_runtime.py not found next to {script}")
-    mod = util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
-    return mod
+    return _launcher_boot()["load_core_module"]("macshell_ai_runtime", path)
 
 
 def home() -> str:
@@ -230,17 +221,9 @@ def _inotify_core():
         if existing is not None and getattr(existing, "__file__", None) == path:
             _INOTIFY_CORE = existing
         else:
-            util = lazy("importlib.util")
-            spec = util.spec_from_file_location("macshell_inotify_core", path)
-            if spec is None or spec.loader is None:
+            if not os.path.isfile(path):
                 raise RuntimeError("inotify_core.py not found next to ai_core.py")
-            mod = util.module_from_spec(spec)
-            old = sys.dont_write_bytecode
-            sys.dont_write_bytecode = True
-            try:
-                spec.loader.exec_module(mod)
-            finally:
-                sys.dont_write_bytecode = old
+            mod = _launcher_boot()["load_core_module"]("macshell_inotify_core", path)
             sys.modules["macshell_inotify_core"] = mod
             _INOTIFY_CORE = mod
     return _INOTIFY_CORE
@@ -726,19 +709,10 @@ class CancelGate:
 
 
 def _load_ndjson_client():
-    util = lazy("importlib.util")
     path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "ndjson_client.py")
-    spec = util.spec_from_file_location("macshell_ndjson_client", path)
-    if spec is None or spec.loader is None:
+    if not os.path.isfile(path):
         raise RuntimeError("ndjson_client.py not found next to ai_core.py")
-    mod = util.module_from_spec(spec)
-    old = sys.dont_write_bytecode
-    sys.dont_write_bytecode = True
-    try:
-        spec.loader.exec_module(mod)
-    finally:
-        sys.dont_write_bytecode = old
-    return mod
+    return _launcher_boot()["load_core_module"]("macshell_ndjson_client", path)
 
 
 _NDJSON_CLIENT = _load_ndjson_client()

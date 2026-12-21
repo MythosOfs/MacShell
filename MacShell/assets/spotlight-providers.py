@@ -14,23 +14,26 @@ import sys
 _HERE = os.path.dirname(os.path.abspath(__file__))
 _CORE_PATH = os.path.join(_HERE, "spotlight_providers_core.py")
 _CORE_MOD = None
+_BOOT = None
+
+
+def _boot():
+    global _BOOT
+    if _BOOT is None:
+        path = os.path.join(_HERE, "_launcher_boot.py")
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _BOOT = ns
+    return _BOOT
 
 
 def _load_core_mod():
     global _CORE_MOD
     if _CORE_MOD is None:
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("spotlight_providers_core", _CORE_PATH)
-        if spec is None or spec.loader is None:
+        if not os.path.isfile(_CORE_PATH):
             raise RuntimeError("spotlight_providers_core.py not found")
-        mod = importlib.util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = old
-        _CORE_MOD = mod
+        _CORE_MOD = _boot()["load_core_module"]("spotlight_providers_core", _CORE_PATH)
     return _CORE_MOD
 
 
@@ -39,11 +42,7 @@ def __getattr__(name: str):
 
 
 def _stdin_waiting() -> bool:
-    path = os.path.join(_HERE, "_launcher_boot.py")
-    ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
-    with open(path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), path, "exec"), ns)
-    return ns["stdin_waiting"]()
+    return _boot()["stdin_waiting"]()
 
 
 def main(argv: list[str]) -> int:
@@ -86,9 +85,6 @@ def main(argv: list[str]) -> int:
 if __name__ != "__main__":
     # When imported directly (e.g. importlib in tests / shell_ai_core), populate module globals from core so
     # isolated loads and mock.patch.object() on any symbol work 100% natively.
-    with open(_CORE_PATH, encoding="utf-8") as _core_fh:
-        _core_src = _core_fh.read()
-    exec(compile(_core_src, _CORE_PATH, "exec"), globals())
-    del _core_fh, _core_src
+    _boot()["load_core_module"]("spotlight_providers_core", _CORE_PATH, globals(), filename=_CORE_PATH)
 else:
     raise SystemExit(main(sys.argv))

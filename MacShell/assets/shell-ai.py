@@ -17,6 +17,7 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 SOCKET_NAME = "macshell-shell-ai.sock"
 _LAZY = {}
 _MODS = {}
+_BOOT = None
 
 
 def _lazy(name):
@@ -27,21 +28,25 @@ def _lazy(name):
     return mod
 
 
+def _boot():
+    global _BOOT
+    if _BOOT is None:
+        path = os.path.join(HERE, "_launcher_boot.py")
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _BOOT = ns
+    return _BOOT
+
+
 def _load(stem):
-    """Load a sibling module (ai_core, ai_runtime, shell_ai_core) once, without writing bytecode."""
+    """Load a sibling module (ai_core, ai_runtime, shell_ai_core) once through the shared bytecode cache."""
     mod = _MODS.get(stem)
     if mod is None:
-        util = _lazy("importlib.util")
-        spec = util.spec_from_file_location("macshell_" + stem, os.path.join(HERE, stem + ".py"))
-        if spec is None or spec.loader is None:
+        path = os.path.join(HERE, stem + ".py")
+        if not os.path.isfile(path):
             raise RuntimeError(stem + ".py not found next to shell-ai.py")
-        mod = util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = old
+        mod = _boot()["load_core_module"]("macshell_" + stem, path)
         _MODS[stem] = mod
     return mod
 
@@ -79,11 +84,7 @@ def _get(name):
 
 def _runtime_dir():
     """Delegate to zero-dep _launcher_boot.runtime_dir() so `status`/`stop` never compile ai_core."""
-    path = os.path.join(HERE, "_launcher_boot.py")
-    ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
-    with open(path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), path, "exec"), ns)
-    return ns["runtime_dir"]()
+    return _boot()["runtime_dir"]()
 
 
 def _sock_path():
@@ -94,9 +95,7 @@ def _ndjson_client():
     """Load the minimal NDJSON client shim without importing the core before ready."""
     path = os.path.join(HERE, "ndjson_client.py")
     ns = {"__name__": "macshell_ndjson_client", "__file__": path, "__package__": None}
-    with open(path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), path, "exec"), ns)
-    return ns
+    return _boot()["load_core_module"]("macshell_ndjson_client", path, ns, filename=path)
 
 
 def client_loop() -> int:

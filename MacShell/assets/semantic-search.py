@@ -28,21 +28,27 @@ def _lazy(name):
     return mod
 
 
+_BOOT = None
+
+
+def _boot():
+    global _BOOT
+    if _BOOT is None:
+        path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "_launcher_boot.py")
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _BOOT = ns
+    return _BOOT
+
+
 def _get_core():
     core = _CORE[0]
     if core is None:
-        util = _lazy("importlib.util")
         path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "semantic_search_core.py")
-        spec = util.spec_from_file_location("macshell_semantic_search_core", path)
-        if spec is None or spec.loader is None:
+        if not os.path.isfile(path):
             raise RuntimeError("semantic_search_core.py not found next to semantic-search.py")
-        core = util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(core)
-        finally:
-            sys.dont_write_bytecode = old
+        core = _boot()["load_core_module"]("macshell_semantic_search_core", path)
         core.bind(globals())
         _CORE[0] = core
     return core

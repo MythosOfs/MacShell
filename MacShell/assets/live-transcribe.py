@@ -6,6 +6,7 @@ import sys
 
 HERE = __file__.rsplit("/", 1)[0] if "/" in __file__ else "."
 _CORE_LOADED = False
+_BOOT = None
 SOCKET_NAME = "live-transcribe.sock"
 def _env_get(key: bytes, default=""):
     os_mod = sys.modules.get("os")
@@ -23,11 +24,20 @@ def _exists(path: str) -> bool:
         return False
 
 
+def _boot():
+    global _BOOT
+    if _BOOT is None:
+        path = HERE + "/_launcher_boot.py"
+        ns = {"__name__": "macshell_launcher_boot", "__file__": path, "__package__": None}
+        with open(path, "r", encoding="utf-8") as fh:
+            exec(compile(fh.read(), path, "exec"), ns)
+        _BOOT = ns
+    return _BOOT
+
+
 def _load_module(name, path, filename):
     ns = {"__name__": name, "__file__": filename, "__package__": None}
-    with open(path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), path, "exec"), ns)
-    return ns
+    return _boot()["load_core_module"](name, path, ns, filename=filename)
 
 
 def _broken_pipe_exit() -> int:
@@ -41,7 +51,7 @@ def _broken_pipe_exit() -> int:
 
 
 def _runtime_dir() -> str:
-    return _load_module("macshell_launcher_boot", HERE + "/_launcher_boot.py", __file__)["runtime_dir"]()
+    return _boot()["runtime_dir"]()
 
 
 def _socket_path() -> str:
@@ -76,7 +86,7 @@ def _print_idle_status() -> None:
 
 
 def _stdin_waiting() -> bool:
-    return _load_module("macshell_launcher_boot", HERE + "/_launcher_boot.py", __file__)["stdin_waiting"]()
+    return _boot()["stdin_waiting"]()
 
 
 def _client() -> int:
@@ -117,8 +127,7 @@ def _load_core():
     _CORE_LOADED = True
     import os
     core_path = os.path.join(os.path.dirname(os.path.abspath(__file__)), "live_transcribe_core.py")
-    with open(core_path, "r", encoding="utf-8") as fh:
-        exec(compile(fh.read(), core_path, "exec"), globals())
+    _boot()["load_core_module"]("macshell_live_transcribe_core", core_path, globals(), filename=__file__)
 
 
 def __getattr__(name):

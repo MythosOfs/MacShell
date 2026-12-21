@@ -10,6 +10,7 @@ import posix
 import sys
 
 _CORE = None
+_BOOT = None
 _HELP_BODY = (
     "Index saved screenshots and serve ranked Spotlight results as JSON. Thin\n"
     "entry-point (<10 ms NDJSON client cold-start); --help, tag and the client\n"
@@ -30,24 +31,23 @@ def _boot(filename: str) -> dict:
     return ns
 
 
+def _launcher_boot() -> dict:
+    global _BOOT
+    if _BOOT is None:
+        _BOOT = _boot("_launcher_boot.py")
+    return _BOOT
+
+
 def _core():
     global _CORE
     if _CORE is None:
-        import importlib.util
         import os
         script_path = os.path.abspath(__file__)
         core_path = os.path.join(os.path.dirname(script_path), "screenshot_search_core.py")
-        mod_name = "macshell_screenshot_search_core" if __name__ == "__main__" else f"macshell_screenshot_search_core_{__name__}"
-        spec = importlib.util.spec_from_file_location(mod_name, core_path)
-        if spec is None or spec.loader is None:
+        if not os.path.isfile(core_path):
             raise RuntimeError("screenshot_search_core.py not found next to screenshot-search.py")
-        mod = importlib.util.module_from_spec(spec)
-        old = sys.dont_write_bytecode
-        sys.dont_write_bytecode = True
-        try:
-            spec.loader.exec_module(mod)
-        finally:
-            sys.dont_write_bytecode = old
+        mod_name = "macshell_screenshot_search_core" if __name__ == "__main__" else f"macshell_screenshot_search_core_{__name__}"
+        mod = _launcher_boot()["load_core_module"](mod_name, core_path)
         mod.bind(globals(), script_path)
         _CORE = mod
     return _CORE
@@ -116,7 +116,7 @@ def _fast_path():
 
 
 def _stdin_waiting() -> bool:
-    return _boot("_launcher_boot.py")["stdin_waiting"]()
+    return _launcher_boot()["stdin_waiting"]()
 
 
 def _client_fast_entry() -> int:
