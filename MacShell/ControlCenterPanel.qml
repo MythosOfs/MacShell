@@ -557,7 +557,8 @@ Item {
                                 t: ccPalCtx; gx: ccg
                                 radius: 26
                                 Text {
-                                    x: 14; y: 8
+                                    x: 14 + (uiCtx.ccEdit ? 14 : 0); y: 8
+                                    Behavior on x { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                                     text: I18n.tr("Display")
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
@@ -581,7 +582,8 @@ Item {
                                 t: ccPalCtx; gx: ccg
                                 radius: 26
                                 Text {
-                                    x: 14; y: 8
+                                    x: 14 + (uiCtx.ccEdit ? 14 : 0); y: 8
+                                    Behavior on x { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                                     text: I18n.tr("Sound")
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
@@ -1285,10 +1287,11 @@ Item {
                                                 Glyph { anchors.centerIn: parent; width: 17; height: 17; kind: sug.def.glyph; color: ccPalCtx.fg }
                                             }
                                             Text {
-                                                anchors.top: sugIcon.bottom; anchors.topMargin: 6
-                                                x: 6; width: parent.width - 12
+                                                anchors.top: sugIcon.bottom; anchors.topMargin: 5
+                                                x: 4; width: parent.width - 8
                                                 horizontalAlignment: Text.AlignHCenter
-                                                elide: Text.ElideRight
+                                                wrapMode: Text.WordWrap
+                                                maximumLineCount: 2
                                                 text: I18n.tr(sug.def.label)
                                                 color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 11
                                             }

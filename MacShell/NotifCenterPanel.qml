@@ -1,4 +1,5 @@
 import QtQuick
+import QtQuick.Controls
 import QtQuick.Effects
 import "shared/I18n.js" as I18n
 
@@ -22,7 +23,8 @@ Item {
                         // at once instead (its cards are the popups) and only the chrome builds in around them.
                         // while clearing the height tracks the collapsing list frame by frame (never shorter than the empty state),
                         // so the dust and the shrink are one motion; otherwise it eases to its new size
-                        property real fullH: 92 + (notifHistory.count === 0 ? 70 : (barCtx.notifClearing ? Math.max(70, nfl.height) : nfl.height)) + (barCtx.sidebarWidgets ? (notifWidgetsStrip.implicitHeight + 16) : 0) + 14
+                        readonly property real chromeH: 92 + 14 + (barCtx.sidebarWidgets ? (notifWidgetsStrip.implicitHeight + 16) : 0)
+                        property real fullH: chromeH + (notifHistory.count === 0 ? 70 : (barCtx.notifClearing ? Math.max(70, nfl.height) : nfl.height))
                         Behavior on fullH { enabled: !barCtx.notifClearing; NumberAnimation { duration: 560; easing.type: Easing.OutQuint } }
                         readonly property real ps: barCtx.barPopupScale
                         readonly property real fullW: 380
@@ -164,10 +166,18 @@ Item {
                             opacity: notifPop.merging ? 1 : notifPop.contentT
                             x: 12; y: 92
                             width: parent.width - 24
-                            height: Math.min(ncol.height, barCtx.sidebarWidgets ? 320 : 440)
+                            height: Math.min(ncol.height, Math.max(320, Math.round(uiCtx.height * 0.55) - notifPop.chromeH))
                             contentHeight: ncol.height
                             clip: true
                             boundsBehavior: Flickable.StopAtBounds
+                            ScrollBar.vertical: ScrollBar {
+                                policy: ScrollBar.AsNeeded
+                                visible: nfl.contentHeight > nfl.height
+                                width: 6
+                                padding: 1
+                                background: Rectangle { color: palCtx.fg2; opacity: 0.14; radius: 3 }
+                                contentItem: Rectangle { color: palCtx.fg; opacity: 0.45; radius: 3 }
+                            }
                             Column {
                                 id: ncol
                                 width: nfl.width
@@ -315,6 +325,16 @@ Item {
                                         }
                                     }
                                     }
+                                }
+                            }
+                            Rectangle {
+                                visible: nfl.contentHeight > nfl.height && !nfl.atYEnd
+                                x: nfl.x; y: nfl.y + nfl.height - height
+                                width: nfl.width; height: 28
+                                gradient: Gradient {
+                                    orientation: Gradient.Vertical
+                                    GradientStop { position: 0; color: barCtx.effDark ? Qt.rgba(0.11, 0.11, 0.13, 0.0) : Qt.rgba(0.96, 0.96, 0.98, 0.0) }
+                                    GradientStop { position: 1; color: barCtx.effDark ? Qt.rgba(0.11, 0.11, 0.13, 0.95) : Qt.rgba(0.96, 0.96, 0.98, 0.95) }
                                 }
                             }
                         }

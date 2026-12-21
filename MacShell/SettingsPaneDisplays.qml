@@ -197,8 +197,12 @@ Column {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        width: monBox.width - 8; horizontalAlignment: Text.AlignHCenter
+                        elide: Text.ElideRight
                         text: monBox.monRect.w + " × " + monBox.monRect.h
-                        color: pal.text2; font.family: pal.fam; font.pixelSize: 10
+                              + ((!monBox.entry.enabled && monBox.height < 64) ? " · " + I18n.tr("Off") : "")
+                        color: pal.text2; font.family: pal.fam
+                        font.pixelSize: (!monBox.entry.enabled && monBox.height < 64) ? 9 : 10
                     }
                 }
                 Rectangle {
@@ -209,7 +213,7 @@ Column {
                     Text { anchors.centerIn: parent; text: I18n.tr("Main"); color: "white"; font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
                 }
                 Rectangle {
-                    visible: !monBox.entry.enabled
+                    visible: !monBox.entry.enabled && monBox.height >= 64
                     anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.margins: 4
                     width: 26; height: 14; radius: 7
                     color: Qt.rgba(pal.text.r, pal.text.g, pal.text.b, 0.16)

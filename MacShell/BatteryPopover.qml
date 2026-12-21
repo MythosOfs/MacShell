@@ -171,8 +171,9 @@ Item {
                             Text {
                                 visible: batPop.hogs.length === 0
                                 x: 2; height: 30; verticalAlignment: Text.AlignVCenter
-                                text: batPop.hogsKnown ? I18n.tr("No Apps Using Significant Energy") : ""
-                                color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
+                                text: batPop.hogsKnown ? I18n.tr("No Apps Using Significant Energy") : I18n.tr("Measuring…")
+                                color: batPop.hogsKnown ? palRef.fg2 : Qt.rgba(palRef.fg2.r, palRef.fg2.g, palRef.fg2.b, 0.72)
+                                font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
                             }
                             Item { width: 1; height: 7 }
                             Rectangle { width: parent.width; height: 1; color: palRef.sep }
