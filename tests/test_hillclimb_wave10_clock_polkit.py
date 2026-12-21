@@ -143,6 +143,7 @@ SCAN_TOP_LEVEL = (
     "MacPreview",
     "MacLock",
     "MacShell",
+    "MacText",
     "scripts",
     "shared",
     "tests",
