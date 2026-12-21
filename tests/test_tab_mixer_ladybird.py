@@ -537,6 +537,12 @@ class LadybirdHeadlessIntegrationTest(unittest.TestCase):
 
             # Wait for the real bridge to accept Ladybird's authenticated WebSocket connection
             env = dict(os.environ, QT_QPA_PLATFORM="offscreen")
+            # Temp files instead of PIPE: Ladybird's Fontconfig warnings exceed the 64 KiB pipe buffer and
+            # would block startup before the extension connects.
+            out_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+            err_f = tempfile.TemporaryFile(mode="w+", encoding="utf-8")
+            self.addCleanup(out_f.close)
+            self.addCleanup(err_f.close)
             lb = subprocess.Popen(
                 [
                     LADYBIRD,
@@ -545,8 +551,8 @@ class LadybirdHeadlessIntegrationTest(unittest.TestCase):
                     "--load-extension", os.path.join(prefix, "extension"),
                     f"http://127.0.0.1:{http_port}/",
                 ],
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
+                stdout=out_f,
+                stderr=err_f,
                 text=True,
                 env=env,
             )
@@ -580,10 +586,13 @@ class LadybirdHeadlessIntegrationTest(unittest.TestCase):
                 if lb.poll() is None:
                     lb.terminate()
                 try:
-                    _, err = lb.communicate(timeout=5)
+                    lb.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     lb.kill()
-                    _, err = lb.communicate()
+                    lb.wait()
+                err_f.flush()
+                err_f.seek(0)
+                err = err_f.read()
 
             self.assertTrue(connected, f"Ladybird did not establish WebSocket to 127.0.0.1:{ws_port}; stderr={err[-1500:]}")
             self.assertTrue(stayed_open, f"WebSocket closed immediately (possible 403/auth failure); stderr={err[-1500:]}")
