@@ -70,7 +70,7 @@ function parseDesktopEntry(text) {
         if (!inDE) continue;
         var eq = line.indexOf("=");
         if (eq < 1) continue;
-        var key = line.substring(0, eq).trim(), val = line.substring(eq + 1).trim();
+        var key = line.substring(0, eq).trim(), val = desktopStringUnescape(line.substring(eq + 1).trim());
         if (key === "Name") out.name = val;
         else if (key === "Exec") out.exec = val;
         else if (key === "Icon") out.icon = val;
@@ -119,7 +119,7 @@ function updateDesktopEntry(text, updates) {
             if (applied[k]) continue;
             applied[k] = true;
             var v = updates[k];
-            if (v !== "" && v !== null && v !== undefined) out.push(k + "=" + String(v).replace(/[\r\n]+/g, " "));
+            if (v !== "" && v !== null && v !== undefined) out.push(k + "=" + desktopStringEscape(cleanDesktopValue(v)));
         }
         if (tail) for (var i = 0; i < tail.length; i++) out.push(tail[i]);
     }
@@ -142,7 +142,7 @@ function updateDesktopEntry(text, updates) {
             if (key && Object.prototype.hasOwnProperty.call(updates, key)) {
                 applied[key] = true;
                 var val = updates[key];
-                if (val !== "" && val !== null && val !== undefined) out.push(key + "=" + String(val).replace(/[\r\n]+/g, " "));
+                if (val !== "" && val !== null && val !== undefined) out.push(key + "=" + desktopStringEscape(cleanDesktopValue(val)));
                 continue;
             }
         }
@@ -154,7 +154,7 @@ function updateDesktopEntry(text, updates) {
     }
     if (!sawDE) {
         var fresh = ["[Desktop Entry]"];
-        for (var u in updates) if (updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + String(updates[u]).replace(/[\r\n]+/g, " "));
+        for (var u in updates) if (updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + desktopStringEscape(cleanDesktopValue(updates[u])));
         return fresh.join("\n") + "\n";
     }
     while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();
@@ -162,6 +162,36 @@ function updateDesktopEntry(text, updates) {
 }
 
 function cleanDesktopValue(v) { return String(v === undefined || v === null ? "" : v).replace(/[\r\n]+/g, " "); }
+
+function desktopStringEscape(v) {
+    var str = String(v === undefined || v === null ? "" : v), out = "";
+    for (var i = 0; i < str.length; i++) {
+        var ch = str.charAt(i);
+        if (ch === "\\") out += "\\\\";
+        else if (ch === "\n") out += "\\n";
+        else if (ch === "\r") out += "\\r";
+        else if (ch === "\t") out += "\\t";
+        else out += ch;
+    }
+    return out;
+}
+
+function desktopStringUnescape(v) {
+    var str = String(v === undefined || v === null ? "" : v), out = "";
+    for (var i = 0; i < str.length; i++) {
+        var ch = str.charAt(i);
+        if (ch === "\\" && i + 1 < str.length) {
+            var nx = str.charAt(i + 1);
+            if (nx === "s") { out += " "; i++; continue; }
+            if (nx === "n") { out += "\n"; i++; continue; }
+            if (nx === "r") { out += "\r"; i++; continue; }
+            if (nx === "t") { out += "\t"; i++; continue; }
+            if (nx === "\\") { out += "\\"; i++; continue; }
+        }
+        out += ch;
+    }
+    return out;
+}
 
 function desktopQuote(s) {
     return '"' + String(s).replace(/([\\"`$])/g, "\\$1").replace(/%/g, "%%") + '"';
@@ -252,15 +282,15 @@ function autostartFileName(id) {
 
 function buildAutostartFile(fields) {
     var f = fields || {};
-    var lines = ["[Desktop Entry]", "Type=" + (cleanDesktopValue(f.type) || "Application"),
-        "Name=" + cleanDesktopValue(f.name || "Application")];
-    if (f.comment) lines.push("Comment=" + cleanDesktopValue(f.comment));
-    if (f.icon) lines.push("Icon=" + cleanDesktopValue(f.icon));
-    lines.push("Exec=" + cleanDesktopValue(f.exec));
+    var lines = ["[Desktop Entry]", "Type=" + desktopStringEscape(cleanDesktopValue(f.type) || "Application"),
+        "Name=" + desktopStringEscape(cleanDesktopValue(f.name || "Application"))];
+    if (f.comment) lines.push("Comment=" + desktopStringEscape(cleanDesktopValue(f.comment)));
+    if (f.icon) lines.push("Icon=" + desktopStringEscape(cleanDesktopValue(f.icon)));
+    lines.push("Exec=" + desktopStringEscape(cleanDesktopValue(f.exec)));
     lines.push("Hidden=" + (f.enabled === false ? "true" : "false"));
     if (f.background) lines.push("X-MacShell-Background=true");
-    if (f.monitor) lines.push("X-MacShell-Monitor=" + cleanDesktopValue(f.monitor));
-    if (f.originalExec && f.originalExec !== f.exec) lines.push("X-MacShell-Exec=" + cleanDesktopValue(f.originalExec));
+    if (f.monitor) lines.push("X-MacShell-Monitor=" + desktopStringEscape(cleanDesktopValue(f.monitor)));
+    if (f.originalExec && f.originalExec !== f.exec) lines.push("X-MacShell-Exec=" + desktopStringEscape(cleanDesktopValue(f.originalExec)));
     return lines.join("\n") + "\n";
 }
 

@@ -1,12 +1,16 @@
 // Item 608: Autostart Apps helpers (desktop entry parsing/update, Exec quoting, monitor targeting, picker wiring).
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const src = read("MacShell/SystemSettingsPanes.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const names = [
     "parseAutostartList", "parseDesktopEntry", "parseAutostartFiles", "updateDesktopEntry",
-    "cleanDesktopValue", "desktopQuote", "stripFieldCodes", "desktopExecToArgv", "desktopExecFromArgv",
+    "cleanDesktopValue", "desktopStringEscape", "desktopStringUnescape", "desktopQuote",
+    "stripFieldCodes", "desktopExecToArgv", "desktopExecFromArgv",
     "shellQuote", "luaQuote", "autostartExecValue", "autostartFileName", "buildAutostartFile",
     "autostartMonitorOptions"
 ];
@@ -82,36 +86,142 @@ Exec=/usr/bin/firefox --private-window
     assert.equal(fresh, "[Desktop Entry]\nName=Fresh\nExec=run %U\n");
 }
 
-// Desktop Exec quoting and argv round-trips (spaces, quotes, backslashes, $, %, field codes).
+// Desktop string and Exec quoting and argv round-trips (two XDG escape levels).
 {
     assert.equal(SP.cleanDesktopValue("a\nb\rc"), "a b c");
+    assert.equal(SP.desktopStringEscape("a\\b\tc"), "a\\\\b\\tc");
+    assert.equal(SP.desktopStringUnescape("a\\\\b\\tc\\s"), "a\\b\tc ");
+    const quoted = SP.desktopQuote('a"b$c`d\\e');
+    assert.equal(quoted, '"a\\"b\\$c\\`d\\\\e"');
+    assert.equal(SP.desktopStringEscape(quoted), '"a\\\\"b\\\\$c\\\\`d\\\\\\\\e"');
+    assert.equal(SP.desktopStringUnescape(SP.desktopStringEscape(quoted)), quoted);
     assert.equal(SP.shellQuote("it's"), "'it'\\''s'");
     assert.equal(SP.luaQuote('a"b\\c\n'), '"a\\"b\\\\c\\n"');
     assert.equal(SP.stripFieldCodes("run %f %U 100%% %x"), "run   100% %x");
 
-    const argv = ["/usr/bin/kitty", "--title", "My Term", "a'b", "$HOME", 'q"x', "back\\slash", "100%"];
+    const argv = ["/usr/bin/kitty", "--title", "My Term", "a'b", "$HOME", 'q"x', "back\\slash", "tick`x", "100%"];
     const exec = SP.desktopExecFromArgv(argv);
     assert.deepEqual(SP.desktopExecToArgv(exec), argv);
     assert.deepEqual(SP.desktopExecToArgv('"/opt/My App/bin" --flag "a \\"b\\"" %U'), ["/opt/My App/bin", "--flag", 'a "b"']);
     assert.deepEqual(SP.desktopExecToArgv("app %%f %F literal"), ["app", "%f", "literal"]);
     assert.equal(SP.desktopExecFromArgv(["app", "%U", "%f"]), '"app"');
+
+    const quoteCheck = SP.buildAutostartFile({ name: "Picker App", exec: SP.desktopExecFromArgv(["app", 'q"x', "$HOME", "back\\slash", "tick`x"]) });
+    assert.ok(quoteCheck.includes("Exec=\"app\" \"q\\\\\"x\" \"\\\\$HOME\" \"back\\\\\\\\slash\" \"tick\\\\`x\""), "Exec= stores Exec-level escapes doubled for the key-value layer");
+    const pickerFile = SP.buildAutostartFile({ name: "Picker App", exec });
+    const parsedPicker = SP.parseDesktopEntry(pickerFile);
+    assert.equal(parsedPicker.exec, exec);
+    assert.deepEqual(SP.desktopExecToArgv(parsedPicker.exec), argv);
 }
 
 // Monitor-targeted Exec uses the verified Hyprland Lua dispatcher and stays escaped.
 {
-    const base = SP.desktopExecFromArgv(["/usr/bin/kitty", "--title", "My Term", "a'b", "$HOME", 'q"x', "back\\slash"]);
+    const baseArgs = ["/usr/bin/kitty", "--title", "My Term", "a'b", "$HOME", 'q"x', "back\\slash"];
+    const base = SP.desktopExecFromArgv(baseArgs);
     const exec = SP.autostartExecValue(base, "DP-2");
     const tokens = SP.desktopExecToArgv(exec);
     assert.equal(tokens.length, 3);
     assert.equal(tokens[0], "hyprctl");
     assert.equal(tokens[1], "eval");
-    const cmd = ["/usr/bin/kitty", "--title", "My Term", "a'b", "$HOME", 'q"x', "back\\slash"].map(SP.shellQuote).join(" ");
+    const cmd = baseArgs.map(SP.shellQuote).join(" ");
     assert.equal(tokens[2], "hl.dispatch(hl.dsp.exec_cmd(" + SP.luaQuote(cmd) + ", { monitor = " + SP.luaQuote("DP-2") + " }))");
     assert.equal(SP.autostartExecValue(base, ""), base);
     assert.equal(SP.autostartExecValue("", "DP-2"), "");
     const hostile = SP.autostartExecValue("app", 'DP-2" })) os.execute("boom") \\');
     assert.equal(SP.desktopExecToArgv(hostile)[2],
         "hl.dispatch(hl.dsp.exec_cmd(" + SP.luaQuote(SP.shellQuote("app")) + ", { monitor = " + SP.luaQuote('DP-2" })) os.execute("boom") \\') + " }))");
+
+    const wrapped = SP.buildAutostartFile({ name: "Kitty", exec, monitor: "DP-2", originalExec: base });
+    const parsed = SP.parseDesktopEntry(wrapped);
+    assert.equal(parsed.exec, exec);
+    assert.equal(parsed.originalExec, base);
+    assert.equal(parsed.monitor, "DP-2");
+    assert.deepEqual(SP.desktopExecToArgv(parsed.exec), ["hyprctl", "eval", tokens[2]]);
+    const updated = SP.updateDesktopEntry(
+        "[Desktop Entry]\nType=Application\nName=Kitty\nExec=kitty\nHidden=false\n",
+        { Exec: exec, "X-MacShell-Monitor": "DP-2", "X-MacShell-Exec": base }
+    );
+    const parsedUpdated = SP.parseDesktopEntry(updated);
+    assert.equal(parsedUpdated.exec, exec);
+    assert.equal(parsedUpdated.originalExec, base);
+    assert.equal(parsedUpdated.monitor, "DP-2");
+}
+
+// Real XDG consumers (systemd-xdg-autostart-generator and GLib.KeyFile) accept the two-level escaped files.
+{
+    const tmp = mkdtempSync(join(tmpdir(), "macshell-autostart-xdg-"));
+    try {
+        const binDir = join(tmp, "bin");
+        const cfgDir = join(tmp, "config");
+        const autoDir = join(cfgDir, "autostart");
+        const emptyDir = join(tmp, "empty");
+        const outDir = join(tmp, "out");
+        mkdirSync(binDir);
+        mkdirSync(autoDir, { recursive: true });
+        mkdirSync(emptyDir);
+        mkdirSync(outDir);
+        writeFileSync(join(binDir, "hyprctl"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+        writeFileSync(join(binDir, "run-app"), "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+
+        const baseArgs = ["/usr/bin/kitty", "--title", 'My "Term" $HOME back\\slash'];
+        const base = SP.desktopExecFromArgv(baseArgs);
+        const wrapped = SP.autostartExecValue(base, "DP-2");
+        const monitorEntry = SP.updateDesktopEntry(
+            "[Desktop Entry]\nType=Application\nName=Kitty\nExec=kitty\nHidden=false\n",
+            { Exec: wrapped, "X-MacShell-Monitor": "DP-2", "X-MacShell-Exec": base }
+        );
+        const runPath = join(binDir, "run-app");
+        const pickerArgs = [runPath, "--say", 'q"x $HOME `id` back\\slash'];
+        const pickerExec = SP.desktopExecFromArgv(pickerArgs);
+        const pickerEntry = SP.buildAutostartFile({ name: "Picker App", exec: pickerExec });
+        writeFileSync(join(autoDir, "kitty.desktop"), monitorEntry);
+        writeFileSync(join(autoDir, "picker.desktop"), pickerEntry);
+
+        const generator = "/usr/lib/systemd/user-generators/systemd-xdg-autostart-generator";
+        let generatorRan = false;
+        if (existsSync(generator)) {
+            generatorRan = true;
+            const gen = spawnSync(generator, [outDir], {
+                encoding: "utf8",
+                env: { HOME: tmp, XDG_CONFIG_HOME: cfgDir, XDG_CONFIG_DIRS: emptyDir, PATH: `${binDir}:/usr/bin:/bin` }
+            });
+            assert.equal(gen.status, 0, gen.stderr);
+            assert.doesNotMatch(gen.stderr, /Undefined escape sequence|value cannot be interpreted|Failed to parse|not generating unit/i);
+            const kittyService = join(outDir, "app-kitty@autostart.service");
+            const pickerService = join(outDir, "app-picker@autostart.service");
+            assert.ok(existsSync(kittyService), "generator skipped monitor-wrapped kitty.desktop");
+            assert.ok(existsSync(pickerService), "generator skipped picker.desktop");
+            const kittyUnit = readFileSync(kittyService, "utf8");
+            const kittyExecStart = kittyUnit.split("\n").find((line) => line.startsWith("ExecStart="));
+            assert.equal(kittyExecStart,
+                String.raw`ExecStart=:${binDir}/hyprctl eval "hl.dispatch(hl.dsp.exec_cmd(\"'/usr/bin/kitty' '--title' 'My \"Term\" \$HOME back\\slash'\", { monitor = \"DP-2\" }))"`);
+            const pickerUnit = readFileSync(pickerService, "utf8");
+            const pickerExecStart = pickerUnit.split("\n").find((line) => line.startsWith("ExecStart="));
+            assert.ok(pickerExecStart.startsWith(`ExecStart=:${runPath} --say `), pickerExecStart);
+        }
+
+        const giProbe = spawnSync("python3", ["-c", "from gi.repository import GLib"], { encoding: "utf8" });
+        if (giProbe.status === 0) {
+            const py = [
+                "import json, sys",
+                "from gi.repository import GLib",
+                "kf = GLib.KeyFile.new()",
+                "kf.load_from_file(sys.argv[1], GLib.KeyFileFlags.NONE)",
+                "print(json.dumps({k: kf.get_string('Desktop Entry', k) for k in sys.argv[2:]}))"
+            ].join("\n");
+            const parseGlib = (file, keys) => {
+                const r = spawnSync("python3", ["-c", py, file, ...keys], { encoding: "utf8" });
+                assert.equal(r.status, 0, r.stderr);
+                return JSON.parse(r.stdout);
+            };
+            assert.deepEqual(parseGlib(join(autoDir, "kitty.desktop"), ["Exec", "X-MacShell-Exec"]),
+                { Exec: wrapped, "X-MacShell-Exec": base });
+            assert.deepEqual(parseGlib(join(autoDir, "picker.desktop"), ["Exec"]), { Exec: pickerExec });
+        }
+        assert.ok(generatorRan || giProbe.status === 0, "neither systemd generator nor GLib KeyFile available");
+    } finally {
+        rmSync(tmp, { recursive: true, force: true });
+    }
 }
 
 // File naming and generated desktop entries are safe and preserve background/original Exec metadata.
