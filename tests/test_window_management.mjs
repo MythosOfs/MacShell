@@ -325,6 +325,24 @@ const Gate = loadJs(gateJsSrc);
     }
     // a stalled frame (dt clamped to 50 ms by the caller) still lands exactly
     assert.equal(WM.springStep(0.5, 0, 1, 0.05).x < 1, true);
+    // closing (omega 55, rest within 2 %) is at rest within 8 frames (0.14 s) of a full-open start, never undershoots 0 and never reopens
+    {
+        let s = { x: 1, v: 0 }, t = 0, prev = 1;
+        while (s.x !== 0 && t < 0.5) { s = WM.springStep(s.x, s.v, 0, 1 / 60, 55, 0.02); t += 1 / 60; assert.ok(s.x >= 0 && s.x <= prev); prev = s.x; }
+        assert.ok(s.x === 0 && s.v === 0 && t <= 0.14, `close rested after ${t}`);
+        // the default rest threshold is unchanged for callers that pass no epsilon
+        let d = { x: 1, v: 0 }, td = 0;
+        while (d.x !== 0 && td < 2) { d = WM.springStep(d.x, d.v, 0, 1 / 60, 55); td += 1 / 60; }
+        assert.ok(td > t, "the strict default keeps a longer tail than the close threshold");
+    }
+    // both overlays wire the quick close (Mission Control spring step, Control Center spring response and rest epsilon)
+    {
+        const mc = readFileSync(new URL("../MacShell/MissionControl.qml", import.meta.url), "utf8");
+        const cc = readFileSync(new URL("../MacShell/ControlCenterPanel.qml", import.meta.url), "utf8");
+        assert.match(mc, /root\.target > 0 \? 17 : 55, root\.target > 0 \? 0 : 0\.02\)/);
+        assert.match(cc, /response: cc\.opening \? 0\.32 : 0\.1; epsilon: cc\.opening \? 0\.001 : 0\.02;/);
+        assert.match(cc, /visible: opacity > 0\.05/);
+    }
 }
 
 // open/close state (interrupt, close while a window closes) is checked black-box in tests/e2e/mission-control.sh

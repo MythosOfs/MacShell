@@ -995,8 +995,10 @@ class Ctx:
             return {}
         dt = max(b["t"] - a["t"], 1e-3)
         per_thread_cpu = {}
-        for name in ("QSGRenderThread", "qs:gl0", "qs:gdrv0", "qs"):
-            if name in ta and name in tb:
+        per_thread_wakeups = {}
+        for name in set(ta) & set(tb):
+            per_thread_wakeups[name] = round(max(0, tb[name]["ctx"] - ta[name]["ctx"]) / dt, 1)
+            if name in ("QSGRenderThread", "qs:gl0", "qs:gdrv0", "qs"):
                 per_thread_cpu[name] = round(max(0.0, tb[name]["cpu_s"] - ta[name]["cpu_s"]) * 1000 / dt, 2)
         res = {
             "seconds": round(dt, 2),
@@ -1012,6 +1014,7 @@ class Ctx:
             "fds": b["fds"],
             "children": len(self.descendants(self.qs.pid)),
             "per_thread_cpu_ms_per_s": per_thread_cpu,
+            "per_thread_wakeups_per_s": per_thread_wakeups,
             "loadavg_start": load0,
             "loadavg_end": load1,
             "active_gpu_jobs_start": gj0,
@@ -2828,6 +2831,7 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
                                               threads_sample_at_s=0.0, shell_start_t=ctx.qs_start_t)
             idle_meta.append({"iter": i, "layout": "overlap", "window_start_s": ov.get("window_start_s"),
                               "window_end_s": ov.get("window_end_s"),
+                              "per_thread_wakeups_per_s": ov.get("per_thread_wakeups_per_s"),
                               "loadavg_start": ov.get("loadavg_start"), "loadavg_end": ov.get("loadavg_end"),
                               "active_gpu_jobs_start": ov.get("active_gpu_jobs_start"),
                               "active_gpu_jobs_end": ov.get("active_gpu_jobs_end")})

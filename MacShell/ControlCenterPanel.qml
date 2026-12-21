@@ -34,11 +34,11 @@ Item {
                         // macOS), while the controls stretch up into place one row after another. Closing is a quicker spring.
                         readonly property bool opening: uiCtx.pop === "cc" && hostLoader.status === Loader.Ready
                         property int openSeq: 0
-                        // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.24 s close)
-                        Spring { id: ccOpenS; target: cc.opening ? 1 : 0; response: cc.opening ? 0.32 : 0.24; animated: !barCtx.reduceMotion }
+                        // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.1 s close: the layer only shrinks once the panel is gone, so a long tail is felt as a slow close)
+                        Spring { id: ccOpenS; target: cc.opening ? 1 : 0; response: cc.opening ? 0.32 : 0.1; epsilon: cc.opening ? 0.001 : 0.02; animated: !barCtx.reduceMotion }
                         readonly property real openT: ccOpenS.value
                         opacity: Math.max(0, Math.min(1, openT * 2.2))
-                        visible: opacity > 0
+                        visible: opacity > 0.05
                         // morph: the panel grows out of the button a little while it springs open
                         scale: cc.popScale * (0.94 + 0.06 * Math.min(1.0, openT))
                         transformOrigin: Item.TopRight
