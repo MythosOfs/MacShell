@@ -1,5 +1,5 @@
 import QtQuick
-import "shared/I18n.js" as I18n
+import "i18n.js" as I18n
 import "shared"
 
 Item {
@@ -164,7 +164,7 @@ Item {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: queryInput.text === ""
-                text: I18n.tr("Suchen")
+                text: I18n.tr("Find")
                 color: fb.pal.text3
                 font.family: fb.fontFamily
                 font.pixelSize: 13
@@ -185,7 +185,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: 66
             horizontalAlignment: Text.AlignRight
-            text: fb.regexError !== "" ? I18n.tr("Ungültig") : fb.matchLabel
+            text: fb.regexError !== "" ? I18n.tr("Invalid") : fb.matchLabel
             color: fb.regexError !== "" ? fb.pal.danger : fb.pal.text2
             font.family: "monospace"
             font.pixelSize: 12
@@ -246,7 +246,7 @@ Item {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: replaceInput.text === ""
-                text: I18n.tr("Ersetzen durch")
+                text: I18n.tr("Replace with")
                 color: fb.pal.text3
                 font.family: fb.fontFamily
                 font.pixelSize: 13
@@ -256,8 +256,8 @@ Item {
         Row {
             x: replaceBox.width + 8
             spacing: 6
-            BarButton { label: I18n.tr("Ersetzen"); onClicked: fb.replaceOneRequested() }
-            BarButton { label: I18n.tr("Alle ersetzen"); primary: true; onClicked: fb.replaceAllRequested() }
+            BarButton { label: I18n.tr("Replace"); onClicked: fb.replaceOneRequested() }
+            BarButton { label: I18n.tr("Replace All"); primary: true; onClicked: fb.replaceAllRequested() }
         }
     }
 }

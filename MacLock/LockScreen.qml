@@ -1831,7 +1831,7 @@ Item {
             // light wallpaper: no dark scrim behind the pill, so the pill itself carries the white text's contrast
             Rectangle {
                 anchors.fill: parent; radius: height / 2
-                color: Qt.rgba(0, 0, 0, 0.22)
+                color: Qt.rgba(0, 0, 0, 0.5)
                 visible: ls.lightWall
             }
             Rectangle {

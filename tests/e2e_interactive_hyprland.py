@@ -205,7 +205,7 @@ def safety_snapshot() -> dict:
             "tmp_entries_ours": ours, "cache_entries_ours": ours_cache}
 
 
-def compare_safety(pre: dict, post: dict) -> dict:
+def compare_safety(pre: dict, post: dict, own: tuple = ()) -> dict:
     def key(lst):
         return sorted((p["pid"], p["starttime"]) for p in lst)
     res = {
@@ -216,7 +216,8 @@ def compare_safety(pre: dict, post: dict) -> dict:
         "x11_live_socket_unchanged": all(post["x11_unix"].get(n, {}).get("inode") == v["inode"]
                                          for n, v in pre["x11_unix"].items() if n.startswith("X0")),
         "x11_entries_unchanged": sorted(pre["x11_unix"]) == sorted(post["x11_unix"]),
-        "tmp_clean": post["tmp_entries_ours"] == [] and post["cache_entries_ours"] == [],
+        # only this run's own dirs count: a parallel run of the harness owns its own msh-e2e.* dirs at the same time
+        "tmp_clean": not set(own) & set(post["tmp_entries_ours"] + post["cache_entries_ours"]),
     }
     # Other agents' jobs create and remove their own X sockets (e.g. X1) at any time; those are reported, not failed.
     # What must hold: the live X0 sockets keep their inodes and this stack never ran an X server (checked in outer).
@@ -364,6 +365,9 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
     shutil.copytree(src, cfg / "quickshell/MacShell", symlinks=True)
     if (src.parent / "shared").is_dir():
         shutil.copytree(src.parent / "shared", cfg / "quickshell/shared", symlinks=True)
+    for app in ("MacPreview", "MacText"):
+        if (src.parent / app).is_dir():
+            shutil.copytree(src.parent / app, cfg / "quickshell" / app, symlinks=True)
     wall = work / "wall.png"
     make_wallpaper(wall)
     (cfg / "macbar/settings.json").write_text(json.dumps(
@@ -379,6 +383,11 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
     (apps_dir / "e2e-term-beta.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=E2E Terminal Beta\nComment=Spotlight E2E Stub Beta\n"
         "Exec=e2e-app-launch term-beta\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n")
+    for app_id, icon in (("fw-alpha", "utilities-terminal"), ("fw-beta", "text-editor"), ("fw-gamma", "web-browser"),
+                         ("fw-full", "applications-games")):
+        (apps_dir / f"{app_id}.desktop").write_text(
+            f"[Desktop Entry]\nType=Application\nName={app_id}\nNoDisplay=true\nExec=e2e-app-launch {app_id}\nIcon={icon}\n"
+            f"StartupWMClass={app_id}\n")
     docs = work / "home/Documents"
     (docs / "term-alpha-notes.txt").write_text("Terminal alpha notes for Spotlight preview verification.\nLine two alpha.\n")
     (docs / "term-beta-report.txt").write_text("Terminal beta quarterly report for Spotlight preview diff.\nLine two beta.\n")
@@ -393,9 +402,22 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
     return {"wall": str(wall)}
 
 
+ICON_THEMES = ("Papirus", "WhiteSur", "Adwaita", "breeze", "Numix", "hicolor")
+
+
+def pick_icon_theme(data_dirs: tuple = ("/usr/local/share", "/usr/share")) -> str:
+    """First installed icon theme (E2E_ICON_THEME overrides); hicolor is the guaranteed last resort. Without a theme Qt draws
+    magenta missing-icon boxes in the private $HOME, which has no icon configuration of its own."""
+    wanted = os.environ.get("E2E_ICON_THEME", "")
+    for name in ((wanted,) if wanted else ()) + ICON_THEMES:
+        if any((Path(d) / "icons" / name / "index.theme").is_file() for d in data_dirs):
+            return name
+    return "hicolor"
+
+
 def clean_env(work: Path, rt: Path, lang: str) -> dict:
     home = work / "home"
-    icon = "Papirus" if Path("/usr/share/icons/Papirus/index.theme").exists() else "Adwaita"
+    icon = pick_icon_theme()
     return {
         "HOME": str(home), "USER": os.environ.get("USER", "e2e"), "LOGNAME": os.environ.get("USER", "e2e"),
         "LANG": lang, "PATH": f"{work}/stubs:/usr/local/bin:/usr/bin:/bin", "SHELL": "/bin/sh",
@@ -2689,6 +2711,55 @@ def s14_gamemode_fullscreen(ctx: Ctx, sc: Scenario):
     verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Game Mode S14")
 
 
+def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
+    """MacPreview and MacText start on a real file, float at a sane size, log no faults and exit with their window."""
+    from PIL import Image
+    docs = ctx.W / "home/Documents"
+    img = docs / "e2e-preview.png"
+    Image.effect_mandelbrot((640, 420), (-2.2, -1.2, 1.0, 1.2), 60).convert("RGB").save(img)
+    note = docs / "e2e-notes.md"
+    note.write_text("# E2E notes\n\n- alpha\n- beta\n\n```json\n{\"k\": [1, 2, 3]}\n```\n")
+    mon = next((m for m in ctx.hypr("j/monitors") or [] if m.get("name") == "DP-1"), {})
+    mw, mh = int(mon.get("width", SW)), int(mon.get("height", SH))
+    apps = (("MacPreview", "MACPREVIEW_FILE", img, lambda t: t == "Preview", "q", (520, 380)),
+            ("MacText", "MACTEXT_FILE", note, lambda t: t == "e2e-notes.md \u2014 MacText", "ctrl+q", (420, 300)))
+    for app, var, path, title_ok, quit_key, (min_w, min_h) in apps:
+        log = ctx.L / f"{app.lower()}.log"
+        proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell" / app)], stdout=open(log, "ab"),
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, **{var: str(path)}))
+        ctx.children.append(proc)
+        cl, ms = ctx.wait(lambda: next((c for c in ctx.clients() if title_ok(c.get("title", ""))), None), 20, 0.05)
+        sc.lat(f"{app}_window_ms", ms)
+        if not sc.check(f"{app} window appears", cl is not None):
+            proc.kill()
+            continue
+        time.sleep(1.5)       # the app floats, sizes and centres itself over ~0.7 s
+        cl = next((c for c in ctx.clients() if title_ok(c.get("title", ""))), cl)
+        (x, y), (w, h) = cl["at"], cl["size"]
+        sc.info[f"{app}_geometry"] = [x, y, w, h]
+        sc.check(f"{app} window is floating", cl.get("floating") is True)
+        sc.check(f"{app} window has a sensible size and sits on screen",
+                 min_w <= w <= mw and min_h <= h <= mh and 0 <= x and 0 <= y and x + w <= mw and y + h <= mh, f"{w}x{h}@{x},{y}")
+        ctx.inp.move(x + w // 2, y + h // 2)
+        time.sleep(0.6)
+        sc.shot(app.lower(), (x, y, w, h))
+        faults = classify_log_warnings([ln for ln in log.read_text(errors="replace").splitlines()
+                                        if "Quickshell was built against Qt" not in ln])
+        sc.check(f"{app} logs no runtime faults or QML warnings", not faults["faults"] and not faults["qml_warnings"],
+                 (faults["faults"] + faults["qml_warnings"])[:3])
+        ctx.inp.key(quit_key)
+        try:
+            proc.wait(6)
+            gone = True
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(5)
+            gone = False
+        sc.check(f"{app} exits with its window ({quit_key})", gone)
+        sc.check(f"{app} window is gone", ctx.wait(lambda: not any(title_ok(c.get("title", "")) for c in ctx.clients()), 3, 0.05)[0])
+    ctx.move_neutral()
+
+
 SCENARIOS = [
     ("S1", "Startup & layer health", s1_startup),
     ("S2", "MacBar menus & click-outside", s2_macbar),
@@ -2705,6 +2776,7 @@ SCENARIOS = [
     ("S13", "Notifications urgency, cap 4, hover pause & action log", s13_notifications_priority),
     ("S14", "Game Mode fullscreen focus, zero-jank & restore", s14_gamemode_fullscreen),
     ("S15", "Empty-desktop right click (non-consuming bind)", s15_empty_desktop_rightclick),
+    ("S16", "MacPreview & MacText on real files: float, size, no faults, clean exit", s16_preview_text_apps),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 
@@ -3098,7 +3170,7 @@ def outer(a) -> int:
         shutil.rmtree(work, ignore_errors=True)
         shutil.rmtree(rt, ignore_errors=True)
     post = safety_snapshot()
-    safety = compare_safety(pre, post)
+    safety = compare_safety(pre, post, (work.name, rt.name))
     safety["killed_stragglers"] = killed
     safety["stale_dirs_reaped_before_run"] = stale
     safety["stragglers_after_kill"] = leftovers

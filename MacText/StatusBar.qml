@@ -1,5 +1,5 @@
 import QtQuick
-import "shared/I18n.js" as I18n
+import "i18n.js" as I18n
 import "shared"
 
 Item {
@@ -71,16 +71,16 @@ Item {
         x: 12
         anchors.verticalCenter: parent.verticalCenter
         spacing: 0
-        StatusSeg { text: "Z " + sb.line + ", Sp " + sb.col }
+        StatusSeg { text: I18n.tr("Ln") + " " + sb.line + ", " + I18n.tr("Col") + " " + sb.col }
         StatusSeg { text: "  ·  "; color: sb.pal.text3 }
-        StatusSeg { text: sb.grouped(sb.charCount) + " " + I18n.tr("Zeichen") }
+        StatusSeg { text: sb.grouped(sb.charCount) + " " + I18n.tr("characters") }
         StatusSeg { text: "  ·  "; color: sb.pal.text3 }
         StatusSeg { text: sb.encoding; interactive: true; accent: sb.readOnly; onClicked: sb.encodingClicked() }
         StatusSeg { text: "  ·  "; color: sb.pal.text3 }
         StatusSeg { text: sb.eol; interactive: true; onClicked: sb.eolClicked() }
         StatusSeg { text: "  ·  "; color: sb.pal.text3 }
         StatusSeg { text: sb.syntaxLabel; interactive: true; onClicked: sb.syntaxClicked() }
-        StatusSeg { visible: sb.readOnly; text: "  ·  " + I18n.tr("Schreibgeschützt"); color: sb.pal.warn }
-        StatusSeg { visible: sb.truncated; text: "  ·  " + I18n.tr("Vorschau"); color: sb.pal.warn }
+        StatusSeg { visible: sb.readOnly; text: "  ·  " + I18n.tr("Read-only"); color: sb.pal.warn }
+        StatusSeg { visible: sb.truncated; text: "  ·  " + I18n.tr("Preview"); color: sb.pal.warn }
     }
 }

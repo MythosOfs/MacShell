@@ -2,7 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
-import "shared/I18n.js" as I18n
+import "i18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "docmodel.js" as Doc
 import "shared"
@@ -174,7 +174,7 @@ Scope {
 
     // ───────────── document state ─────────────
     property string docPath: ""
-    property string docName: I18n.tr("Unbenannt")
+    property string docName: I18n.tr("Untitled")
     property string savedText: ""
     readonly property bool dirty: ed.text !== savedText
     property string encoding: "UTF-8"
@@ -318,7 +318,7 @@ Scope {
         if (!o) {
             root.errorOpen = true;
             root.errorIsBinary = false;
-            root.errorText = I18n.tr("Datei konnte nicht gelesen werden.");
+            root.errorText = I18n.tr("Couldn't read the file.");
             return;
         }
         if (!o.ok) {
@@ -328,9 +328,9 @@ Scope {
             root.errorOpen = true;
             console.log("[mactext] error=" + String(o.error || "read"));
             root.errorIsBinary = o.error === "binary";
-            if (o.error === "binary") root.errorText = I18n.tr("Binärdatei – nicht als Text darstellbar.");
-            else if (o.error === "too-large") root.errorText = I18n.tr("Datei ist größer als 200 MiB.");
-            else root.errorText = I18n.tr("Datei konnte nicht geöffnet werden.") + " (" + String(o.error || "") + ")";
+            if (o.error === "binary") root.errorText = I18n.tr("Binary file – can't be shown as text.");
+            else if (o.error === "too-large") root.errorText = I18n.tr("File is larger than 200 MiB.");
+            else root.errorText = I18n.tr("Couldn't open the file.") + " (" + String(o.error || "") + ")";
             return;
         }
         root.errorOpen = false;
@@ -377,7 +377,7 @@ Scope {
                 stdinEnabled = false;
             } catch (e) {
                 root.saving = false;
-                root.errorText = I18n.tr("Speichern fehlgeschlagen.");
+                root.errorText = I18n.tr("Saving failed.");
                 root.errorOpen = true;
                 root.errorIsBinary = false;
             }
@@ -403,7 +403,7 @@ Scope {
             } else {
                 root.errorOpen = true;
                 root.errorIsBinary = false;
-                root.errorText = I18n.tr("Speichern fehlgeschlagen:") + " " + String(o && o.error ? o.error : "error");
+                root.errorText = I18n.tr("Saving failed:") + " " + String(o && o.error ? o.error : "error");
             }
         }
     }
@@ -451,16 +451,16 @@ Scope {
         dialogProc.mode = "open";
         dialogProc.out = "";
         var start = root.docPath !== "" ? root.docPath : (root.home + "/");
-        dialogProc.command = ["zenity", "--file-selection", "--title", I18n.tr("Datei öffnen"), "--filename", start];
+        dialogProc.command = ["zenity", "--file-selection", "--title", I18n.tr("Open File"), "--filename", start];
         dialogProc.running = true;
     }
 
     function saveAs() {
         dialogProc.mode = "save";
         dialogProc.out = "";
-        var start = root.docPath !== "" ? root.docPath : (root.home + "/" + (root.docName || "Unbenannt.txt"));
+        var start = root.docPath !== "" ? root.docPath : (root.home + "/" + (root.docName || "Untitled.txt"));
         dialogProc.command = ["zenity", "--file-selection", "--save", "--confirm-overwrite",
-                              "--title", I18n.tr("Speichern unter"), "--filename", start];
+                              "--title", I18n.tr("Save As"), "--filename", start];
         dialogProc.running = true;
     }
 
@@ -919,7 +919,7 @@ Scope {
                         anchors.fill: parent
                         anchors.margins: -6
                         hoverEnabled: true
-                        onEntered: root.showTip(I18n.tr("Bearbeitet"))
+                        onEntered: root.showTip(I18n.tr("Edited"))
                         onExited: root.hideTip()
                     }
                 }
@@ -980,10 +980,10 @@ Scope {
                             onExited: root.hideTip()
                         }
                     }
-                    ToolGlyph { glyph: "↵"; active: root.wrap; tip: I18n.tr("Zeilenumbruch (Alt+Z)"); onClicked: root.toggleWrap() }
-                    ToolGlyph { glyph: "#"; active: root.lineNumbers; tip: I18n.tr("Zeilennummern"); onClicked: root.toggleLineNumbers() }
+                    ToolGlyph { glyph: "↵"; active: root.wrap; tip: I18n.tr("Wrap Lines (Alt+Z)"); onClicked: root.toggleWrap() }
+                    ToolGlyph { glyph: "#"; active: root.lineNumbers; tip: I18n.tr("Line Numbers"); onClicked: root.toggleLineNumbers() }
                     ToolGlyph { glyph: "Aa"; active: !root.mono; tip: I18n.tr("Monospace / Proportional"); onClicked: root.toggleMono() }
-                    ToolGlyph { glyph: "⌕"; active: root.findOpen; tip: I18n.tr("Suchen (Ctrl+F)"); onClicked: root.findOpen ? root.closeFind() : root.openFind(false) }
+                    ToolGlyph { glyph: "⌕"; active: root.findOpen; tip: I18n.tr("Find (Ctrl+F)"); onClicked: root.findOpen ? root.closeFind() : root.openFind(false) }
                 }
             }
 
@@ -1024,7 +1024,7 @@ Scope {
                 Text {
                     x: 14
                     anchors.verticalCenter: parent.verticalCenter
-                    text: I18n.tr("Datei hat sich geändert")
+                    text: I18n.tr("File changed on disk")
                     color: root.pal.text
                     font.family: root.fw(Font.DemiBold)
                     font.pixelSize: 12
@@ -1034,8 +1034,8 @@ Scope {
                     anchors.rightMargin: 8
                     anchors.verticalCenter: parent.verticalCenter
                     spacing: 6
-                    SmallButton { label: I18n.tr("Behalten"); onClicked: root.keepOnDisk() }
-                    SmallButton { label: I18n.tr("Neu laden"); primary: true; onClicked: root.reloadFromDisk() }
+                    SmallButton { label: I18n.tr("Keep"); onClicked: root.keepOnDisk() }
+                    SmallButton { label: I18n.tr("Reload"); primary: true; onClicked: root.reloadFromDisk() }
                 }
             }
 
@@ -1057,8 +1057,8 @@ Scope {
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(60, parent.width - actions.width - 28)
                     text: root.fileReason === "large"
-                        ? I18n.tr("Große Datei – schreibgeschützt geöffnet")
-                        : I18n.tr("Schreibgeschützt – keine Schreibrechte")
+                        ? I18n.tr("Large file – opened read-only")
+                        : I18n.tr("Read-only – no write permission")
                     color: root.pal.text
                     font.family: root.fw(Font.DemiBold)
                     font.pixelSize: 12
@@ -1072,10 +1072,10 @@ Scope {
                     spacing: 6
                     SmallButton {
                         visible: root.fileReason === "large"
-                        label: I18n.tr("Trotzdem bearbeiten")
+                        label: I18n.tr("Edit Anyway")
                         onClicked: root.allowEditLarge()
                     }
-                    SmallButton { label: I18n.tr("Als Kopie speichern"); primary: true; onClicked: root.saveAs() }
+                    SmallButton { label: I18n.tr("Save a Copy"); primary: true; onClicked: root.saveAs() }
                 }
             }
 
@@ -1213,7 +1213,7 @@ Scope {
                         y: 28
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        text: I18n.tr("Datei kann nicht geöffnet werden")
+                        text: I18n.tr("Can't open file")
                         color: root.pal.text
                         font.family: root.fw(Font.DemiBold)
                         font.pixelSize: 16
@@ -1239,7 +1239,7 @@ Scope {
                         color: root.pal.accent
                         Text {
                             anchors.centerIn: parent
-                            text: I18n.tr("Schließen")
+                            text: I18n.tr("Close")
                             color: root.pal.onAccent
                             font.family: root.fw(Font.DemiBold)
                             font.pixelSize: 13
@@ -1270,7 +1270,7 @@ Scope {
                         y: 26
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
-                        text: I18n.tr("Änderungen speichern?")
+                        text: I18n.tr("Save changes?")
                         color: root.pal.text
                         font.family: root.fw(Font.DemiBold)
                         font.pixelSize: 16
@@ -1281,7 +1281,7 @@ Scope {
                         width: parent.width - 48
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
-                        text: I18n.tr("„%1“ hat ungespeicherte Änderungen.").replace("%1", root.docName)
+                        text: I18n.tr("“%1” has unsaved changes.").replace("%1", root.docName)
                         color: root.pal.text2
                         font.family: root.fam
                         font.pixelSize: 13
@@ -1312,9 +1312,9 @@ Scope {
                             }
                             MouseArea { id: dbMa; anchors.fill: parent; onClicked: db.clicked() }
                         }
-                        DialogButton { label: I18n.tr("Abbrechen"); onClicked: root.confirmCancel() }
-                        DialogButton { label: I18n.tr("Nicht speichern"); onClicked: root.confirmDiscard() }
-                        DialogButton { label: I18n.tr("Speichern"); primary: true; onClicked: root.confirmSave() }
+                        DialogButton { label: I18n.tr("Cancel"); onClicked: root.confirmCancel() }
+                        DialogButton { label: I18n.tr("Don't Save"); onClicked: root.confirmDiscard() }
+                        DialogButton { label: I18n.tr("Save"); primary: true; onClicked: root.confirmSave() }
                     }
                 }
             }
