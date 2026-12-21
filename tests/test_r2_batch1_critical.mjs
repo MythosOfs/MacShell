@@ -8,6 +8,7 @@ import { readFileSync, mkdtempSync, writeFileSync, chmodSync, rmSync } from "nod
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 
@@ -146,7 +147,7 @@ function extractQmlFunction(src, fnName) {
 
 // 5. SettingsWindow SysUpdate reports errors instead of false "up to date"
 {
-    const sw = read("MacShell/SettingsWindow.qml");
+    const sw = Object.values(loadSources()).join("\n");
     const paneIdx = sw.indexOf("id: paneSysUpdate");
     assert.notEqual(paneIdx, -1, "paneSysUpdate not found");
     const paneSrc = sw.slice(paneIdx, paneIdx + 3500);

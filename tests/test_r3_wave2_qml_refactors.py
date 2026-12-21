@@ -171,6 +171,8 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
                 ("MacShell/GifWidget.qml", "AnimatedImage", "source"),
                 ("MacShell/ImageWidget.qml", "Image", "source"),
                 ("MacShell/MacBarScreen.qml", "Image", "source"),
+                ("MacShell/SettingsPaneDock.qml", "Image", "source"),
+                ("MacShell/SettingsControls.qml", "Image", "source"),
             }
             base_keys = {key_of(e) for e in base_entries}
             cur_keys = {key_of(e) for e in entries}

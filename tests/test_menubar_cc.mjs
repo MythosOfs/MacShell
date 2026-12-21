@@ -1,6 +1,7 @@
 // Unit tests for Roadmap #2 (Menu Bar, Control Center, Focus Modes) & perf gates.   node tests/test_menubar_cc.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 function loadPragmaLib(relPath, exportsList) {
     const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
@@ -208,7 +209,7 @@ assert.ok(clockWidget.includes("running: !w.preview && w.visible && !w.occluded"
 const clockApp = readFileSync(new URL("../MacShell/ClockApp.qml", import.meta.url), "utf8");
 assert.ok(clockApp.includes("running: root.needsFastClock || root.hasEnabledAlarms"), "ClockApp tick timer must pause when idle");
 
-const settingsWin = readFileSync(new URL("../MacShell/SettingsWindow.qml", import.meta.url), "utf8");
+const settingsWin = Object.values(loadSources()).join("\n");
 assert.ok(settingsWin.includes("live: prefsWindow.visible && root.settingsGlass"), "SettingsWindow ShaderEffectSources must be gated on visible");
 assert.ok(settingsWin.includes("Focus Profiles"), "SettingsWindow Focus Profiles UI missing");
 assert.ok(settingsWin.includes("Automatically hide and show the menu bar"), "SettingsWindow Auto-hide UI missing");

@@ -2,6 +2,7 @@
 // double activation, missing saved state, viewport fit for Control Center / Spotlight, and wiring.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const loadLib = (rel, names) => {
@@ -32,7 +33,7 @@ const barSrc = read("MacShell/MacBar.qml");
 assert.match(barSrc, /readonly property real uiScale: Math\.max\(0\.5, Math\.min\(2\.0, /, "MacBar uiScale cap must be 2.0");
 assert.match(barSrc, /readonly property real barWidgetScale: Math\.max\(0\.45, Math\.min\(2\.0, /, "MacBar barWidgetScale cap must be 2.0");
 assert.match(barSrc, /readonly property real barPopupScale: Math\.max\(0\.5, Math\.min\(1\.65, /, "MacBar barPopupScale cap must be 1.65");
-const settingsSrc = read("MacShell/SettingsWindow.qml");
+const settingsSrc = Object.values(loadSources()).join("\n");
 assert.match(settingsSrc, /from: 0\.5; to: 2\.0; stepSize: 0\.05/, "menu bar UI scale slider must reach 2.0x");
 assert.match(settingsSrc, /from: 1\.25; to: 2\.0; stepSize: 0\.05/, "TV scale slider must cover 1.25x..2.0x");
 

@@ -1,6 +1,7 @@
 // Battery popover energy list (MenuBar.energyHogs), Accessibility borders/contrast and the tray hover tooltip (Item 370 Batch B)
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const src = read("MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/m, "");
@@ -35,7 +36,7 @@ assert.deepEqual(energyHogs(stat(1, "a", 0, 0, 0), 20, 3), []);
 // ── QML wiring (source invariants) ──
 const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
 const batPopSrc = read("MacShell/BatteryPopover.qml");
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 // both settings persist with the rest of the bar settings
 const keys = bar.match(/settingKeys: \[([\s\S]*?)\]/);
 assert.ok(keys && /"showBorders"/.test(keys[1]) && /"increaseContrast"/.test(keys[1]), "showBorders/increaseContrast not persisted");

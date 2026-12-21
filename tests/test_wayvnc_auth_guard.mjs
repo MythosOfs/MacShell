@@ -4,8 +4,9 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync } from "
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
-const qml = readFileSync(new URL("../MacShell/SettingsWindow.qml", import.meta.url), "utf8");
+const qml = Object.values(loadSources()).join("\n");
 
 // Pulls `function name(args) { ... }` out of QML by brace depth (same approach as test_input_safety.mjs).
 function extract(source, name) {

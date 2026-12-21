@@ -2,6 +2,7 @@
 // Black-box: the decision functions are lifted out of the QML / DockLogic and fed inputs; the wiring is checked in the sources.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ") {
@@ -37,7 +38,7 @@ assert.equal((visual.match(/darkGlass: v\.darkText/g) || []).length, 6, "white t
 for (const f of ["WeatherWidget", "CalendarWidget", "ClockWidget", "PlayerWidget", "CardWidget", "SystemMonitorWidget"])
     assert.match(read(`MacShell/${f}.qml`), /property color tintColor: "transparent"[\s\S]*color: w\.tintColor/, `${f} draws the tint layer`);
 
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 const typeRows = settings.match(/\{ type: "[a-z]+",[^\n]*styles: \[[^\n]*\] \}/g) || [];
 assert.equal(typeRows.length, 13, "widget type table");
 for (const row of typeRows) {

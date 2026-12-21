@@ -4,9 +4,10 @@ import { readFileSync, writeFileSync, mkdtempSync, existsSync, readdirSync } fro
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 // MacDock.qml plus the Settings window extracted from it (slotCmd lives there now)
-const qml = ["MacDock.qml", "SettingsWindow.qml"].map(f => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const qml = [readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8"), ...Object.values(loadSources())].join("\n");
 
 // normalizeModeEntry
 const fs = qml.indexOf("function normalizeModeEntry(");

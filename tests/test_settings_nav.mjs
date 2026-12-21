@@ -1,12 +1,13 @@
 // System Settings navigation (SettingsNav.js): sidebar groups, live search over panes and single settings, history, and the
-// generated settings index staying in sync with SettingsWindow.qml.
+// generated settings index staying in sync with SettingsWindow.qml and its SettingsPane*.qml pages.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { regenerate } from "../scripts/gen-settings-index.mjs";
+import { loadSources, paneFiles, regenerate } from "../scripts/gen-settings-index.mjs";
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const navSrc = read("MacShell/SettingsNav.js");
-const qml = read("MacShell/SettingsWindow.qml");
+const sources = loadSources();
+const qml = sources["SettingsWindow.qml"];
 const Nav = new Function(`${navSrc.replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { GROUPS, INDEX, sidebarOrder, sidebarModel, score, go, back, forward };`)();
 
 // the panes as the shell defines them (MacDock.qml settingsPanes)
@@ -17,17 +18,17 @@ const panes = new Function(`return ${lit[1]};`)();
 const ids = panes.map(p => p.id);
 const idx = id => ids.indexOf(id);
 
-// 1. index is generated from the current SettingsWindow.qml
-assert.equal(regenerate(navSrc, qml), navSrc, "SettingsNav.js index is stale: run node scripts/gen-settings-index.mjs");
+// 1. index is generated from the current SettingsWindow.qml + SettingsPane*.qml
+assert.equal(regenerate(navSrc, sources), navSrc, "SettingsNav.js index is stale: run node scripts/gen-settings-index.mjs");
 
 // 2. every pane reachable: once in the sidebar, has a page component, and has searchable rows
 const order = Nav.sidebarOrder(panes);
 assert.deepEqual(order.map(e => e.i).sort((a, b) => a - b), panes.map((_, i) => i), "each pane exactly once in the sidebar");
-const map = /sourceComponent: \(\{([\s\S]*?)\}\)\[prefsWindow\.panes/.exec(qml)[1];
+const pages = new Map(paneFiles(sources).map(([id, file, cid]) => [id, [file, cid]]));
 for (const id of ids) {
-    const m = new RegExp(`\\b${id}: (pane\\w+)`).exec(map);
-    assert.ok(m, `pane ${id} has no page in the content Loader`);
-    assert.ok(qml.includes(`id: ${m[1]}\n`), `page component ${m[1]} missing`);
+    const pg = pages.get(id);
+    assert.ok(pg, `pane ${id} has no page in the content Loader`);
+    if (pg[1]) assert.ok(sources[pg[0]].includes(`id: ${pg[1]}\n`), `page component ${pg[1]} missing in ${pg[0]}`);
 }
 // pages whose rows are all dynamic (network list, Control Center modules) are found by their name and keywords only
 const noRows = ids.filter(id => !Nav.INDEX.some(e => e.p === id));

@@ -2,12 +2,13 @@
 // where the energy mode badge kept it visible without a battery.   node tests/test_battery_bar_toggle.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const MB = new Function(`${read("MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/m, "")}
 return { hideableBarItem, batteryItemShown };`)();
 const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 
 // on: laptop with a battery, desktop with only the energy badge; off: the toggle wins, nothing to show
 assert.equal(MB.batteryItemShown(true, true, ""), true);

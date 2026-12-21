@@ -4,11 +4,12 @@ import assert from "node:assert/strict";
 import { readFileSync, readdirSync, statSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 import { join } from "node:path";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const shell = read("MacShell/shell.qml");
 const bar = read("MacShell/MacBar.qml");
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 
 // The monitor/client probe runs in one process. It used to be a shell plus two hyprctl
 // spawns (three processes per poll) on the fallback path and on every coverage check.

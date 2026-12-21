@@ -5,10 +5,11 @@
 // 4. Mission Control warm hold shortened (the screenshot gate is covered in test_spike_fixes_469.py)
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const bar = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml");
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 const mc = read("MacShell/MissionControl.qml");
 
 // ── 1. Tone caching ──

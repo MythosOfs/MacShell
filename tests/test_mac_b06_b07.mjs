@@ -5,6 +5,7 @@ import { readFileSync, mkdtempSync, mkdirSync, writeFileSync, chmodSync, existsS
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const between = (text, start, end) => {
@@ -130,7 +131,7 @@ for (const [file, id] of [["MacShell/MacBar.qml", "gsettingsMonitor"], ["MacShel
 
 // MAC-034: the Bluetooth pane no longer calls the removed bar.refreshBt(), and still scans on open
 {
-    const settings = read("MacShell/SettingsWindow.qml");
+    const settings = Object.values(loadSources()).join("\n");
     assert.ok(!settings.includes("refreshBt"), "bar.refreshBt() was removed from MacBar");
     assert.ok(!bar.includes("refreshBt"));
     assert.ok(settings.includes("Component.onCompleted: { if (bar) bar.scanBt(); }"));

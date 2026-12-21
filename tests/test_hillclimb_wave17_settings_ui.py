@@ -239,7 +239,7 @@ class Wave17HelperExecutionTests(unittest.TestCase):
             'in_de && tolower($0) ~ /^hidden=/{if(!wrote){print "Hidden=" val; wrote=1} next} '
             '{print} END{if(in_de && !wrote) print "Hidden=" val}'
         )
-        sw = SETTINGS.read_text(encoding="utf-8")
+        sw = "\n".join(p.read_text(encoding="utf-8") for p in [SETTINGS, SETTINGS.with_name("SettingsControls.qml"), *sorted(SETTINGS.parent.glob("SettingsPane*.qml"))])
         self.assertIn(r'in_de=($0==\"[Desktop Entry]\")', sw)
         with tempfile.TemporaryDirectory() as d:
             f = pathlib.Path(d) / "demo.desktop"
@@ -279,7 +279,7 @@ class Wave17HelperExecutionTests(unittest.TestCase):
 
     def test_face_atomic_write_preserves_existing_on_failure(self):
         """BUG-144: failed magick must not truncate existing ~/.face or leave temp files behind."""
-        sw = SETTINGS.read_text(encoding="utf-8")
+        sw = "\n".join(p.read_text(encoding="utf-8") for p in [SETTINGS, SETTINGS.with_name("SettingsControls.qml"), *sorted(SETTINGS.parent.glob("SettingsPane*.qml"))])
         self.assertIn(r'mktemp \"$HOME/.face.XXXXXX\"', sw)
         with tempfile.TemporaryDirectory() as d:
             bin_dir = pathlib.Path(d) / "bin"

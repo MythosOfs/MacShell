@@ -4,6 +4,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = (rel) => readFileSync(join(root, rel), "utf8");
@@ -68,7 +69,7 @@ function extractFn(src, name) {
 
 // ── SettingsWindow.qml ──
 {
-    const sw = read("MacShell/SettingsWindow.qml");
+    const sw = Object.values(loadSources()).join("\n");
     // BUG-014: Lua hl.config instead of legacy hyprctl keyword cursor:zoom_factor
     assert.doesNotMatch(sw, /"keyword",\s*"cursor:zoom_factor"/, "legacy hyprctl keyword cursor:zoom_factor removed");
     assert.match(sw, /"hyprctl",\s*"eval",\s*"hl\.config\(\{ cursor = \{ zoom_factor = /, "uses Lua hl.config cursor.zoom_factor");

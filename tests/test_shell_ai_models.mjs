@@ -1,6 +1,7 @@
 // System Settings → Spotlight → Model pop-up: short model names, which item is chosen, and the wiring that stores the path.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const src = read("MacShell/ShellAiModels.js").replace(/^\s*\.pragma\s+library\s*/m, "");
@@ -42,7 +43,7 @@ assert.equal(choice([], "", false), 0);
 assert.equal(choice([], "/x.gguf", false), 1);
 
 // Settings wiring: Auto stores "", a model its exact path, Custom path… only shows the field (stores what is typed there)
-const qml = read("MacShell/SettingsWindow.qml");
+const qml = Object.values(loadSources()).join("\n");
 const row = qml.slice(qml.indexOf("id: modelRow"), qml.indexOf('I18n.tr("Local endpoint")'));
 const onPicked = row.slice(row.indexOf("onPicked: i => {") + "onPicked: i => {".length, row.indexOf("}\n", row.indexOf("onPicked:")));
 const pick = (i, aiModel) => {

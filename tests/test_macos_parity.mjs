@@ -42,7 +42,7 @@ assert.ok(desk.includes("WlrKeyboardFocus.OnDemand") && desk.includes("desktopKe
 const cap = read("MacShell/CaptureSuite.qml");
 const dlg = read("MacShell/SystemDialogs.qml");
 const pk = read("MacShell/PolkitAuth.qml");
-const sw = read("MacShell/SettingsWindow.qml");
+const sw = Object.values(loadSources()).join("\n");
 assert.ok(cap.includes("swipeX") && cap.includes("root.markupText") && cap.includes("delaySecs"), "CaptureSuite macOS swipe-to-dismiss / text markup / delay parity missing");
 assert.ok(dlg.includes("Force Quit Applications") && dlg.includes("Activity Monitor"), "Force Quit & Activity Monitor parity missing");
 assert.ok(pk.includes("Authentication Required") && pk.includes('["/usr/bin/sudo", "-k", "-S", "-v"]'), "Polkit password auth parity missing");
@@ -61,6 +61,7 @@ assert.ok(lock.includes("aerialFreezeT") && !lock.includes("MacShell/"), "MacLoc
 
 // Zero literal float font.pixelSize assignments (Qt6 QML fails at runtime with "int expected")
 import { readdirSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 for (const dir of ["MacShell", "MacLock"]) {
     for (const f of readdirSync(new URL(`../${dir}`, import.meta.url))) {
         if (!f.endsWith(".qml")) continue;

@@ -266,7 +266,7 @@
     "reason": "UI/data Image.source binding in PlayerArt.qml (bind:source)"
   },
   {
-    "file": "MacShell/SettingsWindow.qml",
+    "file": "MacShell/SettingsPaneDock.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "11530c9a8f75e7f41ed02384745310e801f37aca095b978f6a0e0bd075518407",
@@ -274,13 +274,13 @@
     "kind": "BIND",
     "property": "source",
     "expr_sha256": "19e3ac18e03f1885751c4c18642dc7f572c30e5a48978fa47c7ff7f7a3fdc4e5",
-    "rhs_deps_sha256": "646ee088595e772af8520fb5ac51bb9c5e19e9bd99595128ad851ee9407bb0c4",
+    "rhs_deps_sha256": "99c56a7d02c0ea6d0586e8a3027f5bd26beb753a8fea530ebea86ecec680b88a",
     "expected_count": 1,
     "expr_preview": "root.iconSrc(pi.modelData.icon)",
-    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SettingsPaneDock.qml (bind:source)"
   },
   {
-    "file": "MacShell/SettingsWindow.qml",
+    "file": "MacShell/SettingsControls.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "1da778ce522cf595f5d809c5bd91d9ac2c06799bb0a960608ad3071a3e784a4b",
@@ -291,7 +291,7 @@
     "rhs_deps_sha256": "none",
     "expected_count": 1,
     "expr_preview": "r.iconSource",
-    "reason": "UI/data Image.source binding in SettingsWindow.qml (bind:source)"
+    "reason": "UI/data Image.source binding in SettingsControls.qml (bind:source)"
   },
   {
     "file": "MacShell/SpotlightPanel.qml",

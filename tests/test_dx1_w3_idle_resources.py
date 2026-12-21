@@ -271,7 +271,7 @@ class MacBarIdleGates(unittest.TestCase):
         # the only callers are Settings (delayed, while its window is shown) and its button: nothing fetches at login
         self.assertEqual(MACBAR.count("checkForUpdates("), 1)
         for f in SHELL.glob("*.qml"):
-            if f.name not in ("MacBar.qml", "SettingsWindow.qml"):
+            if f.name not in ("MacBar.qml", "SettingsWindow.qml", "SettingsPaneGeneral.qml"):
                 self.assertNotIn("checkForUpdates(", f.read_text(encoding="utf-8"), f.name)
 
     def test_airplane_follows_rfkill(self):

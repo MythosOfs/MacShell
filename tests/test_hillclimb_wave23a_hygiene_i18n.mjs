@@ -1,6 +1,7 @@
 // Hillclimb Wave 23A (Item 546): hygiene, AI-BUG-010 dropdown, Wave-10/AI-Wave-2A follow-ups and ru/es key parity.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") + ";return strings;")();
@@ -52,7 +53,7 @@ const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") +
 
 // ── AI-BUG-010: the Settings dropdown ships only chat models ──
 {
-    const qml = read("MacShell/SettingsWindow.qml");
+    const qml = Object.values(loadSources()).join("\n");
     const start = qml.indexOf("readonly property var models: (spotCard.sc ? spotCard.sc.models : []).filter(function (m) {");
     assert.ok(start >= 0, "chat-model filter missing on modelRow");
     const bodyStart = qml.indexOf("{", start) + 1;

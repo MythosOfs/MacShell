@@ -2,6 +2,7 @@
 // Black-box: decision functions are lifted out of the QML and fed inputs; the wiring is checked in the sources.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ", env = {}) {
@@ -83,7 +84,7 @@ assert.match(lock, /\+ \(ls\.bigClock \? "" : "  " \+ ls\.timeStr\)/, "without t
 assert.match(read("MacLock/shell.qml"), /s: \.lockClockScope\}/, "MacLock reads the scope from the settings");
 assert.match(bar, /"lockClockScope"/, "the scope persists");
 
-const sw = read("MacShell/SettingsWindow.qml");
+const sw = Object.values(loadSources()).join("\n");
 assert.match(sw, /I18n\.tr\("Show large clock"\)/);
 assert.match(sw, /readonly property var ids: \["never", "lock", "both"\]/, "Never | On Lock Screen | On Screen Saver and Lock Screen");
 assert.match(sw, /s: b\.lockClockScope \}\);/, "Preview passes the scope to MacLock");

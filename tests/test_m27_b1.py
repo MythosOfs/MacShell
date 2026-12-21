@@ -166,7 +166,7 @@ class ReduceTransparency(unittest.TestCase):
         src = BAR.read_text()
         keys = re.search(r"readonly property var settingKeys: \[(.*?)\]", src, re.S).group(1)
         self.assertIn('"reduceTransparency"', keys)
-        sw = (MACSHELL / "SettingsWindow.qml").read_text()
+        sw = "\n".join(p.read_text() for p in [MACSHELL / "SettingsWindow.qml", MACSHELL / "SettingsControls.qml", *sorted(MACSHELL.glob("SettingsPane*.qml"))])
         acc = sw[sw.index("id: paneAccessibility"):]
         motion = acc.index('I18n.tr("Reduce motion")')
         transp = acc.index('I18n.tr("Reduce transparency")')
@@ -190,7 +190,7 @@ def block_after(src, opener):
 
 class Strings(unittest.TestCase):
     def test_settings_strings_translated_and_lua_rule(self):
-        sw = (MACSHELL / "SettingsWindow.qml").read_text()
+        sw = "\n".join(p.read_text() for p in [MACSHELL / "SettingsWindow.qml", MACSHELL / "SettingsControls.qml", *sorted(MACSHELL.glob("SettingsPane*.qml"))])
         self.assertNotIn("layerrule = blur, macbarbg", sw)
         self.assertIn('hl.layer_rule({ name = \\"macbarbg\\", match = { namespace = \\"macbarbg\\" }, blur = true', sw)
         keys = [

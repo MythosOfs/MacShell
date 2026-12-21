@@ -1,6 +1,7 @@
 // Runs the idle-polling gate helpers from MacBar.qml / MacDock.qml.   node tests/test_idle_polling_gates.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const readBar = () => ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 
@@ -151,7 +152,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const shellQml = rf("../MacShell/shell.qml");
     const barQml = readBar();
     const dockQml = rf("../MacShell/MacDock.qml");
-    const settingsQml = rf("../MacShell/SettingsWindow.qml");
+    const settingsQml = Object.values(loadSources()).join("\n");
 
     // 1a-1 / 1a-2 / 1a-6: MALLOC_CONF THP mitigation on startup paths + env template
     assert.match(installSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0\}"$/m);

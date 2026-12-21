@@ -3,6 +3,7 @@
 // preview, disabled rows, one active-pane Loader). Structural checks plus the real JS pulled out of the QML and executed.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 // the balanced {...} or [...] that starts at `open` (an index of "{" or "[")
@@ -31,7 +32,7 @@ const cc = read("MacShell/ControlCenterPanel.qml");
 const notif = read("MacShell/NotifCenterPanel.qml");
 const notifBody = read("MacShell/NotifBody.qml");
 const spot = read("MacShell/SpotlightPanel.qml");
-const settings = read("MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 
 // ── V2: a 2-column pill has room for "Game Mode" without an ellipsis ──
 {
@@ -180,7 +181,8 @@ const settings = read("MacShell/SettingsWindow.qml");
 {
     // one Loader builds only the shown pane (pane coverage itself is pinned by test_settings_nav.mjs)
     const ld = settings.slice(settings.indexOf("id: paneLoader"), settings.indexOf("onLoaded: fadeIn.restart()"));
-    assert.match(ld, /sourceComponent: \(\{[\s\S]*\}\)\[prefsWindow\.panes\[prefsWindow\.cur\]\.id\]/, "a Component per pane, picked by id");
+    assert.match(ld, /readonly property string pane: prefsWindow\.panes\[prefsWindow\.cur\]\.id\n/, "the shown pane is picked by id");
+    assert.match(ld, /paneLoader\.setSource\(Qt\.resolvedUrl\("SettingsPane\w+\.qml"\), \{ ctx: prefsWindow, paneId: paneLoader\.pane \}\)/, "a page file per pane, loaded by URL");
     assert.match(ld, /active: prefsWindow\.visible/, "nothing is built while the window is closed");
     assert.match(ld, /asynchronous: true/, "pane instantiation stays off the open path");
     assert.equal((settings.match(/id: paneLoader/g) || []).length, 1);
@@ -199,7 +201,7 @@ const settings = read("MacShell/SettingsWindow.qml");
     assert.match(settings, /radius: windowFrame\.radius - sidebar\.inset/, "concentric sidebar corners");
 
     // V14c: General opens with a header card (row order below stays as the generated search index expects)
-    const general = after(settings, "id: paneGeneral", "{");
+    const general = loadSources()["SettingsPaneGeneral.qml"];
     const head = general.indexOf("id: genHead"), upd = general.indexOf('I18n.tr("Software Update")'), lang = general.indexOf('I18n.tr("Language")');
     assert.ok(head > 0 && head < lang && lang < upd, "the header comes first");
     assert.equal((general.match(/I18n\.tr\("Software Update"\)/g) || []).length, 1);
@@ -220,7 +222,7 @@ const settings = read("MacShell/SettingsWindow.qml");
     // V14e: disabled Icon Tint rows stay readable
     const tint = settings.slice(settings.indexOf('I18n.tr("Icon Tint")'), settings.indexOf('I18n.tr("Unified icon grid")'));
     const ops = [...tint.matchAll(/opacity: root\.iconTint \? 1 : ([\d.]+)/g)].map((m) => Number(m[1]));
-    assert.equal(ops.length, 2);
+    assert.equal(ops.length, 1);
     for (const o of ops) assert.ok(o >= 0.58, `disabled tint opacity ${o}`);
 }
 

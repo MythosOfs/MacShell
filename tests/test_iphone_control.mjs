@@ -3,10 +3,11 @@
 //   node tests/test_iphone_control.mjs
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const bar = read("../MacShell/MacBar.qml");
-const settings = read("../MacShell/SettingsWindow.qml");
+const settings = Object.values(loadSources()).join("\n");
 const lua = read("../MacShell/macshell.lua");
 
 function block(src, marker, open = "{", close = "}") {

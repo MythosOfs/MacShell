@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import vm from "node:vm";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const wmJsSrc = read("../MacShell/WindowMgmt.js").replace(/^\s*\.pragma\s+library\s*/m, "");
@@ -11,7 +12,7 @@ const shellQml = read("../MacShell/shell.qml");
 const decorQml = read("../MacShell/WindowDecor.qml");
 const barQml = read("../MacShell/MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
 const dockQml = read("../MacShell/MacDock.qml");
-const settingsQml = read("../MacShell/SettingsWindow.qml");
+const settingsQml = Object.values(loadSources()).join("\n");
 const desktopQml = read("../MacShell/Desktop.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const gateJsSrc = read("../MacShell/CaptureGate.js").replace(/^\s*\.pragma\s+library\s*/m, "");

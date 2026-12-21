@@ -1,6 +1,7 @@
 // Unit tests for Roadmap #6 (CaptureSuite, PolkitAuth, SystemDialogs, and all 8 System Settings panes).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 function loadPragmaLib(relPath, exportsList) {
     const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
@@ -38,7 +39,7 @@ const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "u
 for (const t of ["capture", "forcequit", "activity", "polkit"]) {
     assert.ok(shell.includes(`target: "${t}"`), `shell.qml missing IPC target ${t}`);
 }
-const settings = readFileSync(new URL("../MacShell/SettingsWindow.qml", import.meta.url), "utf8");
+const settings = Object.values(loadSources()).join("\n");
 for (const p of ["paneStorage", "panePrivacy", "paneAccessibility", "paneLoginItems", "paneDateTime", "panePrinters", "paneSharing", "paneSysUpdate"]) {
     assert.ok(settings.includes(`id: ${p}`), `SettingsWindow.qml missing ${p}`);
 }

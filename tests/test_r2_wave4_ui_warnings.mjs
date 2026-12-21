@@ -14,6 +14,7 @@ import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const ROOT = process.cwd();
 const read = (rel) => fs.readFileSync(path.join(ROOT, rel), "utf8");
@@ -238,7 +239,7 @@ function parseRgba(expr) {
 
 // ── R2-BUG-007: SettingsWindow General tab polish & initials fallback ──
 {
-  const src = read("MacShell/SettingsWindow.qml");
+  const src = Object.values(loadSources()).join("\n");
   assert.match(
     src,
     /readonly property bool hasIcon:\s*String\(r\.iconSource\s*\|\|\s*""\)\.trim\(\)\s*!==\s*""/,

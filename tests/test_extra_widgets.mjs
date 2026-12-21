@@ -1,11 +1,12 @@
 // Verifies all ExtraWidgets types are registered in MacWidgets and Settings, and interactive ones capture clicks.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const extraQml = read("../MacShell/ExtraWidgets.qml");
 const widgetsQml = read("../MacShell/MacWidgets.qml");
-const settingsQml = read("../MacShell/SettingsWindow.qml");
+const settingsQml = Object.values(loadSources()).join("\n");
 
 const compMatch = extraQml.match(/function comp\(type\)\s*\{\s*return \(\{([^}]+)\}\)\[type\]/);
 assert.ok(compMatch, "ExtraWidgets.comp(type) mapping must exist");
