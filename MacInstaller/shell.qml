@@ -632,14 +632,13 @@ Scope {
             interval: 180; repeat: false
             onTriggered: win.pillSettle = false
         }
-        onVisibleChanged: if (visible) win.pokePill()
         onCurChanged: { flick.contentY = 0; win.pokePill(); }
 
         Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: { if (root.confirmUninstall) root.confirmUninstall = false; else Qt.quit(); } }
 
         // floats and centres itself, with no Hyprland border (the window draws its own edge)
         property int floatTries: 0
-        onVisibleChanged: if (visible) { floatTries = 0; floatTimer.restart(); }
+        onVisibleChanged: if (visible) { win.pokePill(); floatTries = 0; floatTimer.restart(); }
         Timer {
             id: floatTimer
             interval: 60

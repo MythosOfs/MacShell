@@ -109,6 +109,8 @@ Scope {
         return I18n.tr(s);
     }
 
+    readonly property int defaultWidth: 1100
+    readonly property int defaultHeight: 700
     property string filePath: ""
     property url imageSource: ""
     property string fileName: "Preview"
@@ -456,7 +458,7 @@ Scope {
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "18", ' + sel + ' })');
             if (root.floatTries >= 2) {
-                Hyprland.dispatch('hl.dsp.window.resize({ x = ' + win.width + ', y = ' + win.height + ', "exact", ' + sel + ' })');
+                Hyprland.dispatch('hl.dsp.window.resize({ x = ' + root.defaultWidth + ', y = ' + root.defaultHeight + ', "exact", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
             }
             if (++root.floatTries >= 12) stop();
@@ -466,8 +468,8 @@ Scope {
     Window {
         id: win
         title: "Preview"
-        width: 1100
-        height: 700
+        width: root.defaultWidth
+        height: root.defaultHeight
         minimumWidth: 520
         minimumHeight: 380
         visible: true

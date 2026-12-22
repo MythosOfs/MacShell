@@ -2611,7 +2611,8 @@ Scope {
                                 property bool hoverSettled: false
                                 Timer { id: tipDwell; interval: 90; running: ma.containsMouse && !cell.isSep; onTriggered: cell.hoverSettled = true }
                                 Connections { target: ma; function onContainsMouseChanged() { if (!ma.containsMouse) cell.hoverSettled = false; } }
-                                readonly property bool tipOn: root.showLabels && !cell.isSep && cell.hoverSettled && ma.containsMouse && !ma.pressed && !ui.menuOpen && !ui.dragging
+                                Connections { target: ui; function onStackOpenChanged() { cell.hoverSettled = false; } }
+                                readonly property bool tipOn: root.showLabels && !cell.isSep && cell.hoverSettled && ma.containsMouse && !ma.pressed && !ui.menuOpen && !ui.stackOpen && !ui.dragging
                                 Loader {
                                     id: tip
                                     z: 10

@@ -154,6 +154,8 @@ Scope {
         visible: false
         color: "transparent"
         flags: Qt.Window | Qt.FramelessWindowHint
+        // a window built by a Loader would inherit the Loader's window as transient parent and never get mapped
+        transientParent: null
 
         onVisibleChanged: if (visible) { root.refresh(); floatTries = 0; floatTimer.restart(); }
         property int floatTries: 0
@@ -165,7 +167,12 @@ Scope {
             interval: 60
             repeat: true
             onTriggered: {
-                // the compositor maps the window a moment after it becomes visible: send the dispatches a few times
+                if (!win.visible) { stop(); return; }
+                var mapped = false, cs = (root.hub && root.hub.glassClients) || (root.bar && root.bar.glassClients) || [];
+                for (var i = 0; i < cs.length; i++) {
+                    if (cs[i].title === win.title && cs[i].mapped) { mapped = true; break; }
+                }
+                if (!mapped) { if (++win.floatTries >= 12) stop(); return; }
                 var sel = 'window = "title:^(' + win.title + ')$"';
                 Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
@@ -173,12 +180,10 @@ Scope {
                 // (also used for its shadow and blur) matches the window's own radius
                 Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(frame.radius * win.uiS) + '", ' + sel + ' })');
-                if (win.floatTries >= 2) {
-                    // Hyprland keeps the size the window was first mapped with (and its blur / shadow region): force the scaled size
-                    Hyprland.dispatch('hl.dsp.window.resize({ x = ' + win.width + ', y = ' + win.height + ', "exact", ' + sel + ' })');
-                    Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
-                }
-                if (++win.floatTries >= 12) stop();
+                Hyprland.dispatch('hl.dsp.window.resize({ x = ' + win.width + ', y = ' + win.height + ', "exact", ' + sel + ' })');
+                Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+                win.floatTries = 0;
+                stop();
             }
         }
         Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: win.visible = false }

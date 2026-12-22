@@ -657,13 +657,11 @@ Item {
                         // showing through the translucent tiles and gaps (theme-aware, like the Notification Center)
                         Rectangle {
                             id: ccBacking
-                            anchors.fill: parent
+                            x: -12; y: -12; width: cc.width + 24; height: cc.height + 24
                             radius: 24
                             color: ccg.dark
                                    ? Qt.rgba(0.11, 0.11, 0.13, barCtx.reduceTransparency ? 0.97 : 0.90)
                                    : Qt.rgba(0.96, 0.96, 0.98, barCtx.reduceTransparency ? 0.97 : 0.92)
-                            border.width: 1
-                            border.color: ccg.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.10)
                         }
 
                         // macOS Control Center: one frosted slab behind everything (the tiles sit on it, instead of each

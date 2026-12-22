@@ -116,7 +116,7 @@ PanelWindow {
                         }
                         Text {
                             textFormat: Text.PlainText
-                            text: root.selectionSource === "clipboard" ? I18n.tr("Aus der Zwischenablage") : I18n.tr("Aus der Auswahl")
+                            text: root.selectionSource === "clipboard" ? I18n.tr("From Clipboard") : I18n.tr("From Selection")
                             color: root.fg2
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
                             font.pixelSize: 11
@@ -236,7 +236,7 @@ PanelWindow {
                             anchors.verticalCenter: parent.verticalCenter
                             visible: instrField.text.length === 0
                             textFormat: Text.PlainText
-                            text: I18n.tr("Eigene Anweisung, z. B. freundlicher formulieren")
+                            text: I18n.tr("Custom instruction, e.g. make it friendlier")
                             color: root.fg3
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
                             font.pixelSize: 12
@@ -244,7 +244,7 @@ PanelWindow {
                     }
                     WtButton {
                         id: applyBtn
-                        label: I18n.tr("Anwenden")
+                        label: I18n.tr("Apply")
                         primary: true
                         enabled: !root.busy
                         onClicked: if (wtWin.wt) root.startRewrite()
@@ -283,7 +283,7 @@ PanelWindow {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: I18n.tr("Vorschau")
+                        text: I18n.tr("Preview")
                         color: root.fg2
                         font.family: Fonts.forWeight(Font.DemiBold, root.fam)
                         font.weight: Font.DemiBold
@@ -367,7 +367,7 @@ PanelWindow {
                     wrapMode: Text.WordWrap
                     visible: root.sourceText.length === 0
                     textFormat: Text.PlainText
-                    text: I18n.tr("Markiere Text in einer App, öffne Writing Tools,\nund wähle einen Stil.")
+                    text: I18n.tr("Select text in an app, open Writing Tools,\nand choose a style.")
                     color: root.fg3
                     font.family: Fonts.forWeight(Font.Normal, root.fam)
                     font.pixelSize: 12
@@ -407,7 +407,7 @@ PanelWindow {
                             elide: Text.ElideRight
                             wrapMode: Text.Wrap
                             textFormat: Text.PlainText
-                            text: root.errorText.length > 0 ? root.errorText : (root.busy ? I18n.tr("Schreibe Vorschau…") : root.statusText)
+                            text: root.errorText.length > 0 ? root.errorText : (root.busy ? I18n.tr("Writing preview…") : root.statusText)
                             color: root.errorText.length > 0 ? (root.dark ? "#FF9F9A" : "#C4271F") : root.fg2
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
                             font.pixelSize: 11
@@ -422,16 +422,16 @@ PanelWindow {
                     spacing: 8
 
                     WtButton {
-                        label: I18n.tr("Abbrechen")
+                        label: I18n.tr("Cancel")
                         onClicked: if (wtWin.wt) root.closePanel()
                     }
                     WtButton {
-                        label: I18n.tr("Kopieren")
+                        label: I18n.tr("Copy")
                         enabled: root.hasResult
                         onClicked: if (wtWin.wt) root.copyResult()
                     }
                     WtButton {
-                        label: I18n.tr("Ersetzen")
+                        label: I18n.tr("Replace")
                         primary: true
                         enabled: root.hasResult
                         onClicked: if (wtWin.wt) root.replaceResult()

@@ -1354,18 +1354,33 @@ def find_cc_bar_x(ctx: Ctx, sc: Scenario | None = None) -> tuple[int | None, dic
     return None, diag
 
 
+def real_window(win: dict | None, min_w: int = 2, min_h: int = 2) -> bool:
+    """A mapped Hyprland client with a non-empty on-screen rectangle (not just a screenshot target)."""
+    if not isinstance(win, dict) or win.get("mapped") is False:
+        return False
+    size, at = win.get("size"), win.get("at")
+    if not (isinstance(size, list) and len(size) == 2 and isinstance(at, list) and len(at) == 2):
+        return False
+    return size[0] >= min_w and size[1] >= min_h
+
+
+def window_rect(win: dict) -> tuple[int, int, int, int]:
+    return (int(win["at"][0]), int(win["at"][1]), int(win["size"][0]), int(win["size"][1]))
+
+
 def settings_surface(ctx: Ctx) -> dict | None:
     """Locate System Settings whether mapped as layer `macsettings` or floating window `macshell Settings`."""
     lay = ctx.layer("macsettings")
-    if lay:
+    if lay and lay.get("w", 0) >= 2 and lay.get("h", 0) >= 2:
         return {"kind": "layer", "x": lay["x"], "y": lay["y"], "w": lay["w"], "h": lay["h"], "raw": lay}
     for c in ctx.clients():
         title = str(c.get("title") or "")
         cls = str(c.get("class") or "")
         if title == "macshell Settings" or (not cls.startswith("fw-") and "setting" in (title + cls).lower()):
-            return {"kind": "window", "x": c["at"][0], "y": c["at"][1], "w": c["size"][0], "h": c["size"][1], "raw": c}
+            if real_window(c):
+                return {"kind": "window", "x": c["at"][0], "y": c["at"][1], "w": c["size"][0], "h": c["size"][1], "raw": c}
     for c in ctx.clients():
-        if not str(c.get("class") or "").startswith("fw-"):
+        if not str(c.get("class") or "").startswith("fw-") and real_window(c):
             return {"kind": "window", "x": c["at"][0], "y": c["at"][1], "w": c["size"][0], "h": c["size"][1], "raw": c}
     return None
 
@@ -2150,12 +2165,25 @@ def window_churn(ctx: Ctx, sc: Scenario, cycles: int = 25):
 
 def s8_settings(ctx: Ctx, sc: Scenario):
     def settings_client():
-        return next((c for c in ctx.clients() if not c.get("class", "").startswith("fw-")), None)
+        return next((c for c in ctx.clients() if not c.get("class", "").startswith("fw-")
+                     and real_window(c) and "setting" in (str(c.get("title") or "") + str(c.get("class") or "")).lower()
+                     or (not c.get("class", "").startswith("fw-") and real_window(c)
+                         and str(c.get("title") or "") == "macshell Settings")), None)
+
+    def about_client():
+        return next((c for c in ctx.clients() if real_window(c) and str(c.get("title") or "") == "About This Linux"), None)
+
+    def about_ready():
+        c = about_client()
+        return c if c and real_window(c, 250, 450) else None
+
     t0 = now()
     rc, out, ipc_ms = ctx.ipc("settings", "open")
     c, lat = ctx.wait(settings_client, 6.0, 0.01)
     sc.lat("open_window_mapped", lat)
-    sc.check("System Settings window opens", c is not None, c and {k: c.get(k) for k in ("class", "title", "size")})
+    sc.check("System Settings window opens as a real mapped client with a sensible size",
+             c is not None and real_window(c, 300, 200),
+             c and {k: c.get(k) for k in ("class", "title", "size", "at", "mapped")})
     if c:
         settle, _ = ctx.wait_settle((c["at"][0], c["at"][1], c["size"][0], c["size"][1]), 4.0, 0.1)
         sc.lat("open_settled", round(lat + (settle or 0), 1))
@@ -2197,12 +2225,58 @@ def s8_settings(ctx: Ctx, sc: Scenario):
     ctx.ipc("menubar", "autohide", "never")
     back, _ = ctx.wait(lambda: reserved_top() >= 20, 4.0, 0.01)
     sc.check("menu bar auto-hide toggles via IPC", bool(hid) and bool(back), f"hid={bool(hid)} back={bool(back)}")
-    # Apple menu -> About This Mac (a system dialog), then close it
+    # About This Linux: IPC open -> real client window, close, reopen, and Apple menu entry
     rc, out, _ = ctx.ipc("about", "open")
-    time.sleep(1.2)
-    sc.shot("about", (SW // 2 - 700, 200, 1400, 1000))
+    about, alat = ctx.wait(about_client, 5.0, 0.02)
+    sc.lat("about_open_ipc", alat)
+    ctx.wait(about_ready, 3.0, 0.02)
+    about = about_ready() or about
+    sc.info["about_window"] = about and {k: about.get(k) for k in ("class", "title", "at", "size", "mapped")}
+    about_ok = sc.check("About window opens via IPC as a real mapped client (300x582)",
+                        about is not None and real_window(about, 250, 450)
+                        and 280 <= about["size"][0] <= 420 and 450 <= about["size"][1] <= 720,
+                        sc.info["about_window"])
+    if about is not None:
+        time.sleep(0.6)
+        ax, ay, aw, ah = window_rect(about)
+        sc.shot("about", (max(0, ax - 240), max(0, ay - 120), min(SW, aw + 480), min(SH, ah + 240)))
     ctx.ipc("about", "close")
-    time.sleep(0.6)
+    gone, glat = ctx.wait(lambda: about_client() is None, 4.0, 0.02)
+    sc.lat("about_close_ipc", glat)
+    sc.check("About window closes via IPC", about_ok and bool(gone), f"gone={bool(gone)}")
+    rc, out, _ = ctx.ipc("about", "open")
+    again, rlat = ctx.wait(about_client, 5.0, 0.02)
+    sc.lat("about_reopen_ipc", rlat)
+    sc.check("About window reopens cleanly via IPC", real_window(again, 250, 450)
+             and 280 <= again["size"][0] <= 420 and 450 <= again["size"][1] <= 720,
+             again and {k: again.get(k) for k in ("title", "at", "size")})
+    ctx.ipc("about", "close")
+    ctx.wait(lambda: about_client() is None, 4.0, 0.02)
+    # Apple menu: first row is "About This Linux"
+    ctx.move_neutral()
+    ctx.inp.click(*APPLE)
+    opened, _ = ctx.wait(ctx.menu_open, 2.0, 0.01)
+    if opened:
+        time.sleep(0.35)
+        ctx.inp.key("Down")
+        time.sleep(0.15)
+        ctx.inp.key("Return")
+        apple_about, aplat = ctx.wait(about_client, 5.0, 0.02)
+        sc.lat("about_open_apple_menu", aplat)
+        ctx.wait(about_ready, 3.0, 0.02)
+        apple_about = about_ready() or apple_about
+        sc.info["about_apple_window"] = apple_about and {k: apple_about.get(k) for k in ("title", "at", "size")}
+        sc.check("About window opens via Apple menu as a real mapped client",
+                 real_window(apple_about, 250, 450)
+                 and 280 <= apple_about["size"][0] <= 420 and 450 <= apple_about["size"][1] <= 720,
+                 sc.info["about_apple_window"])
+        ctx.ipc("about", "close")
+        ctx.wait(lambda: about_client() is None, 4.0, 0.02)
+    else:
+        sc.check("Apple menu opens for About entry", False)
+    if ctx.menu_open():
+        ctx.inp.key("Escape")
+        ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.02)
     # QML hot reload: touching a QML file reloads the config; layers come back once, no errors, no duplicates
     m = ctx.log_mark()
     loads_before = sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln)
@@ -3257,9 +3331,11 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
         proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell" / app)], stdout=open(log, "ab"),
                                 stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, **{var: str(path)}))
         ctx.children.append(proc)
-        cl, ms = ctx.wait(lambda: next((c for c in ctx.clients() if title_ok(c.get("title", ""))), None), 20, 0.05)
+        cl, ms = ctx.wait(lambda: next((c for c in ctx.clients() if real_window(c, 200, 150)
+                                        and title_ok(c.get("title", ""))), None), 20, 0.05)
         sc.lat(f"{app}_window_ms", ms)
-        if not sc.check(f"{app} window appears", cl is not None):
+        if not sc.check(f"{app} window appears as a real mapped client", cl is not None and real_window(cl, 200, 150),
+                        cl and {k: cl.get(k) for k in ("title", "at", "size", "mapped")}):
             proc.kill()
             continue
         time.sleep(1.5)       # the app floats, sizes and centres itself over ~0.7 s

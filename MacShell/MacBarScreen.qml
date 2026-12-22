@@ -2151,6 +2151,25 @@ Scope {
                 open: ui.pop === "spot"
                 Component.onCompleted: spotWinL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
             }
+            // Precompiles SpotlightWindow and SpotlightPanel; the transient hidden instance is dropped so the first
+            // open does not spend ~80 ms constructing SpotlightPanel.qml on the user-visible path.
+            Loader {
+                id: spotWarmL
+                active: false
+                asynchronous: false
+                Component.onCompleted: spotWarmL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
+            }
+            Timer {
+                id: spotWarmT
+                interval: 700
+                running: screenRoot.barRef && screenRoot.barRef.settingsReady && Quickshell.screens.length > 0 && perScreen.modelData && perScreen.modelData.name === Quickshell.screens[0].name
+                onTriggered: if (!spotWarmL.active) { spotWarmL.active = true; spotWarmDrop.restart(); }
+            }
+            Timer {
+                id: spotWarmDrop
+                interval: 80
+                onTriggered: { spotWarmL.active = false; gc(); }
+            }
             }
         }
 }

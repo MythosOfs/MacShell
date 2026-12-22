@@ -234,7 +234,7 @@ Scope {
         root.tmSubPath = r.subPath;
         root.tmSnapshots = r.snapshots;
         if (r.error !== "") {
-            root.tmStatus = r.error;
+            root.tmStatus = I18n.tr("Could not read snapshots. Check that Snapper is available and accessible.");
             root.tmStatusOk = false;
         }
         root.tmBrowseCurrent();
@@ -425,6 +425,7 @@ Scope {
                                     anchors.centerIn: parent; width: parent.width - 24; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
                                     text: root.tmStatus !== "" ? root.tmStatus : I18n.tr("No Snapper or Timeshift snapshots found.")
+                                    maximumLineCount: 4; elide: Text.ElideRight
                                     color: "#8E8E93"; font.pixelSize: 12
                                 }
                             }
@@ -495,7 +496,12 @@ Scope {
                                 }
                             }
                         }
-                        Text { visible: root.tmStatus !== ""; textFormat: Text.PlainText; text: root.tmStatus; color: root.tmStatusOk ? "#30D158" : "#FF453A"; font.pixelSize: 12 }
+                        Text {
+                            visible: root.tmStatus !== ""
+                            width: parent.width; wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                            textFormat: Text.PlainText; text: root.tmStatus
+                            color: root.tmStatusOk ? "#30D158" : "#FF453A"; font.pixelSize: 12
+                        }
                     }
                 }
             }

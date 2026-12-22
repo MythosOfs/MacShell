@@ -25,13 +25,13 @@ Scope {
 
     readonly property string script: decodeURIComponent(String(Qt.resolvedUrl("assets/writing-tools.py")).replace(/^file:\/\//, ""))
     readonly property var modes: [
-        { id: "concise", label: I18n.tr("Knapper") },
-        { id: "professional", label: I18n.tr("Professioneller") },
-        { id: "casual", label: I18n.tr("Lockerer") },
-        { id: "proofread", label: I18n.tr("Korrekturlesen") },
-        { id: "translate", label: I18n.tr("Übersetzen (DE↔EN)") },
-        { id: "summary", label: I18n.tr("Zusammenfassen") },
-        { id: "custom", label: I18n.tr("Eigene Anweisung") }
+        { id: "concise", label: I18n.tr("Concise") },
+        { id: "professional", label: I18n.tr("Professional") },
+        { id: "casual", label: I18n.tr("Casual") },
+        { id: "proofread", label: I18n.tr("Proofread") },
+        { id: "translate", label: I18n.tr("Translate (DE↔EN)") },
+        { id: "summary", label: I18n.tr("Summarize") },
+        { id: "custom", label: I18n.tr("Custom Instruction") }
     ]
 
     property bool open: false
@@ -87,7 +87,7 @@ Scope {
             root.activeId = 0;
             root.flushStream();
             root.busy = false;
-            root.errorText = I18n.tr("Writing Tools haben nicht rechtzeitig geantwortet.");
+            root.errorText = I18n.tr("Writing Tools did not respond in time.");
             if (client.running) client.running = false;
         }
     }
@@ -99,7 +99,7 @@ Scope {
             if (root.selectionId === 0) return;
             root.selectionId = 0;
             root.busy = false;
-            root.errorText = I18n.tr("Auswahl konnte nicht gelesen werden.");
+            root.errorText = I18n.tr("Could not read the selection.");
         }
     }
 
@@ -195,7 +195,7 @@ Scope {
             queueMsg(obj);
             return;
         }
-        try { client.write(JSON.stringify(obj) + "\n"); } catch (e) { rewriteTimeout.stop(); errorText = I18n.tr("Writing Tools sind nicht erreichbar."); busy = false; }
+        try { client.write(JSON.stringify(obj) + "\n"); } catch (e) { rewriteTimeout.stop(); errorText = I18n.tr("Writing Tools are not reachable."); busy = false; }
     }
 
     function queueMsg(obj) {
@@ -228,7 +228,7 @@ Scope {
             selectionSource = String(msg.source || "");
             sourceText = String(msg.text || "");
             if (sourceText.length === 0) {
-                errorText = I18n.tr("Markiere zuerst Text in einer App.");
+                errorText = I18n.tr("Select text in an app first.");
                 busy = false;
             } else {
                 applyMode(mode);
@@ -245,9 +245,9 @@ Scope {
             busy = false;
             if (msg.ok === true) {
                 resultText = String(msg.text || streamText || "");
-                errorText = resultText.length > 0 ? "" : I18n.tr("Keine Vorschau erhalten.");
+                errorText = resultText.length > 0 ? "" : I18n.tr("No preview received.");
             } else if (msg.error !== "cancelled") {
-                errorText = String(msg.message || I18n.tr("Writing Tools konnten den Text nicht überarbeiten."));
+                errorText = String(msg.message || I18n.tr("Writing Tools could not rewrite the text."));
             }
             return;
         }
@@ -263,7 +263,7 @@ Scope {
             activeId = 0;
             clearStream();
             if (hadActive && client.running) sendClient({ op: "cancel", id: ++reqSeq });
-            statusText = I18n.tr("Anweisung eingeben und Enter drücken.");
+            statusText = I18n.tr("Enter an instruction and press Return.");
             focusInstruction();
             return;
         }
@@ -271,9 +271,9 @@ Scope {
     }
 
     function startRewrite() {
-        if (!sourceText) { errorText = I18n.tr("Markiere zuerst Text in einer App."); return; }
+        if (!sourceText) { errorText = I18n.tr("Select text in an app first."); return; }
         if (mode === "custom" && instruction.trim().length === 0) {
-            errorText = I18n.tr("Bitte eine Anweisung eingeben.");
+            errorText = I18n.tr("Please enter an instruction.");
             focusInstruction();
             return;
         }
@@ -324,7 +324,7 @@ Scope {
             if (root.busy) {
                 root.flushStream();
                 root.busy = false;
-                root.errorText = I18n.tr("Writing Tools wurden beendet.");
+                root.errorText = I18n.tr("Writing Tools were closed.");
             }
         }
     }
