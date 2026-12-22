@@ -17,10 +17,8 @@ Item {
     // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
     readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
     Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
-    // flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
-    // inside `flatRoot` (the sourceItem of `bsrc`) forced a redundant full-screen FBO render and a
-    // secondary dirty/commit pass ~12 ms after every capture frame. Kept as a disabled zero-cost stub
-    // (`sourceItem: null`, `visible: false`) only because tests/test_window_management.mjs asserts its id/live.
+    // Disabled on purpose: a live copy of `bd` inside `flatRoot` (the sourceItem of `bsrc`) forces a second full-screen FBO render
+    // ~12 ms after every capture frame. tests/test_window_management.mjs asserts its id and live.
     ShaderEffectSource {
         id: flatSrc
         visible: false
