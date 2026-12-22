@@ -27,7 +27,7 @@ Item {
     property bool wantLive: false
     property bool hold: false
     // Windows are being laid out again right now: a frame asked for at this moment comes back with the wrong size and Hyprland fails the
-    // whole capture. The stream asks for nothing until it is over; a single shot is taken then.
+    // whole capture. The stream asks for nothing until it is over; a single shot is taken, a new capture attached then.
     property bool retiling: false
     property bool snapAfterRetile: false
     onRetilingChanged: if (!retiling && snapAfterRetile) { snapAfterRetile = false; snap(); }
@@ -314,6 +314,7 @@ Item {
         anchors.fill: parent
         wantLive: glassCap.streamLive && !glassCap.settling && !glassCap.hold && !glassCap.startPending && !glassCap.retiling
         hold: glassCap.settling || glassCap.hold
+        retiling: glassCap.retiling
         opacity: (cap.held !== null && cap.held === cap.want) ? glassCap.fadeIn : 0.02
     }
 

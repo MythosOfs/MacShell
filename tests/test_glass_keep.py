@@ -231,7 +231,8 @@ FRESH_STEPS = START + [[20, "fading", "menu"], [500, "end"]]
 FRESH_DOCK_STEPS = [[0, "pace", True]] + START + [[20, "fading", "dock"], [500, "end"]]
 RETILE_STREAM_STEPS = START + [[400, "live", True], [800, "retiling", True], [1000, "retiling", False], [1300, "end"]]
 RETILE_SNAP_STEPS = START + [[500, "retiling", True], [550, "snap"], [700, "retiling", False], [1000, "end"]]
-_ALL_STEPS = (RETILE_STREAM_STEPS, RETILE_SNAP_STEPS, RESIZE_STEPS, FRESH_STEPS, FRESH_DOCK_STEPS, DOCK_STEPS, STREAM_STEPS, IDLE_STEPS, STOP_STEPS, TICK_STEPS, SWITCH_STEPS,
+RETILE_ATTACH_STEPS = [[0, "retiling", True], [10, "want", "A"], [300, "retiling", False], [700, "end"]]
+_ALL_STEPS = (RETILE_ATTACH_STEPS, RETILE_STREAM_STEPS, RETILE_SNAP_STEPS, RESIZE_STEPS, FRESH_STEPS, FRESH_DOCK_STEPS, DOCK_STEPS, STREAM_STEPS, IDLE_STEPS, STOP_STEPS, TICK_STEPS, SWITCH_STEPS,
               SINGLE_STEPS, FADING_STEPS, SHOWN_STEPS, GLASS_STEPS)
 _FUTURES = {}
 _POOL = None
@@ -280,6 +281,12 @@ class GlassKeep(unittest.TestCase):
         self.assertTrue([ms for ms in t if 700 < ms < 800] and [ms for ms in t if ms > 1010], f"the stream runs before and after: {t}")
         r = get_run(RETILE_SNAP_STEPS)
         self.assertEqual([ms >= 700 for _, ms in r["frames"] if ms > 500], [True], f"a single shot waits, but is not lost: {r['frames']}")
+
+    def test_a_window_that_reaches_the_glass_while_windows_are_retiled_is_captured_afterwards(self):
+        # a new capture asks for its first frame by itself
+        r = get_run(RETILE_ATTACH_STEPS)
+        self.assertEqual([ms >= 300 for _, ms in r["frames"]], [True], f"one capture, after the re-tiling: {r['frames']}\n{r['log']}")
+        self.assertEqual(r["contexts"], 1)
 
     def test_first_dock_picture_does_not_fade(self):
         self.assertTrue(get_run(FRESH_STEPS)["fading"]["menu"], "a menu fades its first window picture in")
