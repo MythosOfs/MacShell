@@ -46,11 +46,15 @@ import Quickshell
                         // true while only the glass menu bar draws (no popover, panel or toast): the flattened copy then covers just the strip the bar refracts
                         property bool stripOnly: false
                         readonly property real stripH: Math.min(height, barRef.barH + 96)
+                        // does this view draw more of the backdrop than the bar's strip? (see BackdropPool.readDepth)
+                        readonly property bool readsAll: hostShown && (captureDemand || !stripOnly)
+                        onReadsAllChanged: if (readsAll && attachedPool) attachedPool.catchUp()
                         // the glass only reads this copy through a blur of >= 4 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
                         readonly property real ts: barRef.glassBlur >= 4 ? 0.5 * winRef.devicePixelRatio : 0
                         x: 0; y: 0
                         width: winRef.modelData.width
                         height: winRef.modelData.height
+                        // opaque base: captures of translucent windows carry alpha < 1, and the glass shader passes that alpha on (the pane would show the real screen)
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
                         ShaderEffectSource {
                             id: flatSrc
@@ -261,6 +265,7 @@ import Quickshell
                                     }
                                     Timer { id: hushT; onTriggered: sv.hush = barRef.captureQuiet }
                                     hold: barRef.captureHeld || barRef.backdropDraining || sv.hush || gw.gone || gw.closing
+                                    retiling: !!barRef.hub && barRef.hub.retiling
                                     // REAL-TIME: with glassRealtime every capture stays live all the time, so a popover opens on
                                     // frames that are already current and nothing is torn down / restarted when it opens (the restart
                                     // is what used to show the bare wallpaper first). Backdrops that live in a window which is

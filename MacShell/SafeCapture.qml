@@ -154,8 +154,6 @@ ScreencopyView {
         if (hasContent === true) { hadContent = true; ended = false; tries = 0; missTicks = 0; dead = false; }
         else lostPicture();
     }
-    // Quickshell clears the picture size together with `hasContent` when it ends a capture: either one going away counts
-    onImplicitWidthChanged: { if (implicitWidth <= 0 && hadContent) lostPicture(); }
     function lostPicture() {
         if (!hadContent) return;
         // it HAD a picture and lost it: Hyprland ended the capture. Rebuild right away (no frame is in flight any more)

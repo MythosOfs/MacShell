@@ -89,7 +89,7 @@ Scope {
             card: dark ? "#2B2B2E" : "#FFFFFF",
             scrim: dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.25),
             danger: "#FF453A",
-            warn: "#FF9F0A",
+            warn: dark ? "#FF9F0A" : "#9A5200",
             good: "#30D158",
             tlClose: "#FF5F57",
             tlMin: "#FEBC2E",
@@ -267,20 +267,6 @@ Scope {
     }
 
     // ───────────── file read/write ─────────────
-    function initialPath() {
-        var p = Quickshell.env("MACTEXT_FILE") || "";
-        if (p !== "") return p;
-        try {
-            if (typeof Quickshell.args !== "undefined" && Quickshell.args) {
-                for (var i = 0; i < Quickshell.args.length; i++) {
-                    var a = String(Quickshell.args[i]);
-                    if (a !== "" && a.charAt(0) !== "-") return a;
-                }
-            }
-        } catch (e) { }
-        return "";
-    }
-
     function parseJsonLine(buf) {
         var lines = String(buf || "").trim().split("\n");
         for (var i = lines.length - 1; i >= 0; i--) {
@@ -715,7 +701,7 @@ Scope {
         root.monoFam = fams.indexOf("JetBrains Mono") >= 0 ? "JetBrains Mono" : "monospace";
         applyPrefs();
         prefsDirProc.running = true;
-        var p = initialPath();
+        var p = Quickshell.env("MACTEXT_FILE") || "";
         if (p !== "") loadFile(p, false);
         else ed.focusEditor();
     }

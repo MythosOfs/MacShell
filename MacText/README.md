@@ -12,8 +12,7 @@ qs -p MacText                      # untitled document
 ```
 
 `MACTEXT_FILE` is the reliable entry point with Quickshell 0.3.2 (`qs` does not accept positional arguments after
-the config path yet); when a newer Quickshell exposes `Quickshell.args`, the first non-flag argument is used as
-the file too. A wrapper can therefore be a one-liner: `exec env MACTEXT_FILE="$1" qs -p "$DIR"`.
+the config path). A wrapper can therefore be a one-liner: `exec env MACTEXT_FILE="$1" qs -p "$DIR"`.
 
 ## Features
 

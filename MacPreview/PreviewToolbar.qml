@@ -166,7 +166,7 @@ Item {
         }
 
         BarButton {
-            label: bar.fitMode ? I18n.tr("Fit") : "100 %"
+            label: bar.fitMode ? I18n.tr("Fit") : bar.zoomPercent + " %"
             onClicked: bar.fitRequested()
         }
         BarButton {

@@ -271,7 +271,7 @@ class Launcher:
         return r.returncode, r.stderr, self.calls.read_text().splitlines()
 
 
-C, S = "cand", "stock -c CapFixTest"
+C, S = "cand", "stock --no-detailed-logs -c CapFixTest"
 ALIGN = "import time; time.sleep((%s - time.time()) %% 1)"  # wait until that fraction of a wall-clock second
 ADVANCE = ("import os, sys; p, u, d = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); "
            "t = p + '.tmp'; open(t, 'w').write(f'{(u + d) / 100:.2f} 0.00\\n'); os.replace(t, p)")
@@ -324,7 +324,7 @@ class LauncherTest(unittest.TestCase):
     def test_falls_back_to_packaged_qs(self):
         fx = self.fixture(virtual_clock=True)
         rc, err, calls = fx.launch(f"MACSHELL_QS={fx.bin}/qs-broken\n")
-        self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S]), err)
+        self.assertEqual((rc, calls), (0, ["broken --no-detailed-logs -c CapFixTest", "broken --no-detailed-logs -c CapFixTest", S]), err)
         log = (fx.home / ".local/state/macshell/CapFixTest.log").read_text()
         self.assertIn("qs-broken keeps failing, using the packaged qs", log)
 
@@ -346,8 +346,8 @@ class LauncherTest(unittest.TestCase):
         stub(fx.bin, "qs-good", f'echo "good $*" >> "{fx.calls}"; exit 0')
         stub(fx.bin, "manage", f'echo "manage $*" >> "{fx.calls}"; [ "$1" = recover ] && echo "{fx.bin}/qs-good"')
         rc, err, calls = fx.launch(f"MACSHELL_QS_MANAGE={fx.bin}/manage\nMACSHELL_QS={fx.bin}/qs-broken\n", SIM_STOCK="old")
-        self.assertEqual((rc, calls), (0, ["broken -c CapFixTest", "broken -c CapFixTest", S, S,
-                                           "manage recover", "good -c CapFixTest"]), err)
+        self.assertEqual((rc, calls), (0, ["broken --no-detailed-logs -c CapFixTest", "broken --no-detailed-logs -c CapFixTest", S, S,
+                                           "manage recover", "good --no-detailed-logs -c CapFixTest"]), err)
 
 
 class LauncherReadinessModelTest(unittest.TestCase):

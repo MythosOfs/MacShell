@@ -8,7 +8,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const barSrc = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8");
+const barSrc = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8") + "\n" + readFileSync(new URL("../MacShell/BarLiveActivities.qml", import.meta.url), "utf8");
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const txSrc = readFileSync(new URL("../MacShell/LiveTranscribePopover.qml", import.meta.url), "utf8");
 const shellSrc = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");

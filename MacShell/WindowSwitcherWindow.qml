@@ -8,7 +8,7 @@ PanelWindow {
     property var barRef: null
     property var uiRef: null
     property var palRef: null       // the bar palette (MacBar pal)
-    property Component backdropCompRef: null
+    property var barWinRef: null
     readonly property var panel: barRef.loaderItem(swPanelL)
     readonly property bool shown: (barRef.swOpen && uiRef.toastScreen) || (!!panel && panel.opacity > 0)
     property bool countedPop: false
@@ -47,7 +47,7 @@ PanelWindow {
         Loader {
             id: swBackdrop
             active: barRef.backdropLoaded
-            sourceComponent: backdropCompRef
+            sourceComponent: Backdrop { barRef: swWin.barRef; uiRef: swWin.uiRef; winRef: swWin.barWinRef }
             onLoaded: { var it = barRef.loaderItem(swBackdrop); it.regionOnly = true;
                         it.hostShown = Qt.binding(function () { return swWin.visible; });
                         it.needed = Qt.binding(function () { return swWin.visible; });

@@ -53,7 +53,7 @@ class DesktopDockVramTests(unittest.TestCase):
         self.assertRegex(dock, r"Connections \{ target: prefsUnloadT;[^\n]*gc\(\)")
 
     def test_dock_bblur2_only_when_needed(self):
-        dock = read("MacDock.qml")
+        dock = read("DockGlass.qml")
         block = dock[dock.index("id: bblur2Fx"):]
         self.assertIn("blurEnabled: dg.bn > 1.0", block[:400])
         self.assertIn("enabled: dg.bn > 1.0", block[:400])

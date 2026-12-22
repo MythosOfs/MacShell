@@ -151,7 +151,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const lockScreenQml = rf("../MacLock/LockScreen.qml");
     const shellQml = rf("../MacShell/shell.qml");
     const barQml = readBar();
-    const dockQml = rf("../MacShell/MacDock.qml");
+    const dockQml = rf("../MacShell/MacDock.qml") + "\n" + rf("../MacShell/DockGlass.qml");
     const settingsQml = Object.values(loadSources()).join("\n");
 
     // 1a-1 / 1a-2 / 1a-6: MALLOC_CONF THP mitigation on startup paths + env template

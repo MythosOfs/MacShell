@@ -85,7 +85,7 @@ for (const rel of [
     const wc = read("MacShell/WallCrop.qml");
     assert.match(wc, /visible:\s*wall\s*!==\s*null\s*&&\s*wall\.active\s*&&\s*wall\.ownsDecoder\s*&&\s*!wall\.unloaded/);
 
-    const dock = read("MacShell/MacDock.qml");
+    const dock = read("MacShell/DockBackdrop.qml");
     assert.match(dock, /LiveWall\s*\{[\s\S]*?role:\s*"dock"[\s\S]*?paused:\s*ui\.tucked\s*\|\|/);
 }
 

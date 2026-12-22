@@ -83,7 +83,7 @@ class BarBevel(unittest.TestCase):
         self.assertIn("g.cornerR === 0 ? Math.min(g.height * 0.36, 6)", read("LGlass.qml"))
 
     def test_tray_icon_falls_back_to_a_glyph(self):
-        bar = read("MacBarScreen.qml")
+        bar = read("BarTray.qml")
         self.assertIn("id: trayImg", bar)
         self.assertRegex(bar, r"Glyph \{\s*visible: trayImg\.status === Image\.Error")
 

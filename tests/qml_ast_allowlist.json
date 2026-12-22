@@ -154,7 +154,7 @@
     "reason": "ToneProbe readback: only ever the in-memory itemgrabber: url of its own grabToImage result (PERF-001 auto contrast in-process)"
   },
   {
-    "file": "MacShell/MacBarScreen.qml",
+    "file": "MacShell/BarTray.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "e6aba460e08212e3a0bdc0bcb47b71bdc6e06fa0442d014730d83c5d8066bd59",

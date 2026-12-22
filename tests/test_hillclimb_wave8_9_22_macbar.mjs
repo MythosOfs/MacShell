@@ -13,7 +13,7 @@ const mbSrc = read("../MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/
 const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, lruPut };`)();
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml", "SpotlightWindow.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : read(`../MacShell/${f}`)).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml", "BarLiveActivities.qml", "SpotlightWindow.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : read(`../MacShell/${f}`)).join("\n");
 const shell = read("../MacShell/shell.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
@@ -83,7 +83,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     sync(m, []);
     assert.equal(m.count, 0, "an empty list clears the model");
     // the Repeater draws the ListModel, delegates bind the roles
-    const lab = body("id: liveActBtn");
+    const lab = read("../MacShell/BarLiveActivities.qml");
     has(lab, /ListModel\s*\{\s*id:\s*liveActModel\s*\}/);
     has(lab, /onActivitiesChanged:\s*barRef\.syncLiveActs\(liveActModel,\s*activities\)/);
     has(lab, /model:\s*liveActModel/);
@@ -138,9 +138,9 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(body("function runPanelTone("), /toneForks\+\+/);
     // both glass windows register a probe on their backdrop's texture
     has(read("../MacShell/BarToneProbe.qml"), /Loader \{[\s\S]*?sourceComponent: barRef \? barRef\.toneProbeComp : null[\s\S]*?barRef\.toneProbeAdd\(item\);[\s\S]*?Component\.onDestruction: if \(item\) barRef\.toneProbeDrop\(item\);/);
-    const probes = bar.match(/BarToneProbe \{\s*\n\s*barRef: [^\n]+\n\s*tex:/g) || [];
+    const probes = bar.match(/BarToneProbe \{\s*\n(?:\s*readonly property var backdrop: [^\n]+\n)?\s*barRef: [^\n]+\n\s*tex:/g) || [];
     assert.equal(probes.length, 2, "ui + Spotlight ToneProbe");
-    has(bar, /tex: \(glassBackdrop\.item as Backdrop\) \? \(glassBackdrop\.item as Backdrop\)\.texture : null/);
+    has(bar, /readonly property var backdrop: glassBackdrop\.item\n[^\n]*\n\s*tex: backdrop \? backdrop\.texture : null/);
     has(bar, /tex: \(spotBackdrop\.item as Backdrop\) \? \(spotBackdrop\.item as Backdrop\)\.texture : null/);
     has(read("../MacShell/assets/tone.sh"), /grim/, "tone.sh stays as the fallback");
 }

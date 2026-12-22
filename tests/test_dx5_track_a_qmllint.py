@@ -1,14 +1,9 @@
-"""qmllint [missing-property] stays frozen for the MacShell config and shared/.
-
-The only members tooling cannot see are the x/y of SpotlightWindow's own `screen` (qmllint types a window's screen as
-the opaque QuickshellScreenInfo); every other lookup resolves on a declared property or a real type.
-"""
+"""No QML file of the repo has a qmllint [missing-property]: every lookup resolves on a declared property or a real type."""
 
 import re
 import shutil
 import subprocess
 import unittest
-from collections import Counter
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -20,7 +15,7 @@ FLAGS = [
     "--attached-property-reuse", "disable", "--unresolved-type", "warning",
     "--block-scope-var-declaration", "disable", "--incompatible-type", "warning",
 ]
-ALLOWED = Counter({"MacShell/SpotlightWindow.qml": 4})
+MISSING_PROPERTY_BUDGET = 0
 
 
 def qmllint_bin():
@@ -33,7 +28,7 @@ def qmllint_bin():
 class MissingPropertyFreezeTest(unittest.TestCase):
     def test_missing_property_count_is_frozen(self):
         files = subprocess.run(
-            ["git", "ls-files", "MacShell/*.qml", "shared/*.qml"],
+            ["git", "ls-files", "*.qml"],
             cwd=ROOT, capture_output=True, text=True, check=True,
         ).stdout.split()
         self.assertGreater(len(files), 50)
@@ -42,8 +37,8 @@ class MissingPropertyFreezeTest(unittest.TestCase):
         )
         text = out.stdout + out.stderr
         self.assertNotRegex(text, r"(?m)^Error:|Failed to open file|Unknown option")
-        hits = re.findall(r"(?m)^Warning: ([^:]+\.qml):\d+:\d+: .*\[missing-property\]$", text)
-        self.assertEqual(Counter(hits), ALLOWED, "\n".join(l for l in text.splitlines() if "[missing-property]" in l))
+        hits = [ln for ln in text.splitlines() if ln.endswith("[missing-property]")]
+        self.assertEqual(len(hits), MISSING_PROPERTY_BUDGET, "\n".join(hits))
 
 
 if __name__ == "__main__":

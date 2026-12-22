@@ -15,7 +15,7 @@ CLICK = (1280, 700)
 MENU_W, MENU_H = 224, 200
 
 
-def harness() -> str:
+def harness(click=CLICK) -> str:
     ov = read("DesktopContextOverlay.qml")
     desk = read("Desktop.qml")
     position = block(ov, "function positionAt()")
@@ -33,7 +33,7 @@ Item {{
         function barBottom() {{ return 30; }}
 {place_near}
     }}
-    QtObject {{ id: ctxStub; property bool open: true; property real clickX: {CLICK[0]}; property real clickY: {CLICK[1]} }}
+    QtObject {{ id: ctxStub; property bool open: true; property real clickX: {click[0]}; property real clickY: {click[1]} }}
     QtObject {{ id: ov; property var app: appStub; property var ctx: ctxStub; property var host: hostItem }}
     Item {{
         id: menu
@@ -58,8 +58,19 @@ class DesktopMenuIpcPositionTest(unittest.TestCase):
     def test_menu_follows_host_resize_to_the_pointer(self):
         r = run_qml(harness())
         self.assertTrue(r["placed"])
-        # top-right corner under the pointer (the menu sits left of the click), as for a right-click
-        self.assertEqual((r["x"], r["y"]), (CLICK[0] - MENU_W, CLICK[1]))
+        # top-left corner under the pointer, as for a right-click
+        self.assertEqual((r["x"], r["y"]), CLICK)
+
+    def test_menu_flips_at_the_screen_edges(self):
+        for name, click, want in (
+            ("right edge", (2540, 700), (2540 - MENU_W, 700)),
+            ("bottom edge", (1280, 1420), (1280, 1420 - MENU_H)),
+            ("bottom right corner", (2540, 1420), (2540 - MENU_W, 1420 - MENU_H)),
+            ("left edge", (20, 700), (20, 700)),
+        ):
+            with self.subTest(name):
+                r = run_qml(harness(click))
+                self.assertEqual((r["x"], r["y"]), want)
 
     def test_resize_while_closed_does_not_place(self):
         src = harness().replace("property bool open: true", "property bool open: false")

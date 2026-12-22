@@ -27,7 +27,6 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
-import "shared/LiquidGlass.js" as LiquidGlass
 import "DockLogic.js" as DockLogic
 import "SettingsSig.js" as SettingsSig
 import "shared"
@@ -2055,264 +2054,7 @@ Scope {
                     // opaque wrapper: translucent windows (btop in a transparent terminal, Settings...) leave alpha < 1 in the backdrop,
                     // which made the Dock's hover label / right-click menu see-through to the REAL screen (sharp, weakly blurred).
                     // The backdrop is rendered once into the wrapper over an opaque base, so the glass always gets alpha 1.
-                    sourceComponent: Item {
-                        id: flatRoot
-                        x: root.dockPosition === "right" ? -(win.modelData.width - ui.width) : 0
-                        y: root.isVertical ? 0 : -(win.modelData.height - ui.height)
-                        width: win.modelData.width
-                        height: win.modelData.height
-                        // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
-                        readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
-                        Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
-                        // flatSrc used to feed the 4 removed edge-mirror FBOs; keeping it live over `bd`
-                        // inside `flatRoot` (the sourceItem of `bsrc`) forced a redundant full-screen FBO render and a
-                        // secondary dirty/commit pass ~12 ms after every capture frame. Kept as a disabled zero-cost stub
-                        // (`sourceItem: null`, `visible: false`) only because tests/test_window_management.mjs asserts its id/live.
-                        ShaderEffectSource {
-                            id: flatSrc
-                            visible: false
-                            sourceItem: null
-                            live: false
-                            hideSource: false
-                        }
-                        // Edge padding is handled by mirrorUV() in liquidglass.frag: the shader mirror-addresses
-                        // samples outside the backdrop instead of four extra edge ShaderEffectSource mirror FBOs.
-                    Item {
-                        id: bd
-                        x: 0; y: 0
-                        width: win.modelData.width
-                        height: win.modelData.height
-
-                        readonly property string targetPath: root.fileUrl(root.wallpaperFor(win.modelData.name))
-                        property string shownPath: ""
-                        onTargetPathChanged: if (targetPath.toString() === "") shownPath = ""
-                        // placeholder until a wallpaper loads: deliberately colourful so a missing wallpaper is obvious
-                        Rectangle {
-                            anchors.fill: parent
-                            gradient: Gradient {
-                                orientation: Gradient.Horizontal
-                                GradientStop { position: 0.0; color: "#2f6bff" }
-                                GradientStop { position: 0.5; color: "#b44cff" }
-                                GradientStop { position: 1.0; color: "#ff8a3d" }
-                            }
-                        }
-                        // the wallpaper that is SHOWN only switches once the new one has finished loading, so a wallpaper change never
-                        // flashes the placeholder gradient (or a black hole) through the glass
-                        Image {
-                            id: wpShown
-                            anchors.fill: parent
-                            visible: status === Image.Ready
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
-                            smooth: true
-                            source: FileUrl.fromPath(bd.shownPath)
-                            onStatusChanged: ui.pokeGlass()     // the glass FBOs hold their last frame while idle
-                            onSourceChanged: ui.pokeGlass()     // a pre-decoded wallpaper can swap in without a status change
-                        }
-                        Image {
-                            id: wpNext
-                            visible: false
-                            width: 1; height: 1
-                            onStatusChanged: {
-                                root.dlog("[macdock-glass] wallpaper image status:", status, "(1 = ready, 2 = loading, 3 = error)", source);
-                                if (status === Image.Ready) bd.shownPath = source.toString();
-                            }
-                            source: bd.targetPath !== bd.shownPath ? FileUrl.fromPath(bd.targetPath) : ""
-                            fillMode: Image.PreserveAspectCrop
-                            asynchronous: true
-                            sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
-                        }
-                        // animated wallpaper: plays behind the Dock glass only while Real-time glass is on
-                        LiveWall {
-                            anchors.fill: parent
-                            role: "dock"
-                            video: root.bar ? root.bar.glassVideo : ""
-                            live: root.glassLive
-                            priority: 30
-                            preferred: Quickshell.screens.length > 0 && win.modelData.name === Quickshell.screens[0].name
-                            paused: ui.tucked || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[win.modelData.name] === true))
-                        }
-
-                        ListModel { id: wm }
-                        Repeater {
-                            id: wrep
-                            model: wm
-                            delegate: Item {
-                                id: gw
-                                property alias cap: sc
-                                required property string addr
-                                required property real wx
-                                required property real wy
-                                required property real ww
-                                required property real wh
-                                required property real wz
-                                required property bool gone      // window closed / left this workspace: hidden at once, its capture is released shortly after
-                                x: wx; y: wy; width: ww; height: wh; z: wz
-                                visible: !gone                    // a window of the workspace we just left must not linger behind the Dock
-                                onGoneChanged: if (!gone && !sc.wantLive && sc.armed) sc.snap()
-                                // the closing window's own capture stops the moment Hyprland announces the close
-                                readonly property string addrKey: String(addr || "").replace(/^0x/i, "").trim().toLowerCase()
-                                readonly property bool closing: !!root.hub && root.hub.closingWins[addrKey] === true
-                                // fullscreen toggle: stop requesting frames before the foreign-toplevel state arrives
-                                readonly property bool fsHold: root.fullscreenHold
-                                readonly property var tl: { if (!root.hub || gone || closing || root.backdropDraining) return null; var t = root.hub.tlTick; return root.hub.tlFor(addr); }
-                                // does this window reach the glass (Dock + the backdrop margin the refraction / blur read from)?
-                                readonly property real dockTop: dock.y + bd.height - ui.height
-                                readonly property bool overlap: x < dock.x + dock.width + 100 && x + width > dock.x - 100
-                                    && y < dockTop + dock.height + 100 && y + height > dockTop - 100
-                                // only keep capturing windows that actually reach the Dock (+ refraction margin)
-                                // real-time: EVERY visible window stays captured (also while the Dock is tucked and for windows far from the Dock), so a window
-                                // dragged over the Dock or a revealed Dock never starts from the bare wallpaper
-                                readonly property bool nearNow: root.glassRT || (!ui.tucked
-                                    && x < dock.x + dock.width + 48 && x + width > dock.x - 48
-                                    && y < dockTop + dock.height + 48
-                                    && y + height > dockTop - 48)
-                                // a capture is only torn down 2.5 s after the window left the dock area: creating / destroying
-                                // live window captures every time a window brushes past the dock is what the compositor can choke on
-                                property bool near: false
-                                onNearNowChanged: { if (nearNow) { nearHold.stop(); near = true; } else nearHold.restart(); }
-                                // windows reaching the glass keep its FBO chain live (their captures stream or take idle snaps)
-                                // countedGlass: whether this delegate is in ui.glassWindows, so the first binding pass (a change
-                                // signal before onCompleted) and the destruction each count it at most once
-                                readonly property bool reachesGlass: overlap && visible
-                                property bool countedGlass: false
-                                function syncGlassCount() {
-                                    if (reachesGlass && !countedGlass) { countedGlass = true; ui.glassWindows += 1; }
-                                    else if (!reachesGlass && countedGlass) { countedGlass = false; ui.glassWindows = Math.max(0, ui.glassWindows - 1); }
-                                }
-                                onReachesGlassChanged: syncGlassCount()
-                                Component.onCompleted: { near = nearNow; syncGlassCount(); }
-                                Component.onDestruction: if (countedGlass) { countedGlass = false; ui.glassWindows = Math.max(0, ui.glassWindows - 1); }
-                                Timer { id: nearHold; interval: 2500; onTriggered: gw.near = gw.nearNow }
-                                // SafeCapture (not a Loader + bare ScreencopyView): a capture is never destroyed while a frame is in flight.
-                                // `want` going null stops the stream at once but keeps the source for a moment (see SafeCapture.qml); that is
-                                // what used to crash the shell when a window was closed soon after it opened.
-                                GlassCapture {
-                                    id: sc
-                                    anchors.fill: parent
-                                    placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
-                                    glassOn: !ui.tucked && gw.overlap
-                                    want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null
-                                    // Event-/motion-paced live bursts (1.3 s smooth 60 fps on any
-                                    // window/workspace/focus/dock activity, then a few settle snaps and quiet while static).
-                                    paceIdle: true
-                                    activityTick: root.glassBurstTick + ui.glassBurstTick
-                                    // Real-time glass ON: a window that reaches the Dock STREAMS (live: every
-                                    // frame the compositor renders during activity bursts). Non-overlapping windows (!gw.overlap) and tucked Docks take NO
-                                    // periodic 1.2 s / 3 s snaps (frames are invisible in idle); one-shot initial snap on held /
-                                    // workspace change remains, and gw.overlap immediately starts wantLive in the same frame.
-                                    // Real-time glass OFF: compositor events drive bd.snapNear() with a 1 Hz safety net.
-                                    readonly property bool quiet: root.backdropDraining || root.glassHold || (!!root.hub && root.hub.captureQuiet)
-                                    readonly property bool canRun: !quiet && !ui.menuOpen && !gw.gone && !gw.closing && (root.glassRT
-                                        ? !(root.bar && root.bar.gaming)
-                                        : !ui.tucked)
-                                    hold: quiet || gw.gone || gw.closing || gw.fsHold
-                                    wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked && !gw.fsHold
-                                    Timer {
-                                        // With Real-time glass ON no periodic snaps for !gw.overlap
-                                        // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.
-                                        interval: root.glassRT ? (ui.tucked ? 3000 : (gw.overlap ? 33 : 1200)) : 1000
-                                        repeat: true
-                                        running: !root.glassRT && sc.canRun && !sc.wantLive && sc.armed && !ui.tucked
-                                        onTriggered: sc.snap()
-                                    }
-                                    onHeldChanged: { if (held !== null && sc.canRun) firstShot.restart(); }
-                                    Timer {
-                                        id: firstShot
-                                        interval: 60
-                                        onTriggered: { if (sc.armed && !sc.wantLive && sc.canRun) sc.snap(); }
-                                    }
-                                }
-                            }
-                        }
-
-                        // The layout changed (a window opened / closed / was re-tiled): Hyprland fails the running captures of the windows that moved.
-                        // About 0.3 / 0.6 / 0.9 s later every capture that lost its picture is rebuilt at once and the others take a fresh frame, so the Dock
-                        // glass follows the windows while they slide into place.
-                        property int settleN: 0
-                        // off unless MACSHELL_BURST=1 is set in the environment: the extra rebuilds / frames right after a layout change are experimental
-                        function burst() { if (Quickshell.env("MACSHELL_BURST") !== "1") return; settleN = 0; glassSettle.restart(); }
-                        function wrepItem(i) { return wrep ? wrep.itemAt(i) : null; }
-                        // Real-time glass off — one fresh frame for every captured window that sits near the Dock, driven by
-                        // the compositor's own change events (no idle 15 Hz polling).
-                        function snapNear() {
-                            if (root.glassRT) return;
-                            for (var q = 0; q < wrep.count; q++) {
-                                var it = wrepItem(q);
-                                if (!it || !it.cap || !it.near || !it.cap.canRun || it.cap.wantLive) continue;
-                                it.cap.snap();
-                            }
-                        }
-                        function rearm() {
-                            for (var q = 0; q < wrep.count; q++) {
-                                var it = wrepItem(q);
-                                if (!it || !it.cap || it.gone || !it.cap.canRun) continue;
-                                it.cap.kick();
-                                if (!it.cap.wantLive) it.cap.snap();
-                            }
-                        }
-                        Timer {
-                            id: glassSettle
-                            interval: 300; repeat: true
-                            onTriggered: { bd.rearm(); if (++bd.settleN >= 3) stop(); }
-                        }
-                        function sync() {
-                            var mon = null;
-                            for (var i = 0; i < root.monData.length; i++)
-                                if (root.monData[i].name === win.modelData.name) mon = root.monData[i];
-                            if (!mon) return;
-                            var ws = [mon.activeWorkspace ? mon.activeWorkspace.id : -999];
-                            if (mon.specialWorkspace && mon.specialWorkspace.id !== 0) ws.push(mon.specialWorkspace.id);
-                            var zoneTop = bd.height - win.height;
-                            var want = {};
-                            var cs = root.glassClients;
-                            for (var c = 0; c < cs.length; c++) {
-                                var cl = cs[c];
-                                if (!cl.mapped || cl.hidden || cl.monitor !== mon.id || ws.indexOf(cl.workspace.id) < 0) continue;
-                                var x = cl.at[0] - mon.x, y = cl.at[1] - mon.y, w = cl.size[0], h = cl.size[1];
-                                if (x + w <= 0 || x >= bd.width || y + h <= zoneTop || y >= bd.height) continue;
-                                var z = cl.floating ? 100 - Math.min(cl.focusHistoryID, 90) : 0;   // floating on top, most recently focused highest
-                                want[cl.address] = { addr: cl.address, wx: x, wy: y, ww: w, wh: h, wz: z, gone: false };
-                            }
-                            for (var j = wm.count - 1; j >= 0; j--) {
-                                var cur = wm.get(j), a = cur.addr;
-                                if (want[a] === undefined) { if (!cur.gone) { wm.setProperty(j, "gone", true); sweep.restart(); } }
-                                else {
-                                    var nw = want[a];
-                                    if (cur.wx !== nw.wx || cur.wy !== nw.wy || cur.ww !== nw.ww || cur.wh !== nw.wh || cur.wz !== nw.wz || cur.gone !== nw.gone)
-                                        wm.set(j, nw);
-                                    delete want[a];
-                                }
-                            }
-                            for (var k in want) wm.append(want[k]);
-                            if (bd.lastCount >= 0) ui.pokeGlass();
-                            bd.lastCount = wm.count;
-                        }
-                        Timer {
-                            id: sweep
-                            interval: 700
-                            onTriggered: {
-                                var retry = false;
-                                for (var q = wm.count - 1; q >= 0; q--) {
-                                    if (!wm.get(q).gone) continue;
-                                    var it = bd.wrepItem(q);
-                                    if (it && it.cap && it.cap.held !== null) { retry = true; continue; }
-                                    wm.remove(q);
-                                }
-                                bd.lastCount = wm.count;
-                                if (retry) restart();
-                            }
-                        }
-                        property int lastCount: -1
-                        Connections {
-                            target: root
-                            function onGlassClientsChanged() { bd.sync(); bd.burst(); bd.snapNear(); }
-                            function onMonDataChanged() { bd.sync(); bd.snapNear(); }
-                        }
-                        Component.onCompleted: sync()
-                    }
-                    }
+                    Component.onCompleted: glassBackdrop.setSource(Qt.resolvedUrl("DockBackdrop.qml"), { root: root, ui: ui, win: win, dock: dock })
                 }
 
                 // Second hider for the Liquid Glass backdrop: bsrc unloads with glassLayer when Liquid Glass turns off (Game Mode),
@@ -2373,146 +2115,7 @@ Scope {
                         id: glassLayer
                         anchors.fill: parent
                         active: root.liquidActive          // exactly as before: runs on the shared shader until dockglass.frag is built, then swaps
-                        sourceComponent: Item {
-                            id: dg
-                            // wallpaper's dominant colour: the edge light leans toward it (slides to the new colour when the wallpaper changes)
-                            property color edgeCol: root.bar ? root.bar.menuBorderColor : "#8A9AB5"
-                            Behavior on edgeCol { ColorAnimation { duration: 450; easing.type: Easing.OutCubic } }
-                            // blurring at half resolution is visually identical for radii >= 8 px and costs a quarter of the GPU work
-                            // the Dock gets extra blur on top of the shared Blur slider (dockBlurBoost px), so it is frosted even at the default setting
-                            readonly property real eb: root.glassBlur + root.dockBlurBoost
-                            readonly property real ds: eb >= 8 ? 0.5 : 1.0
-                            readonly property real bn: eb * 1.5 * ds / 64.0
-                            readonly property real margin: 72      // extra backdrop captured around the Dock (refraction + blur reach)
-                            readonly property real padPx: root.dockGlassNew ? 30 : LiquidGlass.SHADER_PAD   // shader item padding (shadow room); dockglass.frag needs >= 30, the shared shader uses LiquidGlass.SHADER_PAD
-
-                            // The backdrop is captured over a FIXED rectangle: the Dock at its widest (fully magnified), in 128 px steps, centred on the
-                            // Dock. It used to follow dock.width, and the Dock gets wider and narrower with every pointer move while icons magnify, so
-                            // 3-5 GPU textures (this capture, both blur passes, the blur's own buffers) were re-allocated on EVERY pointer move, and
-                            // the more icons were pinned the bigger they were. That was the stutter / lag of the magnification. Now the textures keep
-                            // their size and only the shader's offset moves.
-                            readonly property real magExtra: root.iconSize * (root.effMag - 1) * (root.magRadius / (root.iconSize + root.spacing) + 1)
-                            readonly property real capInner: Math.min(Math.ceil(Math.max(root.isVertical ? dock.height : dock.width, root.totalW0 + 2 * root.hPad + magExtra) / 128) * 128,
-                                                                      (root.isVertical ? win.modelData.height : win.modelData.width) + 320 - 2 * (padPx + margin))
-                            readonly property real capW: (root.isVertical ? dock.width : capInner) + 2 * (padPx + margin)
-                            readonly property real capH: (root.isVertical ? capInner : dock.height) + 2 * (padPx + margin)
-                            readonly property real capX: root.dockPosition === "left"
-                                                         ? (root.margin - padPx - margin)
-                                                         : (root.dockPosition === "right"
-                                                            ? (win.modelData.width - root.margin - dock.width - padPx - margin)
-                                                            : (ui.width - capW) / 2)
-                            readonly property real capY: root.isVertical
-                                                         ? (ui.height - capH) / 2
-                                                         : (ui.height - root.margin - dock.height + (win.modelData.height - ui.height) - padPx - margin)
-                            // The FBO chain below re-renders only while something on or behind the Dock can change: hover / magnification,
-                            // a window reaching the glass, a playing live wallpaper, or the 1.5 s after any Dock / compositor event.
-                            // At static idle it holds its last frame; a scheduleUpdate() takes the final one when it goes idle.
-                            readonly property bool fboLive: !ui.tucked && !ui.menuOpen
-                                && (ui.active || ui.strength > 0 || hh.hovered || ui.glassWindows > 0 || fboBurst.running
-                                    || (root.glassLive && !!root.bar && root.bar.glassVideo !== ""))
-                            onFboLiveChanged: if (!fboLive && !ui.tucked && !ui.menuOpen) { bsrc.scheduleUpdate(); bblur.scheduleUpdate(); if (bn > 1.0) bblur2.scheduleUpdate(); }
-                            onBnChanged: fboBurst.restart()
-                            onDsChanged: fboBurst.restart()
-                            onCapXChanged: fboBurst.restart()
-                            onCapYChanged: fboBurst.restart()
-                            onCapWChanged: fboBurst.restart()
-                            onCapHChanged: fboBurst.restart()
-                            Timer { id: fboBurst; interval: 1500; running: true }
-                            Connections { target: ui; function onGlassBurstTickChanged() { fboBurst.restart(); } }
-                            Connections { target: root; function onGlassBurstTickChanged() { fboBurst.restart(); } }
-                            Connections { target: glassBackdrop; function onLoaded() { fboBurst.restart(); } }
-                            ShaderEffectSource {
-                                id: bsrc
-                                sourceItem: glassBackdrop.item
-                                hideSource: true
-                                live: dg.fboLive
-                                visible: false
-                                sourceRect: Qt.rect(dg.capX, dg.capY, dg.capW, dg.capH)
-                                textureSize: Qt.size(Math.max(1, Math.round(dg.capW * dg.ds)), Math.max(1, Math.round(dg.capH * dg.ds)))
-                            }
-                            MultiEffect {
-                                id: bblurFx
-                                source: bsrc
-                                width: bsrc.sourceRect.width * dg.ds; height: bsrc.sourceRect.height * dg.ds
-                                blurEnabled: true
-                                blurMax: 64
-                                blur: Math.min(1.0, dg.bn)
-                                autoPaddingEnabled: false
-                                visible: false
-                            }
-                            // real Gaussian pre-blur of the backdrop (Qt MultiEffect): the glass shader refracts THIS texture,
-                            // so there are no sampled copies of the background any more
-                            ShaderEffectSource {
-                                id: bblur
-                                sourceItem: bblurFx
-                                live: dg.fboLive
-                                visible: false
-                            }
-                            MultiEffect {
-                                id: bblur2Fx
-                                source: bblur
-                                enabled: dg.bn > 1.0
-                                width: bsrc.sourceRect.width * dg.ds; height: bsrc.sourceRect.height * dg.ds
-                                blurEnabled: dg.bn > 1.0
-                                blurMax: 64
-                                blur: Math.max(0.0, Math.min(1.0, dg.bn - 1.0))
-                                autoPaddingEnabled: false
-                                visible: false
-                            }
-                            // second Gaussian pass: only active when the slider goes past a single pass's 64 px limit
-                            ShaderEffectSource {
-                                id: bblur2
-                                // the 2nd pass is a pure copy unless the blur radius exceeds one pass: skip it then (same pixels, one GPU pass less)
-                                sourceItem: dg.bn > 1.0 ? bblur2Fx : null
-                                live: dg.bn > 1.0 && dg.fboLive
-                                visible: false
-                            }
-                            ShaderEffect {
-                                id: glassFx
-                                x: -padPx; y: -padPx
-                                width: dock.width + 2 * padPx
-                                height: dock.height + 2 * padPx
-                                fragmentShader: root.dockGlassNew ? Qt.resolvedUrl("dockglass.frag.qsb") : Qt.resolvedUrl("shared/liquidglass.frag.qsb")
-                                onStatusChanged: {
-                                    root.dlog("[macdock-glass] shader status:", status, "(0 = compiled, 1 = uncompiled, 2 = error)", log);
-                                    if (status === ShaderEffect.Error) {
-                                        // the Dock's own shader failed to load: drop back to the shared one; only if THAT fails too, give up on Liquid Glass
-                                        if (root.dockGlassNew) root.dockGlassState = "failed";
-                                        else root.glassState = "failed";
-                                    }
-                                }
-                                property variant src: dg.bn > 1.0 ? bblur2 : bblur
-                                property real padPx: parent.padPx
-                                property vector2d itemSize: Qt.vector2d(width, height)
-                                property vector2d glassSize: Qt.vector2d(dock.width, dock.height)
-                                property vector2d srcSize: Qt.vector2d(dg.capW, dg.capH)
-                                // where this item's top-left sits inside the (fixed) capture; follows the Dock as it widens / tucks
-                                property vector2d srcOffset: Qt.vector2d(
-                                    LiquidGlass.srcOffsetX(dock.x + (root.dockPosition === "right" ? (win.modelData.width - ui.width) : 0), dg.capX, padPx),
-                                    LiquidGlass.srcOffsetY(dock.y + (root.isVertical ? 0 : (win.modelData.height - ui.height)), dg.capY, padPx))
-                                property real pad: padPx
-                                property real radius: root.cornerRadius
-                                property real bezel: Math.min(dock.height * 0.36, 26)
-                                property real thickness: 30 * root.glassLiquid
-                                property real dispersion: 0.06 * root.glassLiquid
-                                property real magnify: 0.08 * root.glassLiquid
-                                property real rim: root.glassRim * 0.20
-                                property real grain: root.glassGrain * 0.3     // quieter noise on the Dock glass
-                                property real blurPx: 1.5            // tiny residual smoothing; the real blur is the MultiEffect pre-pass
-                                property real tintMix: root.glassOpacity * 0.55
-                                property real saturation: 1.25
-                                property real dark: root.dockDark ? 1 : 0
-                                property real debug: root.glassDebug ? 1 : 0
-                                // Keep the Dock glass clean: no drop shadow.
-                                property real shadowAmt: 0
-                                property real rimTint: 0
-                                property real ringW: 0
-                                // dockglass.frag declares `vec4 edgeTint` (the wallpaper's dominant colour + how strongly
-                                // the edge light leans toward it). Without the matching property the uniform stayed 0, so every start
-                                // logged "ShaderEffect: 'edgeTint' does not have a matching property" and the edge tint was dead.
-                                property vector4d edgeTint: Qt.vector4d(dg.edgeCol.r, dg.edgeCol.g, dg.edgeCol.b, root.glassRim * 0.35)
-                            }
-                        }
+                        Component.onCompleted: glassLayer.setSource(Qt.resolvedUrl("DockGlass.qml"), { root: root, ui: ui, win: win, dock: dock, hh: hh, glassBackdrop: glassBackdrop })
                     }
 
                     Rectangle {
@@ -2668,7 +2271,9 @@ Scope {
                                 readonly property bool closingWin: winAddr !== "" && root.hub && root.hub.closingWins[winAddr] === true
                                 onThumbWinChanged: if (thumbWin !== heldTl) heldTl = thumbWin
                                 readonly property bool useThumb: thumbWin !== null
-                                readonly property bool thumbReady: useThumb && !leavingCell && !closingWin && sv.hasContent === true && sv.held !== null && sv.held === sv.want
+                                readonly property var thumbView: thumbLoad.item
+                                readonly property var sv: useThumb && thumbView ? thumbView.capture : null
+                                readonly property bool thumbReady: useThumb && !leavingCell && !closingWin && !!sv && sv.hasContent === true && sv.held !== null && sv.held === sv.want
 
                                 property real dx: {
                                     if (!ui.dragging) return 0;
@@ -2892,49 +2497,12 @@ Scope {
                                     property vector4d radii: root.iconRadii
                                     fragmentShader: Qt.resolvedUrl("iconclip.frag.qsb")
                                 }
-                            // ── window thumbnail (same box as the icon, so magnification just works) ──
-                                Item {
-                                    id: th
+                                // ── window thumbnail (same box as the icon, so magnification just works) ──
+                                Loader {
+                                    id: thumbLoad
                                     anchors.fill: img
-                                    // kept (almost) opaque while loading so the capture isn't paused by the renderer
-                                    visible: cell.useThumb
-                                    opacity: cell.thumbReady ? 1 : 0.01
-
-                                    Rectangle {      // soft drop shadow
-                                        x: sv.x
-                                        y: sv.y + 3
-                                        width: sv.width
-                                        height: sv.height
-                                        radius: 5
-                                        color: Qt.rgba(0, 0, 0, 0.32)
-                                    }
-                                    SafeCapture {
-                                        id: sv
-                                        anchors.centerIn: parent
-                                        want: ((root.hub && !root.hub.windowCapture) || cell.closingWin || cell.leavingCell) ? null : cell.heldTl
-                                        graceMs: 220        // strictly shorter than leaveMs + 30 (370 ms), so held is always null before cell is destroyed
-                                        hold: root.previewHold || cell.closingWin || cell.leavingCell || (!!root.hub && root.hub.churn)
-                                        healOnResize: false
-                                        // live only while the pointer is on the Dock (where you look at them); otherwise one fresh
-                                        // frame every 4 s (see the Timer's interval below) — live previews of every window were ~8% CPU at idle
-                                        wantLive: !ui.tucked && !root.previewHold && !cell.closingWin && !cell.leavingCell && hh.hovered
-                                        Timer {
-                                            interval: 4000; repeat: true; triggeredOnStart: true
-                                            running: !sv.wantLive && !ui.tucked && !root.previewHold && !cell.closingWin && sv.armed
-                                            onTriggered: sv.snap()
-                                        }
-                                        readonly property real ar: (implicitWidth > 0 && implicitHeight > 0)
-                                                                   ? implicitWidth / implicitHeight : 4 / 3
-                                        width: Math.min(th.width, th.height * ar)
-                                        height: width / ar
-                                    }
-                                    Rectangle {      // thin frame + pressed dimming
-                                        anchors.fill: sv
-                                        radius: 3
-                                        color: ma.pressed ? Qt.rgba(0, 0, 0, 0.3) : "transparent"
-                                        border.width: 1
-                                        border.color: root.dockDark ? Qt.rgba(1, 1, 1, 0.28) : Qt.rgba(0, 0, 0, 0.28)
-                                    }
+                                    active: cell.useThumb
+                                    Component.onCompleted: thumbLoad.setSource(Qt.resolvedUrl("DockThumb.qml"), { app: root, hostUi: ui, cell: cell, dockHover: hh, pointer: ma })
                                 }
                                 // small app icon in the corner, so you can tell which app the window belongs to
                                 Image {
@@ -3048,49 +2616,7 @@ Scope {
                                     y: root.isVertical
                                        ? (img.y + (img.height - height) / 2)
                                        : (cell.height - img.height - img.lift - height - Math.round(9 * root.labelK))
-                                    sourceComponent: DockGlassPanel {
-                                        id: lp
-                                        readonly property string title: cell.isSep ? "" : ((cell.modelData.kind === "win" && cell.modelData.tl && cell.modelData.tl.title) ? cell.modelData.tl.title : cell.modelData.name)
-                                        // a window cell names its window and, underneath, the app it belongs to
-                                        readonly property string sub: (!cell.isSep && cell.modelData.kind === "win" && cell.modelData.name && cell.modelData.name !== title) ? cell.modelData.name : ""
-                                        readonly property real fs: Math.max(9, Math.round(13 * k))
-                                        backdrop: glassBackdrop.item
-                                        live: root.liquidActive && glassBackdrop.item !== null
-                                        dark: root.darkMode
-                                        k: root.labelK
-                                        radius: Math.min(11.7 * k, bodyH / 2)
-                                        tailW: 21 * k
-                                        tailH: 5.8 * k
-                                        tailTipR: 2.4 * k
-                                        bodyH: sub !== "" ? 32 * k : 26 * k
-                                        width: Math.ceil(Math.max(tt.width, st.visible ? st.width : 0)) + 2 * Math.round(12 * k)
-
-                                        Text {
-                                            id: tt
-                                            text: lp.title
-                                            width: Math.min(implicitWidth, Math.round(320 * lp.k))
-                                            elide: Text.ElideRight
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            anchors.verticalCenter: parent.top
-                                            anchors.verticalCenterOffset: lp.sub !== "" ? 9.2 * lp.k : lp.bodyH / 2 + 0.5 * lp.k
-                                            color: lp.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)
-                                            font.pixelSize: lp.fs
-                                            font.family: root.fontForWeight(Font.Normal, root.fontFamily)
-                                        }
-                                        Text {
-                                            id: st
-                                            visible: lp.sub !== ""
-                                            text: lp.sub
-                                            width: Math.min(implicitWidth, Math.round(320 * lp.k))
-                                            elide: Text.ElideRight
-                                            anchors.horizontalCenter: parent.horizontalCenter
-                                            anchors.verticalCenter: parent.top
-                                            anchors.verticalCenterOffset: 22.4 * lp.k
-                                            color: lp.dark ? Qt.rgba(1, 1, 1, 0.60) : Qt.rgba(0, 0, 0, 0.58)
-                                            font.pixelSize: Math.max(8, Math.round(10.2 * lp.k))
-                                            font.family: root.fontForWeight(Font.Normal, root.fontFamily)
-                                        }
-                                    }
+                                    Component.onCompleted: tip.setSource(Qt.resolvedUrl("DockTip.qml"), { app: root, cell: cell, backdropItem: Qt.binding(function () { return glassBackdrop.item; }) })
                                 }
 
                                 // ── red macOS notification badge counter ──

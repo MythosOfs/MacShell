@@ -35,12 +35,13 @@ Item {
     property int frameDelay: 20
     property bool ctx: false
     property bool pending: false
+    property int contexts: 0
     property var frames: []               // [frame, ms] of every frame that landed
     signal stopped()
     function captureFrame() { if (ctx && !pending) { pending = true; reqT.interval = frameDelay; reqT.restart(); } }
     function lose() { reqT.stop(); pending = false; ctx = false; hasContent = false; implicitWidth = 0; implicitHeight = 0; stopped(); }
     onCaptureSourceChanged: { reqT.stop(); pending = false; hasContent = false; implicitWidth = 0; implicitHeight = 0;
-                              ctx = captureSource !== null; if (ctx) captureFrame(); }
+                              ctx = captureSource !== null; if (ctx) { contexts++; captureFrame(); } }
     onLiveChanged: if (live) captureFrame()
     Timer {
         id: reqT
@@ -49,7 +50,9 @@ Item {
             if (!v.ctx) return;
             v.frame = (v.captureSource && v.captureSource.base || 0) + v.frames.length + 1;
             v.frames.push([v.frame, Date.now()]);
-            v.implicitWidth = 64; v.implicitHeight = 64; v.hasContent = true;
+            // Quickshell fits the frame into its unset constraint size (-1 x -1): only the aspect ratio shows, and always negative
+            v.implicitWidth = Math.min(-1, -v.width / v.height); v.implicitHeight = Math.min(-1, -v.height / v.width);
+            v.hasContent = true;
             if (v.live) v.captureFrame();
         }
     }
@@ -80,6 +83,10 @@ Window {
         else if (a === "visible") g.visible = v;
         else if (a === "snap") g.snap();
         else if (a === "delay") view.frameDelay = v;
+        else if (a === "resize") { g.anchors.fill = undefined; g.width = v; g.height = 64; }
+        else if (a === "pace") g.paceIdle = v;
+        else if (a === "retiling") g.retiling = v;
+        else if (a === "fading") log({ ev: "fading", tag: v, on: g.fading });
         else if (a === "count") log({ ev: "count", tag: v, grabs: grabs });
         else if (a === "probe") {
             // the compositor ends the capture: the glass now shows the kept copy (grabbed in the same instant)
@@ -88,7 +95,7 @@ Window {
             view.lose();
             g.grabToImage(function (r) { r.saveToFile(f); log({ ev: "probe", tag: v, file: f, last: last[0], lastAge: Date.now() - last[1] }); });
         }
-        else if (a === "end") { log({ ev: "frames", frames: view.frames.map(function (x) { return [x[0], x[1] - w.t0]; }) }); Qt.quit(); }
+        else if (a === "end") { log({ ev: "frames", contexts: view.contexts, frames: view.frames.map(function (x) { return [x[0], x[1] - w.t0]; }) }); Qt.quit(); }
     }
     Component.onCompleted: {
         for (var i = 0; i < g.children.length; i++) {
@@ -141,15 +148,17 @@ def run(steps):
         qml = str(QML) if QML.exists() else "qml"
         out = subprocess.run([qml, "-I", str(Path(d) / "fake"), str(f)], env=env, capture_output=True, text=True, timeout=60)
         evs = [json.loads(l.split("EV ", 1)[1]) for l in (out.stdout + out.stderr).splitlines() if "EV " in l]
-        res = {"count": {}, "probe": {}, "frames": None, "log": out.stderr[-3000:]}
+        res = {"count": {}, "probe": {}, "fading": {}, "contexts": None, "frames": None, "log": out.stderr[-3000:]}
         for e in evs:
             if e["ev"] == "count":
                 res["count"][e["tag"]] = e["grabs"]
             elif e["ev"] == "probe":
                 e["kept"] = frame_of(Path(e["file"]))
                 res["probe"][e["tag"]] = e
+            elif e["ev"] == "fading":
+                res["fading"][e["tag"]] = e["on"]
             elif e["ev"] == "frames":
-                res["frames"] = e["frames"]
+                res["frames"], res["contexts"] = e["frames"], e["contexts"]
     return res
 
 
@@ -166,7 +175,12 @@ STREAM_STEPS = START + [[400, "live", True], [500, "count", "a"], [2500, "count"
 IDLE_STEPS = START + [[500, "count", "a"], [2500, "count", "b"], [2510, "probe", "idle"], [2600, "end"]]
 DOCK_STEPS = (START + [[500, "count", "a"]] + [[600 + 1200 * k, "snap"] for k in range(4)]
               + [[5300, "count", "b"], [5310, "probe", "dock"], [5400, "end"]])
-_ALL_STEPS = (DOCK_STEPS, STREAM_STEPS, IDLE_STEPS, STOP_STEPS, TICK_STEPS, SWITCH_STEPS,
+RESIZE_STEPS = START + [[600, "resize", 128], [1700, "end"]]
+FRESH_STEPS = START + [[20, "fading", "menu"], [500, "end"]]
+FRESH_DOCK_STEPS = [[0, "pace", True]] + START + [[20, "fading", "dock"], [500, "end"]]
+RETILE_STREAM_STEPS = START + [[400, "live", True], [800, "retiling", True], [1000, "retiling", False], [1300, "end"]]
+RETILE_SNAP_STEPS = START + [[500, "retiling", True], [550, "snap"], [700, "retiling", False], [1000, "end"]]
+_ALL_STEPS = (RETILE_STREAM_STEPS, RETILE_SNAP_STEPS, RESIZE_STEPS, FRESH_STEPS, FRESH_DOCK_STEPS, DOCK_STEPS, STREAM_STEPS, IDLE_STEPS, STOP_STEPS, TICK_STEPS, SWITCH_STEPS,
               SINGLE_STEPS, FADING_STEPS, SHOWN_STEPS, GLASS_STEPS)
 _FUTURES = {}
 _POOL = None
@@ -194,6 +208,25 @@ class GlassKeep(unittest.TestCase):
         self.assertIsNotNone(p, f"probe {tag} missing\n{r['log']}")
         self.assertEqual(p["kept"], p["last"] if frame is None else frame,
                          f"{tag}: the glass shows frame {p['kept']} but the last frame ({p['last']}) landed {p['lastAge']} ms ago")
+
+    def test_first_resize_takes_a_new_frame(self):
+        r = get_run(RESIZE_STEPS)
+        after = [t for _, t in r["frames"] if t > 650]
+        self.assertEqual(r["contexts"], 1, "a frame with another aspect ratio is not a lost picture: the capture stays")
+        self.assertEqual(len(after), 1, f"one fresh frame once the new size has settled, got {r['frames']}\n{r['log']}")
+
+    def test_no_frame_is_asked_for_while_windows_are_retiled(self):
+        # Hyprland fails a frame whose window changes its size meanwhile, and with it the whole capture
+        r = get_run(RETILE_STREAM_STEPS)
+        t = [ms for _, ms in r["frames"]]
+        self.assertEqual([ms for ms in t if 850 < ms < 1000], [], r["log"])
+        self.assertTrue([ms for ms in t if 700 < ms < 800] and [ms for ms in t if ms > 1010], f"the stream runs before and after: {t}")
+        r = get_run(RETILE_SNAP_STEPS)
+        self.assertEqual([ms >= 700 for _, ms in r["frames"] if ms > 500], [True], f"a single shot waits, but is not lost: {r['frames']}")
+
+    def test_first_dock_picture_does_not_fade(self):
+        self.assertTrue(get_run(FRESH_STEPS)["fading"]["menu"], "a menu fades its first window picture in")
+        self.assertFalse(get_run(FRESH_DOCK_STEPS)["fading"]["dock"], "the Dock would redraw its glass on every fade step")
 
     def test_single_shot_lands_in_keep(self):
         r = get_run(SINGLE_STEPS)

@@ -83,14 +83,14 @@ PanelWindow {
             readonly property real pad: Math.round(5 * k)
             width: 224 * k
             bodyH: col.height + 2 * pad
-            // Opens with its top-RIGHT corner under the pointer (the menu sits to the left of the click). It flips to the other side
-            // of the pointer when it would run off the screen, under the top bar, or behind a widget or the Dock.
+            // Opens with its top-left corner under the pointer. It flips to the other side of the pointer when it would run off
+            // the screen, under the top bar, or behind a widget or the Dock.
             function positionAt() {
                 var W = ov.host.width, H = ov.host.height, n = ov.host.modelData.name, a = ov.app, cx = ov.ctx.clickX, cy = ov.ctx.clickY;
-                var opts = [a.placeNear(width, height, cx - width, cy, n, W, H),
-                            a.placeNear(width, height, cx, cy, n, W, H),
-                            a.placeNear(width, height, cx - width, cy - height, n, W, H),
-                            a.placeNear(width, height, cx, cy - height, n, W, H)];
+                var opts = [a.placeNear(width, height, cx, cy, n, W, H),
+                            a.placeNear(width, height, cx - width, cy, n, W, H),
+                            a.placeNear(width, height, cx, cy - height, n, W, H),
+                            a.placeNear(width, height, cx - width, cy - height, n, W, H)];
                 var r = opts[0];
                 for (var i = 1; i < opts.length; i++) if (opts[i].score < r.score) r = opts[i];
                 x = r.x; y = r.y;

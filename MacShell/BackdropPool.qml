@@ -48,8 +48,22 @@ Item {
     property var views: []                          // the Backdrop views drawing this model (plain list: no bindings read it)
     signal relaid()                                 // the bar changed size and the model follows: views take fresh frames
 
-    function attach(v) { if (views.indexOf(v) < 0) views.push(v); }
+    function attach(v) { if (views.indexOf(v) < 0) views.push(v); if (v.readsAll) catchUp(); }
     function detach(v) { var i = views.indexOf(v); if (i >= 0) views.splice(i, 1); }
+    // Down to where do the views read right now? An idle bar reads only the strip under itself, a hidden overlay nothing. A window that
+    // moves or gains focus below that changes nothing on screen, but updating its row redraws the bar's window; the row
+    // is brought up to date when a view starts to read everything (Backdrop.readsAll).
+    property bool stale: false
+    function catchUp() { if (stale) sync(); }
+    function readDepth() {
+        var depth = 0;
+        for (var i = 0; i < views.length; i++) {
+            if (!views[i]) continue;
+            if (views[i].readsAll) return Infinity;
+            depth = Math.max(depth, views[i].stripH);
+        }
+        return depth;
+    }
     // does any view still hold the capture of row q (a frame may still be in flight)?
     function rowHeld(q) {
         for (var i = 0; i < views.length; i++)
@@ -76,13 +90,17 @@ Item {
             var z = cl.floating ? 100 - Math.min(cl.focusHistoryID, 90) : 0;
             want[cl.address] = { addr: cl.address, wx: x, wy: y, ww: w, wh: h, wz: z, gone: false };
         }
+        var depth = readDepth();
+        stale = false;
         for (var j = wm.count - 1; j >= 0; j--) {
             var cur = wm.get(j), a = cur.addr;
             if (want[a] === undefined) { if (!cur.gone) { wm.setProperty(j, "gone", true); sweep.restart(); } }
             else {
                 var nw = want[a];
-                if (cur.wx !== nw.wx || cur.wy !== nw.wy || cur.ww !== nw.ww || cur.wh !== nw.wh || cur.wz !== nw.wz || cur.gone !== nw.gone)
-                    wm.set(j, nw);
+                if (cur.wx !== nw.wx || cur.wy !== nw.wy || cur.ww !== nw.ww || cur.wh !== nw.wh || cur.wz !== nw.wz || cur.gone !== nw.gone) {
+                    if (!cur.gone && cur.wy >= depth && nw.wy >= depth) stale = true;
+                    else wm.set(j, nw);
+                }
                 delete want[a];
             }
         }

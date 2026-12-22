@@ -83,6 +83,10 @@ class MacPreviewStatic(unittest.TestCase):
         self.assertIn("#f2f2f7c7", s)
         self.assertIn("darkMode", s)
 
+    def test_toolbar_label_follows_the_zoom(self):
+        self.assertIn('label: bar.fitMode ? I18n.tr("Fit") : bar.zoomPercent + " %"', self.read("PreviewToolbar.qml"))
+        self.assertIn("zoomPercent: canvas.zoomPercent", self.read("shell.qml"))
+
     def test_glass_fallback_and_radii(self):
         for name in ["PreviewToolbar.qml", "ZoomPill.qml", "InfoPopover.qml"]:
             s = self.read(name)

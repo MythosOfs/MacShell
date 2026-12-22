@@ -70,13 +70,11 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
-import Quickshell.Services.SystemTray
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "MenuBar.js" as MenuBar
 import "Spotlight.js" as Spotlight
-import "shared"
 
 Scope {
     id: screenRoot
@@ -941,7 +939,7 @@ Scope {
                     Loader {
                         id: glassBackdrop
                         active: barRef.backdropLoaded
-                        sourceComponent: backdropComp
+                        Component.onCompleted: glassBackdrop.setSource(Qt.resolvedUrl("Backdrop.qml"), { barRef: screenRoot.barRef, uiRef: ui, winRef: win })
                         onLoaded: {
                             var it = barRef.loaderItem(glassBackdrop);
                             it.primary = true;      // publishes its flattened copy as the screen's pool.texture
@@ -954,10 +952,11 @@ Scope {
                     }
                     // auto contrast in-process from this backdrop, only while its window captures are kept current
                     BarToneProbe {
+                        readonly property var backdrop: glassBackdrop.item
                         barRef: screenRoot.barRef
-                        tex: (glassBackdrop.item as Backdrop) ? (glassBackdrop.item as Backdrop).texture : null
+                        tex: backdrop ? backdrop.texture : null
                         probeScreen: win.modelData
-                        usable: !!(glassBackdrop.item as Backdrop) && (glassBackdrop.item as Backdrop).captureDemand && !barRef.backdropDraining
+                        usable: !!backdrop && backdrop.captureDemand && !barRef.backdropDraining
                     }
                     // ── Layered glass, cheaply: one snapshot of the WHOLE screen (wallpaper, widgets, every window and layer) ──
                     // taken while the pointer is on the bar (before a menu opens, so the menu isn't in it). Menus and popovers
@@ -1061,20 +1060,6 @@ Scope {
                         opacity: 0.01
                         sourceRect: Qt.rect(0, 0, 1, 1)
                     }
-                    Component {
-                        id: backdropComp
-                        // The backdrop is handed to the glass through an OPAQUE wrapper. The window captures of translucent windows (a btop
-                        // terminal with background opacity, the Settings window, ...) leave the backdrop with alpha < 1 where they sit, and the
-                        // glass shader passes the backdrop's alpha on, so the pane turned see-through there and showed the REAL screen behind
-                        // it (sharp, and with only the compositor's weak blur) instead of the blurred backdrop. Here the backdrop is rendered
-                        // once into `flat` and drawn over an opaque base, so the glass always receives alpha 1.
-                        Backdrop {
-                            barRef: screenRoot.barRef
-                            uiRef: ui
-                            winRef: win
-                        }
-                    }
-
                     Item {
                         id: maskItem
                         x: 0; y: 0
@@ -1555,373 +1540,64 @@ Scope {
                             }
 
                             // tray + collapse arrow wrapped as one reorderable slot
-                            Row {
+                            Loader {
                                 id: traySlot
+                                active: barRef.showTray && barRef.trayAllowedCount > 0
+                                visible: active
                                 x: (rightRow.slotX.tray || 0) + (rightRow.dragId === "tray" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.tray ? overflowShelf : rightRow
                                 y: rightRow.dragId === "tray" ? rightRow.dragDy : 0
                                 opacity: rightRow.dragId === "tray" && rightRow.dragHideArmed ? 0.45 : 1
-                                visible: barRef.showTray && barRef.trayAllowedCount > 0
-                                height: 28
-                                spacing: 0
-
-                                Repeater {
-                                    model: barRef.showTray ? SystemTray.items : null
-                                    delegate: Item {
-                                        id: tray
-                                        required property var modelData
-                                        // Settings › Menu Bar › "Allow in the Menu Bar" can keep an app out of the tray
-                                        readonly property bool allowed: barRef.trayAllowed(modelData)
-                                        readonly property bool shown: allowed && (ui.trayExpanded || !barRef.trayCollapse)
-                                        visible: allowed
-                                        width: shown ? 26 : 0; height: 28
-                                        opacity: shown ? 1 : 0
-                                        clip: true
-                                        enabled: shown
-                                        Behavior on width { NumberAnimation { duration: barRef.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic } }
-                                        Behavior on opacity { NumberAnimation { duration: barRef.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: parent.width - 2
-                                            height: parent.height - 6
-                                            radius: 6
-                                            color: (ui.pop === "tray" && ui.trayItem === tray.modelData) ? barBpal.hover : "transparent"
-                                            border.width: barRef.showBorders ? 1 : 0
-                                            border.color: barBpal.dark ? barRef.a11yBorderDark : barRef.a11yBorderLight
-                                        }
-                                        Image {
-                                            id: trayImg
-                                            anchors.centerIn: parent
-                                            width: 16; height: 16
-                                            source: tray.modelData.icon
-                                            sourceSize: Qt.size(32, 32)
-                                            fillMode: Image.PreserveAspectFit
-                                            asynchronous: true
-                                            smooth: true
-                                        }
-                                        Glyph {
-                                            visible: trayImg.status === Image.Error
-                                            anchors.centerIn: parent
-                                            width: 14; height: 14
-                                            kind: "monitor"
-                                            color: barBpal.fg
-                                        }
-                                        MouseArea {
-                                            anchors.fill: parent
-                                            acceptedButtons: Qt.LeftButton | Qt.RightButton | Qt.MiddleButton
-                                            hoverEnabled: true
-                                            onContainsMouseChanged: ui.tipHover(tray.modelData, containsMouse, tray.mapToItem(ui, tray.width / 2, 0).x)
-                                            onPressed: ui.tipDismiss()
-                                            onClicked: mouse => {
-                                                var p = tray.mapToItem(ui, 0, 0);
-                                                if (mouse.button === Qt.RightButton || (mouse.button === Qt.LeftButton && tray.modelData.onlyMenu))
-                                                    ui.openTray(tray.modelData, p.x);
-                                                else {
-                                                    ui.pop = "";
-                                                    if (mouse.button === Qt.MiddleButton) tray.modelData.secondaryActivate();
-                                                    else tray.modelData.activate();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
-
-                                // arrow that opens and closes the collapsed tray
-                                Item {
-                                    visible: barRef.showTray && barRef.trayCollapse && barRef.trayAllowedCount > 0
-                                    width: visible ? 24 : 0
-                                    height: 28
-                                    Glyph {
-                                        anchors.centerIn: parent
-                                        width: 16; height: 16
-                                        kind: "chevrons"
-                                        level: ui.trayExpanded ? 1 : 0
-                                        Behavior on level { NumberAnimation { duration: barRef.reduceMotion ? 0 : 260; easing.type: Easing.OutCubic } }
-                                        color: barBpal.fg2
-                                    }
-                                    MouseArea {
-                                        anchors.fill: parent
-                                        onClicked: ui.trayExpanded = !ui.trayExpanded
-                                    }
-                                }
+                                Component.onCompleted: traySlot.setSource(Qt.resolvedUrl("BarTray.qml"), { barRef: barRef, ui: ui, barBpal: barBpal })
                             }
 
                             // Live Activities pill (macOS Tahoe style: recording, active Clock timer / stopwatch, ringing alarm, Discord call)
-                            Item {
+                            Loader {
                                 id: liveActBtn
-                                readonly property var clk: barRef.hub ? barRef.hub.clock : null
-                                readonly property var activities: barRef.liveActivities ? MenuBar.buildLiveActivities({
-                                    recording: barRef.recording || barRef.recRun,
-                                    recSecs: barRef.recSecs,
-                                    transcribing: barRef.txRecording,
-                                    transcribeBusy: barRef.txBusy,
-                                    transcribeBusyText: barRef.txState === "summarizing" ? "Summarizing\u2026" : "Transcribing\u2026",
-                                    transcribeSecs: barRef.txSecs,
-                                    transcribeSource: barRef.txSource,
-                                    transcribeIdle: barRef.txEnabled,
-                                    ringing: clk ? clk.ringing : null,
-                                    timerState: clk && clk.timer ? clk.timer.state : "idle",
-                                    timerLeftMs: clk && clk.timerLeft ? barRef.ticked(clk.nowMs, clk.timerLeft()) : 0,
-                                    stopwatchRunning: !!(clk && clk.sw && clk.sw.running),
-                                    stopwatchMs: clk && clk.swElapsed ? barRef.ticked(clk.nowMs, clk.swElapsed()) : 0,
-                                    clockWinVisible: !!(clk && clk.winVisible),
-                                    discordInCall: !!(barRef.discordState && barRef.discordState.inCall),
-                                    discordMuted: !!(barRef.discordState && barRef.discordState.muted),
-                                    discordDeaf: !!(barRef.discordState && barRef.discordState.deaf)
-                                }) : []
-                                ListModel { id: liveActModel }
-                                onActivitiesChanged: barRef.syncLiveActs(liveActModel, activities)
-                                Component.onCompleted: barRef.syncLiveActs(liveActModel, activities)
-                                visible: barRef.liveActivities && activities.length > 0
-                                width: visible ? (liveActRow.implicitWidth + 6) : 0
-                                height: 28
+                                active: barRef.liveActivities && !!barRef.hub && barRef.hub.moduleStage > 0
+                                visible: active && !!barRef.loaderItem(liveActBtn) && barRef.loaderItem(liveActBtn).shown
                                 x: (rightRow.slotX.liveActivity || 0) + (rightRow.dragId === "liveActivity" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.liveActivity ? overflowShelf : rightRow
                                 y: rightRow.dragId === "liveActivity" ? rightRow.dragDy : 0
                                 opacity: rightRow.dragId === "liveActivity" && rightRow.dragHideArmed ? 0.45 : 1
-
-                                Row {
-                                    id: liveActRow
-                                    anchors.centerIn: parent
-                                    spacing: 4
-                                    Repeater {
-                                        model: liveActModel
-                                        delegate: Rectangle {
-                                            id: actPill
-                                            required property string actKind
-                                            required property string actText
-                                            required property string actColor
-                                            required property bool actPulse
-                                            required property string actAction
-                                            required property string actStop
-                                            // Only animate while this pill is actually visible on screen (not hidden,
-                                            // not auto-hidden, not tucked in a closed overflow shelf, not in Game Mode).
-                                            readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && actPulse && !barRef.reduceMotion && !barRef.gaming
-                                            height: 20; radius: 10
-                                            width: actContent.implicitWidth + 14
-                                            color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.24)
-                                            border.width: 1
-                                            border.color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.55)
-                                            Row {
-                                                id: actContent
-                                                anchors.centerIn: parent
-                                                spacing: 5
-                                                Row {
-                                                    id: actWaveRow
-                                                    visible: actPill.actKind === "wave"
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    spacing: 2
-                                                    Repeater {
-                                                        model: [7, 12, 8]
-                                                        Rectangle {
-                                                            id: actWaveBar
-                                                            required property int modelData
-                                                            required property int index
-                                                            width: 2; radius: 1
-                                                            height: modelData
-                                                            anchors.verticalCenter: parent.verticalCenter
-                                                            color: barBpal.fg       // the pill is already tinted in actColor; bars in it would vanish
-                                                            SequentialAnimation on height {
-                                                                running: actWaveBar.visible && actWaveRow.visible && actPill.animActive
-                                                                loops: Animation.Infinite
-                                                                NumberAnimation { from: 4; to: 12; duration: 380 + index * 90 }
-                                                                NumberAnimation { from: 12; to: 5; duration: 420 + index * 70 }
-                                                            }
-                                                        }
-                                                    }
-                                                }
-                                                Rectangle {
-                                                    id: actPulseDot
-                                                    visible: actPill.actKind !== "wave"
-                                                    width: 6; height: 6; radius: 3
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    color: actPill.actColor
-                                                    SequentialAnimation on opacity {
-                                                        running: actPulseDot.visible && actPill.animActive
-                                                        loops: Animation.Infinite
-                                                        NumberAnimation { from: 1.0; to: 0.35; duration: 700 }
-                                                        NumberAnimation { from: 0.35; to: 1.0; duration: 700 }
-                                                    }
-                                                }
-                                                Text {
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    text: actPill.actText
-                                                    color: barBpal.fg
-                                                    font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam)
-                                                    font.pixelSize: 11
-                                                    font.weight: Font.DemiBold
-                                                }
-                                                Rectangle {
-                                                    visible: !!actPill.actStop
-                                                    width: 14; height: 14; radius: 4
-                                                    anchors.verticalCenter: parent.verticalCenter
-                                                    color: Qt.rgba(Qt.color(actPill.actColor).r, Qt.color(actPill.actColor).g, Qt.color(actPill.actColor).b, 0.92)
-                                                    Rectangle { anchors.centerIn: parent; width: 6; height: 6; radius: 1.5; color: "#FFFFFF" }
-                                                }
-                                            }
-                                            MouseArea {
-                                                anchors.fill: parent
-                                                acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: mouse => {
-                                                    var a = actPill.actAction;
-                                                    if (a === "stopRecording") barRef.toggleRecording();
-                                                    else if (a === "transcribeOpen") ui.openPop("transcribe", actPill.mapToItem(ui, actPill.width / 2, 0).x);
-                                                    else if (a === "stopRing") { if (liveActBtn.clk) liveActBtn.clk.stopRing(); }
-                                                    else if (a === "timer") {
-                                                        if (!liveActBtn.clk) return;
-                                                        if (mouse.button === Qt.RightButton) liveActBtn.clk.open("timers");
-                                                        else if (liveActBtn.clk.timer.state === "running") liveActBtn.clk.pauseTimer();
-                                                        else liveActBtn.clk.resumeTimer();
-                                                    } else if (a === "stopwatch") {
-                                                        if (liveActBtn.clk) liveActBtn.clk.open("stopwatch");
-                                                    } else if (a === "discord") {
-                                                        if (mouse.button === Qt.RightButton) barRef.discordAction("toggle-mute");
-                                                        else ui.openPop("hub", 38);
-                                                    }
-                                                }
-                                            }
-                                            MouseArea {
-                                                visible: !!actPill.actStop
-                                                width: 18; height: 18
-                                                anchors.verticalCenter: parent.verticalCenter
-                                                anchors.right: parent.right
-                                                anchors.rightMargin: 1
-                                                cursorShape: Qt.PointingHandCursor
-                                                onClicked: {
-                                                    if (actPill.actStop === "transcribeStop") barRef.txStop();
-                                                }
-                                            }
-                                        }
-                                    }
-                                }
+                                Component.onCompleted: liveActBtn.setSource(Qt.resolvedUrl("BarLiveActivities.qml"), { barRef: barRef, ui: ui, barBpal: barBpal, rightRow: rightRow, win: win })
                             }
 
                             // Active Focus mode indicator pill
-                            Item {
+                            Loader {
                                 id: focusPillBtn
-                                readonly property var prof: barRef.activeFocusProfile
                                 // Settings › Menu Bar › Focus: Show When Active (default) | Always (a plain moon while Focus is off) | Never
-                                visible: barRef.barShown("focus")
-                                width: visible ? (focusPillRect.width + 6) : 0
-                                height: 28
+                                active: barRef.barShown("focus")
+                                visible: active
                                 x: (rightRow.slotX.focus || 0) + (rightRow.dragId === "focus" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.focus ? overflowShelf : rightRow
                                 y: rightRow.dragId === "focus" ? rightRow.dragDy : 0
-                                Rectangle {
-                                    id: focusPillRect
-                                    anchors.centerIn: parent
-                                    height: 20; radius: 10
-                                    width: focusPillRow.implicitWidth + 14
-                                    readonly property color tintC: focusPillBtn.prof ? Qt.color(focusPillBtn.prof.color) : "#AF52DE"
-                                    color: focusPillBtn.prof ? Qt.rgba(tintC.r, tintC.g, tintC.b, 0.24) : "transparent"
-                                    border.width: focusPillBtn.prof ? 1 : 0
-                                    border.color: Qt.rgba(tintC.r, tintC.g, tintC.b, 0.55)
-                                    Row {
-                                        id: focusPillRow
-                                        anchors.centerIn: parent
-                                        spacing: 4
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 12; height: 12
-                                            kind: focusPillBtn.prof ? focusPillBtn.prof.glyph : "moon"
-                                            color: barBpal.fg
-                                        }
-                                        Text {
-                                            visible: focusPillBtn.prof !== null
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: focusPillBtn.prof ? I18n.tr(focusPillBtn.prof.name) : ""
-                                            color: barBpal.fg
-                                            font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam)
-                                            font.pixelSize: 11
-                                            font.weight: Font.DemiBold
-                                        }
-                                    }
-                                }
-                                MouseArea {
-                                    anchors.fill: parent
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: mouse => {
-                                        if (mouse.button === Qt.RightButton) barRef.setFocusMode("", false);
-                                        else { ui.ccPage = "focus"; ui.openPop("cc", 0); }
-                                    }
-                                }
+                                Component.onCompleted: focusPillBtn.setSource(Qt.resolvedUrl("BarFocusPill.qml"), { barRef: barRef, ui: ui, barBpal: barBpal })
                             }
 
                             // Control Center controls pinned to the menu bar (Settings › Menu Bar, or a tile dragged onto the bar in Edit Controls);
                             // Alt/Meta-drag one down off the bar, or drag it while Edit Controls is open, to take it out again
-                            Row {
+                            Loader {
                                 id: ccPinSlot
+                                active: barRef.barPinned.length > 0
+                                visible: active
                                 x: (rightRow.slotX.ccPinned || 0) + (rightRow.dragId === "ccPinned" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.ccPinned ? overflowShelf : rightRow
                                 y: rightRow.dragId === "ccPinned" ? rightRow.dragDy : 0
-                                visible: barRef.barPinned.length > 0
-                                height: 28
                                 function idAt(px) { var i = Math.floor(px / 28); return i >= 0 && i < barRef.barPinned.length ? barRef.barPinned[i] : ""; }
-                                Repeater {
-                                    model: barRef.barPinned
-                                    delegate: Item {
-                                        id: pinItem
-                                        required property string modelData
-                                        readonly property bool on: !!barRef.barActive[modelData]
-                                        width: 28; height: 28
-                                        opacity: rightRow.dragId === "ccPinned" && rightRow.dragSub === modelData && rightRow.dragHideArmed ? 0.45 : 1
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            width: parent.width - 2; height: parent.height - 6; radius: 6
-                                            color: pinMa.containsMouse ? barBpal.hover : "transparent"
-                                        }
-                                        Glyph {
-                                            visible: pinItem.modelData !== "timer"
-                                            anchors.centerIn: parent; width: 16; height: 16
-                                            kind: pinItem.modelData === "record" && barRef.recording ? "stoprec" : barRef.ccPinGlyph(pinItem.modelData)
-                                            color: pinItem.modelData === "record" && pinItem.on ? "#FF453A" : (pinItem.on ? barBpal.fg : barBpal.fg2)
-                                        }
-                                        ClockGlyph {
-                                            visible: pinItem.modelData === "timer"
-                                            anchors.centerIn: parent; width: 15; height: 15
-                                            kind: "timer"; color: pinItem.on ? barBpal.fg : barBpal.fg2
-                                        }
-                                        MouseArea {
-                                            id: pinMa
-                                            anchors.fill: parent
-                                            hoverEnabled: true
-                                            onClicked: rightRow.pinClick(pinItem.modelData)
-                                        }
-                                    }
-                                }
+                                Component.onCompleted: ccPinSlot.setSource(Qt.resolvedUrl("BarPinned.qml"), { barRef: barRef, barBpal: barBpal, rightRow: rightRow })
                             }
                             // Weather (opt-in): symbol + temperature from the desktop widget's data; a click opens the forecast popover
-                            Item {
+                            Loader {
                                 id: wxBtn
                                 readonly property var wx: barRef.hub && barRef.hub.widgets ? barRef.hub.widgets : null
-                                readonly property bool on: barRef.barWidgetEnabled("weather") && wx !== null && wx.wxReady
+                                active: barRef.barWidgetEnabled("weather") && wx !== null && wx.wxReady
+                                visible: active
                                 x: (rightRow.slotX.weather || 0) + (rightRow.dragId === "weather" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.weather ? overflowShelf : rightRow
                                 y: rightRow.dragId === "weather" ? rightRow.dragDy : 0
                                 opacity: rightRow.dragId === "weather" && rightRow.dragHideArmed ? 0.45 : 1
-                                visible: on
-                                width: on ? wxRow.implicitWidth + 14 : 0; height: 28
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 2; height: parent.height - 6; radius: 6
-                                    color: ui.pop === "weather" ? barBpal.hover : "transparent"
-                                }
-                                Row {
-                                    id: wxRow
-                                    anchors.centerIn: parent
-                                    spacing: 4
-                                    WeatherIcon { anchors.verticalCenter: parent.verticalCenter; size: 17; kind: wxBtn.wx && wxBtn.wx.wxInfo ? wxBtn.wx.wxInfo.k : "sun" }
-                                    Text {
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        text: wxBtn.wx ? Math.round(wxBtn.wx.wxTemp) + "\u00b0" : ""
-                                        color: barBpal.fg
-                                        font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam); font.pixelSize: 13; font.weight: Font.DemiBold
-                                        font.features: { "tnum": 1 }
-                                    }
-                                }
-                                MouseArea { anchors.fill: parent; onClicked: ui.openPop("weather", wxBtn.mapToItem(ui, 0, 0).x + wxBtn.width / 2) }
+                                Component.onCompleted: wxBtn.setSource(Qt.resolvedUrl("BarWeather.qml"), { barRef: barRef, ui: ui, barBpal: barBpal })
                             }
                             // Bluetooth has its own optional widget; it remains visible when the radio is off.
                             Item {
@@ -2006,219 +1682,29 @@ Scope {
                                 }
                             }
                             // System Monitor (CPU, RAM, GPU, Disk, Temp, Net)
-                            Item {
+                            Loader {
                                 id: sysResBtn
+                                active: barRef.barWidgetEnabled("cpuRam")
+                                visible: active
                                 x: (rightRow.slotX.cpuRam || 0) + (rightRow.dragId === "cpuRam" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.cpuRam ? overflowShelf : rightRow
                                 y: rightRow.dragId === "cpuRam" ? rightRow.dragDy : 0
                                 opacity: rightRow.dragId === "cpuRam" && rightRow.dragHideArmed ? 0.45 : 1
-                                visible: barRef.barWidgetEnabled("cpuRam")
-                                width: visible ? (sysResRow.width + 12) : 0
-                                height: 28
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 2; height: parent.height - 6; radius: 6
-                                    color: (ui.pop === "sys" || sysResMouse.containsMouse) ? barBpal.hover : "transparent"
-                                }
-                                Row {
-                                    id: sysResRow
-                                    anchors.centerIn: parent
-                                    spacing: 6
-                                    // CPU
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showCpu
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "cpu"
-                                            color: barRef.cpuUsage > 85 ? "#FF453A" : (barRef.cpuUsage > 60 ? "#FF9F0A" : barBpal.fg2)
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.cpuUsage + "%"
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                    // RAM
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showRam
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "ram"
-                                            color: barRef.ramUsage > 85 ? "#FF453A" : (barRef.ramUsage > 75 ? "#FF9F0A" : barBpal.fg2)
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.ramUsage + "%"
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                    // GPU
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showGpu && barRef.hasGpu
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "gpu"
-                                            color: barRef.gpuUsage > 85 ? "#FF453A" : (barRef.gpuUsage > 60 ? "#FF9F0A" : barBpal.fg2)
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.gpuUsage + "%"
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                    // Disk
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showDisk
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "disk"
-                                            color: barRef.diskUsage > 90 ? "#FF453A" : (barRef.diskUsage > 75 ? "#FF9F0A" : barBpal.fg2)
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.diskUsage + "%"
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                    // Temp
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showTemp && barRef.hasTemp
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "temp"
-                                            color: barRef.cpuTemp > 80 ? "#FF453A" : (barRef.cpuTemp > 68 ? "#FF9F0A" : barBpal.fg2)
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.cpuTemp + "°C"
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                    // Net
-                                    Row {
-                                        spacing: 3
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        visible: barRef.showNet
-                                        Glyph {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            width: 14; height: 14
-                                            kind: "net"
-                                            color: barBpal.fg2
-                                        }
-                                        Text {
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: barRef.netSpeed
-                                            color: barBpal.fg
-                                            font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
-                                        }
-                                    }
-                                }
-                                MouseArea {
-                                    id: sysResMouse
-                                    anchors.fill: parent
-                                    hoverEnabled: true
-                                    cursorShape: Qt.PointingHandCursor
-                                    acceptedButtons: Qt.LeftButton | Qt.RightButton
-                                    onClicked: mouse => {
-                                        if (mouse.button === Qt.RightButton) {
-                                            if (barRef.hub && barRef.hub.dialogs) barRef.hub.dialogs.openActivity();
-                                            else Quickshell.execDetached(["sh", "-c", "set -f; flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || $1 -e btop || $1 -e htop", "sh", barRef.terminal || "kitty"]);
-                                        } else {
-                                            ui.openPop("sys", sysResBtn.mapToItem(ui, 0, 0).x + sysResBtn.width / 2);
-                                        }
-                                    }
-                                }
+                                Component.onCompleted: sysResBtn.setSource(Qt.resolvedUrl("BarSystemMonitor.qml"), { barRef: barRef, ui: ui, barBpal: barBpal })
                             }
                             // battery
-                            Item {
+                            Loader {
                                 id: batBtn
+                                // Battery Options → "Show Energy Mode": the badge also shows on machines without a battery
+                                readonly property bool on: MenuBar.batteryItemShown(barRef.showBattery, barRef.hasBattery, barRef.energyBadge)
+                                onOnChanged: if (!on && ui.pop === "bat") ui.pop = ""
+                                active: on
+                                visible: on
                                 x: (rightRow.slotX.battery || 0) + (rightRow.dragId === "battery" ? rightRow.dragDx : 0)
                                 parent: rightRow.over.battery ? overflowShelf : rightRow
                                 y: rightRow.dragId === "battery" ? rightRow.dragDy : 0
                                 opacity: rightRow.dragId === "battery" && rightRow.dragHideArmed ? 0.45 : 1
-                                // Battery Options → "Show Energy Mode": the badge also shows on machines without a battery
-                                readonly property bool on: MenuBar.batteryItemShown(barRef.showBattery, barRef.hasBattery, barRef.energyBadge)
-                                onOnChanged: if (!on && ui.pop === "bat") ui.pop = ""
-                                visible: on
-                                width: on ? batRow.width + 14 : 0; height: 28
-                                Rectangle {
-                                    anchors.centerIn: parent
-                                    width: parent.width - 2; height: parent.height - 6; radius: 7
-                                    color: ui.pop === "bat" ? barBpal.hover : "transparent"
-                                }
-                                Row {
-                                    id: batRow
-                                    anchors.centerIn: parent
-                                    spacing: 5
-                                    Glyph {
-                                        visible: barRef.energyBadge !== ""
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 15; height: 15
-                                        kind: barRef.energyBadge
-                                        level: barRef.energyProfile === "performance" ? 2 : 1
-                                        color: barRef.energyProfile === "power-saver" ? "#FFD60A" : (barRef.energyProfile === "performance" ? "#FF9F0A" : barBpal.fg)
-                                    }
-                                    Text {
-                                        id: batPctText
-                                        visible: barRef.showBatteryPercent && barRef.hasBattery
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        // room for "100%" so the icons beside it do not shift as the charge changes
-                                        width: Math.ceil(Math.max(implicitWidth, batPctFull.advanceWidth))
-                                        horizontalAlignment: Text.AlignRight
-                                        text: barRef.batPct + "%"
-                                        color: barBpal.fg
-                                        font.family: barRef.fontForWeight(Font.Normal, barBpal.fam); font.pixelSize: 12
-                                        TextMetrics { id: batPctFull; font: batPctText.font; text: "100%" }
-                                    }
-                                    Item {
-                                        visible: barRef.hasBattery
-                                        anchors.verticalCenter: parent.verticalCenter
-                                        width: 25; height: 12
-                                        Rectangle {
-                                            id: bbody
-                                            width: 22; height: 12; radius: 3.5
-                                            color: "transparent"
-                                            border.width: 1
-                                            border.color: barBpal.fg2
-                                            Rectangle {
-                                                x: 1.5; y: 1.5
-                                                width: Math.max(2, (parent.width - 3) * Math.min(1, barRef.batPct / 100))
-                                                height: parent.height - 3
-                                                radius: 2
-                                                color: barRef.charging ? "#30D158" : (barRef.batPct <= 15 ? "#FF453A" : barBpal.fg)
-                                            }
-                                        }
-                                        Rectangle { x: 23; y: 4; width: 2; height: 4; radius: 1; color: barBpal.fg2 }
-                                        Glyph {
-                                            visible: barRef.charging
-                                            anchors.centerIn: bbody
-                                            width: 9; height: 9
-                                            kind: "bolt"
-                                            color: barBpal.dark ? "#111" : "#fff"
-                                        }
-                                    }
-                                }
-                                MouseArea { anchors.fill: parent; onClicked: ui.openPop("bat", batBtn.mapToItem(ui, 0, 0).x + batBtn.width / 2) }
+                                Component.onCompleted: batBtn.setSource(Qt.resolvedUrl("BarBattery.qml"), { barRef: barRef, ui: ui, barBpal: barBpal })
                             }
                             // notification system (bell)
                             Item {
@@ -2606,21 +2092,21 @@ Scope {
             OverlayLoader {
                 id: swWinL
                 open: barRef.swOpen
-                Component.onCompleted: swWinL.setSource(Qt.resolvedUrl("WindowSwitcherWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
+                Component.onCompleted: swWinL.setSource(Qt.resolvedUrl("WindowSwitcherWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, barWinRef: win, screen: perScreen.modelData })
             }
 
             // ═════════ Wallpaper picker (CTRL + ALT + W) lives in its OWN layer (namespace "macwall") ═════════
             OverlayLoader {
                 id: wpWinL
                 open: barRef.wpOpen
-                Component.onCompleted: wpWinL.setSource(Qt.resolvedUrl("WallpaperPickerWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPanelPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
+                Component.onCompleted: wpWinL.setSource(Qt.resolvedUrl("WallpaperPickerWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
             }
 
             // ═════════ Volume / brightness popup lives in its OWN Overlay layer (namespace "macosd") ═════════
             OverlayLoader {
                 id: osdWinL
                 open: barRef.osdVisible
-                Component.onCompleted: osdWinL.setSource(Qt.resolvedUrl("OsdWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
+                Component.onCompleted: osdWinL.setSource(Qt.resolvedUrl("OsdWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, barWinRef: win, screen: perScreen.modelData })
             }
 
             // ═════════ Spotlight lives in its OWN layer (namespace "macspot") ═════════
@@ -2629,7 +2115,7 @@ Scope {
             OverlayLoader {
                 id: spotWinL
                 open: ui.pop === "spot"
-                Component.onCompleted: spotWinL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, backdropCompRef: backdropComp, screen: perScreen.modelData })
+                Component.onCompleted: spotWinL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
             }
             }
         }

@@ -41,6 +41,7 @@ Item {
     property bool glassOn
     property var want: null
     property bool hold
+    property bool retiling
     property bool wantLive
     property var held: null
     property bool armed: true
@@ -97,7 +98,7 @@ Item {
         property bool darkMode: true
         property bool glassRealtime: false
         property string fontFamily: "sans"
-        property var hub: ({ closingWins: ({}), tlTick: 0, tlFor: function (a) { return null; }, widgets: null, desktop: null })
+        property var hub: ({ closingWins: ({}), retiling: false, tlTick: 0, tlFor: function (a) { return null; }, widgets: null, desktop: null })
         property var monData: [
             { name: "DP-1", id: 0, x: 0, y: 0, activeWorkspace: { id: 1 }, specialWorkspace: { id: 0 } },
             { name: "HDMI-A-1", id: 1, x: 1920, y: 0, activeWorkspace: { id: 2 }, specialWorkspace: { id: 0 } }
@@ -140,6 +141,7 @@ Item {
     function pool(n) { return bar.backdropPool(n); }
     function capsFor(addr) { var r = []; for (var i = 0; i < Probe.caps.length; i++) if (Probe.caps[i].parent && Probe.caps[i].parent.addr === addr) r.push(Probe.caps[i]); return r; }
     function rows(n) { var p = pool(n); if (!p) return []; var r = []; for (var i = 0; i < p.model.count; i++) r.push(p.model.get(i).addr + (p.model.get(i).gone ? "!" : "")); return r; }
+    function rowY(addr) { var m = pool("DP-1").model; for (var i = 0; i < m.count; i++) if (m.get(i).addr === addr) return m.get(i).wy; return -1; }
     function out(tag, o) { o.tag = tag; console.log("W7 " + JSON.stringify(o)); }
     function snapshot(tag) {
         var p1 = pool("DP-1"), p2 = pool("HDMI-A-1");
@@ -208,6 +210,24 @@ Item {
                 break;
             case 7:
                 top.snapshot("primaryGone");
+                // idle bar: one view reads only the strip under the bar, the other one's window is hidden
+                bar.glassClients = [top.win("s1", 0, 100, 500, 400, 300)];
+                views.objectAt(0).view.stripOnly = true;
+                views.objectAt(0).view.captureDemand = false;
+                views.objectAt(1).view.hostShown = false;
+                bar.glassClients = [top.win("s1", 0, 100, 700, 400, 300)];
+                top.out("idleBelow", { y: top.rowY("s1") });
+                bar.glassClients = [top.win("s1", 0, 100, 40, 400, 300)];
+                top.out("idleIntoStrip", { y: top.rowY("s1") });
+                bar.glassClients = [top.win("s1", 0, 100, 600, 400, 300)];
+                top.out("idleOutOfStrip", { y: top.rowY("s1") });
+                bar.glassClients = [top.win("s1", 0, 100, 800, 400, 300)];
+                views.objectAt(0).view.captureDemand = true;
+                top.out("popover", { y: top.rowY("s1") });
+                views.objectAt(0).view.captureDemand = false;
+                bar.glassClients = [top.win("s1", 0, 100, 650, 400, 300)];
+                views.objectAt(1).view.hostShown = true;
+                top.out("overlayShown", { y: top.rowY("s1") });
                 Qt.quit();
                 break;
             default:
@@ -301,6 +321,14 @@ class SharedBackdropRuntime(unittest.TestCase):
         self.assertEqual(lay["sync1"] - rel["sync1"], 1)
         self.assertGreaterEqual(lay["snaps"] - rel["snaps"], 3 + 1)
 
+    def test_idle_bar_ignores_windows_below_its_strip_until_a_view_reads_them(self):
+        y = {t: self.s[t]["y"] for t in ("idleBelow", "idleIntoStrip", "idleOutOfStrip", "popover", "overlayShown")}
+        self.assertEqual(y["idleBelow"], 500, "a move below the strip redrew the idle bar")
+        self.assertEqual(y["idleIntoStrip"], 40)
+        self.assertEqual(y["idleOutOfStrip"], 600, "a window that left the strip must leave it on screen too")
+        self.assertEqual(y["popover"], 800, "a popover must open on the current layout")
+        self.assertEqual(y["overlayShown"], 650, "an overlay must open on the current layout")
+
     def test_texture_reference_for_luminance(self):
         st = self.s["start"]
         self.assertTrue(st["tex1"] and st["tex1IsPrimary"] and st["tex2"])
@@ -330,7 +358,7 @@ def _read(rel):
 class SharedBackdropSource(unittest.TestCase):
     def test_bar_keeps_one_pool_per_screen(self):
         bar = _read("MacShell/MacBar.qml") + "\n" + _read("MacShell/MacBarScreen.qml")
-        self.assertRegex(bar, r"Variants \{\s*id: backdropPools\s*model: root\.backdropLoaded \? Quickshell\.screens : \[\]\s*BackdropPool \{")
+        self.assertRegex(bar, r"Variants \{\s*id: backdropPools\s*model: root\.backdropLoaded \? Quickshell\.screens : \[\]\s*Loader \{\s*id: poolL\s[\s\S]*?setSource\(Qt\.resolvedUrl\(\x22BackdropPool\.qml\x22\)")
         self.assertIn("function backdropPool(name)", bar)
         self.assertIn("it.primary = true;", bar)
         bd = _read("MacShell/Backdrop.qml")
@@ -348,7 +376,7 @@ class SharedBackdropSource(unittest.TestCase):
         # Mission Control, Dock and Desktop each live in their own window; they share the wallpaper through Qt's pixmap
         # cache, which keys on url + requested size (+ fill mode), so all three must ask for the same half-res size.
         mc = _read("MacShell/MissionControl.qml")
-        dock = _read("MacShell/MacDock.qml")
+        dock = _read("MacShell/MacDock.qml") + "\n" + _read("MacShell/DockBackdrop.qml")
         desk = _read("MacShell/Desktop.qml")
         mc_key = r"sourceSize\.width: Math\.max\(1, Math\.round\(mcWin\.modelData\.width \* 0\.5 \* \(mcWin\.modelData\.devicePixelRatio \|\| 1\)\)\)"
         # the dimmed wallpaper backdrop and the desktop thumbnail ask for the same decode

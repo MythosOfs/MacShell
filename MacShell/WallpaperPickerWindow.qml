@@ -13,7 +13,7 @@ PanelWindow {
     property var barRef: null
     property var uiRef: null
     property var palRef: null       // the panel palette (MacBar panelPal)
-    property Component backdropCompRef: null
+    property var barWinRef: null
     readonly property bool shown: (barRef.wpOpen && uiRef.toastScreen) || wpPanel.opacity > 0
     property bool countedPop: false
     function syncPopCount() {
@@ -51,7 +51,7 @@ PanelWindow {
         Loader {
             id: wpBackdrop
             active: barRef.backdropLoaded
-            sourceComponent: backdropCompRef
+            sourceComponent: Backdrop { barRef: wpWin.barRef; uiRef: wpWin.uiRef; winRef: wpWin.barWinRef }
             onLoaded: { var it = barRef.loaderItem(wpBackdrop); it.regionOnly = true;
                         it.hostShown = Qt.binding(function () { return wpWin.visible; });
                         it.needed = Qt.binding(function () { return wpWin.visible; });

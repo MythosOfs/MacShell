@@ -49,6 +49,18 @@ class MacTextLayoutTest(unittest.TestCase):
                 else:
                     self.assertEqual(editor_top, base)
 
+    def test_status_notes_are_readable_in_dark_and_light(self):
+        def luminance(rgb):
+            v = [int(rgb[i:i + 2], 16) / 255 for i in (1, 3, 5)]
+            v = [x / 12.92 if x <= 0.03928 else ((x + 0.055) / 1.055) ** 2.4 for x in v]
+            return 0.2126 * v[0] + 0.7152 * v[1] + 0.0722 * v[2]
+
+        warn = re.search(r'warn: dark \? "(#\w{6})" : "(#\w{6})"', self.src).groups()
+        base = re.search(r'glassBase: dark \? "(#\w{6})" : "(#\w{6})"', self.src).groups()
+        for theme, fg, bg in zip(("dark", "light"), warn, base):
+            hi, lo = sorted((luminance(fg), luminance(bg)), reverse=True)
+            self.assertGreaterEqual((hi + 0.05) / (lo + 0.05), 4.5, f"{theme}: {fg} on {bg}")
+
 
 if __name__ == "__main__":
     unittest.main()

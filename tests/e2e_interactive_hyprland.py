@@ -24,6 +24,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import random
 import re
 import shutil
 import signal
@@ -416,6 +417,15 @@ def pick_icon_theme(data_dirs: tuple = ("/usr/local/share", "/usr/share")) -> st
     return "hicolor"
 
 
+def shell_binary() -> str:
+    """The qs that macshell-start would run: MACSHELL_QS, else the build with contrib/quickshell-capture-fix, else the installed one."""
+    chosen = os.environ.get("MACSHELL_QS", "").strip()
+    manage = Path.home() / ".local/share/quickshell-capture-fix/manage"
+    if not chosen and os.access(manage, os.X_OK):
+        chosen = subprocess.run([manage, "select"], capture_output=True, text=True, timeout=10).stdout.strip()
+    return chosen if chosen and os.access(chosen, os.X_OK) else "qs"
+
+
 def clean_env(work: Path, rt: Path, lang: str) -> dict:
     home = work / "home"
     icon = pick_icon_theme()
@@ -426,7 +436,7 @@ def clean_env(work: Path, rt: Path, lang: str) -> dict:
         "XDG_CACHE_HOME": str(home / ".cache"), "XDG_STATE_HOME": str(home / ".local/state"),
         "XDG_DATA_DIRS": "/usr/local/share:/usr/share", "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland",
         "XDG_SESSION_DESKTOP": "Hyprland", "QT_QPA_PLATFORM": "wayland", "QS_ICON_THEME": icon, "VINPUT_ROOT": str(rt),
-        "MSH_E2E_W": str(work), "HYPRLAND_NO_SD_VARS": "1", "PYTHONDONTWRITEBYTECODE": "1",
+        "MSH_E2E_W": str(work), "MACSHELL_QS": shell_binary(), "HYPRLAND_NO_SD_VARS": "1", "PYTHONDONTWRITEBYTECODE": "1",
         "MALLOC_CONF": "background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0",
     }
 
@@ -708,7 +718,8 @@ class Ctx:
         before = self.log_mark()
         t0 = now()
         self.qs_start_t = t0
-        self.qs = subprocess.Popen(["qs", "-c", "MacShell"], stdout=open(self.qs_log, "ab"), stderr=subprocess.STDOUT,
+        self.qs = subprocess.Popen([os.environ["MACSHELL_QS"], "--no-detailed-logs", "-c", "MacShell"],   # as macshell-start launches it
+                                   stdout=open(self.qs_log, "ab"), stderr=subprocess.STDOUT,
                                    stdin=subprocess.DEVNULL, env=env)
         self.qs_starts += 1
         res = {"pid": self.qs.pid}
@@ -2081,11 +2092,42 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3):
                 ctx.wins.pop(f"DC{i}", None)
             if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r + 1})", ctx.qs_alive()):
                 break
+        window_churn(ctx, sc)
         bad = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
         sc.check("no wl_display / fatal Wayland error after closing captured windows", not bad, bad[:3])
     finally:
         cfg.write_text(orig)
         restart()
+
+
+def window_churn(ctx: Ctx, sc: Scenario, cycles: int = 25):
+    """Tiled windows opened and killed at random moments under live glass (Dock, every fourth time Control Center): a frame request
+    crosses the close of its window on the wire, which QML cannot prevent. Quickshell without contrib/quickshell-capture-fix dies
+    of it in about every second run of 60 cycles."""
+    rnd = random.Random(614)
+    done = 0
+    while done < cycles and ctx.qs_alive():
+        done += 1
+        wins = []
+        for i in range(3):
+            wins.append(FakeWin(ctx, f"churn{i}", f"Churn {i}", "c0504a", (900, 600)))
+            time.sleep(rnd.uniform(0.01, 0.09))
+        if done % 4 == 1:
+            ctx.ipc("controlcenter", "open")
+        time.sleep(rnd.uniform(0, 0.9))
+        for w in wins:
+            w.proc.p.kill()
+            if done % 2:
+                time.sleep(rnd.uniform(0, 0.12))
+        time.sleep(rnd.uniform(0, 0.4))
+        if done % 4 == 1:
+            ctx.ipc("controlcenter", "close")
+        for w in wins:
+            w.proc.p.wait(5)
+    time.sleep(1.0)
+    sc.info["churn"] = {"cycles": done, "shell_binary": os.environ["MACSHELL_QS"]}
+    sc.check(f"shell survives {cycles} cycles of windows opening and closing under live glass", ctx.qs_alive(),
+             f"{done} cycles, {os.environ['MACSHELL_QS']}")
 
 
 def s8_settings(ctx: Ctx, sc: Scenario):
@@ -2748,6 +2790,68 @@ def s14_gamemode_fullscreen(ctx: Ctx, sc: Scenario):
     verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Game Mode S14")
 
 
+def preview_zoom_labels(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
+    """MacPreview names the zoom twice, in the title bar and in the zoom bar: both must follow every way to zoom, in dark and light,
+    and stay readable (WCAG 4.5:1) on the glass."""
+    import numpy as np
+    pct = (x + (w - 363) // 2 + 326, y + h - 34)
+    spots = {"title": (x + w - 190, y + 20, 66, 24), "bar": (pct[0] - 24, pct[1] - 9, 48, 18)}
+    settings = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
+    orig = settings.read_text()
+
+    def lum(region):
+        c = np.asarray(ctx.grab(region), dtype=np.float64) / 255
+        return np.where(c <= 0.03928, c / 12.92, ((c + 0.055) / 1.055) ** 2.4) @ (0.2126, 0.7152, 0.0722)
+
+    def labels():
+        got, end = None, now() + 4
+        while now() < end:              # the zoom glides to its level
+            last, got = got, {k: lum(v) for k, v in spots.items()}
+            if last and all(np.array_equal(last[k], got[k]) for k in spots):
+                break
+            time.sleep(0.4)
+        return got
+
+    def text(a):            # pixels that belong to the letters
+        return np.abs(a - np.median(a)) > 0.12
+
+    def changed(a, b, k):
+        return int((text(a[k]) != text(b[k])).sum())
+
+    def contrast(a):
+        back, ink = np.median(a), a.flat[np.abs(a - np.median(a)).argmax()]
+        return (max(back, ink) + 0.05) / (min(back, ink) + 0.05)
+
+    try:
+        for mode in ("dark", "light"):
+            settings.write_text(json.dumps(dict(json.loads(orig), darkMode=mode == "dark")) + "\n")
+            time.sleep(1.0)
+            ctx.inp.move(x + w // 2, y + h // 2)
+            seen = {}
+            for name, key in (("Fit", "0"), ("100 %", "1"), ("200 %", "2")):
+                ctx.inp.key(key)
+                seen[name] = labels()
+            ctx.inp.click(*pct)
+            time.sleep(0.4)
+            ctx.inp.click(x + (w - 363) // 2 + 297, y + h - 86)      # 400 % in the preset menu
+            ctx.inp.move(x + w // 2, y + h // 2)
+            seen["400 %"] = labels()
+            sc.shot(f"macpreview-400-{mode}", (x, y, w, h))
+            names = list(seen)
+            same = [(a, b, k) for k in spots for i, a in enumerate(names) for b in names[i + 1:]
+                    if changed(seen[a], seen[b], k) < 10 and not (k == "bar" and (a, b) == ("Fit", "100 %"))]   # the picture fits at 100 %
+            sc.check(f"MacPreview shows every zoom level in the title and the zoom bar ({mode})", not same, same)
+            low = {f"{n} {k}": round(contrast(v[k]), 1) for n, v in seen.items() for k in spots if contrast(v[k]) < 4.5}
+            sc.check(f"MacPreview zoom labels have a contrast of 4.5:1 or more ({mode})", not low, low)
+            ctx.inp.click(x + w - 150, y + 32)
+            ctx.inp.move(x + w // 2, y + h // 2)
+            back = labels()
+            off = {k: changed(seen["Fit"], back, k) for k in spots}
+            sc.check(f"the zoom label in the title bar goes back to Fit ({mode})", max(off.values()) < 10, off)
+    finally:
+        settings.write_text(orig)
+
+
 def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
     """MacPreview and MacText start on a real file, float at a sane size, log no faults and exit with their window."""
     from PIL import Image
@@ -2780,6 +2884,8 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
         ctx.inp.move(x + w // 2, y + h // 2)
         time.sleep(0.6)
         sc.shot(app.lower(), (x, y, w, h))
+        if app == "MacPreview":
+            preview_zoom_labels(ctx, sc, x, y, w, h)
         faults = classify_log_warnings([ln for ln in log.read_text(errors="replace").splitlines()
                                         if "Quickshell was built against Qt" not in ln])
         sc.check(f"{app} logs no runtime faults or QML warnings", not faults["faults"] and not faults["qml_warnings"],
@@ -2978,6 +3084,7 @@ def inner(work: Path) -> int:
                           "dbus_system": os.environ.get("DBUS_SYSTEM_BUS_ADDRESS"),
                           "hyprland": subprocess.run(["Hyprland", "--version"], capture_output=True, text=True).stdout.splitlines()[:1],
                           "quickshell": subprocess.run(["qs", "--version"], capture_output=True, text=True).stdout.strip(),
+                          "shell_binary": os.environ["MACSHELL_QS"],
                           "xwayland_in_this_stack": ctx.session_has("Xwayland")}
         if args.get("bench_ui"):
             results["bench_ui"] = bench_ui(ctx, int(args["bench_ui"]))

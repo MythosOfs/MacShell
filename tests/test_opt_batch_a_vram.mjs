@@ -76,7 +76,7 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     const dk = read("MacShell/Desktop.qml");
     assert.match(dk, /id:\s*desktopGlassBackdrop[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(width\s*\*\s*0\.5\s*\*\s*Math\.max\(1,\s*w\.devicePixelRatio\s*\|\|\s*1\)\)\)[\s\S]*?source:\s*w\.glassNeeded\s*&&/);
 
-    const md = qmlSource("MacDock.qml");
+    const md = qmlSource("MacDock.qml") + "\n" + read("MacShell/DockBackdrop.qml") + "\n" + read("MacShell/DockGlass.qml");
     assert.match(md, /id:\s*oldSv[\s\S]*?layer\.enabled:\s*oldSnap\.visible\s*&&\s*oldSv\.hasContent\s*===\s*true/);
     assert.match(md, /id:\s*gsv[\s\S]*?layer\.enabled:\s*gsv\.visible/);
     assert.match(md, /id:\s*wpNext[\s\S]*?source:\s*bd\.targetPath\s*!==\s*bd\.shownPath\s*\?\s*FileUrl\.fromPath\(bd\.targetPath\)\s*:\s*""/);

@@ -29,7 +29,7 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
 EXPECTED_ALLOWLIST_COUNT = 28
-EXPECTED_ALLOWLIST_SHA256 = "337398f09bab9fb242ea2bc8a379333b86b3f6ae6519fe14d859861682834057"
+EXPECTED_ALLOWLIST_SHA256 = "4ad21966e7418799c6dde1cb8e4f86f9b69c779f746dd2d02ad7909cb5c3c227"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -5140,7 +5140,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "MacShell/GGlass.qml",
             "MacShell/WidgetGlass.qml",
             "MacShell/LGlass.qml",
-            "MacShell/MacDock.qml",
+            "MacShell/DockGlass.qml",
             "shared/GlassSlab.qml",
             "MacLock/Glass.qml",
         }

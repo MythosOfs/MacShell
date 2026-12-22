@@ -7,7 +7,8 @@ const gateJs = read("../MacShell/CaptureGate.js");
 const safeCapQml = read("../MacShell/SafeCapture.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/shell.qml");
-const dockQml = read("../MacShell/MacDock.qml");
+const dockQml = ["MacDock", "DockBackdrop"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
+const thumbQml = read("../MacShell/DockThumb.qml");
 const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow", "SpotlightWindow"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
 const backdropQml = read("../MacShell/Backdrop.qml");
 const backdropPoolQml = read("../MacShell/BackdropPool.qml");
@@ -43,9 +44,9 @@ function extractFn(src, name) {
 {
     // Dock thumbnail graceMs must be strictly shorter than leaveMs + 30 (leaveTimer)
     const leaveMatch = dockQml.match(/readonly property int leaveMs:\s*(\d+)/);
-    const svBlock = dockQml.slice(dockQml.indexOf("id: sv"), dockQml.indexOf("id: sv") + 900);
+    const svBlock = thumbQml.slice(thumbQml.indexOf("id: sv"));
     const graceMatch = svBlock.match(/graceMs:\s*(\d+)/);
-    assert.ok(leaveMatch && graceMatch, "Expected leaveMs and sv.graceMs in MacDock.qml");
+    assert.ok(leaveMatch && graceMatch, "Expected leaveMs and sv.graceMs in DockThumb.qml");
     const leaveMs = Number(leaveMatch[1]);
     const svGraceMs = Number(graceMatch[1]);
     assert.ok(svGraceMs < leaveMs, `Dock thumbnail graceMs (${svGraceMs}) must be < leaveMs (${leaveMs})`);
@@ -94,7 +95,7 @@ function extractFn(src, name) {
     assert.match(glassCapQml, /readonly property bool hasContent:\s*cap\.hasContent === true && cap\.held !== null && cap\.held === cap\.want/);
     assert.match(glassCapQml, /visible:\s*on && glassCap\.keepValid/);
     assert.match(glassCapQml, /function onWantChanged\(\)[\s\S]{0,300}glassCap\.keepValid = false/);
-    assert.match(dockQml, /readonly property bool thumbReady:\s*useThumb && !leavingCell && !closingWin && sv\.hasContent === true && sv\.held !== null && sv\.held === sv\.want/);
+    assert.match(dockQml, /readonly property bool thumbReady:\s*useThumb && !leavingCell && !closingWin && !!sv && sv\.hasContent === true && sv\.held !== null && sv\.held === sv\.want/);
     assert.match(dockQml, /id:\s*gsv\s*\n\s*visible:\s*tearGhost\.isWin && gsv\.hasContent === true && gsv\.held === gsv\.want/);
     assert.match(barQml, /id:\s*screenSnap[\s\S]{0,600}hold:\s*barRef\.captureHeld \|\| barRef\.captureQuiet \|\| barRef\.backdropDraining/);
     assert.match(barQml, /function onGlassClientsChanged\(\)\s*\{\s*screenSnap\.takenAt = 0; ui\.snapFresh = false;\s*\}/);
