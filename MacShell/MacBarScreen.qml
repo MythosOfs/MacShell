@@ -462,6 +462,7 @@ Scope {
                     property bool clipMenu: false           // the round "..." menu of the Clipboard panel
                     property bool spCalm: false             // Spotlight was opened by the clipboard / emoji shortcut: plain fade, no springy pop
                     property bool spReqCalm: false
+                    property bool spDirect: false           // emoji panel opened straight from outside (Super+.): Esc closes instead of going home
                     property int emCat: 0                   // emoji category tab (0 = recents)
                     property bool spHover: false            // spSel was just changed by the pointer, so lists must not scroll to it
                     readonly property int emCols: 12
@@ -522,7 +523,7 @@ Scope {
                     function spotPanel() { var w = barRef.loaderItem(spotWinL); return w ? w.panel : null; }
 
                     function spSetMode(m) {
-                        spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
+                        spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = ""; spDirect = false;
                         spCloseActions();
                         var su = ui.spotPanel();
                         if (su) su.clearSearchInputs();
@@ -546,7 +547,8 @@ Scope {
                     function spEscape() {
                         if (typeof barRef.spotContent !== "undefined" && barRef.spotContent && barRef.spotContent.asking) barRef.spotContent.cancelAsk();
                         if (spActionOpen) { spCloseActions(); return; }
-                        if (clipMenu) clipMenu = false;
+                        if (spDirect) pop = "";      // keep the mode: the panel fades out as it is (spResetClosed resets it afterwards)
+                        else if (clipMenu) clipMenu = false;
                         else if (spQuery !== "") { var su = ui.spotPanel(); if (su) su.clearSearchInputs(); spQuery = ""; }
                         else if (spMode !== "home") spSetMode("home");
                         else pop = "";
@@ -750,7 +752,7 @@ Scope {
                         if (pop === "hub") { barRef.refreshHubAll(); }
                         if (pop === "spot") {
                             barRef.spotContent.ensureConfig();
-                            spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = ""; spCloseActions();
+                            spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); clipMenu = false; spScope = "all"; spAppCat = ""; spDirect = false; spCloseActions();
                             var su = ui.spotPanel();
                             if (su) su.clearSearchInputs();
                             if (su) su.focusSearch();
@@ -776,6 +778,7 @@ Scope {
                                 ui.spReqCalm = (want === "clip" || want === "emoji");
                                 ui.openPop("spot", 0);
                                 if (want !== "home") ui.spSetMode(want);
+                                ui.spDirect = want === "emoji";
                             }
                         }
                     }
