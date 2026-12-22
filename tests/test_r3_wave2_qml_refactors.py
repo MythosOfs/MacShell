@@ -176,7 +176,9 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
             }
             base_keys = {key_of(e) for e in base_entries}
             cur_keys = {key_of(e) for e in entries}
-            added = cur_keys - base_keys
+            # an entry that moved with its code into another file: every hash must still be the reviewed one
+            moved_from = {"MacShell/BarTray.qml": "MacShell/MacBar.qml"}
+            added = {k for k in cur_keys - base_keys if (moved_from.get(k[0]), *k[1:]) not in base_keys}
             unexpected = {k for k in added if (k[0], k[1], k[6]) not in allowed_changes}
             removed = base_keys - cur_keys
             self.assertEqual(unexpected, set(), f"allowlist has unexpected additions: {unexpected}")
