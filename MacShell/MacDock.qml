@@ -77,6 +77,17 @@ Scope {
     }
 
     // ═════ Displays: main display + resolution / refresh, with a macOS-style "keep or revert" safety net ═════
+    // Activating a Loader emits itemChanged at once (even before setSource ran), so a binding that read `item` before
+    // activating it would see its own dependency change: a binding loop. The first request is remembered outside any
+    // QML property and `item` is read only after activating.
+    property var lazyStarted: []
+    function lazyBackend(ld) {
+        if (lazyStarted.indexOf(ld) < 0) {
+            lazyStarted.push(ld);
+            ld.active = true;
+        }
+        return ld.item;
+    }
     Loader {
         id: displaysLoader
         active: false
@@ -84,11 +95,7 @@ Scope {
         onLoaded: if (pendingDisplaysCall) { var c = pendingDisplaysCall; pendingDisplaysCall = null; c(item); }
     }
     property var pendingDisplaysCall: null
-    function ensureDisplaysBackend() {
-        if (!displaysLoader.active)
-            displaysLoader.active = true;
-        return displaysLoader.item;
-    }
+    function ensureDisplaysBackend() { return root.lazyBackend(displaysLoader); }
     function withDisplays(fn) {
         var b = ensureDisplaysBackend();
         if (b) return fn(b);
@@ -313,7 +320,7 @@ Scope {
     // Cold actions live in MacDockBackend.qml, loaded on their first use
     readonly property var lazyIds: ({ store: store, stackListProc: stackListProc, trashAfterEmpty: trashAfterEmpty })
     Loader { id: dockBackendL; active: false; Component.onCompleted: dockBackendL.setSource(Qt.resolvedUrl("MacDockBackend.qml"), { dockCtx: root }) }
-    function dockBackend() { var ld = dockBackendL; if (!ld.item) ld.active = true; return ld.item; }
+    function dockBackend() { return root.lazyBackend(dockBackendL); }
     // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup.
     LazyLoader {
         id: prefsLoader
