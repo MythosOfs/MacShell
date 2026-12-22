@@ -260,7 +260,7 @@ function extractFn(src, name) {
     const Gate = { slotDelay: () => 0, noteFailCalls: 0, noteFail() { this.noteFailCalls++; } };
     const attach = new Function(
         "Gate", "attachT", "s", "alive",
-        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries|retiling)\b/g, "s.$1"),
     );
     attach(Gate, attachT, st, () => true);
     assert.equal(attachRestarted, true, "switching active captureSource must be delayed by graceMs");
@@ -280,6 +280,11 @@ function extractFn(src, name) {
     assert.equal(rebuilt.held, null, "a rebuild must keep the gate's stagger");
     assert.equal(slots, 1);
     assert.equal(attachInterval, 45);
+    attachRestarted = false;
+    const retiled = { ...fresh, held: null, retiling: true };
+    attach(busyGate, attachT, retiled, () => true);
+    assert.equal(retiled.held, null, "a new capture must wait while windows are laid out again");
+    assert.equal(attachRestarted, true);
 
     // recover() must not double-count failures when ended === true, and must wait >= graceMs when !ended or recentSnap
     const rState = {
@@ -388,7 +393,7 @@ function extractFn(src, name) {
     const st = { want: dead, held: null, ended: false, graceMs: 250, stagger: true, tries: 0 };
     const attach = new Function(
         "Gate", "attachT", "s", "alive",
-        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries|retiling)\b/g, "s.$1"),
     );
     attach(Gate, attachT, st, (t) => t !== dead);
     assert.equal(st.held, null, "attach must refuse a dead toplevel");
