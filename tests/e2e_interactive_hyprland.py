@@ -729,7 +729,7 @@ class Ctx:
                 shutil.rmtree(p, ignore_errors=True)
 
     # shell
-    def start_shell(self, extra_env=None, cold_cache: bool = False) -> dict:
+    def start_shell(self, extra_env=None, cold_cache: bool = False, on_loaded=None) -> dict:
         if cold_cache:
             self.clear_qml_cache()
         env = dict(os.environ, **(extra_env or {}))
@@ -743,6 +743,8 @@ class Ctx:
         res = {"pid": self.qs.pid}
         loaded, res["config_loaded_ms"] = self.wait(lambda: any("Configuration Loaded" in ln for ln in self.log_since(before))
                                                     or self.qs.poll() is not None, 60, 0.01)
+        if loaded and on_loaded:
+            on_loaded()
         mons = {m["name"] for m in self.hypr("j/monitors") or []}
 
         def ready():
@@ -1816,6 +1818,54 @@ def s4_spotlight(ctx: Ctx, sc: Scenario):
     sc.lat("open_layer_after_ipc", lat2)
     ctx.inp.key("Escape")
     ctx.wait(lambda: ctx.layer("macspot") is None, 3.0)
+    # Spotlight toggled immediately after Configuration Loaded (inside the 700 ms prewarm delay): the warm-up must
+    # never create a second visible Spotlight instance or tear down the open one.
+    ctx.stop_shell()
+    early = {}
+    t_restart = now()
+
+    def early_toggle():
+        rc, out, ms = ctx.ipc("spotlight", "toggle")
+        early["rc"] = rc
+        early["toggle_ms"] = round(ms_since(t_restart), 1)
+        layer, _ = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.005)
+        early["layer_ms"] = round(ms_since(t_restart), 1) if layer else None
+
+    start = ctx.start_shell(on_loaded=early_toggle)
+    early["config_loaded_ms"] = start.get("config_loaded_ms")
+    early["layers_ready_ms"] = start.get("layers_ready_ms")
+    if early.get("toggle_ms") is not None and early["config_loaded_ms"] is not None:
+        early["toggle_after_config_ms"] = round(early["toggle_ms"] - early["config_loaded_ms"], 1)
+    max_spot = 0
+    deadline = now() + 1.5
+    while now() < deadline:
+        n = sum(1 for x in ctx.layers() if x["namespace"] == "macspot")
+        if n > max_spot:
+            max_spot = n
+        time.sleep(0.01)
+    early["max_spot_layers"] = max_spot
+    changed = None
+    if ctx.layer("macspot") is not None:
+        before = ctx.grab(SPOT_BOX)
+        ctx.inp.type("kit", 12)
+        changed, _ = ctx.wait_change(SPOT_BOX, before, 3.0, 300)
+        early["search_changed"] = changed is not None
+    else:
+        early["search_changed"] = False
+    sc.info["early_spotlight"] = early
+    if early.get("toggle_after_config_ms") is not None and early.get("layer_ms") is not None:
+        sc.lat("early_toggle_after_config_ms", early["toggle_after_config_ms"])
+        sc.lat("early_open_layer_ms", round(max(0.0, early["layer_ms"] - early["toggle_ms"]), 1))
+    sc.check("Spotlight toggled right after Configuration Loaded stays one open instance",
+             early.get("rc") == 0 and early.get("toggle_after_config_ms") is not None
+             and early.get("layer_ms") is not None and max_spot == 1 and early.get("search_changed") is True,
+             early)
+    if ctx.layer("macspot") is not None:
+        ctx.inp.key("ctrl+a")
+        ctx.inp.key("BackSpace")
+        time.sleep(0.3)
+        ctx.inp.key("Escape")
+        ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.01)
 
 
 def s5_controlcenter(ctx: Ctx, sc: Scenario):
@@ -2277,10 +2327,55 @@ def s8_settings(ctx: Ctx, sc: Scenario):
     if ctx.menu_open():
         ctx.inp.key("Escape")
         ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.02)
+    # Reduce Transparency leaves the glass geometry feed idle (hub.glassClients stays empty); after reloading
+    # with it enabled, About must still float, size and centre itself instead of staying tiled with borders.
+    bar_cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
+    orig_bar_cfg = bar_cfg.read_text()
+    shell = Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/shell.qml"
+
+    def reload_shell():
+        m0 = ctx.log_mark()
+        loads = sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln)
+        with open(shell, "a") as f:
+            f.write("\n// e2e settings reload probe\n")
+        up = ctx.wait(lambda: sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln) > loads, 20.0, 0.02)[0]
+        back = ctx.wait(lambda: sum(1 for x in ctx.layers() if x["namespace"] in ("macbar", "macdock")) == 2,
+                        20.0, 0.02)[0]
+        return bool(up and back), m0
+
+    bar_cfg.write_text(json.dumps(dict(json.loads(orig_bar_cfg), reduceTransparency=True)) + "\n")
+    try:
+        rt_reloaded, rt_mark = reload_shell()
+        time.sleep(1.5)
+        rc, out, _ = ctx.ipc("about", "open")
+        rt_about, rt_lat = ctx.wait(about_client, 5.0, 0.02)
+        sc.lat("about_open_reduce_transparency", rt_lat)
+        ctx.wait(about_ready, 5.0, 0.02)
+        rt_ready = about_ready()
+        time.sleep(1.0)
+        rt_border_raw = ctx.hypr("getprop class:org.quickshell border_size")
+        rt_round_raw = ctx.hypr("getprop class:org.quickshell rounding")
+        nums = lambda v: int(m.group(0)) if (m := re.search(r"-?\d+", str(v))) else None
+        rt_border, rt_round = nums(rt_border_raw), nums(rt_round_raw)
+        sc.info["about_reduce_transparency"] = rt_ready and {
+            k: rt_ready.get(k) for k in ("class", "title", "at", "size", "floating", "mapped")}
+        sc.info["about_reduce_transparency_style"] = {"border_size": rt_border, "rounding": rt_round}
+        sc.check("About window floats and sizes with reduceTransparency: true",
+                 rt_reloaded and rc == 0 and rt_ready is not None and rt_ready.get("floating") is True
+                 and rt_border == 0 and rt_round is not None and rt_round > 0
+                 and 280 <= rt_ready["size"][0] <= 420 and 450 <= rt_ready["size"][1] <= 720,
+                 f"{sc.info['about_reduce_transparency']} border_size={rt_border_raw!r} rounding={rt_round_raw!r}")
+        faults = [ln for ln in ctx.log_since(rt_mark) if FAULT_RE.search(ln)]
+        sc.check("no runtime errors loading reduceTransparency", not faults, f"{len(faults)}: {faults[:3]}")
+        ctx.ipc("about", "close")
+        ctx.wait(lambda: about_client() is None, 4.0, 0.02)
+    finally:
+        bar_cfg.write_text(orig_bar_cfg)
+        reload_shell()
+        time.sleep(0.5)
     # QML hot reload: touching a QML file reloads the config; layers come back once, no errors, no duplicates
     m = ctx.log_mark()
     loads_before = sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln)
-    shell = Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/shell.qml"
     t0 = now()
     with open(shell, "a") as f:
         f.write("\n// e2e hot reload probe\n")

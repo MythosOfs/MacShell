@@ -112,6 +112,24 @@ Scope {
         Timer { id: overlayIdleT; interval: 45000; onTriggered: if (!overlayLoader.open) { overlayLoader.active = false; gc(); overlayFrameT.start(); } }
         Timer { id: overlayFrameT; interval: 250; onTriggered: if (overlayLoader.Window.window) overlayLoader.Window.window.update() }
     }
+    // Compiles SpotlightWindow and SpotlightPanel once after startup without instantiating them, so the first open
+    // does not spend ~80 ms compiling SpotlightPanel.qml on the user-visible path. active stays false and the guard
+    // keeps monitor hotplug or a slow open from triggering a second compile pass.
+    property bool spotWarmGo: false
+    LazyLoader { id: spotWarmWin; active: false }
+    LazyLoader { id: spotWarmPanel; active: false }
+    Timer {
+        id: spotWarmT
+        interval: 700
+        running: screenRoot.barRef && screenRoot.barRef.settingsReady && Quickshell.screens.length > 0 && !screenRoot.spotWarmGo
+        onTriggered: {
+            spotWarmWin.source = Qt.resolvedUrl("SpotlightWindow.qml");
+            spotWarmPanel.source = Qt.resolvedUrl("SpotlightPanel.qml");
+            screenRoot.spotWarmGo = true;
+            stop();
+        }
+    }
+
     // geometry of a PopLoader's popover under the id NotificationPopups looks up (menuPop, cal, trayPop, kbPop)
     component PopGeom: QtObject {
         property var it: null
@@ -2150,25 +2168,6 @@ Scope {
                 id: spotWinL
                 open: ui.pop === "spot"
                 Component.onCompleted: spotWinL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
-            }
-            // Precompiles SpotlightWindow and SpotlightPanel; the transient hidden instance is dropped so the first
-            // open does not spend ~80 ms constructing SpotlightPanel.qml on the user-visible path.
-            Loader {
-                id: spotWarmL
-                active: false
-                asynchronous: false
-                Component.onCompleted: spotWarmL.setSource(Qt.resolvedUrl("SpotlightWindow.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, panelPalRef: barPanelPal, barWinRef: win, screen: perScreen.modelData })
-            }
-            Timer {
-                id: spotWarmT
-                interval: 700
-                running: screenRoot.barRef && screenRoot.barRef.settingsReady && Quickshell.screens.length > 0 && perScreen.modelData && perScreen.modelData.name === Quickshell.screens[0].name
-                onTriggered: if (!spotWarmL.active) { spotWarmL.active = true; spotWarmDrop.restart(); }
-            }
-            Timer {
-                id: spotWarmDrop
-                interval: 80
-                onTriggered: { spotWarmL.active = false; gc(); }
             }
             }
         }

@@ -18,7 +18,7 @@ def load_lang(code: str) -> dict:
     return json.loads("{" + body + "}")
 
 
-class R9UxFixesTest(unittest.TestCase):
+class UxFixesRegressionTest(unittest.TestCase):
     def test_dock_tooltip_is_hidden_while_folder_stack_is_open(self):
         src = (SHELL / "MacDock.qml").read_text(encoding="utf-8")
         tip = re.search(r"readonly property bool tipOn:\s*([^\n]+)", src)
@@ -60,6 +60,28 @@ class R9UxFixesTest(unittest.TestCase):
     def test_about_window_declares_no_transient_parent(self):
         src = (SHELL / "AboutApp.qml").read_text(encoding="utf-8")
         self.assertRegex(src, r"Window \{[^}]*transientParent:\s*null", re.S)
+
+    def test_about_float_dispatch_is_independent_of_glass_and_reduce_transparency(self):
+        src = (SHELL / "AboutApp.qml").read_text(encoding="utf-8")
+        self.assertNotIn("glassClients", src)
+        self.assertRegex(src, r"onHyprWindowEvent\(name, data\) \{[\s\S]*?openwindow[\s\S]*?win\.mapSeen = true")
+        timer = re.search(r"Timer \{\s*id: floatTimer[\s\S]*?\n        \}", src).group(0)
+        self.assertIn("if (!win.mapSeen && ++win.floatTries < 12) return;", timer)
+        self.assertIn('hl.dsp.window.float({ action = "enable"', timer)
+        self.assertIn("hl.dsp.window.resize", timer)
+
+    def test_spotlight_warmup_compiles_without_instantiating(self):
+        src = (SHELL / "MacBarScreen.qml").read_text(encoding="utf-8")
+        self.assertNotIn("spotWarmL", src)
+        self.assertNotIn("spotWarmDrop", src)
+        for lid, file in (("spotWarmWin", "SpotlightWindow.qml"), ("spotWarmPanel", "SpotlightPanel.qml")):
+            self.assertRegex(src, r"LazyLoader \{ id: %s; active: false \}" % lid)
+            self.assertIn('%s.source = Qt.resolvedUrl("%s");' % (lid, file), src)
+        timer = re.search(r"Timer \{\s*id: spotWarmT[\s\S]*?\n    \}", src).group(0)
+        self.assertIn("&& !screenRoot.spotWarmGo", timer)
+        self.assertIn("screenRoot.spotWarmGo = true;", timer)
+        self.assertNotIn("gc()", timer)
+        self.assertRegex(src, r"property bool spotWarmGo: false")
 
 
 if __name__ == "__main__":

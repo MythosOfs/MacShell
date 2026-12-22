@@ -157,8 +157,16 @@ Scope {
         // a window built by a Loader would inherit the Loader's window as transient parent and never get mapped
         transientParent: null
 
-        onVisibleChanged: if (visible) { root.refresh(); floatTries = 0; floatTimer.restart(); }
+        onVisibleChanged: if (visible) { root.refresh(); mapSeen = false; floatTries = 0; floatTimer.restart(); }
         property int floatTries: 0
+        property bool mapSeen: false
+        Connections {
+            target: root.hub && root.hub.hyprWindowEvent ? root.hub : null
+            function onHyprWindowEvent(name, data) {
+                if ((name === "openwindow" || name === "windowtitle" || name === "windowtitlev2")
+                        && String(data || "").indexOf(win.title) >= 0) win.mapSeen = true;
+            }
+        }
         // the size changed while the window is open (UI scale, or the content grew): send Hyprland the new size again
         onWidthChanged: if (visible) { floatTries = 0; floatTimer.restart(); }
         onHeightChanged: if (visible) { floatTries = 0; floatTimer.restart(); }
@@ -168,11 +176,9 @@ Scope {
             repeat: true
             onTriggered: {
                 if (!win.visible) { stop(); return; }
-                var mapped = false, cs = (root.hub && root.hub.glassClients) || (root.bar && root.bar.glassClients) || [];
-                for (var i = 0; i < cs.length; i++) {
-                    if (cs[i].title === win.title && cs[i].mapped) { mapped = true; break; }
-                }
-                if (!mapped) { if (++win.floatTries >= 12) stop(); return; }
+                // wait for the compositor's map event instead of the shared geometry feed, which stops when Reduce
+                // Transparency or a non-liquid bar turns glass off; the retry limit still maps a late window
+                if (!win.mapSeen && ++win.floatTries < 12) return;
                 var sel = 'window = "title:^(' + win.title + ')$"';
                 Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');

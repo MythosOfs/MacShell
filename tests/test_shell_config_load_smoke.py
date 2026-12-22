@@ -34,6 +34,86 @@ GREETER_FROM_LOCK_REMOVE = ("shell.qml", "lock-via-ipc.sh", "enable-sleep-lock.s
                              "hyprland.lua", "README.md", "spotify-canvas.py", "genius-lyrics.py", ".gitkeep")
 
 
+def _process_tree(root_pid: int) -> list[tuple[int, int]]:
+    """(pid, pgid) for root_pid and all of its live descendants from /proc."""
+    parents: dict[int, int] = {}
+    pgids: dict[int, int] = {}
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        try:
+            stat = Path(f"/proc/{entry}/stat").read_text()
+        except OSError:
+            continue
+        fields = stat[stat.rfind(")") + 2:].split()
+        if len(fields) >= 3:
+            pid = int(entry)
+            parents[pid] = int(fields[1])
+            pgids[pid] = int(fields[2])
+    children: dict[int, list[int]] = {}
+    for pid, ppid in parents.items():
+        children.setdefault(ppid, []).append(pid)
+    seen: list[int] = []
+    todo = [root_pid]
+    while todo:
+        pid = todo.pop()
+        if pid not in seen:
+            seen.append(pid)
+            todo.extend(children.get(pid, []))
+    return [(pid, pgids.get(pid, pid)) for pid in seen if pid in pgids]
+
+
+def _kill_tree(proc: subprocess.Popen, grace: float = 8.0) -> None:
+    """Stop the process group and every descendant group/pgid, so no compositor or inotifywait can outlive the test."""
+    targets = _process_tree(proc.pid)
+    groups = {proc.pid} | {pgid for _, pgid in targets}
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    for pid, _ in targets:
+        try:
+            os.kill(pid, signal.SIGTERM)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(grace)
+    except subprocess.TimeoutExpired:
+        pass
+    targets = _process_tree(proc.pid)
+    groups |= {pgid for _, pgid in targets}
+    for pgid in groups:
+        try:
+            os.killpg(pgid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    for pid in {proc.pid} | {pid for pid, _ in targets}:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+    try:
+        proc.wait(5)
+    except subprocess.TimeoutExpired:
+        pass
+
+
+def run_session(argv: list[str], timeout: float = 600.0) -> tuple[str, str, int, bool]:
+    proc = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                            start_new_session=True)
+    try:
+        out, err = proc.communicate(timeout=timeout)
+        return out, err, proc.returncode, False
+    except subprocess.TimeoutExpired:
+        _kill_tree(proc, grace=2.0)
+        out, err = proc.communicate()
+        return out, err, proc.returncode, True
+    except BaseException:
+        _kill_tree(proc, grace=2.0)
+        raise
+
+
 def config_env(lab: Path) -> dict:
     return {
         "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
@@ -57,23 +137,28 @@ def start_compositor(lab: Path):
     log = open(lab / "mutter.log", "wb")
     proc = subprocess.Popen(
         ["mutter", "--headless", "--no-x11", "--wayland-display=msh-load-smoke", "--virtual-monitor", "1280x720"],
-        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env)
-    sock = lab / "rt/msh-load-smoke"
-    t0 = time.time()
-    while time.time() - t0 < 20.0:
-        if sock.exists() and proc.poll() is None:
-            return proc
-        if proc.poll() is not None:
-            raise RuntimeError("compositor exited: " + (lab / "mutter.log").read_text(errors="replace")[-800:])
-        time.sleep(0.05)
-    raise RuntimeError("compositor did not come up: " + (lab / "mutter.log").read_text(errors="replace")[-800:])
+        stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, start_new_session=True)
+    try:
+        sock = lab / "rt/msh-load-smoke"
+        t0 = time.time()
+        while time.time() - t0 < 20.0:
+            if sock.exists() and proc.poll() is None:
+                return proc
+            if proc.poll() is not None:
+                raise RuntimeError("compositor exited: " + (lab / "mutter.log").read_text(errors="replace")[-800:])
+            time.sleep(0.05)
+        raise RuntimeError("compositor did not come up: " + (lab / "mutter.log").read_text(errors="replace")[-800:])
+    except BaseException:
+        _kill_tree(proc, grace=3.0)
+        raise
 
 
 def load_config(name: str, lab: Path) -> tuple[bool, str]:
     """Start the config, wait for "Configuration Loaded", stop it again."""
     lines: list[str] = []
     proc = subprocess.Popen(["qs", "--no-detailed-logs", "-c", name], stdout=subprocess.PIPE,
-                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=config_env(lab), text=True)
+                            stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=config_env(lab), text=True,
+                            start_new_session=True)
 
     def pump():
         for line in proc.stdout:
@@ -81,23 +166,19 @@ def load_config(name: str, lab: Path) -> tuple[bool, str]:
 
     reader = threading.Thread(target=pump, daemon=True)
     reader.start()
-    t0 = time.time()
-    loaded = False
-    while time.time() - t0 < LOAD_TIMEOUT_S:
-        if any("Configuration Loaded" in ln for ln in lines):
-            loaded = True
-            break
-        if proc.poll() is not None:
-            break
-        time.sleep(0.02)
-    time.sleep(0.4)                      # a duplicate property aborts right after the first component is read
-    if proc.poll() is None:
-        proc.send_signal(signal.SIGTERM)
-        try:
-            proc.wait(8)
-        except subprocess.TimeoutExpired:
-            proc.kill()
-            proc.wait(5)
+    try:
+        t0 = time.time()
+        loaded = False
+        while time.time() - t0 < LOAD_TIMEOUT_S:
+            if any("Configuration Loaded" in ln for ln in lines):
+                loaded = True
+                break
+            if proc.poll() is not None:
+                break
+            time.sleep(0.02)
+        time.sleep(0.4)                  # a duplicate property aborts right after the first component is read
+    finally:
+        _kill_tree(proc, grace=8.0)
     reader.join(2)
     out = "".join(lines)
     errs = [ln.strip() for ln in out.splitlines() if LOAD_ERROR_RE.search(ln)]
@@ -130,13 +211,7 @@ def inside(lab: Path) -> int:
             if not ok:
                 failed.append(name)
     finally:
-        if comp.poll() is None:
-            comp.send_signal(signal.SIGTERM)
-            try:
-                comp.wait(10)
-            except subprocess.TimeoutExpired:
-                comp.kill()
-                comp.wait(5)
+        _kill_tree(comp, grace=10.0)
     print(f"load smoke: {len(CONFIGS) - len(failed)}/{len(CONFIGS)} configs load cleanly")
     return 1 if failed else 0
 
@@ -148,11 +223,12 @@ class ShellConfigLoadSmoke(unittest.TestCase):
             self.skipTest("missing " + ", ".join(missing))
         with tempfile.TemporaryDirectory(prefix="msh-load-smoke.") as tmp:
             lab = Path(tmp)
-            proc = subprocess.run([shutil.which("dbus-run-session"), "--", sys.executable, "-B",
-                                   str(Path(__file__).resolve()), "--lab", str(lab)],
-                                  capture_output=True, text=True, timeout=600)
-        self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
-        self.assertIn(f"load smoke: {len(CONFIGS)}/{len(CONFIGS)} configs load cleanly", proc.stdout)
+            argv = [shutil.which("dbus-run-session"), "--", sys.executable, "-B",
+                    str(Path(__file__).resolve()), "--lab", str(lab)]
+            out, err, rc, timed_out = run_session(argv, timeout=600.0)
+        self.assertFalse(timed_out, "shell config load smoke timed out")
+        self.assertEqual(rc, 0, out + err)
+        self.assertIn(f"load smoke: {len(CONFIGS)}/{len(CONFIGS)} configs load cleanly", out)
 
 
 def main() -> int:
@@ -167,13 +243,15 @@ def main() -> int:
         return 1
     with tempfile.TemporaryDirectory(prefix="msh-load-smoke.") as tmp:
         lab = Path(tmp)
-        proc = subprocess.run([shutil.which("dbus-run-session"), "--", sys.executable, "-B", str(Path(__file__).resolve()),
-                               "--lab", str(lab)], capture_output=True, text=True, timeout=600)
-    sys.stdout.write(proc.stdout)
-    sys.stdout.write(proc.stderr)
-    if proc.returncode != 0:
+        argv = [shutil.which("dbus-run-session"), "--", sys.executable, "-B", str(Path(__file__).resolve()),
+                "--lab", str(lab)]
+        out, err, rc, timed_out = run_session(argv, timeout=600.0)
+    sys.stdout.write(out)
+    sys.stdout.write(err)
+    if timed_out or rc != 0:
         print("FAIL shell config load smoke")
-    return proc.returncode
+        return 1
+    return rc
 
 
 if __name__ == "__main__":
