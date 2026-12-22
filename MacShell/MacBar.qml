@@ -847,6 +847,8 @@ Scope {
     property string barAutoHide: "never"     // "never" | "fullscreen" | "always"
     property bool globalMenuEnabled: true    // DBusMenu / com.canonical.AppMenu.Registrar bridge
     property bool liveActivities: true       // compact Live Activities pills in the Menu Bar
+    property bool mediaIsland: true          // now-playing pill in the centre of the bar
+    property var quickPlaylists: MenuBar.DEFAULT_QUICK_PLAYLISTS.slice()    // [{ name, url }] for players without MPRIS playlists
     property var barRightOrder: MenuBar.DEFAULT_RIGHT_ORDER.slice()
     readonly property var rightBarOrder: MenuBar.normalizeRightOrder(barRightOrder)
     // Settings › Menu Bar rows: "id:mode" strings (always | active | never), see MenuBar.BAR_CONTROLS. Control Center controls with a
@@ -927,7 +929,7 @@ Scope {
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "txEnabled", "txSource", "txMode", "txLanguage", "txAutoPaste", "txNano",
-        "barAutoHide", "globalMenuEnabled", "liveActivities", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
+        "barAutoHide", "globalMenuEnabled", "liveActivities", "mediaIsland", "quickPlaylists", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -1756,13 +1758,14 @@ Scope {
     }
 
     // media
-    readonly property var player: {
-        var ps = omValues(Mpris.players), best = null;
-        for (var i = 0; i < ps.length; i++) {
-            if (ps[i].isPlaying) return ps[i];
-            if (!best) best = ps[i];
-        }
-        return best;
+    property var playerPick: null            // player chosen in the media popover, see MenuBar.pickPlayer
+    readonly property var players: MenuBar.mediaPlayers(omValues(Mpris.players))
+    readonly property var lastShown: ({ name: "" })     // changed in place, so that `player` does not depend on it
+    readonly property var player: MenuBar.pickPlayer(players, playerPick, MprisPlaybackState.Paused, lastShown)
+    readonly property var islandPlayer: mediaIsland && player && player.playbackState !== MprisPlaybackState.Stopped ? player : null
+    function toggleIslandPlayer() {          // pausing must not hand the button over to another player
+        playerPick = MenuBar.playerPickFor(players, player.dbusName);
+        player.togglePlaying();
     }
 
     // ═════════════ LEFT HUB (DISCORD VOICE, EARBUDS & 360 AUDIO) ═════════════
@@ -3712,7 +3715,7 @@ Scope {
             case "recordSystemAudio": root.recordSystemAudio = v; break; case "notifDnd": root.notifDnd = v; break; case "dnd": root.dnd = v; break; case "nightOn": root.nightOn = v; break;
             case "keepAwake": root.keepAwake = v; break; case "txEnabled": root.txEnabled = v; break; case "txSource": root.txSource = v; break; case "txMode": root.txMode = v; break;
             case "txLanguage": root.txLanguage = v; break; case "txAutoPaste": root.txAutoPaste = v; break; case "txNano": root.txNano = v; break; case "barAutoHide": root.barAutoHide = v; break;
-            case "globalMenuEnabled": root.globalMenuEnabled = v; break; case "liveActivities": root.liveActivities = v; break; case "barRightOrder": root.barRightOrder = v; break; case "barItemModes": root.barItemModes = v; break;
+            case "globalMenuEnabled": root.globalMenuEnabled = v; break; case "liveActivities": root.liveActivities = v; break; case "mediaIsland": root.mediaIsland = v; break; case "quickPlaylists": root.quickPlaylists = v; break; case "barRightOrder": root.barRightOrder = v; break; case "barItemModes": root.barItemModes = v; break;
             case "clockStyle": root.clockStyle = v; break; case "clockFlashSep": root.clockFlashSep = v; break; case "clockAnnounce": root.clockAnnounce = v; break; case "trayBlocked": root.trayBlocked = v; break;
             case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break; case "spotlightActions": root.spotlightActions = v; break;
             case "spotlightQuicklinks": root.spotlightQuicklinks = v; break; case "spotlightSnippets": root.spotlightSnippets = v; break; case "kbRepeatRate": root.kbRepeatRate = v; break; case "kbRepeatDelay": root.kbRepeatDelay = v; break;
@@ -3783,6 +3786,7 @@ Scope {
         root.barRightOrder = MenuBar.normalizeRightOrder(root.barRightOrder);
         if (!Array.isArray(root.barItemModes)) root.barItemModes = [];
         if (!Array.isArray(root.trayBlocked)) root.trayBlocked = [];
+        root.quickPlaylists = MenuBar.normalizeQuickPlaylists(root.quickPlaylists);
         if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
         root.settingsReady = true;
         inputApplyT.restart();

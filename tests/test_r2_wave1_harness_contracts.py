@@ -32,7 +32,7 @@ class TestScenarioRegistryAndCli(unittest.TestCase):
         ids = [sid for sid, _, _ in E2E.SCENARIOS]
         expected = {
             "S1", "S2", "S3", "S4", "S5", "S6", "S7", "S8", "S8b", "S9",
-            "S10", "S11", "S12", "S13", "S14", "S15", "S16",
+            "S10", "S11", "S12", "S13", "S14", "S15", "S16", "S17",
         }
         self.assertEqual(set(ids), expected)
         self.assertEqual(len(ids), len(set(ids)), "scenario IDs must be unique")

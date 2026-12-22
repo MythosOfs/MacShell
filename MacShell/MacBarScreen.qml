@@ -706,7 +706,7 @@ Scope {
                     }
                     // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                     readonly property rect glassRect: {
-                        var items = [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, kbPopL, hubPopL, sysPopL].map(function (l) { return l.item; }).concat([toastArea]), x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                        var items = [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, mediaPopL, kbPopL, hubPopL, sysPopL].map(function (l) { return l.item; }).concat([toastArea]), x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
                         for (var i = 0; i < items.length; i++) {
                             var it = items[i];
                             if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
@@ -717,7 +717,7 @@ Scope {
                     }
                     readonly property bool isMenu: barRef.isMenuPopId(pop)
                     // Every real menu/popover (not the auto-appearing toast banners) that must close on an outside click.
-                    readonly property bool modalVisible: [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, kbPopL, hubPopL, sysPopL, txPopL].some(function (l) { return !!barRef.loaderProp(l, "visible"); })
+                    readonly property bool modalVisible: [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, mediaPopL, kbPopL, hubPopL, sysPopL, txPopL].some(function (l) { return !!barRef.loaderProp(l, "visible"); })
                     readonly property bool anyVisible: modalVisible || toastArea.visible
                     readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
                     onModalOpenChanged: if (modalOpen) win.cancelPointerRefocusPostCommit()
@@ -1285,6 +1285,7 @@ Scope {
                             id: wsRow
                             visible: barRef.barWidgetEnabled("workspaces")
                             anchors.horizontalCenter: parent.horizontalCenter
+                            anchors.horizontalCenterOffset: islandL.fit.wsShift * islandL.openT
                             anchors.verticalCenter: parent.verticalCenter
                             height: 28
                             transformOrigin: Item.Center
@@ -1330,6 +1331,24 @@ Scope {
                                 acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 onWheel: event => barRef.hlWorkspace(event.angleDelta.y > 0 ? "e-1" : "e+1")
                             }
+                        }
+
+                        // ── centre: now-playing pill (BarMediaIsland.qml); while it is out the workspaces sit left of it ──
+                        Loader {
+                            id: islandL
+                            readonly property bool wanted: barRef.islandPlayer !== null && !!barRef.hub && barRef.hub.moduleStage > 0
+                            readonly property real s: barRef.barWidgetScale
+                            readonly property var fit: MenuBar.islandLayout(barBg.width, leftRow.x + leftRow.width * s, barBg.width - 6 - rightRow.width * s,
+                                                                            wsRow.visible ? wsRow.width * s : 0, s)
+                            readonly property real openT: barRef.loaderProp(islandL, "openT") || 0
+                            active: false
+                            onWantedChanged: if (wanted) { islandDropT.stop(); active = true; } else islandDropT.restart()
+                            Timer { id: islandDropT; interval: 600; onTriggered: islandL.active = false }
+                            x: fit.x + (fit.w - width * s) / 2
+                            anchors.verticalCenter: parent.verticalCenter
+                            transformOrigin: Item.Left
+                            scale: s
+                            Component.onCompleted: islandL.setSource(Qt.resolvedUrl("BarMediaIsland.qml"), { barRef: barRef, ui: ui, barBpal: barBpal, win: win, host: islandL })
                         }
 
                         // ── right: tray, live activities, focus, status items, control center, clock (Alt/Meta+drag to reorder or pull down to hide) ──
@@ -1939,6 +1958,13 @@ Scope {
                         id: wxPopL
                         open: ui.pop === "weather"
                         Component.onCompleted: wxPopL.setSource(Qt.resolvedUrl("WeatherPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, wxPopLoader: wxPopL })
+                    }
+
+                    // ═════════ media popover (click the now-playing pill) ═════════
+                    PopLoader {
+                        id: mediaPopL
+                        open: ui.pop === "media"
+                        Component.onCompleted: mediaPopL.setSource(Qt.resolvedUrl("MediaIslandPopover.qml"), { barRef: screenRoot.barRef, uiRef: ui, palRef: barPal, pill: islandL, popLoader: mediaPopL })
                     }
 
                     PopLoader {

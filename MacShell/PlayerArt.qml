@@ -32,7 +32,7 @@ Item {
         anchors.fill: parent
         visible: artImg.status !== Image.Ready
         layer.enabled: visible
-        layer.effect: MultiEffect { maskEnabled: true; maskSource: artMask }
+        layer.effect: MultiEffect { maskEnabled: true; maskSource: artMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
 
         // everything is laid out on a 512 x 512 grid and scaled to the widget, so the shading keeps its proportions at any size
         Item {
@@ -124,14 +124,9 @@ Item {
         asynchronous: true
         sourceSize.width: 400
         sourceSize.height: 400
-        visible: false
-    }
-    MultiEffect {
-        anchors.fill: parent
-        visible: artImg.status === Image.Ready
-        source: artImg
-        maskEnabled: true
-        maskSource: artMask
+        visible: status === Image.Ready
+        layer.enabled: visible               // built together with the mask layer: a MultiEffect does not notice one that is switched on later
+        layer.effect: MultiEffect { maskEnabled: true; maskSource: artMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
     }
     Rectangle {   // hairline around the art
         anchors.fill: parent

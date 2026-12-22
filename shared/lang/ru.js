@@ -812,5 +812,21 @@ var strings = {
     "Kind": "Тип",
     "now": "сейчас",
     "m ago": " мин назад",
-    "Online lyrics are off": "Онлайн-тексты отключены"
+    "Online lyrics are off": "Онлайн-тексты отключены",
+    "Now Playing island": "Остров «Сейчас играет»",
+    "Shows the playing track with its controls in the centre of the menu bar": "Показывает текущий трек и управление в центре строки меню",
+    "Quick Playlists": "Быстрые плейлисты",
+    "Playlist links": "Ссылки на плейлисты",
+    "Shown in the Now Playing island for browsers, which don't share their playlists with the system": "Показываются в острове для браузеров: они не передают свои плейлисты системе",
+    "Playlists": "Плейлисты",
+    "Edit quick playlists": "Изменить быстрые плейлисты",
+    "This player doesn't share its playlists with the system. These links open in your browser.": "Этот плеер не передаёт свои плейлисты системе. Ссылки откроются в браузере.",
+    "This player has no shuffle control": "Плеер не поддерживает перемешивание",
+    "This player has no repeat control": "Плеер не поддерживает повтор",
+    "Shuffle": "Перемешать",
+    "Repeat": "Повтор",
+    "Previous Track": "Предыдущий трек",
+    "Next Track": "Следующий трек",
+    "Play": "Воспроизвести",
+    "Name": "Название"
 };

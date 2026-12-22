@@ -359,7 +359,7 @@ hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(qs .. "hardware brightnessUp"), {
 """
 
 
-def prepare(work: Path, src: Path, cgroup: str) -> dict:
+def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str]) -> dict:
     for d in ("log", "shots", "bus", "home/.config/quickshell", "home/.config/macbar", "home/.config/macdock",
               "home/.local/share/applications", "home/.cache", "home/.local/state", "home/Documents"):
         (work / d).mkdir(parents=True, exist_ok=True)
@@ -371,7 +371,14 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
         if (src.parent / app).is_dir():
             shutil.copytree(src.parent / app, cfg / "quickshell" / app, symlinks=True)
     wall = work / "wall.png"
-    make_wallpaper(wall)
+    make_wallpaper(work / "cover.png")
+    wall_light = work / "wall-light.png"
+    if wallpapers:
+        shutil.copyfile(wallpapers[0], wall)
+        shutil.copyfile(wallpapers[-1], wall_light)
+    else:
+        make_wallpaper(wall)
+        shutil.copyfile(wall, wall_light)
     (cfg / "macbar/settings.json").write_text(json.dumps(
         {"barStyle": "liquid", "barGlass": True, "wallpaperPath": str(wall), "glassRealtime": False}) + "\n")
     (cfg / "macdock/settings.json").write_text(json.dumps(
@@ -401,7 +408,7 @@ def prepare(work: Path, src: Path, cgroup: str) -> dict:
         f"<busconfig><type>session</type><listen>unix:dir={work}/bus</listen><auth>EXTERNAL</auth>"
         '<policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/>'
         '<allow own="*"/></policy></busconfig>\n')
-    return {"wall": str(wall)}
+    return {"wall": str(wall), "wall_light": str(wall_light)}
 
 
 ICON_THEMES = ("Papirus", "WhiteSur", "Adwaita", "breeze", "Numix", "hicolor")
@@ -2272,6 +2279,226 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     sc.check("right click on a normal window does not open the desktop menu", ctx.layer("macdesktop") is None)
 
 
+def s17_media_island(ctx: Ctx, sc: Scenario):
+    """Now-playing pill and popover against mock MPRIS players: transport, seek, shuffle / repeat, playlists, player
+    switcher, dismissal, light and dark, the settings, and no work while nothing plays."""
+    import numpy as np
+    bar, box = (900, 0, 760, 28), (980, 0, 600, 640)
+    cy, px = 14, 1130                                   # pill: 300 px centred on the 2560 px bar
+    title, prev, play, nxt = (px + 60, cy), (px + 219, cy), (px + 243, cy), (px + 267, cy)
+    left = 1120 + 14                                    # popover: 320 px centred under it, 14 px padding
+    helper = str(ROOT / "tests/e2e/mock_mpris.py")
+
+    def player(*argv):
+        p = Proc([sys.executable, "-I", helper, *argv], log=ctx.L / "mpris.log")
+        if p.wait_line(lambda s: s == "ready", 0, 10)[0] is None:
+            raise RuntimeError("mock player did not start")
+        return p
+
+    def expect(p, label: str, line: str, act):
+        n = len(p.lines)
+        act()
+        hit = p.wait_line(lambda s: s == line or s.startswith(line + " "), n, 2.0)[1]
+        sc.check(label, hit is not None, [ln for _, ln in p.lines[n:]])
+
+    def opened():
+        ctx.inp.click(*title)
+        ok, _ = ctx.wait(ctx.menu_open, 3.0)
+        time.sleep(0.8)
+        return bool(ok)
+
+    def closed():
+        return bool(ctx.wait(lambda: not ctx.menu_open(), 3.0)[0])
+
+    def idle(tag):
+        ctx.move_neutral()
+        time.sleep(2.0)
+        sc.info[f"idle_{tag}"] = r = ctx.idle_sample(6.0)
+        return r.get("cpu_ms_per_s", 1e9)
+
+    def still(region):
+        a = ctx.grab(region)
+        time.sleep(0.6)
+        return ctx.diff(a, ctx.grab(region), 8) == 0
+
+    def drawn(x0, x1, base):                            # changed pixels of the bar between two x positions
+        r = (x0, 0, x1 - x0, 28)
+        return ctx.diff(base.crop((x0 - bar[0], 0, x1 - bar[0], 28)), ctx.grab(r), 16)
+
+    def settings(shot):                                 # the Settings window
+        r = (ctx.wait(lambda: settings_surface(ctx), 6.0)[0] or {})
+        r = tuple(r.get(k, 0) for k in "xywh")
+        time.sleep(0.6)
+        ctx.wait_settle(r, 4.0)
+        sc.shot(f"settings-{shot}", r)
+        return r
+
+    def find_setting(text, shot):                       # through the search field; its switch when it is on
+        x, y, w, h = settings("open")
+        ctx.inp.click(x + 120, y + 72)
+        ctx.inp.type(text)
+        time.sleep(0.5)
+        ctx.inp.key("Return")
+        time.sleep(1.8)
+        settings(shot)
+        col = np.asarray(ctx.grab((x + w - 80, y + 90, 40, 160)), dtype=np.int16)
+        ys = np.nonzero((np.abs(col - (48, 209, 88)).max(axis=2) < 30).any(axis=1))[0]
+        return (x + w - 60, y + 90 + int(ys[0]) + 9) if len(ys) else None
+
+    ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "7" }))')     # an empty Space: only the wallpaper behind the glass
+    ctx.move_neutral()
+    time.sleep(1.0)
+    empty = ctx.grab(bar)
+    cpu_none = idle("no_player")
+    browser = player("chromium.instance4711", "Helium", "--art", str(ctx.W / "cover.png"))
+    ctx.wait(lambda: drawn(px + 4, px + 296, empty) > 1500, 5.0)
+    time.sleep(1.0)
+    sc.check("a playing player brings up the pill", drawn(px + 4, px + 296, empty) > 1500, drawn(px + 4, px + 296, empty))
+    sc.check("the equalizer moves while playing", not still((px + 184, 0, 26, 28)))
+    cpu_play = idle("playing")
+    sc.shot("compact-dark", (780, 0, 1000, 300))
+    expect(browser, "next button", "Next", lambda: ctx.inp.click(*nxt))
+    expect(browser, "previous button", "Previous", lambda: ctx.inp.click(*prev))
+    expect(browser, "pause button", "Pause", lambda: ctx.inp.click(*play))
+    sc.check("the buttons do not open the popover", not ctx.menu_open())
+    ctx.move_neutral()
+    time.sleep(1.0)
+    sc.check("a paused pill is completely still", still(bar))
+    cpu_pause = idle("paused")
+    sc.check("paused costs no more CPU than no player (+3 ms/s)", cpu_pause <= cpu_none + 3, (cpu_none, cpu_pause, cpu_play))
+    sc.shot("compact-paused", (780, 0, 1000, 300))
+
+    browser.send("track Midnight City|M83|Hurry Up, We\u2019re Dreaming|243")
+    browser.send("status Playing")
+    time.sleep(0.6)
+    sc.check("a click on the title opens the popover", opened())
+    sc.shot("expanded-browser", box)
+    expect(browser, "seek bar click jumps to the middle", "SetPosition", lambda: ctx.inp.click(left + 146, 149))
+    n = len(browser.lines)
+    ctx.inp.click(left + 17, 205)
+    time.sleep(0.8)
+    sc.check("shuffle is inert when the player has none", len(browser.lines) == n, browser.lines[n:])
+    sc.shot("expanded-tooltip", box)
+    ctx.inp.key("Escape")
+    sc.check("Escape closes the popover", closed())
+    opened()
+    ctx.inp.click(600, 800)
+    sc.check("a click outside closes the popover", closed())
+    opened()
+    stubs = ctx.L / "stubs.log"
+    n = len(stubs.read_text().splitlines()) if stubs.exists() else 0
+    ctx.inp.click(left + 80, 296)
+    want = "xdg-open https://music.youtube.com/playlist?list=LM"
+    ok, _ = ctx.wait(lambda: stubs.exists() and want in stubs.read_text().splitlines()[n:], 3.0)
+    sc.check("a quick playlist opens in the browser", ok, stubs.read_text().splitlines()[n:])
+    closed()
+
+    native = player("mockplayer", "Mock Player", "--art", str(ctx.W / "cover.png"), "--full")
+    time.sleep(0.8)
+    browser.send("status Paused")
+    time.sleep(0.6)
+    ctx.move_neutral()
+    opened()
+    expect(native, "shuffle toggles on", "set Shuffle True", lambda: ctx.inp.click(left + 17, 241))
+    expect(native, "repeat: playlist", "set LoopStatus Playlist", lambda: ctx.inp.click(left + 275, 241))
+    time.sleep(0.3)
+    expect(native, "repeat: track", "set LoopStatus Track", lambda: ctx.inp.click(left + 275, 241))
+    ctx.inp.move(*NEUTRAL)
+    time.sleep(0.5)
+    sc.shot("expanded-dark", box)
+    expect(native, "a native playlist is activated over MPRIS", "ActivatePlaylist /mock/list/1", lambda: ctx.inp.click(left + 80, 362))
+    expect(native, "pause in the popover", "Pause", lambda: ctx.inp.click(left + 146, 241))
+    time.sleep(0.5)
+    expect(native, "play resumes the same player, not the other paused one", "Play", lambda: ctx.inp.click(left + 146, 241))
+    time.sleep(0.5)
+    native.send("status Paused")
+    time.sleep(0.5)
+    expect(native, "paused from outside: the player stays", "Play", lambda: ctx.inp.click(left + 146, 241))
+    n = len(browser.lines)
+    ctx.inp.click(left + 40, 156)                       # first chip: Helium
+    time.sleep(0.5)
+    sc.shot("expanded-switched", box)
+    ctx.inp.key("Escape")
+    closed()
+    expect(browser, "the pill controls the picked player", "Play", lambda: ctx.inp.click(*play))
+    ctx.move_neutral()
+
+    opened()
+    ctx.inp.click(left + 280, 301)                      # "+" beside Quick Playlists
+    ok, _ = ctx.wait(lambda: settings_surface(ctx), 6.0)
+    sc.check("+ opens the settings", ok)
+    switch = find_setting("now playing island", "island")
+    sc.check("the settings search finds the switch, and it is on", switch is not None)
+    if switch:
+        ctx.inp.click(*switch)
+        time.sleep(1.5)
+        sc.check("switched off: no pill", drawn(px + 100, px + 296, empty) < 60, drawn(px + 100, px + 296, empty))
+        ctx.inp.click(*switch)
+        time.sleep(1.5)
+        sc.check("switched on: the pill is back", drawn(px + 100, px + 296, empty) > 1000)
+    find_setting("quick playlists", "quick-playlists")
+    ctx.ipc("settings", "pane", "appearance")
+    x, y, _, _ = settings("dark")
+    ctx.inp.click(x + 525, y + 112)
+    settings("light")
+    ctx.ipc("settings", "toggle")
+    ctx.ipc("wallpapers", "set", ctx.args["wall_light"])
+    time.sleep(2.0)
+    browser.send("track A Really Long Song Title That Cannot Possibly Fit Into The Pill (Extended Remix)|An Artist With A Long Name|Album|4000")
+    time.sleep(0.8)
+    sc.shot("compact-light-long", (780, 0, 1000, 300))
+    browser.send("track Midnight City|M83|Hurry Up, We\u2019re Dreaming|243")
+    time.sleep(0.8)
+    sc.shot("compact-light", (780, 0, 1000, 300))
+    opened()
+    ctx.move_neutral()
+    sc.shot("expanded-light", box)
+    ctx.inp.key("Escape")
+    closed()
+
+    ctx.hl('hl.monitor({ output = "DP-2", mode = "1920x1080@60", position = "2560x0", scale = 1 })')
+    subprocess.run(["hyprctl", "output", "create", "headless", "DP-2"], capture_output=True, timeout=10)
+    tall = lambda: sorted(x["monitor"] for x in ctx.layers() if x["namespace"] == "macbar" and x["h"] > 200)
+    ctx.wait(lambda: any(x["namespace"] == "macbar" and x["monitor"] == "DP-2" for x in ctx.layers()), 10.0)
+    ctx.ipc("wallpapers", "set", ctx.args["wall_light"])
+    time.sleep(2.0)
+    ctx.inp.click(3430 * SW // (SW + 1920), cy)         # the title in the second pill; the pointer now spans both screens
+    ok, _ = ctx.wait(lambda: tall() == ["DP-2"], 3.0)
+    sc.check("two screens: the popover opens on the one that was clicked", ok, tall())
+    time.sleep(0.8)
+    sc.shot("two-screens", (2560, 0, 1920, 640))
+    ctx.inp.key("Escape")
+    closed()
+    subprocess.run(["hyprctl", "output", "remove", "DP-2"], capture_output=True, timeout=10)
+    time.sleep(1.5)
+
+    noart = player("noart", "No Art", "--no-next")
+    noart.send("track ||| 0")
+    browser.send("quit")
+    native.send("quit")
+    time.sleep(1.0)
+    sc.shot("compact-no-art", (780, 0, 1000, 300))
+    ctx.inp.click(*nxt)
+    time.sleep(0.8)
+    sc.check("a disabled button does not open the popover", not ctx.menu_open())
+    opened()
+    sc.shot("expanded-no-art", box)
+    noart.send("quit")
+    sc.check("the popover closes when its player quits", closed())
+    ctx.move_neutral()
+    time.sleep(1.5)
+    ctx.ipc("settings", "pane", "appearance")           # back to dark and the first wallpaper
+    settings("end")
+    ctx.inp.click(x + 623, y + 112)
+    time.sleep(0.8)
+    ctx.ipc("settings", "toggle")
+    ctx.ipc("wallpapers", "set", ctx.args["wall"])
+    ctx.move_neutral()
+    time.sleep(2.0)
+    sc.check("no player: the bar is as before", drawn(px + 4, px + 296, empty) < 60, drawn(px + 4, px + 296, empty))
+    ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "1" }))')
+
+
 def s9_idle(ctx: Ctx, sc: Scenario):
     for w in ctx.wins.values():
         pass
@@ -2920,6 +3147,7 @@ SCENARIOS = [
     ("S14", "Game Mode fullscreen focus, zero-jank & restore", s14_gamemode_fullscreen),
     ("S15", "Empty-desktop right click (non-consuming bind)", s15_empty_desktop_rightclick),
     ("S16", "MacPreview & MacText on real files: float, size, no faults, clean exit", s16_preview_text_apps),
+    ("S17", "Media island: MPRIS pill, popover, playlists & idle", s17_media_island),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 
@@ -3257,10 +3485,10 @@ def outer(a) -> int:
     load0 = list(os.getloadavg())
     gj0 = detect_active_gpu_jobs()
     try:
-        prep = prepare(work, src, cgroup)
+        prep = prepare(work, src, cgroup, a.wallpaper)
         build_helpers(work)
         (work / "inner-args.json").write_text(json.dumps({
-            "wall": prep["wall"],
+            "wall": prep["wall"], "wall_light": prep["wall_light"],
             "only": [s.strip() for s in a.only.split(",") if s.strip()] if a.only else [],
             "bench_ui": a.bench_ui,
             "idle_seconds": a.idle_seconds,
@@ -3361,6 +3589,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
+    ap.add_argument("--wallpaper", nargs="*", default=[], metavar="IMAGE",
+                    help="wallpaper instead of the generated gradient; a second one is used for the light shots of S17")
     ap.add_argument("--lang", default="C.UTF-8")
     ap.add_argument("--timeout", type=int, default=1500)
     ap.add_argument("--idle-seconds", type=float, default=DEFAULT_IDLE_WINDOW_S,

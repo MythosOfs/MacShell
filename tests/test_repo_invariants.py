@@ -2683,7 +2683,8 @@ static QVariantMap initialPropsForComponent(QQmlEngine &engine, const QString &f
     auto evalObj = [&](const QString &js) -> QVariant {
         return engine.evaluate(QStringLiteral("(") + js + QStringLiteral(")")).toVariant();
     };
-    if (fileName == QLatin1String("PlayerArt.qml") || fileName == QLatin1String("PlayerBtn.qml")) {
+    if (fileName == QLatin1String("PlayerArt.qml") || fileName == QLatin1String("PlayerBtn.qml")
+        || fileName == QLatin1String("MediaIslandBtn.qml")) {
         props.insert(QStringLiteral("wd"), evalObj(QStringLiteral(
             "{ artSrc: '', playing: false, hasPlayer: false, accent: '#007aff', dark: true, text: '#ffffff', text2: '#aaaaaa' }"
         )));

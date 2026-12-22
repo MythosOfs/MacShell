@@ -814,5 +814,21 @@ var strings = {
     "Kind": "Tipo",
     "now": "ahora",
     "m ago": " min",
-    "Online lyrics are off": "La letra en línea está desactivada"
+    "Online lyrics are off": "La letra en línea está desactivada",
+    "Now Playing island": "Isla de reproducción",
+    "Shows the playing track with its controls in the centre of the menu bar": "Muestra la pista en reproducción con sus controles en el centro de la barra de menús",
+    "Quick Playlists": "Listas rápidas",
+    "Playlist links": "Enlaces a listas",
+    "Shown in the Now Playing island for browsers, which don't share their playlists with the system": "Aparecen en la isla de reproducción con los navegadores, que no comparten sus listas con el sistema",
+    "Playlists": "Listas de reproducción",
+    "Edit quick playlists": "Editar listas rápidas",
+    "This player doesn't share its playlists with the system. These links open in your browser.": "Este reproductor no comparte sus listas con el sistema. Estos enlaces se abren en el navegador.",
+    "This player has no shuffle control": "Este reproductor no permite el modo aleatorio",
+    "This player has no repeat control": "Este reproductor no permite repetir",
+    "Shuffle": "Aleatorio",
+    "Repeat": "Repetir",
+    "Previous Track": "Pista anterior",
+    "Next Track": "Pista siguiente",
+    "Play": "Reproducir",
+    "Name": "Nombre"
 };

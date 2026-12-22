@@ -641,3 +641,79 @@ function lruPut(list, entry, max) {
 function deviceSinks(nodes) {
     return (nodes || []).filter(function (n) { return n && n.isSink && !n.isStream; });
 }
+
+// ── Media island (now-playing pill) ──
+
+// playerctld mirrors another player on the bus: listed only when it is alone
+function mediaPlayers(players) {
+    var own = (players || []).filter(function (p) { return p && !/\.playerctld$/.test(String(p.dbusName || "")); });
+    return own.length > 0 ? own : (players || []);
+}
+
+// The player to show: the picked one until another player starts, else the first playing one, else a paused one, first of all
+// the one that was shown before. pick = { name, playing }: the chosen bus name and the players that were already playing at
+// that moment. last = { name }: kept up to date here.
+function pickPlayer(players, pick, pausedState, last) {
+    var playing = null, paused = null, chosen = null, started = false, ps = players || [];
+    for (var i = 0; i < ps.length; i++) {
+        var p = ps[i], name = String(p.dbusName || ""), on = !!p.isPlaying, half = p.playbackState === pausedState;
+        if (on && !playing) playing = p;
+        if (half && (!paused || name === last.name)) paused = p;
+        if (pick && name === pick.name) { if (on || half) chosen = p; }
+        else if (pick && on && pick.playing.indexOf(name) < 0) started = true;
+    }
+    if (pick && (!chosen || started)) pick.name = "";     // overtaken for good: it must not come back later
+    var shown = pick && pick.name ? chosen : playing || paused || ps[0] || null;
+    if (shown) last.name = String(shown.dbusName || "");
+    return shown;
+}
+function playerPickFor(players, name) {
+    return { name: name, playing: (players || []).filter(function (p) { return p.isPlaying; }).map(function (p) { return String(p.dbusName || ""); }) };
+}
+
+// Where the island and the workspaces go, in bar pixels. The island sits in the middle and the workspaces directly left of
+// it. left / right = where the app menus end and the status items start; s = widget scale. w = 0: no room for the island.
+function islandLayout(barW, left, right, wsW, s) {
+    var gap = 10 * s, lead = left + gap + (wsW > 0 ? wsW + gap : 0), end = right - gap;
+    var w = Math.min(300 * s, end - lead);
+    if (w < 190 * s) return { w: 0, x: barW / 2, wsShift: 0 };
+    var x = Math.round(Math.max(lead, Math.min(end - w, (barW - w) / 2)));
+    return { w: w, x: x, wsShift: wsW > 0 ? Math.round(x - gap - wsW / 2 - barW / 2) : 0 };
+}
+
+// "3:07" / "1:02:09"
+function mediaTime(sec) {
+    var n = Math.max(0, Math.floor(Number(sec) || 0)), h = Math.floor(n / 3600), m = Math.floor(n / 60) % 60, two = function (v) { return (v < 10 ? "0" : "") + v; };
+    return h > 0 ? h + ":" + two(m) + ":" + two(n % 60) : m + ":" + two(n % 60);
+}
+// Seconds of the track, 0 when unknown (live streams report 0 or a huge number)
+function mediaLength(sec) {
+    var n = Number(sec);
+    return n > 0 && n < 360000 ? n : 0;
+}
+
+// Quick playlists: links for players without org.mpris.MediaPlayer2.Playlists (every browser)
+var DEFAULT_QUICK_PLAYLISTS = [
+    { name: "Liked Music", url: "https://music.youtube.com/playlist?list=LM" },
+    { name: "Your Library", url: "https://music.youtube.com/library/playlists" }
+];
+// Only web addresses are ever handed to xdg-open ("" = not usable)
+function webUrl(text) {
+    var u = String(text || "").trim();
+    if (u !== "" && u.indexOf("://") < 0) u = "https://" + u;
+    return /^https?:\/\/[^\s\/]+\S*$/i.test(u) ? u : "";
+}
+function normalizeQuickPlaylists(list) {
+    if (!Array.isArray(list)) return DEFAULT_QUICK_PLAYLISTS.slice();
+    return list.map(function (e) { return { name: String(e && e.name || "").trim(), url: webUrl(e && e.url) }; })
+               .filter(function (e) { return e.url !== ""; });
+}
+
+// Reply of org.mpris.MediaPlayer2.Playlists.GetPlaylists as `busctl --json=short` prints it: [{ id, name }]
+function parsePlaylists(text) {
+    try {
+        var rows = JSON.parse(text).data[0];
+        return rows.map(function (r) { return { id: String(r[0]), name: String(r[1]) }; })
+                   .filter(function (r) { return /^\/[A-Za-z0-9_\/]+$/.test(r.id) && r.name !== ""; });
+    } catch (e) { return []; }
+}

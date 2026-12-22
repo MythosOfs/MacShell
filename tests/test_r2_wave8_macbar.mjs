@@ -13,7 +13,7 @@ const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "
 const txSrc = readFileSync(new URL("../MacShell/LiveTranscribePopover.qml", import.meta.url), "utf8");
 const shellSrc = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
 
-const MB = new Function(`${mbSrc}\nreturn { POINTER_REFOCUS_DISPATCH, shouldDispatchPostCommitRefocus, settingsMergeSig, normalizeAddr, shouldDismissOnHyprEvent, isFocusReturn, normalizeRightOrder };`)();
+const MB = new Function(`${mbSrc}\nreturn { POINTER_REFOCUS_DISPATCH, shouldDispatchPostCommitRefocus, settingsMergeSig, normalizeAddr, shouldDismissOnHyprEvent, isFocusReturn, normalizeRightOrder, normalizeQuickPlaylists };`)();
 
 function blockFrom(src, from) {
     const open = src.indexOf("{", from);

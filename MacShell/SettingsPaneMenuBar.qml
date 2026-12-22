@@ -3,6 +3,7 @@ import QtQuick
 import Quickshell.Io
 import Quickshell.Services.SystemTray
 import "shared/I18n.js" as I18n
+import "MenuBar.js" as MenuBar
 import "ShellAiModels.js" as AiModels
 
 Column {
@@ -385,11 +386,67 @@ Column {
         }
         SettingsControls.SRow {
             t: pal
+            title: I18n.tr("Now Playing island")
+            subtitle: I18n.tr("Shows the playing track with its controls in the centre of the menu bar")
+            SettingsControls.SSwitch {
+                t: pal
+                checked: root.bar ? root.bar.mediaIsland : true
+                onToggled: v => { if (root.bar) root.bar.mediaIsland = v; }
+            }
+        }
+        SettingsControls.SRow {
+            t: pal
             title: I18n.tr("Menu bar item order")
             subtitle: I18n.tr("Hold Alt and drag status icons on the bar to reorder them, or drag down off the bar to hide")
             SettingsControls.SButton {
                 t: pal; text: I18n.tr("Reset Order")
                 onClicked: { if (root.bar) root.bar.barRightOrder = []; }
+            }
+        }
+    }
+
+    SettingsControls.SLabel { t: pal; header: true; text: I18n.tr("Quick Playlists") }
+    SettingsControls.SCard {
+        id: quickCard
+        t: pal
+        readonly property var lists: root.bar ? root.bar.quickPlaylists : []
+        function edit(i, name, url) {
+            root.bar.quickPlaylists = lists.map(function (e, j) { return j === i ? { name: name, url: url } : e; });
+        }
+        SettingsControls.SRow {
+            t: pal
+            title: I18n.tr("Playlist links")
+            subtitle: I18n.tr("Shown in the Now Playing island for browsers, which don't share their playlists with the system")
+            SettingsControls.SButton {
+                t: pal; text: I18n.tr("Add")
+                onClicked: { if (root.bar) root.bar.quickPlaylists = quickCard.lists.concat([{ name: "", url: "" }]); }
+            }
+        }
+        Repeater {
+            model: quickCard.lists.length      // a count, so editing one field does not rebuild the others
+            delegate: SettingsControls.SRow {
+                id: quickRow
+                required property int index
+                readonly property var entry: quickCard.lists[index] || { name: "", url: "" }
+                t: pal
+                Row {
+                    spacing: 8
+                    SettingsControls.SField {
+                        t: pal; width: 125
+                        value: quickRow.entry.name; placeholder: I18n.tr("Name")
+                        onCommitted: v => quickCard.edit(quickRow.index, v, quickRow.entry.url)
+                    }
+                    SettingsControls.SField {
+                        t: pal; width: 225
+                        value: quickRow.entry.url; placeholder: "https://music.youtube.com/playlist?list=…"
+                        border.color: value !== "" && MenuBar.webUrl(value) === "" ? pal.danger : pal.cardBorder
+                        onCommitted: v => quickCard.edit(quickRow.index, quickRow.entry.name, MenuBar.webUrl(v) || v)
+                    }
+                    SettingsControls.SButton {
+                        t: pal; text: I18n.tr("Remove"); destructive: true
+                        onClicked: root.bar.quickPlaylists = quickCard.lists.filter(function (e, i) { return i !== quickRow.index; })
+                    }
+                }
             }
         }
     }

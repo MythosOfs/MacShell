@@ -920,6 +920,7 @@ Scope {
         barCtx.spotlightEnabled = true; barCtx.ccEnabled = true; barCtx.notificationsEnabled = true; barCtx.clockAppEnabled = true; barCtx.ccStyle = "tiles";
         barCtx.barLogoMode = "arch"; barCtx.barCustomLogoPath = "";
         barCtx.barAutoHide = "never"; barCtx.globalMenuEnabled = true; barCtx.liveActivities = true;
+        barCtx.mediaIsland = true; barCtx.quickPlaylists = MenuBar.DEFAULT_QUICK_PLAYLISTS.slice();
         barCtx.barRightOrder = MenuBar.DEFAULT_RIGHT_ORDER.slice();
         barCtx.barWidgets = ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"];
         barCtx.ccControls = barCtx.ccDefault.slice(); barCtx.ccPos = []; barCtx.ccSizes = barCtx.ccDefaultSizes.slice();
