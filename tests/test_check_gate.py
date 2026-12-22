@@ -11,6 +11,7 @@ import io
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -45,6 +46,41 @@ def _extract_bash_function(src: str, name: str) -> str:
     if m is None:
         raise AssertionError(f"could not locate bash function {name}() in scripts/check.sh")
     return m.group(0)
+
+
+def _write_qmllint_flags(repo: Path) -> None:
+    (repo / "scripts").mkdir(parents=True, exist_ok=True)
+    shutil.copyfile(ROOT / "scripts" / "qmllint-flags.txt", repo / "scripts" / "qmllint-flags.txt")
+
+
+def _run_dx5_qmllint(mode: str, extra_env: dict | None = None) -> dict:
+    script = (
+        "import importlib.util, json, os, sys, unittest\n"
+        "from pathlib import Path\n"
+        "ROOT = Path(sys.argv[1]); mode = sys.argv[2]\n"
+        "spec = importlib.util.spec_from_file_location('dx5_qmllint', ROOT / 'tests' / 'test_dx5_track_a_qmllint.py')\n"
+        "mod = importlib.util.module_from_spec(spec); spec.loader.exec_module(mod)\n"
+        "if mode in ('missing', 'strict'):\n"
+        "    mod.QMLLINT = '/nonexistent/qmllint'\n"
+        "    mod.shutil.which = lambda *a, **k: None\n"
+        "if mode == 'gate':\n"
+        "    def fail_lint():\n"
+        "        raise AssertionError('qmllint must not run under MACSHELL_GATE=1')\n"
+        "    mod.qmllint_bin = fail_lint\n"
+        "suite = unittest.defaultTestLoader.loadTestsFromModule(mod)\n"
+        "res = unittest.TestResult()\n"
+        "suite.run(res)\n"
+        "print(json.dumps({'ran': res.testsRun, 'failures': len(res.failures), 'errors': len(res.errors), "
+        "'skipped': len(res.skipped), 'messages': [m for _, m in res.skipped] + [m for _, m in res.failures] + [m for _, m in res.errors]}))\n"
+    )
+    env = {k: v for k, v in os.environ.items() if k not in ("MACSHELL_GATE", "MACSHELL_STRICT")}
+    env.update(extra_env or {})
+    r = subprocess.run(
+        [sys.executable, "-B", "-c", script, str(ROOT), mode],
+        capture_output=True, text=True, env=env, timeout=30,
+    )
+    assert r.returncode == 0, r.stdout + r.stderr
+    return json.loads(r.stdout.strip().splitlines()[-1])
 
 
 def _run_isolated_method(test, method_name: str) -> subprocess.CompletedProcess:
@@ -103,10 +139,58 @@ class CheckGateWiringTest(unittest.TestCase):
         self.assertIn(r"\.(pragma|import)", CHECK)
 
     def test_qmllint_reports_type_categories(self):
+        flags_text = (ROOT / "scripts" / "qmllint-flags.txt").read_text(encoding="utf-8")
         for category in ("missing-property", "missing-type", "unresolved-type", "incompatible-type"):
-            self.assertNotIn(f"--{category} disable", CHECK, f"--{category} must not be disabled globally")
-            self.assertIn(f"--{category} warning", CHECK)
+            self.assertNotIn(f"--{category} disable", flags_text, f"--{category} must not be disabled globally")
+            self.assertIn(f"--{category} warning", flags_text)
         self.assertIn("id-shadows-member", CHECK)
+        self.assertIn("scripts/qmllint-flags.txt", CHECK)
+
+    def test_qmllint_flags_single_source_and_dx5_test_delegation(self):
+        flags_file = ROOT / "scripts" / "qmllint-flags.txt"
+        self.assertTrue(flags_file.is_file())
+        tokens = []
+        for line in flags_file.read_text(encoding="utf-8").splitlines():
+            line = line.split("#", 1)[0].strip()
+            if line:
+                tokens.extend(line.split())
+        self.assertIn("--missing-property", tokens)
+        self.assertEqual(tokens[tokens.index("--missing-property") + 1], "warning")
+        self.assertIn("scripts/qmllint-flags.txt", CHECK)
+        self.assertNotIn("local ql_flags=(\n", CHECK, "scripts/check.sh must not keep a private qmllint flag list")
+
+        spec = importlib.util.spec_from_file_location(
+            "macshell_dx5_qmllint_parity", ROOT / "tests" / "test_dx5_track_a_qmllint.py"
+        )
+        self.assertIsNotNone(spec)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        self.assertEqual(mod.FLAGS, tokens, "tests/test_dx5_track_a_qmllint.py must load the shared flags")
+
+        res_missing = _run_dx5_qmllint("missing")
+        self.assertEqual(
+            (res_missing["ran"], res_missing["failures"], res_missing["errors"], res_missing["skipped"]),
+            (2, 0, 0, 1),
+            res_missing,
+        )
+        self.assertIn("qmllint (qt6-declarative) not found", " ".join(res_missing["messages"]))
+
+        res_strict = _run_dx5_qmllint("strict", {"MACSHELL_STRICT": "1"})
+        self.assertEqual(
+            (res_strict["ran"], res_strict["failures"], res_strict["errors"], res_strict["skipped"]),
+            (2, 1, 0, 0),
+            res_strict,
+        )
+        self.assertIn("qmllint (qt6-declarative) not found", " ".join(res_strict["messages"]))
+
+        res_gate = _run_dx5_qmllint("gate", {"MACSHELL_GATE": "1"})
+        self.assertEqual(
+            (res_gate["ran"], res_gate["failures"], res_gate["errors"], res_gate["skipped"]),
+            (2, 0, 0, 1),
+            res_gate,
+        )
+        self.assertIn("covered by sharded cached qmllint step in scripts/check.sh", " ".join(res_gate["messages"]))
 
     def test_shellcheck_is_stricter_than_error_only(self):
         self.assertIn("shellcheck -S warning", CHECK)
@@ -494,6 +578,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             root = Path(td)
             repo = root / "repo"
             (repo / "MacShell").mkdir(parents=True)
+            _write_qmllint_flags(repo)
             (repo / "MacShell" / "CompA.qml").write_text(
                 "import QtQuick\nItem {}\n", encoding="utf-8"
             )
@@ -583,6 +668,12 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 self.assertRegex(segment, r"1 \[missing-type\]")
                 self.assertNotRegex(segment, r"[2-9] \[missing-property\]")
                 self.assertNotRegex(segment, r"[2-9] \[missing-type\]")
+                warning = "Warning: MacShell/CompA.qml:2:5: bad prop [missing-property]"
+                self.assertEqual(segment.count(warning), 1, segment)
+                self.assertLess(
+                    segment.index(warning), segment.index("FAILED: qmllint [missing-property]"),
+                    "concrete [missing-property] warning must be printed before the budget failure",
+                )
             self.assertNotIn("CompB.qml", lint_log.read_text(encoding="utf-8").split("===RUN2===", 1)[1])
             cache_files = sorted((cache_dir / "qmllint").glob("out-*.ok"))
             self.assertEqual(len(cache_files), 2)
@@ -645,6 +736,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             root = Path(td)
             repo = root / "repo"
             (repo / "MacShell").mkdir(parents=True)
+            _write_qmllint_flags(repo)
             (repo / "MacShell" / "CompA.qml").write_text(
                 "import QtQuick\n"
                 "Item {\n"
@@ -957,6 +1049,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             root = Path(td)
             repo = root / "repo"
             (repo / "MacShell").mkdir(parents=True)
+            _write_qmllint_flags(repo)
             (repo / "MacShell" / "App.qml").write_text("import QtQuick\nItem {}\n", encoding="utf-8")
             fake_bin = root / "bin"
             fake_bin.mkdir()

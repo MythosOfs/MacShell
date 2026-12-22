@@ -1325,17 +1325,24 @@ if [ -n "$qmllint" ]; then
                     fail=1
                 fi
             done
-            local ql_flags=(
-                -I /usr/lib/qt6/qml --unqualified disable --missing-property warning
-                --missing-type warning --import disable --unused-imports disable
-                --attached-property-reuse disable --unresolved-type warning
-                --block-scope-var-declaration disable --incompatible-type warning
-            )
+            local ql_flags=() ql_flag_line ql_flag_toks
+            if [ ! -r scripts/qmllint-flags.txt ]; then
+                echo "FAILED: missing scripts/qmllint-flags.txt"
+                fail=1
+            else
+                while IFS= read -r ql_flag_line || [ -n "$ql_flag_line" ]; do
+                    ql_flag_line=${ql_flag_line%%#*}
+                    [ -n "${ql_flag_line//[[:space:]]/}" ] || continue
+                    read -r -a ql_flag_toks <<< "$ql_flag_line"
+                    ql_flags+=("${ql_flag_toks[@]}")
+                done < scripts/qmllint-flags.txt
+            fi
             local ql_err_re='^Error:|Failed to open file|Could not open|No such file or directory|Unknown option'
             local ql_shadow_re='\[id-shadows-member\]'
             local ql_report_re='\[(missing-property|missing-type|unresolved-type|incompatible-type)\]'
             local ql_cache_dir="$cache_base/qmllint" ql_dir="$work/bg/ql"
             mkdir -p "$ql_dir"
+            rm -f -- "$ql_dir"/shard.*.out "$ql_dir"/shard.*.rc
             local ql_ver ql_dep_list="$ql_dir/deps.z"
             local ql_ver_cache="$ql_cache_dir/version.txt" ql_ver_sig="" ql_cached_sig="" ql_cached_ver=""
             ql_ver_sig=$(stat -c '%s:%Y:%i:%Z' "$qmllint" 2>/dev/null || true)
@@ -1547,6 +1554,16 @@ for _p, key in hits:
 with open(os.path.join(ql_dir, "hit_reports.txt"), "w", encoding="utf-8") as hrf:
     if hit_reports:
         hrf.write("\n".join(hit_reports) + "\n")
+hit_missing = []
+for _p, key in hits:
+    try:
+        with open(os.path.join(cache_dir, f"out-{key}.ok"), "r", encoding="utf-8", errors="replace") as ofh:
+            hit_missing.extend(line.rstrip("\n") for line in ofh if "[missing-property]" in line)
+    except OSError:
+        continue
+with open(os.path.join(ql_dir, "hit_missing.txt"), "w", encoding="utf-8") as hmf:
+    if hit_missing:
+        hmf.write("\n".join(hit_missing) + "\n")
 with open(os.path.join(ql_dir, "miss_files"), "w", encoding="utf-8") as mf:
     mf.write("\n".join(p for p, _k in misses) + ("\n" if misses else ""))
 with open(os.path.join(ql_dir, "miss_keys"), "w", encoding="utf-8") as mk:
@@ -1673,7 +1690,11 @@ if cache_dir and nocache != "1":
                     types=$(sort "$ql_dir/all_reports.txt" | uniq -c | tr '\n' ' ')
                     echo "reported (non-fatal except missing-property): $types"
                     if grep -qF '[missing-property]' "$ql_dir/all_reports.txt"; then
-                        echo "FAILED: qmllint [missing-property] budget is 0 (tests/test_dx5_track_a_qmllint.py lists the places)"
+                        [ -s "$ql_dir/hit_missing.txt" ] && cat -- "$ql_dir/hit_missing.txt"
+                        if compgen -G "$ql_dir/shard.*.out" >/dev/null; then
+                            grep -hF -- '[missing-property]' "$ql_dir"/shard.*.out || true
+                        fi
+                        echo "FAILED: qmllint [missing-property] budget is 0"
                         fail=1
                     fi
                 fi

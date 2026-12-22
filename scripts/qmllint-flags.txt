@@ -1,0 +1,12 @@
+# Canonical qmllint flags shared by scripts/check.sh and tests/test_dx5_track_a_qmllint.py.
+# One flag or flag/value pair per line; # starts a comment.
+-I /usr/lib/qt6/qml
+--unqualified disable
+--missing-property warning
+--missing-type warning
+--import disable
+--unused-imports disable
+--attached-property-reuse disable
+--unresolved-type warning
+--block-scope-var-declaration disable
+--incompatible-type warning
