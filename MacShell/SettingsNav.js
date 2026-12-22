@@ -147,6 +147,7 @@ var INDEX = [
     {"p":"wifi","t":"Known Networks & Other Networks"},
     {"p":"bluetooth","t":"Bluetooth"},
     {"p":"bluetooth","t":"My Devices"},
+    {"p":"network","t":"No network devices found","s":"Connect Ethernet, join Wi-Fi or start a VPN, then check again"},
     {"p":"battery","t":"Battery Level"},
     {"p":"battery","t":"Energy Mode","s":"Power profile used by the system"},
     {"p":"battery","t":"Game Mode"},

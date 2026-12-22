@@ -3153,10 +3153,7 @@ class Daemon:
             if self.state in ("recording", "transcribing"):
                 return self.status()
             if not avail["available"]:
-                self.error = (
-                    "Transcription backend missing: "
-                    f"{avail['bin'] or 'transcribe.cpp'} / {avail['model'] or 'Cohere model'}"
-                )
+                self.error = "Transcription backend missing: transcribe.cpp or the speech model is not installed"
                 self.state = "idle"
                 self._notify_event()
                 return self.status()

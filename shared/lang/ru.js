@@ -828,5 +828,8 @@ var strings = {
     "Previous Track": "Предыдущий трек",
     "Next Track": "Следующий трек",
     "Play": "Воспроизвести",
-    "Name": "Название"
+    "Name": "Название",
+    "No network devices found": "Сетевые устройства не найдены",
+    "Connect Ethernet, join Wi-Fi or start a VPN, then check again": "Подключите Ethernet, Wi-Fi или VPN и проверьте снова",
+    "Check Again": "Проверить снова"
 };

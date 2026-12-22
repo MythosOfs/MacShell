@@ -16,6 +16,7 @@ Item {
     height: win.modelData.height
     // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
     readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
+    property int glassSnapTick: 0
     Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
     // Disabled on purpose: a live copy of `bd` inside `flatRoot` (the sourceItem of `bsrc`) forces a second full-screen FBO render
     // ~12 ms after every capture frame. tests/test_window_management.mjs asserts its id and live.
@@ -112,13 +113,12 @@ Item {
                 readonly property real dockTop: dock.y + bd.height - ui.height
                 readonly property bool overlap: x < dock.x + dock.width + 100 && x + width > dock.x - 100
                     && y < dockTop + dock.height + 100 && y + height > dockTop - 100
-                // only keep capturing windows that actually reach the Dock (+ refraction margin)
-                // real-time: EVERY visible window stays captured (also while the Dock is tucked and for windows far from the Dock), so a window
-                // dragged over the Dock or a revealed Dock never starts from the bare wallpaper
-                readonly property bool nearNow: root.glassRT || (!ui.tucked
+                // only keep capturing windows that actually reach the Dock (+ refraction margin); off-Dock windows release their
+                // capture context after nearHold so long-idle clients do not keep a capture buffer + threads alive
+                readonly property bool nearNow: !ui.tucked
                     && x < dock.x + dock.width + 48 && x + width > dock.x - 48
                     && y < dockTop + dock.height + 48
-                    && y + height > dockTop - 48)
+                    && y + height > dockTop - 48
                 // a capture is only torn down 2.5 s after the window left the dock area: creating / destroying
                 // live window captures every time a window brushes past the dock is what the compositor can choke on
                 property bool near: false
@@ -142,6 +142,7 @@ Item {
                 GlassCapture {
                     id: sc
                     anchors.fill: parent
+                    onSnapped: flatRoot.glassSnapTick++
                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
                     glassOn: !ui.tucked && gw.overlap
                     want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null

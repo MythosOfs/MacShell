@@ -416,7 +416,7 @@ Scope {
                 if (Date.now() - barCtx.lastEarbudsActMs < 1500) return;
                 try {
                     var o = JSON.parse(text.trim());
-                    if (o && typeof o === "object" && !o.error) barCtx.setEarbudsState(o);
+                    if (o && typeof o === "object" && !o.error) setEarbudsState(o);
                 } catch (e) {}
             }
         }
@@ -473,7 +473,7 @@ Scope {
             onStreamFinished: {
                 try {
                     var o = JSON.parse(text.trim());
-                    if (o && typeof o === "object" && o.name !== undefined) barCtx.setEarbudsState(o);
+                    if (o && typeof o === "object" && o.name !== undefined) setEarbudsState(o);
                 } catch (e) {}
             }
         }

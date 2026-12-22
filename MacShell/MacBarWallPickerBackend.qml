@@ -23,12 +23,12 @@ Scope {
         for (i = 0; i < favs.length; i++) {
             if (!(inDir[favs[i]] || barCtx.wpFavOk[favs[i]]) || seen[favs[i]]) continue;
             seen[favs[i]] = true;
-            out.push({ path: favs[i], name: barCtx.wpName(favs[i]), fav: true, video: barCtx.wpIsVideo(favs[i]), thumb: barCtx.wpThumbs[favs[i]] || "", preview: barCtx.wpPreviews[favs[i]] || "" });
+            out.push({ path: favs[i], name: wpName(favs[i]), fav: true, video: barCtx.wpIsVideo(favs[i]), thumb: barCtx.wpThumbs[favs[i]] || "", preview: barCtx.wpPreviews[favs[i]] || "" });
         }
         for (i = 0; i < barCtx.wpDirList.length; i++) {
             var f = barCtx.wpDirList[i];
             if (seen[f]) continue;
-            out.push({ path: f, name: barCtx.wpName(f), fav: false, video: barCtx.wpIsVideo(f), thumb: barCtx.wpThumbs[f] || "", preview: barCtx.wpPreviews[f] || "" });
+            out.push({ path: f, name: wpName(f), fav: false, video: barCtx.wpIsVideo(f), thumb: barCtx.wpThumbs[f] || "", preview: barCtx.wpPreviews[f] || "" });
         }
         barCtx.wpFiles = out;
     }

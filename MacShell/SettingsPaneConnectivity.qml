@@ -159,6 +159,7 @@ Loader {
             id: netPane
             spacing: 10
             property var devs: []
+            property bool loaded: false
             Component.onCompleted: netProc.running = true
             Timer { interval: 4000; repeat: true; running: prefsWindow.visible && prefsWindow.panes[prefsWindow.cur].id === "network"; onTriggered: if (!netProc.running) netProc.running = true }
             Process {
@@ -169,6 +170,7 @@ Loader {
                         var out = [], l = text.split("\n");
                         for (var i = 0; i < l.length; i++) { var f = l[i].split("\t"); if (f.length >= 3 && f[0] !== "") out.push({ dev: f[0], type: f[1], state: f[2], con: f[3] || "", ip: f[4] || "" }); }
                         netPane.devs = out;
+                        netPane.loaded = true;
                     }
                 }
             }
@@ -184,6 +186,13 @@ Loader {
                         subtitle: (up ? I18n.tr("Connected") : I18n.tr("Not Connected")) + (modelData.con !== "" ? " · " + modelData.con : "") + (modelData.ip !== "" ? " · " + modelData.ip : "")
                         Rectangle { width: 10; height: 10; radius: 5; color: parent.up ? "#30D158" : pal.text3 }
                     }
+                }
+                SettingsControls.SRow {
+                    t: pal
+                    visible: netPane.loaded && netPane.devs.length === 0
+                    title: I18n.tr("No network devices found")
+                    subtitle: I18n.tr("Connect Ethernet, join Wi-Fi or start a VPN, then check again")
+                    SettingsControls.SButton { t: pal; text: I18n.tr("Check Again"); onClicked: if (!netProc.running) netProc.running = true }
                 }
             }
         }

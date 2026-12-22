@@ -47,5 +47,8 @@ var strings = {
     "Play": "Wiedergabe",
     "Pause": "Pause",
     "Name": "Name",
-    "Add": "Hinzufügen"
+    "Add": "Hinzufügen",
+    "No network devices found": "Keine Netzwerkgeräte gefunden",
+    "Connect Ethernet, join Wi-Fi or start a VPN, then check again": "Ethernet verbinden, WLAN beitreten oder VPN starten und erneut prüfen",
+    "Check Again": "Erneut prüfen"
 };

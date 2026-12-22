@@ -8,7 +8,7 @@ import Quickshell
     property var winRef: null
     // the screen's shared state (window list, desktop-icon layout, wallpaper decode key): see BackdropPool.qml.
     // This view only draws it into its own window (textures cannot cross windows).
-    property var pool: barRef && winRef ? barRef.backdropPool(winRef.modelData.name) : null
+    property var pool: barRef && winRef && winRef.modelData ? barRef.backdropPool(winRef.modelData.name) : null
     property bool primary: false       // the bar's own view: publishes its flattened copy as pool.texture
     readonly property Item texture: flatSrc
     property var attachedPool: null
@@ -52,8 +52,8 @@ import Quickshell
                         // the glass only reads this copy through a blur of >= 4 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
                         readonly property real ts: barRef.glassBlur >= 4 ? 0.5 * winRef.devicePixelRatio : 0
                         x: 0; y: 0
-                        width: winRef.modelData.width
-                        height: winRef.modelData.height
+                        width: winRef && winRef.modelData ? winRef.modelData.width : 0
+                        height: winRef && winRef.modelData ? winRef.modelData.height : 0
                         // opaque base: captures of translucent windows carry alpha < 1, and the glass shader passes that alpha on (the pane would show the real screen)
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
                         ShaderEffectSource {
@@ -100,8 +100,8 @@ import Quickshell
                         property bool regionOnly: false    // overlay backdrops (Spotlight, switcher, OSD, wallpaper picker) only capture windows overlapping `region` while visible
                         property bool captureDemand: true  // false while idle with glassRealtime off: only windows directly behind the bar stay captured until hover/popover
                         x: 0; y: 0
-                        width: winRef.modelData.width
-                        height: winRef.modelData.height
+                        width: winRef && winRef.modelData ? winRef.modelData.width : 0
+                        height: winRef && winRef.modelData ? winRef.modelData.height : 0
 
                         Rectangle {
                             z: -3
@@ -117,7 +117,7 @@ import Quickshell
                             z: -2
                             anchors.fill: parent
                             visible: status === Image.Ready
-                            source: FileUrl.fromPath(barRef.wallpaperFor(winRef.modelData.name))
+                            source: FileUrl.fromPath(barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""))
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -134,20 +134,21 @@ import Quickshell
                             live: true
                             keepVisible: true
                             priority: 10
-                            preferred: Quickshell.screens.length > 0 && winRef.modelData.name === Quickshell.screens[0].name
-                            paused: !bd.hostShown || barRef.gaming || barRef.screenCovered[winRef.modelData.name] === true
+                            preferred: Quickshell.screens.length > 0 && winRef && winRef.modelData && winRef.modelData.name === Quickshell.screens[0].name
+                            paused: !bd.hostShown || barRef.gaming || (winRef && winRef.modelData ? barRef.screenCovered[winRef.modelData.name] === true : false)
                         }
 
                         // One wallpaper capture + blur for the mirrored desktop widgets on this screen.
                         Loader {
                             id: widgetGlassSource
                             active: !!(barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0
+                                       && winRef && winRef.modelData
                                        && winRef.modelData.name === Quickshell.screens[0].name
                                        && barRef.hub.widgets.glassUsersOn(winRef.modelData.name) > 0)
                             sourceComponent: WidgetGlassSource {
-                                screenW: winRef.modelData.width
-                                screenH: winRef.modelData.height
-                                wallUrl: FileUrl.fromPath(barRef.wallpaperFor(winRef.modelData.name))
+                                screenW: winRef && winRef.modelData ? winRef.modelData.width : 0
+                                screenH: winRef && winRef.modelData ? winRef.modelData.height : 0
+                                wallUrl: FileUrl.fromPath(barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""))
                                 wallVideo: barRef.glassVideo
                                 sharedWall: barLiveWall
                                 glassBlur: barRef.hub.widgets.glassBlur
@@ -158,7 +159,7 @@ import Quickshell
                         // the desktop widgets (they sit on the desktop layer, below every window), drawn from the same
                         // content as the real ones, so the glass shows them under the live windows
                         Repeater {
-                            model: (barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0 && winRef.modelData.name === Quickshell.screens[0].name)
+                            model: (barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0 && winRef && winRef.modelData && winRef.modelData.name === Quickshell.screens[0].name)
                                    ? barRef.hub.widgets.model : null
                             delegate: Item {
                                 id: mw
@@ -186,8 +187,8 @@ import Quickshell
                                         wsize: Qt.binding(function () { return mw.wsize; }), wmode: Qt.binding(function () { return mw.wmode; }),
                                         wsrc: Qt.binding(function () { return mw.wsrc; }),
                                         sx: Qt.binding(function () { return mw.x; }), sy: Qt.binding(function () { return mw.y; }),
-                                        sname: Qt.binding(function () { return winRef.modelData.name; }),
-                                        sw: Qt.binding(function () { return winRef.modelData.width; }), sh: Qt.binding(function () { return winRef.modelData.height; })
+                                        sname: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.name : ""; }),
+                                        sw: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.width : 0; }), sh: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.height : 0; })
                                     })
                                 }
                             }

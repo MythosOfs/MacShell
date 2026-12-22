@@ -42,7 +42,7 @@ E2E = ROOT / "tests" / "e2e"
 PREFIX = "msh-e2e."
 SW, SH = 2560, 1440
 TOOLS = ["mutter", "Hyprland", "hyprctl", "qs", "grim", "awww", "awww-daemon", "dbus-run-session", "gcc", "wayland-scanner",
-         "pkg-config", "notify-send"]
+         "pkg-config", "notify-send", "cliphist", "wl-paste"]
 # Lines in the shell log that are bugs whatever the scenario
 FAULT_RE = re.compile(
     r"\b(?:ReferenceError|TypeError|RangeError|SyntaxError)\b|Binding loop detected|Maximum call stack size exceeded"
@@ -317,7 +317,7 @@ NMCLI = r"""case "$*" in
 *"IN-USE,SSID,SIGNAL,SECURITY dev wifi list"*) printf '*:Testnetz:82:WPA2\n :Nachbar:41:WPA2\n :Cafe:63:\n' ;;
 *"NAME,TYPE,DEVICE connection show"*) printf 'Testnetz:802-11-wireless:wlan0\n' ;;
 *"NAME,TYPE connection show"*) printf 'Testnetz:802-11-wireless\n' ;;
-*"DEVICE,TYPE,STATE,CONNECTION dev"*) printf 'wlan0:wifi:connected:Testnetz\n' ;;
+*"DEVICE,TYPE,STATE,CONNECTION dev"*) [ -f "$MSH_E2E_W/nmcli-empty" ] || printf 'wlan0:wifi:connected:Testnetz\n' ;;
 *"DEVICE,TYPE dev"*) printf 'wlan0:wifi\n' ;;
 *"radio wifi"*) [ -f "$MSH_E2E_W/wifi-off" ] && echo disabled || echo enabled ;;
 esac
@@ -379,6 +379,15 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str]) -> dict:
     else:
         make_wallpaper(wall)
         shutil.copyfile(wall, wall_light)
+    # Real sandbox clipboard history (cliphist DB in the isolated HOME) and two distinct test wallpapers.
+    clip_env = dict(os.environ, HOME=str(work / "home"), XDG_CACHE_HOME=str(work / "home/.cache"))
+    for item in ("E2E clipboard text entry", "#E02020", "#20C040"):
+        subprocess.run(["cliphist", "store"], input=item, text=True, env=clip_env, check=True)
+    walls = work / "home/Pictures/Wallpapers"
+    walls.mkdir(parents=True, exist_ok=True)
+    from PIL import Image
+    Image.new("RGB", (640, 400), (224, 32, 32)).save(walls / "e2e-red.png")
+    Image.new("RGB", (640, 400), (32, 192, 64)).save(walls / "e2e-green.png")
     (cfg / "macbar/settings.json").write_text(json.dumps(
         {"barStyle": "liquid", "barGlass": True, "wallpaperPath": str(wall), "glassRealtime": False}) + "\n")
     (cfg / "macdock/settings.json").write_text(json.dumps(
@@ -2499,6 +2508,108 @@ def s17_media_island(ctx: Ctx, sc: Scenario):
     ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "1" }))')
 
 
+def s18_live_content(ctx: Ctx, sc: Scenario):
+    """R7: seeded cliphist history, seeded wallpapers and the Network empty-state hint render on real content."""
+    A = ctx.wins["A"]
+    ctx.focus(WIN["A"][0])
+    ctx.move_neutral()
+    # 1) Directly opened clipboard history lists the seeded entries (two colored entries give deterministic pixels)
+    rc, out, _ = ctx.ipc("spotlight", "clipboard")
+    m_log = ctx.log_mark()
+    ok, lat = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.02)
+    sc.lat("clipboard_open", lat)
+    def clip_colors():
+        img = ctx.grab(SPOT_BOX)
+        if img is None:
+            return None
+        red = ctx.color_fraction(img, [(224, 32, 32)], 18)
+        green = ctx.color_fraction(img, [(32, 192, 64)], 18)
+        return (red, green, img) if red > 0.0003 and green > 0.0003 else None
+    got, clat = ctx.wait(clip_colors, 5.0, 0.08)
+    sc.lat("clipboard_entries_visible", clat)
+    img = got[2] if got else ctx.grab(SPOT_BOX)
+    if img is not None:
+        sc.info["clip_color_fraction"] = {
+            "red": ctx.color_fraction(img, [(224, 32, 32)], 18),
+            "green": ctx.color_fraction(img, [(32, 192, 64)], 18),
+        }
+    sc.shot("clipboard-content", SPOT_BOX)
+    sc.check("clipboard history populates from real cliphist entries (2 color entries visible)", bool(got),
+             sc.info.get("clip_color_fraction"))
+    ctx.inp.key("Escape")
+    gone, glat = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.02)
+    sc.lat("clipboard_escape_close", glat)
+    sc.check("Escape closes the directly opened clipboard panel", bool(gone))
+    # 2) Wallpaper picker lists the two seeded files in ~/Pictures/Wallpapers
+    rc, out, _ = ctx.ipc("wallpapers", "toggle")
+    ok, lat = ctx.wait(lambda: ctx.layer("macwall") is not None, 4.0, 0.02)
+    sc.lat("wallpicker_open", lat)
+    def wall_colors():
+        img = ctx.grab((0, 0, SW, SH))
+        if img is None:
+            return None
+        red = ctx.color_fraction(img, [(224, 32, 32)], 18)
+        green = ctx.color_fraction(img, [(32, 192, 64)], 18)
+        return (red, green, img) if red > 0.002 and green > 0.002 else None
+    got, wlat = ctx.wait(wall_colors, 6.0, 0.1)
+    sc.lat("wallpicker_tiles_visible", wlat)
+    img = got[2] if got else ctx.grab((0, 0, SW, SH))
+    if img is not None:
+        sc.info["wall_color_fraction"] = {
+            "red": ctx.color_fraction(img, [(224, 32, 32)], 18),
+            "green": ctx.color_fraction(img, [(32, 192, 64)], 18),
+        }
+    sc.shot("wallpapers-content", (0, 0, SW, SH))
+    sc.check("wallpaper picker populates from the two seeded test wallpapers", bool(got),
+             sc.info.get("wall_color_fraction"))
+    ctx.ipc("wallpapers", "close")
+    gone, glat = ctx.wait(lambda: ctx.layer("macwall") is None, 4.0, 0.02)
+    sc.lat("wallpicker_close", glat)
+    sc.check("wallpaper picker closes", bool(gone))
+    # 3) Settings -> Network empty state when nmcli returns no devices, then populated list once it returns
+    empty_flag = ctx.W / "nmcli-empty"
+    empty_flag.write_text("1")
+    try:
+        ctx.ipc("settings", "open")
+        surf, _ = ctx.wait(lambda: settings_surface(ctx), 6.0, 0.02)
+        sc.check("Settings opens for Network empty-state check", surf is not None)
+        if surf:
+            sx, sy, sw, sh = surf["x"], surf["y"], surf["w"], surf["h"]
+            content_box = (sx + 230, sy + 56, max(100, sw - 250), max(100, sh - 76))
+            ctx.ipc("settings", "pane", "general")
+            time.sleep(0.3)
+            ctx.ipc("settings", "pane", "network")
+            ctx.wait_settle(content_box, 3.0, 0.05)
+            empty_img = ctx.grab(content_box)
+            sc.shot("settings-network-empty", (sx, sy, sw, sh))
+            empty_flag.unlink()
+            ctx.ipc("settings", "pane", "general")
+            time.sleep(0.3)
+            ctx.ipc("settings", "pane", "network")
+            changed, nlat = ctx.wait(lambda: (lambda im: im is not None and ctx.diff(empty_img, im) > 400)(ctx.grab(content_box)),
+                                     5.0, 0.1)
+            populated_img = ctx.grab(content_box)
+            sc.lat("network_list_after_nmcli_returns", nlat)
+            sc.shot("settings-network-populated", (sx, sy, sw, sh))
+            uniq = 0
+            if empty_img is not None:
+                import numpy as np
+                uniq = len(np.unique(np.asarray(empty_img).reshape(-1, 3), axis=0))
+            sc.info["network_empty_unique_colors"] = uniq
+            sc.check("Network pane shows an empty-state hint when nmcli yields nothing",
+                     empty_img is not None and uniq > 24, f"unique_colors={uniq}")
+            sc.check("Network pane switches to the device list when nmcli returns a device",
+                     bool(changed) and ctx.diff(empty_img, populated_img) > 400,
+                     f"diff={ctx.diff(empty_img, populated_img)}")
+        ctx.ipc("settings", "toggle")
+        ctx.wait(lambda: settings_surface(ctx) is None, 4.0, 0.02)
+    finally:
+        if empty_flag.exists():
+            empty_flag.unlink()
+    new = [ln for ln in ctx.log_since(m_log) if FAULT_RE.search(ln)]
+    sc.check("no runtime faults while opening seeded clipboard/wallpapers/network", not new, new[:3])
+
+
 def s9_idle(ctx: Ctx, sc: Scenario):
     for w in ctx.wins.values():
         pass
@@ -3148,6 +3259,7 @@ SCENARIOS = [
     ("S15", "Empty-desktop right click (non-consuming bind)", s15_empty_desktop_rightclick),
     ("S16", "MacPreview & MacText on real files: float, size, no faults, clean exit", s16_preview_text_apps),
     ("S17", "Media island: MPRIS pill, popover, playlists & idle", s17_media_island),
+    ("S18", "Seeded clipboard history, wallpaper picker & Network empty state", s18_live_content),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 
@@ -3351,6 +3463,12 @@ def inner(work: Path) -> int:
             results["final_stop"] = ctx.stop_shell()
         lines = ctx.log_since(0)
         results["log"] = summarize_log(lines)
+        type_errors = [ln for ln in lines if "TypeError" in ln]
+        results["log"]["type_errors"] = len(type_errors)
+        results["log"]["type_error_samples"] = type_errors[:20]
+        if type_errors:
+            results["errors"].append(f"TypeError in qs.log ({len(type_errors)}): {type_errors[0][:240]}")
+            rc = 1
         results["stub_calls"] = (ctx.L / "stubs.log").read_text().splitlines()[-200:] if (ctx.L / "stubs.log").exists() else []
         results["zombies_end"] = ctx.zombies()
     except Exception as e:  # noqa: BLE001

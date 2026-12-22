@@ -91,7 +91,7 @@ Scope {
         id: focusSchedTimer
         interval: 60000; repeat: true; triggeredOnStart: true
         running: barCtx.settingsReady && FocusModes.hasAnySchedule(barCtx.focusProfiles)
-        onTriggered: barCtx.evaluateFocusSchedules()
+        onTriggered: evaluateFocusSchedules()
     }
     Process {
         id: awakeProc
@@ -156,7 +156,7 @@ Scope {
             onStreamFinished: {
                 barCtx.clipLoading = false;
                 if (text.indexOf("@@MISSING@@") === 0) { barCtx.clipState = "missing"; barCtx.clipEntries = []; return; }
-                barCtx.clipEntries = barCtx.clipParse(text);
+                barCtx.clipEntries = clipParse(text);
             }
         }
     }

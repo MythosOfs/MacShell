@@ -88,7 +88,6 @@ Scope {
     property var barWifiAfter: null
     property var barNotifHist: null
     property var barNotifToasts: null
-
     // The popovers and panels below load their file by URL (setSource in Component.onCompleted), so each file is compiled
     // on first use instead of at startup.
     // popover: built on its first open, dropped again 45 s after it closed (cancelled by reopening), then the JS heap is collected
@@ -185,7 +184,7 @@ Scope {
                 property var modelData: perScreen.modelData
                 screen: perScreen.modelData
 
-                readonly property bool barAutoHidden: barRef.barEnabled && MenuBar.shouldAutoHideBar(barRef.barAutoHide, barRef.screenFullscreen[perScreen.modelData.name] === true)
+                readonly property bool barAutoHidden: barRef.barEnabled && MenuBar.shouldAutoHideBar(barRef.barAutoHide, barRef.screenFullscreen[perScreen.modelData ? perScreen.modelData.name : ""] === true)
                 property bool barEdgeHover: false
                 readonly property bool barShown: barRef.barEnabled && (!barAutoHidden || barEdgeHover || ui.pop !== "" || ui.anyVisible)
                 Timer {
@@ -311,11 +310,11 @@ Scope {
                 // Exclusive for every popover locked typing out of all apps until Esc (Review 276-P1).
                 WlrLayershell.keyboardFocus: (((ui.pop === "wifi" || (ui.pop === "cc" && ui.ccPage === "wifi")) && ui.wifiPrompt !== "")
                                               || ui.pop === "help"
-                                              || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === perScreen.modelData.name && ui.pop === "notif")
+                                              || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === (perScreen.modelData ? perScreen.modelData.name : "") && ui.pop === "notif")
                                               || (ui.kbGrab && ui.pop !== ""))
                                              ? WlrKeyboardFocus.Exclusive
                                              : ((ui.pop !== "" && ui.pop !== "spot")
-                                                || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === perScreen.modelData.name && ui.toastScreen && ui.toastsShown && !barRef.notifOpen))
+                                                || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === (perScreen.modelData ? perScreen.modelData.name : "") && ui.toastScreen && ui.toastsShown && !barRef.notifOpen))
                                                 ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
                 mask: Region { item: maskItem; Region { item: toastMask } }
@@ -401,8 +400,8 @@ Scope {
                     // Hyprland.focusedMonitor is null for a moment on hotplug / startup: fall back to the primary screen
                     // instead of leaving every screen false (which would kill IPC toasts and popovers).
                     readonly property bool toastScreen: Quickshell.screens.length === 1
-                        || (Hyprland.focusedMonitor !== null ? Hyprland.focusedMonitor.name === win.modelData.name
-                            : (Quickshell.screens.length > 0 && Quickshell.screens[0].name === win.modelData.name))
+                        || (Hyprland.focusedMonitor !== null ? Hyprland.focusedMonitor.name === (win.modelData ? win.modelData.name : "")
+                            : (Quickshell.screens.length > 0 && Quickshell.screens[0].name === (win.modelData ? win.modelData.name : "")))
                     // the Control Center IPC: the focused screen opens it
                     Connections {
                         target: barRef
@@ -418,7 +417,7 @@ Scope {
                     }
                     readonly property bool toastsShown: toastScreen && barNotifToasts.count > 0
                     // notifications arriving with no panel open: measure what's behind the banners
-                    onToastsShownChanged: if (toastsShown && pop === "") barRef.measureTone(win.modelData.x + ui.width - 374, win.modelData.y + barRef.barH + 8, 364, 90)
+                    onToastsShownChanged: if (toastsShown && pop === "" && win.modelData) barRef.measureTone(win.modelData.x + ui.width - 374, win.modelData.y + barRef.barH + 8, 364, 90)
 
                     function openTray(item, x) {
                         if (!item || !item.hasMenu) return;
@@ -460,7 +459,7 @@ Scope {
                     property bool clipMenu: false           // the round "..." menu of the Clipboard panel
                     property bool spCalm: false             // Spotlight was opened by the clipboard / emoji shortcut: plain fade, no springy pop
                     property bool spReqCalm: false
-                    property bool spDirect: false           // emoji panel opened straight from outside (Super+.): Esc closes instead of going home
+                    property bool spDirect: false           // emoji/clipboard opened straight from outside (Super+.): Esc closes instead of going home
                     property int emCat: 0                   // emoji category tab (0 = recents)
                     property bool spHover: false            // spSel was just changed by the pointer, so lists must not scroll to it
                     readonly property int emCols: 12
@@ -761,13 +760,13 @@ Scope {
                     Timer {
                         id: spotToneT
                         interval: 330
-                        onTriggered: if (ui.pop === "spot" && ui.toastScreen) barRef.measureTone(win.modelData.x + ui.width / 2 - 320, win.modelData.y + (barRef.barH + barRef.popRoom) * 0.4 - 30, 640, 60)
+                        onTriggered: if (ui.pop === "spot" && ui.toastScreen && win.modelData) barRef.measureTone(win.modelData.x + ui.width / 2 - 320, win.modelData.y + (barRef.barH + barRef.popRoom) * 0.4 - 30, 640, 60)
                     }
                     Connections {
                         target: barRef
                         function onSpotRequestChanged() {
                             var fm = Hyprland.focusedMonitor;
-                            if (!(!fm || fm.name === win.modelData.name || Quickshell.screens.length === 1)) return;
+                            if (!(!fm || fm.name === (win.modelData ? win.modelData.name : "") || Quickshell.screens.length === 1)) return;
                             var want = barRef.spotWant;
                             if (ui.pop === "spot") {
                                 if (want === "home" || want === ui.spMode) ui.pop = "";    // same key again closes it
@@ -776,7 +775,7 @@ Scope {
                                 ui.spReqCalm = (want === "clip" || want === "emoji");
                                 ui.openPop("spot", 0);
                                 if (want !== "home") ui.spSetMode(want);
-                                ui.spDirect = want === "emoji";
+                                ui.spDirect = want === "emoji" || want === "clip";
                             }
                         }
                     }
@@ -789,7 +788,7 @@ Scope {
                         }
                         function onMenuFocusRequest() {
                             var fm = Hyprland.focusedMonitor;
-                            if (fm && fm.name !== win.modelData.name && Quickshell.screens.length > 1) return;
+                            if (fm && fm.name !== (win.modelData ? win.modelData.name : "") && Quickshell.screens.length > 1) return;
                             if (ui.isMenu) { ui.pop = ""; return; }
                             for (var i = 0; i < menuTitleRep.count; i++) {
                                 var t = barRef.repItem(menuTitleRep, i);
@@ -949,7 +948,7 @@ Scope {
                             it.region = Qt.binding(function () { return ui.glassRect; });
                             it.needed = Qt.binding(function () { return ui.anyVisible || barRef.barGlass || ui.pop !== ""; });
                             it.stripOnly = Qt.binding(function () { return barRef.barGlass && !ui.anyVisible && ui.pop === "" && !ui.barCaptureWarm; });
-                            it.hostShown = Qt.binding(function () { return !(barRef.screenFullscreen[win.modelData.name] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
+                            it.hostShown = Qt.binding(function () { return !(barRef.screenFullscreen[win.modelData ? win.modelData.name : ""] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
                             it.captureDemand = Qt.binding(function () { return barRef.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                         }
                     }
@@ -968,7 +967,7 @@ Scope {
                     SafeCapture {
                         id: screenSnap
                         x: 0; y: 0
-                        width: win.modelData.width; height: win.modelData.height
+                        width: win.modelData ? win.modelData.width : 0; height: win.modelData ? win.modelData.height : 0
                         opacity: 0                      // only ever captured by the glass, never drawn itself
                         want: barRef.liquidActive && !barRef.backdropDraining && !barRef.captureQuiet && !barRef.captureHeld && !glassBackdrop.item ? win.modelData : null     // fallback only
                         wantLive: false
@@ -997,7 +996,7 @@ Scope {
                         onTriggered: {
                             if (ui.pop === "" || ui.pop === "spot") return;     // never measure because a popup just closed
                             var r = ui.glassRect;
-                            if (r.width <= 0) return;
+                            if (r.width <= 0 || !win.modelData) return;
                             barRef.measureTone(win.modelData.x + r.x + 64, win.modelData.y + r.y + 64, r.width - 128, r.height - 128);
                         }
                     }
@@ -1291,7 +1290,7 @@ Scope {
                             transformOrigin: Item.Center
                             scale: barRef.barWidgetScale
                             spacing: 0
-                            readonly property var mon: Hyprland.monitorFor(perScreen.modelData)
+                            readonly property var mon: perScreen.modelData ? Hyprland.monitorFor(perScreen.modelData) : null
                             readonly property int activeId: mon && mon.activeWorkspace ? mon.activeWorkspace.id : (Hyprland.focusedWorkspace ? Hyprland.focusedWorkspace.id : -1)
                             Repeater {
                                 model: barRef.wsIds

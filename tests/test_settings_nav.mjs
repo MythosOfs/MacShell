@@ -30,9 +30,9 @@ for (const id of ids) {
     assert.ok(pg, `pane ${id} has no page in the content Loader`);
     if (pg[1]) assert.ok(sources[pg[0]].includes(`id: ${pg[1]}\n`), `page component ${pg[1]} missing in ${pg[0]}`);
 }
-// pages whose rows are all dynamic (network list, Control Center modules) are found by their name and keywords only
+// pages whose rows are all dynamic (Control Center modules) are found by their name and keywords only
 const noRows = ids.filter(id => !Nav.INDEX.some(e => e.p === id));
-assert.deepEqual(noRows, ["network", "controlcenter"], "every other pane has searchable settings");
+assert.deepEqual(noRows, ["controlcenter"], "every other pane has searchable settings");
 for (const g of Nav.GROUPS) for (const id of g) assert.ok(ids.includes(id), `GROUPS names unknown pane ${id}`);
 // a pane the groups don't know still shows, in a trailing group
 const extra = panes.concat([{ id: "zzz", name: "New Pane", keys: "" }]);

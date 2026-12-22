@@ -98,7 +98,7 @@ Item {
             Timer {
                 interval: 125; repeat: true
                 running: isl.playing && isl.shown && win.visible && win.barShown && !barRef.reduceMotion && !barRef.gaming
-                         && !barRef.screenFullscreen[win.modelData.name]
+                         && !(win.modelData ? barRef.screenFullscreen[win.modelData.name] : false)
                 onTriggered: eq.step++
             }
             Repeater {

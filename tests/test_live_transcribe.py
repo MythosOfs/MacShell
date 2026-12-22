@@ -210,6 +210,7 @@ class DaemonTests(unittest.TestCase):
             status = daemon.start(source="mic")
         self.assertEqual(status["state"], "idle")
         self.assertIn("backend missing", status["error"])
+        self.assertNotIn("/missing", status["error"])
         self.assertFalse(status["available"])
 
     def test_dictation_copies_transcript(self):

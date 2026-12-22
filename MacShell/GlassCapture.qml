@@ -69,10 +69,11 @@ Item {
     readonly property bool reviving: cap.reviving
     readonly property bool keeping: keep.on && keepValid && !(hasContent && !fading)     // the kept frame is what is on screen
 
+    signal snapped()
     function snap() {
         if (settling || hold) return;
         if (retiling) snapAfterRetile = true;
-        else cap.snap();
+        else { cap.snap(); if (cap.armed) snapped(); }
     }
     function heal() { if (!hold) cap.heal(); }
     function nudge() { if (!settling && !hold) cap.nudge(); }

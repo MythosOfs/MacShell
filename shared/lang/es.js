@@ -830,5 +830,8 @@ var strings = {
     "Previous Track": "Pista anterior",
     "Next Track": "Pista siguiente",
     "Play": "Reproducir",
-    "Name": "Nombre"
+    "Name": "Nombre",
+    "No network devices found": "No se encontraron dispositivos de red",
+    "Connect Ethernet, join Wi-Fi or start a VPN, then check again": "Conecta Ethernet, únete a Wi-Fi o inicia una VPN y vuelve a comprobar",
+    "Check Again": "Comprobar de nuevo"
 };
