@@ -9,7 +9,7 @@ PanelWindow {
     property var uiRef: null
     property var palRef: null
     property var panelPalRef: null
-    property Component backdropCompRef: null
+    property var barWinRef: null
     readonly property var panel: barRef.loaderItem(spotUi)
     property bool countedPop: false
     function syncPopCount() {
@@ -40,11 +40,12 @@ PanelWindow {
     // Auto contrast, live: while a panel (menu, Control Center, Spotlight) is open on this screen, the area around it is
     // re-measured, so opening / closing / switching apps behind it flips it light <-> dark. Windows opening or closing
     // trigger a measurement at once; otherwise it polls.
+    readonly property var shellScreen: screen
     function panelRect() {
-        if (uiRef.pop === "spot") { var s = spotWin.spotItem(); return s ? Qt.rect(screen.x + s.x, screen.y + s.y, s.width, s.height) : null; }
+        if (uiRef.pop === "spot") { var s = spotWin.spotItem(); return s ? Qt.rect(shellScreen.x + s.x, shellScreen.y + s.y, s.width, s.height) : null; }
         var r = uiRef.glassRect;
         if (r.width <= 128) return null;
-        return Qt.rect(screen.x + r.x + 64, screen.y + r.y + 64, r.width - 128, r.height - 128);
+        return Qt.rect(shellScreen.x + r.x + 64, shellScreen.y + r.y + 64, r.width - 128, r.height - 128);
     }
     function measureLive() {
         if (!barRef.autoContrast || uiRef.pop === "" || !uiRef.toastScreen) return;
@@ -69,7 +70,7 @@ PanelWindow {
         Loader {
             id: spotBackdrop
             active: barRef.backdropLoaded && spotWin.bdWarm
-            sourceComponent: backdropCompRef
+            sourceComponent: Backdrop { barRef: spotWin.barRef; uiRef: spotWin.uiRef; winRef: spotWin.barWinRef }
             onLoaded: { var it = barRef.loaderItem(spotBackdrop); it.regionOnly = true;
                         it.hostShown = Qt.binding(function () { return spotWin.openish && !barRef.gaming; });
                         it.needed = Qt.binding(function () { return spotWin.openish; });

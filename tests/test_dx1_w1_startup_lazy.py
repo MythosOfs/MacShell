@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 14_500
+STARTUP_LINE_BUDGET = 12_200
 LAZY_FILES = (
     "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
@@ -26,6 +26,8 @@ LAZY_FILES = (
     "SystemMonitorPopover", "CalendarPopover", "BatteryPopover", "WeatherPopover", "VolumePopover",
     "WifiContent", "BluetoothContent", "WindowSwitcherPanel", "WidgetVisual", "DesktopIcon",
     "SpotlightContent", "ScreenshotSearch", "NotifAi", "ClockApp",
+    "BarTray", "BarLiveActivities", "BarFocusPill", "BarPinned", "BarWeather", "BarSystemMonitor", "BarBattery",
+    "DockTip", "DockThumb", "DockBackdrop", "DockGlass", "Backdrop", "BackdropPool", "GlassCapture", "LiveWall",
 )
 
 
@@ -129,17 +131,17 @@ class LazyWiringTests(unittest.TestCase):
                          r"id: wpTilePreviewTex\s*sourceItem: wpTilePreview\s*hideSource: true\s*live: wpWin\.visible")
 
     def test_dock_glass_fbos_are_gated(self):
-        dock = read("MacDock")
+        dock = read("DockGlass")
         self.assertRegex(dock, r"id: bsrc[\s\S]*?live: dg\.fboLive")
         self.assertRegex(dock, r"id: bblur\b[\s\S]*?live: dg\.fboLive")
         self.assertRegex(dock, r"id: bblur2[\s\S]*?live: dg\.bn > 1\.0 && dg\.fboLive")
-        self.assertRegex(dock, r"id: flatSrc[\s\S]*?live: false")
+        self.assertRegex(read("DockBackdrop"), r"id: flatSrc[\s\S]*?live: false")
 
     def test_idle_dock_glass_repaints_on_wallpaper_swap(self):
-        self.assertRegex(read("MacDock"), r"id: wpShown\n[^}]*?onSourceChanged: ui\.pokeGlass\(\)")
+        self.assertRegex(read("DockBackdrop"), r"id: wpShown\n[^}]*?onSourceChanged: ui\.pokeGlass\(\)")
 
     def test_live_activity_wave_bars_contrast_with_pill(self):
-        bar = read("MacBarScreen")
+        bar = read("BarLiveActivities")
         m = re.search(r"id: actWaveBar\n[\s\S]*?\n\s*color: ([^\n]+)", bar)
         self.assertIsNotNone(m)
         self.assertTrue(m.group(1).startswith("barBpal.fg"), m.group(1))
@@ -185,7 +187,7 @@ def glass_counts(dock_src: str) -> list[int]:
     """Run the Dock window delegate's glass-count lines in a QtQml-only (QCoreApplication) engine."""
     m = re.search(r"^([ \t]*)readonly property bool reachesGlass:.*?^\1Component\.onDestruction:[^\n]*\n", dock_src, re.S | re.M)
     if not m:
-        raise AssertionError("window delegate glass-count block not found in MacDock.qml")
+        raise AssertionError("window delegate glass-count block not found in DockBackdrop.qml")
     with tempfile.TemporaryDirectory() as td:
         qml = Path(td) / "glass.qml"
         qml.write_text(GLASS_HARNESS % m.group(0), encoding="utf-8")
@@ -203,7 +205,7 @@ class DockGlassCountTests(unittest.TestCase):
     EXPECTED = [2, 1, 2, 0]
 
     def test_glass_window_count_matches_windows_over_the_dock(self):
-        self.assertEqual(glass_counts(read("MacDock")), self.EXPECTED)
+        self.assertEqual(glass_counts(read("DockBackdrop")), self.EXPECTED)
 
     def test_harness_catches_double_count_on_creation(self):
         # the unguarded counter: the first binding pass and onCompleted both count a window created over the Dock
@@ -318,6 +320,41 @@ class PostFirstFrameStagingTests(unittest.TestCase):
     def test_bar_services_load_one_per_step_after_the_first_frame(self):
         code = block(read("MacBar"), "property int serviceStage:", "MacBar.qml")
         self.assert_staged(stage_log(code, "root", BAR_SERVICES), BAR_SERVICES)
+
+    def test_file_search_starts_once_after_the_shell_modules_and_leaves_again(self):
+        # the file index is built off the startup path; the idle timer stops the client again unless Spotlight is open
+        bar = read("MacBar")
+        timers = "".join(block(bar, "Timer {\n        id: %s\n" % t, "MacBar.qml") for t in ("spotPrewarmT", "spotSearchIdleTimer"))
+        timers = timers.replace("45000", "2000").replace("12000", "300").replace("interval: 1000", "interval: 200")
+        # an unused client leaves early, one that was searched with stays for the next search
+        for panel_open, requests, expected in (("false", 0, ["start", "stop"]), ("false", 1, ["start"]), ("true", 0, ["start"])):
+            out = run_qml("""import QtQml
+QtObject {
+    id: root
+    property var hub: null
+    property QtObject spotContent: QtObject { property bool panelOpen: %s }
+    property int fileSearchReqSeq: %d
+    property var log: []
+    property real t0: 0
+    function prewarmSpotlightSearch() { log.push("start@" + (t0 ? Date.now() - t0 : -1)); }
+    function stopSpotlightSearchClients() { log.push("stop@" + (Date.now() - t0)); }
+    property QtObject fakeHub: QtObject { property int moduleStage: 0 }
+%s
+    property Timer driver: Timer {
+        property int n: 0
+        interval: 50; repeat: true; running: true
+        onTriggered: {
+            n++;
+            if (n === 2) root.hub = root.fakeHub;
+            if (n > 2 && n < 10) root.fakeHub.moduleStage = Math.floor(n / 2) - 1;
+            if (n === 10) { root.t0 = Date.now(); root.fakeHub.moduleStage = 4; }
+            if (n === 30) { console.log("SPOT " + root.log.join(" ")); Qt.quit(); }
+        }
+    }
+}
+""" % (panel_open, requests, timers), "SPOT").split()
+            self.assertEqual([e.split("@")[0] for e in out], expected, out)
+            self.assertGreaterEqual(int(out[0].split("@")[1]), 190, out)
 
     def test_bar_services_are_url_loaders(self):
         bar = read("MacBar")

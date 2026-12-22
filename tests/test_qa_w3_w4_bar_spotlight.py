@@ -15,7 +15,7 @@ import unittest
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SPOT = (ROOT / "MacShell" / "SpotlightPanel.qml").read_text()
-BAR = (ROOT / "MacShell" / "MacBarScreen.qml").read_text()
+BAR = "\n".join((ROOT / "MacShell" / f).read_text() for f in ("MacBarScreen.qml", "BarTray.qml"))
 MENU = (ROOT / "MacShell" / "AppMenuDropdown.qml").read_text()
 
 

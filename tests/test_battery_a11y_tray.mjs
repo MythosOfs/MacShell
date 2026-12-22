@@ -41,7 +41,7 @@ const settings = Object.values(loadSources()).join("\n");
 const keys = bar.match(/settingKeys: \[([\s\S]*?)\]/);
 assert.ok(keys && /"showBorders"/.test(keys[1]) && /"increaseContrast"/.test(keys[1]), "showBorders/increaseContrast not persisted");
 // the battery icon opens the battery popover, not the Control Center
-const batBtn = bar.slice(bar.indexOf("id: batBtn"), bar.indexOf("// notification system (bell)"));
+const batBtn = bar.slice(bar.indexOf("id: batBtn"), bar.indexOf("// notification system (bell)")) + read("MacShell/BarBattery.qml");
 assert.ok(/ui\.openPop\("bat", /.test(batBtn), "missing: " + /ui\.openPop\("bat", /);
 assert.ok(!/openPop\("cc"/.test(batBtn), "unexpected: " + /openPop\("cc"/);
 assert.ok(/visible: barRef\.hasBattery/.test(batBtn), "missing: " + /visible: barRef\.hasBattery/);

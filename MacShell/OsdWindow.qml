@@ -13,7 +13,7 @@ PanelWindow {
     property var barRef: null
     property var uiRef: null
     property var palRef: null       // the bar palette (MacBar pal)
-    property Component backdropCompRef: null
+    property var barWinRef: null
     readonly property bool shown: uiRef.toastScreen && (barRef.osdVisible || levelOsd.opacity > 0)
     property bool countedPop: false
     function syncPopCount() {
@@ -40,7 +40,7 @@ PanelWindow {
         Loader {
             id: osdBackdrop
             active: barRef.backdropLoaded
-            sourceComponent: backdropCompRef
+            sourceComponent: Backdrop { barRef: osdWin.barRef; uiRef: osdWin.uiRef; winRef: osdWin.barWinRef }
             onLoaded: { var it = barRef.loaderItem(osdBackdrop); it.regionOnly = true;
                         it.hostShown = Qt.binding(function () { return osdWin.visible; });
                         it.needed = Qt.binding(function () { return osdWin.visible; });

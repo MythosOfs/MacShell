@@ -250,3 +250,40 @@ test("MacBar brightness readback ignores matching rounded integer percent and ac
     runStream("bl 40 e2e_bl\n", rootState);
     assert.deepEqual(rootChanges, [0.4], "brightProc genuine brightness change must still update brightness");
 });
+
+test("MacBar asks the brightness script once more, not on every tick, when the backlight cannot be read from sysfs", () => {
+    const procIdx = barQml.indexOf("id: brightProc");
+    const root = {
+        brightMode: "bl", brightKnown: true, brightPending: -1, brightness: 0.5, brightDev: "bl0", brightUnreadable: "",
+        brightProc: { starts: 0, get running() { return false; }, set running(v) { this.starts++; } },
+        brightSet: { running: false }, brightApply: { running: false },
+        blCurFile: { reload() {}, text: () => root.sysfs }, blMaxFile: { reload() {}, text: () => "100" },
+        backlightPct: (cur) => isNaN(cur) ? -1 : cur, sysfs: "",
+    };
+    const refresh = new Function("root", `with (root) {${extractFn(barQml, "refreshBrightness").body}}`);
+    const stream = new Function("text", "root", extractHandler(barQml.slice(procIdx, procIdx + 800), "onStreamFinished: {", "brightProc.onStreamFinished"));
+    const ticks = (device, n) => {               // the poll timer runs only while a device is known
+        for (let i = 0; i < n; i++) {
+            if (root.brightDev === "") continue;
+            const before = root.brightProc.starts;
+            refresh(root);
+            if (root.brightProc.starts > before) stream(`bl 40 ${device}\n`, root);
+        }
+    };
+    ticks("bl0", 10);
+    assert.equal(root.brightProc.starts, 1, "an unreadable device must not start the script on every tick");
+    assert.equal(root.brightness, 0.4, "the script's value counts");
+
+    stream("bl 40 bl1\n", root);                 // another device that can be read is polled in-process again
+    root.sysfs = "70";
+    ticks("bl1", 3);
+    assert.deepEqual([root.brightDev, root.brightness, root.brightProc.starts], ["bl1", 0.7, 1]);
+
+    root.sysfs = "";                             // one failed read, then Control Center opens with the device readable again
+    ticks("bl1", 3);
+    assert.equal(root.brightDev, "");
+    root.sysfs = "30";
+    refresh(root);
+    stream("bl 30 bl1\n", root);
+    assert.equal(root.brightDev, "bl1", "a device that recovers is polled again");
+});

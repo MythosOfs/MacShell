@@ -570,13 +570,14 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 ["bash", "-c", harness], cwd=repo, env=env,
                 capture_output=True, text=True, timeout=60,
             )
-            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+            self.assertEqual(r.returncode, 1, "a [missing-property] fails the gate, also from the warm cache")
             out_text = outlog.read_text(encoding="utf-8")
             self.assertIn("===RUN1===", out_text)
             first, second = out_text.split("===RUN2===", 1)
             self.assertIn("qmllint: 2 ran, 0 cached", first)
             self.assertIn("qmllint: 0 ran, 2 cached", second)
             for segment in (first, second):
+                self.assertIn("FAILED: qmllint [missing-property]", segment)
                 self.assertIn("reported (non-fatal", segment)
                 self.assertRegex(segment, r"1 \[missing-property\]")
                 self.assertRegex(segment, r"1 \[missing-type\]")

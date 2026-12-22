@@ -2085,8 +2085,8 @@ Scope {
             blCurFile.reload(); blMaxFile.reload();
             var p = backlightPct(parseInt(blCurFile.text()), parseInt(blMaxFile.text()));
             if (p >= 0) { if (p !== Math.round(brightness * 100)) brightness = p / 100; return; }
-            brightDev = "";                                               // device gone: ask the script again
-        }
+            brightUnreadable = brightDev; brightDev = "";                 // device gone: ask the script again
+        } else brightUnreadable = "";
         brightProc.running = true;
     }
     // laptop backlight is read in-process from sysfs once the script has named the device (no sh + brightnessctl every tick);
@@ -2096,6 +2096,7 @@ Scope {
         return Math.round(Math.fround(Math.fround(Math.fround(cur) / Math.fround(max)) * 100));
     }
     property string brightDev: ""
+    property string brightUnreadable: ""  // a device without a readable sysfs entry is not polled (every tick would start the script); opening Control Center tries it again
     FileView { id: blCurFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
     FileView { id: blMaxFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/max_brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
     Timer { interval: 700; running: true; onTriggered: root.refreshBrightness() }     // the one reading at start-up
@@ -2108,7 +2109,7 @@ Scope {
                 if (f.length < 2) return;
                 root.brightMode = f[0];
                 root.brightKnown = true;
-                root.brightDev = f[0] === "bl" && /^[A-Za-z0-9_.:-]+$/.test(f[2] || "") ? f[2] : "";
+                root.brightDev = f[0] === "bl" && /^[A-Za-z0-9_.:-]+$/.test(f[2] || "") && f[2] !== root.brightUnreadable ? f[2] : "";
                 var p = parseInt(f[1]);
                 if (!isNaN(p) && f[0] !== "none" && p !== Math.round(root.brightness * 100)) root.brightness = p / 100;
             }
@@ -2680,10 +2681,17 @@ Scope {
     }
     function stopSpotlightSearchClients() { var b = root.spotlightBackend(); return b ? b.stopSpotlightSearchClients() : undefined; }
     function prewarmSpotlightSearch() { var b = root.spotlightBackend(); return b ? b.prewarmSpotlightSearch() : undefined; }
+    // once after startup, so the first search finds the file index built on disk; spotSearchIdleTimer ends the client early when nobody searches
+    Timer {
+        id: spotPrewarmT
+        interval: 1000
+        running: !!root.hub && root.hub.moduleStage >= 4
+        onTriggered: { root.prewarmSpotlightSearch(); spotSearchIdleTimer.restart(); }
+    }
     // counts down only while Spotlight is closed: an open panel keeps its client however long the user pauses
     Timer {
         id: spotSearchIdleTimer
-        interval: 45000
+        interval: root.fileSearchReqSeq > 0 ? 45000 : 12000
         repeat: false
         onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()
     }
@@ -3807,16 +3815,16 @@ Scope {
     Variants {
         id: backdropPools
         model: root.backdropLoaded ? Quickshell.screens : []
-        BackdropPool {
+        Loader {
+            id: poolL
             required property var modelData
-            screen: modelData
-            barRef: root
+            Component.onCompleted: poolL.setSource(Qt.resolvedUrl("BackdropPool.qml"), { screen: Qt.binding(function () { return poolL.modelData; }), barRef: root })
         }
     }
     function backdropPool(name) {
         var ps = backdropPools.instances;
         for (var i = 0; i < ps.length; i++)
-            if (ps[i] && ps[i].name === name) return ps[i];
+            if (ps[i] && ps[i].item && ps[i].item.name === name) return ps[i].item;
         return null;
     }
     // liquidglass.frag ships precompiled next to this file (scripts/check.sh keeps the .qsb in sync with the .frag)

@@ -54,6 +54,7 @@ ScreencopyView {
     // fired mid-animation). While `hold` is set nothing is rebuilt; the owner calls heal() / kick() once the size has settled.
     property bool hold: false
     property bool healOnResize: true
+    property bool retiling: false        // windows are being laid out again: a new capture's first frame would come back with the wrong size, attach() waits
 
     // MACSHELL_CAPLOG=1 (environment): one line per capture event, to see what the compositor does while windows are re-tiled
     readonly property bool dbg: Quickshell.env("MACSHELL_CAPLOG") === "1"
@@ -154,8 +155,6 @@ ScreencopyView {
         if (hasContent === true) { hadContent = true; ended = false; tries = 0; missTicks = 0; dead = false; }
         else lostPicture();
     }
-    // Quickshell clears the picture size together with `hasContent` when it ends a capture: either one going away counts
-    onImplicitWidthChanged: { if (implicitWidth <= 0 && hadContent) lostPicture(); }
     function lostPicture() {
         if (!hadContent) return;
         // it HAD a picture and lost it: Hyprland ended the capture. Rebuild right away (no frame is in flight any more)
@@ -190,11 +189,12 @@ ScreencopyView {
         if (want === null || !alive(want) || want.fullscreen === true) return;
         var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
+        if (retiling) d = Math.max(d, 50);
         if (d <= 0) { held = want; return; }
         attachT.interval = d;
         attachT.restart();
     }
-    Timer { id: attachT; onTriggered: { if (sc.want !== null && !sc.gone && sc.alive(sc.want) && !sc.hold) sc.held = sc.want; } }
+    Timer { id: attachT; onTriggered: { if (sc.retiling) sc.attach(); else if (sc.want !== null && !sc.gone && sc.alive(sc.want) && !sc.hold) sc.held = sc.want; } }
 
     onWantChanged: {
         tries = 0; missTicks = 0; dead = false;

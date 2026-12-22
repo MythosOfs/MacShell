@@ -10,7 +10,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const dockQml = read("MacShell/MacDock.qml");
+const dockQml = ["MacDock", "DockBackdrop", "DockGlass"].map((f) => read(`MacShell/${f}.qml`)).join("\n");
 const glassCapQml = read("MacShell/GlassCapture.qml");
 const hostQml = read("MacShell/SettingsWindowHost.qml");
 
@@ -40,11 +40,11 @@ function extractBlock(src, header) {
 
 // ── 1. R2-PERF-001 Option A: Dock snap timer, glassOn, and wantLive truth table ──
 {
-    const scBlock = extractBlock(dockQml, "GlassCapture {\n                                    id: sc");
+    const scBlock = extractBlock(dockQml, "GlassCapture {\n                    id: sc");
     const glassOnExpr = /glassOn:\s*([^\n]+)/.exec(scBlock)?.[1]?.trim();
     const wantLiveExpr = /wantLive:\s*([^\n]+)/.exec(scBlock)?.[1]?.trim();
     const runningExpr = /running:\s*([^\n]+)/.exec(scBlock)?.[1]?.trim();
-    assert.ok(glassOnExpr && wantLiveExpr && runningExpr, "GlassCapture bindings found in MacDock.qml");
+    assert.ok(glassOnExpr && wantLiveExpr && runningExpr, "GlassCapture bindings found in DockBackdrop.qml");
 
     const evalSc = ({ glassRT, canRun, armed, overlap, tucked }) => {
         const ctx = vm.createContext({
@@ -131,7 +131,7 @@ function extractBlock(src, header) {
     assert.match(dockQml, /onGoneChanged:\s*if \(!gone && !sc\.wantLive && sc\.armed\) sc\.snap\(\)/);
 
     // R2-PERF-014: redundant flatSrc FBO disabled so it cannot double-render `bd` inside `flatRoot`
-    const flatSrcBlock = extractBlock(dockQml, "ShaderEffectSource {\n                            id: flatSrc");
+    const flatSrcBlock = extractBlock(dockQml, "ShaderEffectSource {\n        id: flatSrc");
     assert.match(flatSrcBlock, /visible:\s*false/);
     assert.match(flatSrcBlock, /sourceItem:\s*null/);
 }
@@ -380,7 +380,7 @@ function extractBlock(src, header) {
     assert.match(glassCapQml, /id:\s*keepT[\s\S]*?triggeredOnStart:\s*glassCap\.streamLive[\s\S]*?running:\s*glassCap\.keepOk && \(glassCap\.streamLive \|\| glassCap\.keepDue\)/);
 
     // MacDock wiring: sc enables paceIdle and binds activityTick; event filter never loops on screencast/title
-    const scBlock2 = extractBlock(dockQml, "GlassCapture {\n                                    id: sc");
+    const scBlock2 = extractBlock(dockQml, "GlassCapture {\n                    id: sc");
     assert.match(scBlock2, /paceIdle:\s*true/);
     assert.match(scBlock2, /activityTick:\s*root\.glassBurstTick \+ ui\.glassBurstTick/);
 

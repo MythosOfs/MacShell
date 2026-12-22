@@ -7,7 +7,8 @@ const gateJs = read("../MacShell/CaptureGate.js");
 const safeCapQml = read("../MacShell/SafeCapture.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/shell.qml");
-const dockQml = read("../MacShell/MacDock.qml");
+const dockQml = ["MacDock", "DockBackdrop"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
+const thumbQml = read("../MacShell/DockThumb.qml");
 const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow", "SpotlightWindow"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
 const backdropQml = read("../MacShell/Backdrop.qml");
 const backdropPoolQml = read("../MacShell/BackdropPool.qml");
@@ -43,9 +44,9 @@ function extractFn(src, name) {
 {
     // Dock thumbnail graceMs must be strictly shorter than leaveMs + 30 (leaveTimer)
     const leaveMatch = dockQml.match(/readonly property int leaveMs:\s*(\d+)/);
-    const svBlock = dockQml.slice(dockQml.indexOf("id: sv"), dockQml.indexOf("id: sv") + 900);
+    const svBlock = thumbQml.slice(thumbQml.indexOf("id: sv"));
     const graceMatch = svBlock.match(/graceMs:\s*(\d+)/);
-    assert.ok(leaveMatch && graceMatch, "Expected leaveMs and sv.graceMs in MacDock.qml");
+    assert.ok(leaveMatch && graceMatch, "Expected leaveMs and sv.graceMs in DockThumb.qml");
     const leaveMs = Number(leaveMatch[1]);
     const svGraceMs = Number(graceMatch[1]);
     assert.ok(svGraceMs < leaveMs, `Dock thumbnail graceMs (${svGraceMs}) must be < leaveMs (${leaveMs})`);
@@ -94,7 +95,7 @@ function extractFn(src, name) {
     assert.match(glassCapQml, /readonly property bool hasContent:\s*cap\.hasContent === true && cap\.held !== null && cap\.held === cap\.want/);
     assert.match(glassCapQml, /visible:\s*on && glassCap\.keepValid/);
     assert.match(glassCapQml, /function onWantChanged\(\)[\s\S]{0,300}glassCap\.keepValid = false/);
-    assert.match(dockQml, /readonly property bool thumbReady:\s*useThumb && !leavingCell && !closingWin && sv\.hasContent === true && sv\.held !== null && sv\.held === sv\.want/);
+    assert.match(dockQml, /readonly property bool thumbReady:\s*useThumb && !leavingCell && !closingWin && !!sv && sv\.hasContent === true && sv\.held !== null && sv\.held === sv\.want/);
     assert.match(dockQml, /id:\s*gsv\s*\n\s*visible:\s*tearGhost\.isWin && gsv\.hasContent === true && gsv\.held === gsv\.want/);
     assert.match(barQml, /id:\s*screenSnap[\s\S]{0,600}hold:\s*barRef\.captureHeld \|\| barRef\.captureQuiet \|\| barRef\.backdropDraining/);
     assert.match(barQml, /function onGlassClientsChanged\(\)\s*\{\s*screenSnap\.takenAt = 0; ui\.snapFresh = false;\s*\}/);
@@ -259,7 +260,7 @@ function extractFn(src, name) {
     const Gate = { slotDelay: () => 0, noteFailCalls: 0, noteFail() { this.noteFailCalls++; } };
     const attach = new Function(
         "Gate", "attachT", "s", "alive",
-        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries|retiling)\b/g, "s.$1"),
     );
     attach(Gate, attachT, st, () => true);
     assert.equal(attachRestarted, true, "switching active captureSource must be delayed by graceMs");
@@ -279,6 +280,11 @@ function extractFn(src, name) {
     assert.equal(rebuilt.held, null, "a rebuild must keep the gate's stagger");
     assert.equal(slots, 1);
     assert.equal(attachInterval, 45);
+    attachRestarted = false;
+    const retiled = { ...fresh, held: null, retiling: true };
+    attach(busyGate, attachT, retiled, () => true);
+    assert.equal(retiled.held, null, "a new capture must wait while windows are laid out again");
+    assert.equal(attachRestarted, true);
 
     // recover() must not double-count failures when ended === true, and must wait >= graceMs when !ended or recentSnap
     const rState = {
@@ -387,7 +393,7 @@ function extractFn(src, name) {
     const st = { want: dead, held: null, ended: false, graceMs: 250, stagger: true, tries: 0 };
     const attach = new Function(
         "Gate", "attachT", "s", "alive",
-        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries)\b/g, "s.$1"),
+        attachSpec.body.replace(/\b(want|held|ended|graceMs|stagger|tries|retiling)\b/g, "s.$1"),
     );
     attach(Gate, attachT, st, (t) => t !== dead);
     assert.equal(st.held, null, "attach must refuse a dead toplevel");

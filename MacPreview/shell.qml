@@ -43,14 +43,15 @@ Scope {
         readonly property color accent: root.accent
         readonly property string fam: root.fam
         readonly property color bg: dark ? "#1c1c1ec7" : "#f2f2f7c7"
-        readonly property color glassBase: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.58) : Qt.rgba(1, 1, 1, 0.55)
+        readonly property color glassBase: dark ? Qt.rgba(0.17, 0.17, 0.18, 0.58) : Qt.rgba(1, 1, 1, 0.86)
         readonly property color fg: dark ? "#F5F5F7" : "#1D1D1F"
         readonly property color subFg: dark ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
         readonly property color rim: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)
         readonly property color rimTint: "#8A9AB5"
         readonly property color edgeOuter: Qt.rgba(1, 1, 1, 0.50)
         readonly property color edgeInner: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(1, 1, 1, 0.65)
-        readonly property color shadow: "#000000"
+        // lies under the whole glass slab, so on light glass it would only grey the bar out
+        readonly property color shadow: dark ? "#000000" : "transparent"
         readonly property color sep: dark ? Qt.rgba(1, 1, 1, 0.09) : Qt.rgba(0, 0, 0, 0.12)
         readonly property color track: dark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.13)
         readonly property color knob: dark ? "#F5F5F7" : "#FFFFFF"

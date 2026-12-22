@@ -379,6 +379,10 @@ ShellRoot {
         // was 1.2 s: the glass froze for over a second after every window that opened or closed. Closing windows are now handled
         // where the crash really was (SafeCapture keeps a capture alive until its in-flight frame is done), so the pause can be short.
         Timer { id: churnRelease; interval: 450; onTriggered: sharedHub.churn = false }
+        // Hyprland lays the tiled windows out again: the glass captures ask for no frame during the first 100 ms (GlassCapture.retiling).
+        // Not extended by further events, so a series of opens / closes never freezes the glass.
+        property bool retiling: false
+        Timer { id: retileT; interval: 100; running: sharedHub.retiling; onTriggered: sharedHub.retiling = false }
 
         // ── closing on purpose: go quiet first, then close ──
         // When the person clicks Close / Quit, every live capture stops for ~150 ms BEFORE the close request is sent, so no frame is
@@ -575,31 +579,38 @@ ShellRoot {
         Timer { id: geoWarmT; interval: 5000; onTriggered: sharedHub.geoWarm = false }
         // new geometry arrived: unless it is the first read after a reset (start, kickGeo) or an event's layout landing inside its settle
         // window, it is an unannounced change. The polling goes hot only when the window keeps moving (a drag): the first change
-        // the idle safety poll finds is probed with the settle reads, so a window that moved once and then sits still costs five
-        // reads instead of 1.5 s of 60 Hz plus 5 s of 4 Hz.
+        // the idle safety poll finds is probed with two reads (probeSteps), so a window that moved once and then sits still costs
+        // those instead of 1.5 s of 60 Hz plus 5 s of 4 Hz.
         property double geoProbeUntil: 0
         function geoChanged() {
             if (geoLast === "") return;
             var t = Date.now();
             if (geoHot || t < geoProbeUntil || (geoWarm && t >= geoSettleUntil)) { geoHot = true; geoCool.restart(); }
-            else if (t >= geoSettleUntil) { geoSettle(); geoProbeUntil = geoSettleUntil; }
+            else if (t >= geoSettleUntil) { geoSeries(probeSteps); geoProbeUntil = geoSettleUntil; }
         }
         // After a window / workspace / layer event: read at 16, 50, 120, 250 and 500 ms, then back to the idle rate.
         property double geoSettleUntil: 0
         property int settlePass: 0
         readonly property var settleSteps: [16, 34, 70, 130, 250]
+        readonly property var probeSteps: [120, 380]
+        property var settlePlan: settleSteps
         function geoSettle() {
             if (!geoWanted) return;
             geoProbeUntil = 0;
             geoSettleUntil = Date.now() + 600;
             if (settleT.running && settleT.interval <= 50) return;        // a read is due within a frame or two anyway
-            settlePass = 0; settleT.interval = settleSteps[0]; settleT.restart();
+            geoSeries(settleSteps);
+        }
+        function geoSeries(steps) {
+            if (!geoWanted) return;
+            geoSettleUntil = Date.now() + 600;
+            settlePlan = steps; settlePass = 0; settleT.interval = steps[0]; settleT.restart();
         }
         Timer {
             id: settleT
             onTriggered: {
                 sharedHub.geoRead();
-                if (++sharedHub.settlePass < sharedHub.settleSteps.length) { interval = sharedHub.settleSteps[sharedHub.settlePass]; restart(); }
+                if (++sharedHub.settlePass < sharedHub.settlePlan.length) { interval = sharedHub.settlePlan[sharedHub.settlePass]; restart(); }
             }
         }
         // one read from whichever source owns the geometry: IPC, or hyprctl while the fallback is active
@@ -656,6 +667,7 @@ ShellRoot {
                 if (sharedHub.onRawEvent) sharedHub.onRawEvent(event);        // focus bookkeeping (closewindow / monitor hotplug)
                 if (en === "configreloaded") overlayRuleReload.restart();
                 if (en === "openwindow" || en === "closewindow") { sharedHub.churn = true; churnRelease.restart(); }
+                if (en === "openwindow" || en === "closewindow" || en === "movewindow" || en === "changefloatingmode") sharedHub.retiling = true;
                 if (en === "closewindow") {
                     var cw = {}, a = String(event.data).replace(/^0x/i, "").trim().toLowerCase();
                     for (var k in sharedHub.closingWins) cw[k] = true;

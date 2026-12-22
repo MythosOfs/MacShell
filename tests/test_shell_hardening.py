@@ -162,7 +162,7 @@ class StartGuardTest(unittest.TestCase):
             (stubs / name).write_text(f"#!/bin/sh\n{sh}\nexit 0\n")
             (stubs / name).chmod(0o755)
         self.rt = self.socket_dir("rt")
-        self.fake = self.dir / "fake" / "qs"   # an already running shell: cmdline ".../qs -c NAME"
+        self.fake = self.dir / "fake" / "qs"   # an already running shell: cmdline ".../qs --no-detailed-logs -c NAME"
         self.fake.parent.mkdir()
         self.fake.write_text("#!/bin/sh\nsleep 30\n")
 
@@ -178,7 +178,7 @@ class StartGuardTest(unittest.TestCase):
         return {"PATH": os.environ["PATH"], "HOME": str(home), "XDG_RUNTIME_DIR": str(rt), "WAYLAND_DISPLAY": "wayland-1"}
 
     def running_shell(self, home, rt):
-        p = subprocess.Popen(["sh", str(self.fake), "-c", self.name], env=self.env(home, rt),
+        p = subprocess.Popen(["sh", str(self.fake), "--no-detailed-logs", "-c", self.name], env=self.env(home, rt),
                              stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, start_new_session=True)
         self.addCleanup(lambda: (os.killpg(p.pid, 9), p.wait()))
 
@@ -190,7 +190,7 @@ class StartGuardTest(unittest.TestCase):
         self.running_shell(self.dir / "otherhome", self.socket_dir("otherrt"))   # e.g. an agent's test shell
         r = self.run_start()
         self.assertEqual(r.returncode, 0, r.stderr)
-        self.assertEqual(self.started.read_text().split(), ["-c", self.name])
+        self.assertEqual(self.started.read_text().split(), ["--no-detailed-logs", "-c", self.name])
 
     def test_second_start_in_same_session_exits(self):
         self.running_shell(self.home, self.rt)

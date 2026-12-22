@@ -26,6 +26,11 @@ Item {
     property alias want: cap.want
     property bool wantLive: false
     property bool hold: false
+    // Windows are being laid out again right now: a frame asked for at this moment comes back with the wrong size and Hyprland fails the
+    // whole capture. The stream asks for nothing until it is over; a single shot is taken, a new capture attached then.
+    property bool retiling: false
+    property bool snapAfterRetile: false
+    onRetilingChanged: if (!retiling && snapAfterRetile) { snapAfterRetile = false; snap(); }
     // Event-/motion-paced live capture for always-on surfaces (the Dock).
     // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
     // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
@@ -54,7 +59,8 @@ Item {
     // So while the size is moving no new frame is requested (the last good frame stays on screen, see `keep`), and the moment it has been
     // still for settleMs the stream simply carries on from a capture that is still alive. Position-only changes (dragging) never pause.
     property int settleMs: 120
-    readonly property bool settling: settleT.running
+    // not bound to settleT.running: that is still true inside settleT.onTriggered, where the refresh is asked for
+    property bool settling: false
     readonly property bool armed: cap.armed && !settling && !hold
     readonly property bool hasContent: cap.hasContent === true && cap.held !== null && cap.held === cap.want
     readonly property var held: cap.held
@@ -63,7 +69,11 @@ Item {
     readonly property bool reviving: cap.reviving
     readonly property bool keeping: keep.on && keepValid && !(hasContent && !fading)     // the kept frame is what is on screen
 
-    function snap() { if (!settling && !hold) cap.snap(); }
+    function snap() {
+        if (settling || hold) return;
+        if (retiling) snapAfterRetile = true;
+        else cap.snap();
+    }
     function heal() { if (!hold) cap.heal(); }
     function nudge() { if (!settling && !hold) cap.nudge(); }
     function kick() { if (!settling && !hold) cap.kick(); }
@@ -153,7 +163,8 @@ Item {
         if (!first && changed && cap.want !== null) {
             if (paceIdle && wantLive) triggerBurst();
             if (fx) {
-                if (!settleT.running && keep.on && glassCap.hasContent && !fading) keep.scheduleUpdate();     // the last good frame, before it is stretched
+                if (!settling && keep.on && glassCap.hasContent && !fading) keep.scheduleUpdate();     // the last good frame, before it is stretched
+                settling = true;
                 settleT.restart();
             }
         }
@@ -169,6 +180,7 @@ Item {
         interval: glassCap.settleMs
         // still again: whatever went wrong while it moved gets a fresh start (a capture that did die is rebuilt now, not on the watchdog)
         onTriggered: {
+            glassCap.settling = false;
             if (glassCap.hold) return;
             cap.heal();
             if (glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
@@ -202,6 +214,9 @@ Item {
     property int fadeMs: 100
     property real fadeIn: 1
     readonly property bool fading: fadeIn < 0.999
+    // The Dock redraws its whole glass chain on every fade step, so the first picture of a window that just reached it replaces
+    // the placeholder at once; a picture that comes back after a loss still fades in.
+    readonly property real freshFade: paceIdle ? 1 : 0.02
     function beginFade() { fadeAnim.stop(); fadeIn = 0.02; fadeAnim.start(); }
     NumberAnimation { id: fadeAnim; target: glassCap; property: "fadeIn"; from: 0.02; to: 1; duration: glassCap.fadeMs; easing.type: Easing.OutCubic }
     // a picture that is gone for only a blink (the capture failed and came straight back) does not restart the fade
@@ -220,10 +235,11 @@ Item {
                 if (cap.want !== glassCap.lastWant) {
                     glassCap.lastWant = cap.want;
                     glassCap.keepValid = false;
-                    glassCap.lastW = 0;
-                    glassCap.lastH = 0;
+                    // this window starts at the current size, so already its first resize counts as one
+                    glassCap.lastW = glassCap.width;
+                    glassCap.lastH = glassCap.height;
                     lostT.stop();
-                    if (glassCap.fx) { fadeAnim.stop(); glassCap.fadeIn = 0.02; }
+                    if (glassCap.fx) { fadeAnim.stop(); glassCap.fadeIn = glassCap.freshFade; }
                 }
                 if (glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
             }
@@ -260,7 +276,7 @@ Item {
         }
     }
     Component.onCompleted: {
-        if (fx) fadeIn = 0.02;
+        if (fx) fadeIn = freshFade;
         if (paceIdle && wantLive && !hold && cap.want !== null) triggerBurst();
     }
 
@@ -296,8 +312,9 @@ Item {
     SafeCapture {
         id: cap
         anchors.fill: parent
-        wantLive: glassCap.streamLive && !glassCap.settling && !glassCap.hold && !glassCap.startPending
+        wantLive: glassCap.streamLive && !glassCap.settling && !glassCap.hold && !glassCap.startPending && !glassCap.retiling
         hold: glassCap.settling || glassCap.hold
+        retiling: glassCap.retiling
         opacity: (cap.held !== null && cap.held === cap.want) ? glassCap.fadeIn : 0.02
     }
 

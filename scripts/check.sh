@@ -1671,7 +1671,11 @@ if cache_dir and nocache != "1":
                 fi
                 if [ -s "$ql_dir/all_reports.txt" ]; then
                     types=$(sort "$ql_dir/all_reports.txt" | uniq -c | tr '\n' ' ')
-                    echo "reported (non-fatal, file-level qmllint disable is the follow-up): $types"
+                    echo "reported (non-fatal except missing-property): $types"
+                    if grep -qF '[missing-property]' "$ql_dir/all_reports.txt"; then
+                        echo "FAILED: qmllint [missing-property] budget is 0 (tests/test_dx5_track_a_qmllint.py lists the places)"
+                        fail=1
+                    fi
                 fi
                 echo "qmllint: $ql_ran_n ran, $ql_cached_n cached"
             fi
@@ -2405,7 +2409,7 @@ bg_show shared
 step "shader .qsb freshness"
 bg_show qsb
 
-step "qmllint (types reported, errors fail)"
+step "qmllint (errors and missing properties fail, other types reported)"
 bg_show qmllint
 
 step "qml runtime smoke (headless)"

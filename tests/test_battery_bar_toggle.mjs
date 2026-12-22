@@ -21,11 +21,11 @@ assert.equal(MB.batteryItemShown(false, false, "gauge"), false, "switched off hi
 assert.deepEqual(MB.hideableBarItem("battery"), { kind: "prop", prop: "showBattery" });
 
 // the bar item uses the gate, and closes its popover when it goes away
-const btn = /id: batBtn\n([\s\S]*?)\n\s*Rectangle \{/.exec(bar)[1];
+const btn = /id: batBtn\n([\s\S]*?)\n\s*\/\/ notification system/.exec(bar)[1];
 assert.match(btn, /readonly property bool on: MenuBar\.batteryItemShown\(barRef\.showBattery, barRef\.hasBattery, barRef\.energyBadge\)/);
 assert.match(btn, /onOnChanged: if \(!on && ui\.pop === "bat"\) ui\.pop = ""/);
 assert.match(btn, /visible: on\n/);
-assert.match(btn, /width: on \?/);
+assert.match(btn, /active: on\n/, "switched off builds nothing and takes no width");
 
 // persistence: default on, saved with the other settings, restored by reset; a saved "off" round-trips through save/apply
 assert.match(bar, /property bool showBattery: true/);

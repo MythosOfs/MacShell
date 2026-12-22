@@ -168,6 +168,8 @@ function mkGeoHub(opts = {}) {
         requestGeo() { calls.requestGeo++; },
     };
     s.settleSteps = JSON.parse(shell.match(/readonly property var settleSteps: (\[[^\]]*\])/)[1]);
+    s.settlePlan = s.settleSteps;
+    s.probeSteps = JSON.parse(shell.match(/readonly property var probeSteps: (\[[^\]]*\])/)[1]);
     Object.defineProperty(s, "geoFallback", { get() { return this.geoWanted && !this.ipcOk && (this.ipcBroken || this.ipcMiss >= 3); } });
     s.geoCool = mkTimer(function () { s.geoHot = false; s.geoWarm = true; s.geoWarmT.restart(); }, 1500);
     s.geoWarmT = mkTimer(function () { s.geoWarm = false; }, 5000);
@@ -175,7 +177,7 @@ function mkGeoHub(opts = {}) {
     const settleBody = block(shell, shell.indexOf("onTriggered:", shell.indexOf("id: settleT")))
         .replace(/sharedHub\./g, "s.");
     s.settleT = mkTimer(function () { new Function("s", "self", `with (self) {${settleBody}}`)(s, this); });
-    for (const n of ["refreshGeo", "geoFlush", "geoSettle", "geoRead", "geoChanged", "ipcPoll"]) s[n] = bind(s, n);
+    for (const n of ["refreshGeo", "geoFlush", "geoSettle", "geoSeries", "geoRead", "geoChanged", "ipcPoll"]) s[n] = bind(s, n);
     // the main IPC timer: interval expression taken from shell.qml
     const intervalExpr = shell.match(/interval: (sharedHub\.geoHot \? 16 : [^\n]*)/)[1].replace(/sharedHub\./g, "s.");
     const mainT = mkTimer(function () { s.ipcPoll(); this.interval = new Function("s", `return ${intervalExpr};`)(s); this.restart(); });
@@ -266,7 +268,7 @@ test("a window moved once without an event costs a few probe reads, no hot / war
     assert.equal(wentFast, false, "a single jump must switch neither to 60 Hz nor to the 4 Hz warm rate");
     const extra = calls.refreshToplevels - r0 - idleReads;
     console.log("extra IPC reads for one unannounced move:", extra, "(was ~114 with hot + warm)");
-    assert.ok(extra <= 6, `one unannounced move must cost the 5 probe reads, got ${extra}`);
+    assert.ok(extra <= 3, `one unannounced move must cost the 2 probe reads, got ${extra}`);
 });
 
 test("BUG-009: IPC misses keep last good geometry and hyprctl fallback takes over only after 3 misses", () => {

@@ -2069,7 +2069,8 @@ while :; do
     rung "$fast"
     log "starting ${MACSHELL_QS:-qs} -c $NAME (attempt $((fast + 1)))${applied:+, fallback settings:$applied}$([ "$soft" = 1 ] && printf ' QT_QUICK_BACKEND=software')"
     start=$(cs)
-    "${MACSHELL_QS:-qs}" -c "$NAME" >>"$LOG" 2>&1 &
+    # The detailed log writes one line per .desktop file whenever anything changes next to an XDG data dir ($HOME included)
+    "${MACSHELL_QS:-qs}" --no-detailed-logs -c "$NAME" >>"$LOG" 2>&1 &
     pid=$!
     # Did the shell start? The watcher only notes what hyprctl answered while qs runs, in $seen:
     #   ipc        hyprctl answered once

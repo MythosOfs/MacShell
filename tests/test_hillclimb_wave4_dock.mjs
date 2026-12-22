@@ -19,7 +19,7 @@ import { join } from "node:path";
 import vm from "node:vm";
 import { qmlSource } from "./qml_source.mjs";
 
-const qml = qmlSource("MacDock.qml");
+const qml = [qmlSource("MacDock.qml"), ...["DockBackdrop.qml", "DockGlass.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8"))].join("\n");
 const frag = readFileSync(new URL("../MacShell/dockglass.frag", import.meta.url), "utf8");
 const posix = process.platform !== "win32";
 
@@ -209,7 +209,7 @@ t("E2E-BUG-005 no ShaderEffect property is missing for any dockglass.frag unifor
         .map((m) => ({ type: m[1], name: m[2] }))
         .filter((u) => !["src", "qt_Matrix", "qt_Opacity"].includes(u.name));
     assert.ok(uniforms.length >= 15, `found the uniform block (${uniforms.length} uniforms)`);
-    const fx = block(qml, "ShaderEffect {\n                                id: glassFx");
+    const fx = block(qml, "ShaderEffect {\n        id: glassFx");
     const missing = uniforms.filter((u) => !new RegExp(`property \\w+ ${u.name}\\s*:`).test(fx));
     assert.deepEqual(missing, [], `uniforms without a matching property (E2E-BUG-005): ${JSON.stringify(missing)}`);
     const tint = /property vector4d edgeTint:\s*Qt\.vector4d\(([^)]*)\)/.exec(fx);
@@ -287,11 +287,12 @@ t("BUG-032 the gtk-launch fallback launches the .desktop, never the app id", asy
 
 // ══ BUG-033 ═══════════════════════════════════════════════════════════════════
 t("BUG-033 the preview refresh comment and interval agree", () => {
-    const i = qml.indexOf("frame every 4 s");
+    const thumb = readFileSync(new URL("../MacShell/DockThumb.qml", import.meta.url), "utf8");
+    const i = thumb.indexOf("frame every 4 s");
     assert.ok(i > 0, "comment says 4 s");
-    const around = qml.slice(i, i + 1400);
+    const around = thumb.slice(i, i + 1400);
     assert.match(around, /interval: 4000/, "and the timer 4 s later is set to 4000 ms");
-    assert.doesNotMatch(qml, /frame every 2 s/);
+    assert.doesNotMatch(thumb, /frame every 2 s/);
 });
 
 // ══ BUG-034 ═══════════════════════════════════════════════════════════════════
