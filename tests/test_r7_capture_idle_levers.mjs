@@ -55,15 +55,8 @@ assert.match(glassCapture, /signal snapped\(\)/);
     assert.deepEqual([snaps, hits, state.snapAfterRetile], [1, 1, true], "retiling defers the snap");
 }
 
-// The delegate forwards each snap to DockBackdrop, and DockGlass pulses snapBurst on that tick.
-assert.match(dockBackdrop, /property int glassSnapTick: 0/);
-const snappedHandler = dockBackdrop.match(/id: sc[\s\S]*?onSnapped:\s*([^\n]+)/);
-assert.ok(snappedHandler, "DockBackdrop sc onSnapped handler not found");
-{
-    const ctx = vm.createContext({ flatRoot: { glassSnapTick: 0 }, bd: {} });
-    vm.runInContext(`(() => { ${snappedHandler[1]} })()`, ctx);
-    assert.equal(ctx.flatRoot.glassSnapTick, 1, "a snap increments the DockBackdrop tick the DockGlass Connections listens to");
-}
+// glassSnapTick/onSnapped are gone (no snapBurst receiver left).
+assert.doesNotMatch(dockBackdrop, /glassSnapTick|onSnapped:/);
 assert.match(dockGlass, /\(\(!root\.glassRT \|\| capBurst\.running\) && ui\.glassWindows > 0\)/);
 // Leaving fboLive schedules the final FBO update (held frame after capBurst).
 const liveHandler = dockGlass.match(/onFboLiveChanged: ([\s\S]*?)\n/);

@@ -110,6 +110,7 @@ QtObject {
         topPadding: header ? 12 : 0
         bottomPadding: header ? 2 : 0
         wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
         color: header ? t.text : t.text2
         font.family: t.dock.fontForWeight((header ? Font.DemiBold : Font.Normal), t.fam)
         font.pixelSize: header ? 13 : 12

@@ -16,7 +16,6 @@ Item {
     height: win.modelData.height
     // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
     readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
-    property int glassSnapTick: 0
     Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
     // Disabled on purpose: a live copy of `bd` inside `flatRoot` (the sourceItem of `bsrc`) forces a second full-screen FBO render
     // ~12 ms after every capture frame. tests/test_window_management.mjs asserts its id and live.
@@ -142,7 +141,6 @@ Item {
                 GlassCapture {
                     id: sc
                     anchors.fill: parent
-                    onSnapped: flatRoot.glassSnapTick++
                     placeholder: (root.bar ? root.bar.darkMode : true) ? "#1e1e20" : "#f2f2f7"
                     glassOn: !ui.tucked && gw.overlap
                     want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null

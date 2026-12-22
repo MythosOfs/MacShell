@@ -815,7 +815,7 @@ Item {
                                             property real enterY: 0
                                             transform: Translate { y: rr.enterY }
                                             Component.onCompleted: {
-                                                if (!barCtx.reduceMotion && spotRoot.vis < 0.99 && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
+                                                if (!barCtx.reduceMotion && spot.vis < 0.99 && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
                                             }
                                             SequentialAnimation {
                                                 id: rowEnter

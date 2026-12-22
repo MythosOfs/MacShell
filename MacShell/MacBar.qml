@@ -3175,7 +3175,7 @@ Scope {
         var hit = _iconSrcCache.get(name);
         if (hit !== undefined) return hit;
         var p = Quickshell.iconPath(name, true);
-        if (p === "") p = fb;
+        if (p === "") return fb;
         if (_iconSrcCache.size < 512) _iconSrcCache.set(name, p);
         return p;
     }

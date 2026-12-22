@@ -18,12 +18,15 @@ assert.ok(spring, "Spotlight results spring missing");
 assert.ok(Number(spring[1]) <= 0.18, `results spring response ${spring[1]}s is too slow`);
 assert.ok(Number(spring[2]) >= 0.35, `results spring epsilon ${spring[2]} settles too late`);
 
-assert.match(panel, /if \(!barCtx\.reduceMotion && spotRoot\.vis < 0\.99 && resPanel\.opacity < 0\.5\)/,
-    "row entrance animation must be limited to the panel opening, not every search result update");
+assert.doesNotMatch(panel, /spotRoot\.vis/, "spotRoot has no vis property; the entrance condition must use spot.vis");
+assert.match(panel, /property real vis: 0/, "spot.vis property missing");
+assert.match(panel, /if \(!barCtx\.reduceMotion && spot\.vis < 0\.99 && resPanel\.opacity < 0\.5\) \{ rr\.opacity = 0; rr\.enterY = 4; rowEnter\.start\(\); \}/,
+    "row entrance animation must run while the Spotlight panel is still opening, not on every search result update");
 assert.match(panel, /Behavior on opacity \{ NumberAnimation \{ duration: barCtx\.reduceMotion \? 0 : 90 \} \}/,
     "results panel fade must settle in <= 90 ms");
 
 assert.match(macbar, /property var _iconSrcCache: new Map\(\)/, "Spotlight app icon lookup must be cached");
 assert.match(macbar, /var hit = _iconSrcCache\.get\(name\);/);
+assert.match(macbar, /if \(p === ""\) return fb;/, "fallback icon must not be cached (newly installed icons appear without restart)");
 
 console.log("ok - r8 spotlight latency guards");

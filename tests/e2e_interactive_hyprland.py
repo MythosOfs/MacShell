@@ -2636,6 +2636,26 @@ def s19_clipboard_html_plaintext(ctx: Ctx, sc: Scenario):
     ctx.inp.key("Escape")
     gone, _ = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.02)
     sc.check("Escape closes the clipboard HTML probe panel", bool(gone))
+    # Positive control: the probe entry really exists in cliphist and contributes visible pixels to the list.
+    clip_env = dict(os.environ, HOME=str(ctx.W / "home"), XDG_CACHE_HOME=str(ctx.W / "home/.cache"))
+    listed = subprocess.run(["cliphist", "list"], capture_output=True, text=True, env=clip_env, timeout=10).stdout
+    probe_line = next((ln for ln in listed.splitlines() if "Harmlos" in ln), None)
+    sc.check("clipboard probe entry is present in the seeded cliphist history", probe_line is not None,
+             listed.splitlines()[:5])
+    if probe_line is not None:
+        probe_id = probe_line.split("\t", 1)[0]
+        subprocess.run(["cliphist", "delete"], input=f"{probe_id}\t\n", text=True, env=clip_env, timeout=10)
+        ctx.ipc("spotlight", "clipboard")
+        ok2, _ = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.02)
+        time.sleep(0.8)
+        ctx.wait_settle(SPOT_BOX, 2.0, 0.05)
+        img_after = ctx.grab(SPOT_BOX)
+        visible_diff = ctx.diff(img, img_after)
+        sc.info["probe_removed_diff"] = visible_diff
+        sc.check("clipboard probe entry is visibly rendered in the list (removing it changes the panel)",
+                 bool(ok2) and visible_diff > 800, f"diff={visible_diff}")
+        ctx.inp.key("Escape")
+        ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.02)
     new = [ln for ln in ctx.log_since(m_log) if FAULT_RE.search(ln)]
     sc.check("no runtime faults during the clipboard HTML probe", not new, new[:3])
 

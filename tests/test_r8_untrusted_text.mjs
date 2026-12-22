@@ -10,6 +10,7 @@ const files = readdirSync(new URL("../MacShell", import.meta.url))
     .map(f => `MacShell/${f}`);
 files.push("shared/MorphText.qml");
 
+
 function blocks(src, type) {
     const out = [];
     const re = new RegExp(`(?<![\\w.])${type}\\s*\\{`, "g");
@@ -38,8 +39,23 @@ function dynamicText(body) {
 
 let checked = 0;
 const bad = [];
+const derived = [];
+const sources = new Map();
 for (const rel of files) {
     const src = readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+    sources.set(rel, src);
+    for (const m of src.matchAll(/component\s+([A-Za-z_]\w*)\s*:\s*Text\s*\{/g)) {
+        let d = 0, j = src.indexOf("{", m.index);
+        for (; j < src.length; j++) {
+            if (src[j] === "{") d++;
+            else if (src[j] === "}" && --d === 0) break;
+        }
+        const body = src.slice(src.indexOf("{", m.index), j + 1);
+        derived.push(m[1]);
+        checked++;
+        if (!/textFormat\s*:[^;\n]*Text\.PlainText/.test(body))
+            bad.push(`${rel}:${src.slice(0, m.index).split("\n").length} (component ${m[1]}: Text)`);
+    }
     for (const b of blocks(src, "Text")) {
         if (!dynamicText(b.body)) continue;
         checked++;
@@ -55,7 +71,24 @@ for (const rel of files) {
         }
     }
 }
+// Every usage of a derived Text component that sets a dynamic text must rely on a PlainText component and
+// must not override textFormat with something else.
+const derivedSet = new Set(derived);
+assert.ok(derivedSet.has("SLabel"), "derived SLabel component must be covered");
+for (const [rel, src] of sources) {
+    for (const name of derivedSet) {
+        for (const b of blocks(src, name)) {
+            if (!dynamicText(b.body)) continue;
+            checked++;
+            if (/textFormat\s*:[^;\n]*(?!Text\.PlainText)/.test(b.body.replace(/textFormat\s*:[^;\n]*Text\.PlainText/g, "")))
+                bad.push(`${rel}:${src.slice(0, b.start).split("\n").length} (${name} overrides textFormat)`);
+        }
+    }
+}
 assert.deepEqual(bad, [], `dynamic text without PlainText:\n${bad.join("\n")}`);
+const lockScreen = readFileSync(new URL("../MacLock/LockScreen.qml", import.meta.url), "utf8");
+assert.match(lockScreen, /textFormat: Text\.PlainText; text: nc\.app/,
+    "MacLock notification app name must be PlainText");
 
 const morph = readFileSync(new URL("../shared/MorphText.qml", import.meta.url), "utf8");
 assert.equal((morph.match(/textFormat:\s*Text\.PlainText/g) || []).length, 2,
