@@ -93,6 +93,7 @@ Item {
     Text {
         visible: s.leftLabel !== ""
         y: 25
+        textFormat: Text.PlainText
         text: s.leftLabel
         color: s.labelColor
         font.family: s.fontFamily; font.pixelSize: 11
@@ -101,6 +102,7 @@ Item {
         visible: s.rightLabel !== ""
         y: 25
         x: s.width - implicitWidth
+        textFormat: Text.PlainText
         text: s.rightLabel
         color: s.labelColor
         font.family: s.fontFamily; font.pixelSize: 11

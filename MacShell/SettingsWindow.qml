@@ -392,6 +392,7 @@ Window {
                 Text {
                     x: 0; y: 28; width: parent.width
                     horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("New update ") + (root.bar ? root.bar.updateVersion : "")
                     color: pal.text
                     font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.weight: Font.DemiBold
@@ -401,6 +402,7 @@ Window {
                     x: 20; y: 62; width: parent.width - 40
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
                     text: I18n.tr("A new version of MacShell is available.")
                     color: pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -799,6 +801,7 @@ Window {
                     x: 30
                     anchors.verticalCenter: parent.verticalCenter
                     visible: searchInput.text === ""
+                    textFormat: Text.PlainText
                     text: I18n.tr("Search")
                     color: pal.text3
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -814,6 +817,7 @@ Window {
                     Text {
                         anchors.centerIn: parent
                         anchors.verticalCenterOffset: -0.5
+                        textFormat: Text.PlainText
                         text: "\u00D7"
                         color: pal.sidebar
                         font.family: Fonts.forWeight(Font.Bold, pal.fam); font.pixelSize: 12
@@ -838,6 +842,7 @@ Window {
                     Text {
                         visible: !prefsWindow.faceExists
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: prefsWindow.userInitials(root.userName)
                         color: pal.text
                         font.family: root.fontForWeight(Font.DemiBold, pal.fam)
@@ -856,8 +861,8 @@ Window {
                 }
                 Column {
                     x: 52; anchors.verticalCenter: parent.verticalCenter
-                    Text { text: root.userName; color: prefsWindow.cur === acct.idx && prefsWindow.active ? "white" : pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { text: I18n.tr("Local Account"); color: prefsWindow.cur === acct.idx && prefsWindow.active ? Qt.rgba(1, 1, 1, 0.8) : pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
+                    Text { textFormat: Text.PlainText; text: root.userName; color: prefsWindow.cur === acct.idx && prefsWindow.active ? "white" : pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { textFormat: Text.PlainText; text: I18n.tr("Local Account"); color: prefsWindow.cur === acct.idx && prefsWindow.active ? Qt.rgba(1, 1, 1, 0.8) : pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
                 }
                 MouseArea { id: acctMa; anchors.fill: parent; hoverEnabled: true; onClicked: prefsWindow.go(acct.idx) }
             }
@@ -941,6 +946,7 @@ Window {
                             x: navItem.isRow ? 34 : 32
                             width: parent.width - x - 12
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: navItem.isRow ? I18n.tr(navItem.modelData.t) : I18n.tr(navRow.p.name)
                             elide: Text.ElideRight
                             color: (navRow.sel && prefsWindow.active) ? "white" : (navItem.isRow ? pal.text2 : pal.text)
@@ -962,6 +968,7 @@ Window {
                     width: parent.width
                     topPadding: 14
                     horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("No Results")
                     color: pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -1114,6 +1121,7 @@ Window {
                 width: parent.width - x - 16
                 elide: Text.ElideRight
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: I18n.tr(prefsWindow.panes[prefsWindow.cur].name)
                 color: pal.text
                 font.family: root.fontForWeight(Font.DemiBold, pal.fam)

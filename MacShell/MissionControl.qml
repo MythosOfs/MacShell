@@ -997,6 +997,7 @@ Scope {
                                             Text {
                                                 visible: spCard.modelData.windows.length === 0
                                                 anchors.centerIn: parent
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr("Empty")
                                                 color: Qt.rgba(1, 1, 1, 0.45)
                                                 font.pixelSize: 10
@@ -1037,6 +1038,7 @@ Scope {
 
                                         Text {
                                             anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Desktop ") + spCard.modelData.name
                                                   + (spCard.modelData.windows.length > 0 ? (" (" + spCard.modelData.windows.length + ")") : "")
                                             color: spCard.isSelected ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.72)
@@ -1062,6 +1064,7 @@ Scope {
                                         border.color: addSpaceBtn.dropHot ? "#34C759" : Qt.rgba(1, 1, 1, 0.24)
                                         Text {
                                             anchors.centerIn: parent
+                                            textFormat: Text.PlainText
                                             text: "+"
                                             color: "#FFFFFF"
                                             font.pixelSize: 24
@@ -1082,6 +1085,7 @@ Scope {
                                     }
                                     Text {
                                         anchors { bottom: parent.bottom; horizontalCenter: parent.horizontalCenter }
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Add")
                                         color: Qt.rgba(1, 1, 1, 0.65)
                                         font.pixelSize: 11
@@ -1101,6 +1105,7 @@ Scope {
                                 Text {
                                     id: allTxt
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: root.showAllSpaces ? I18n.tr("Showing All Spaces") : I18n.tr("All Spaces")
                                     color: "#FFFFFF"
                                     font.family: Fonts.forWeight(Font.Medium, root.fam)
@@ -1143,6 +1148,7 @@ Scope {
                                     font.pixelSize: 16
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: mcWin.spreadRaw.length + " " + (mcWin.spreadRaw.length === 1 ? I18n.tr("window") : I18n.tr("windows"))
                                           + (mcWin.exposeMinimized.length > 0 ? (" \u00b7 " + mcWin.exposeMinimized.length + " " + I18n.tr("minimized")) : "")
                                     color: Qt.rgba(1, 1, 1, 0.65)
@@ -1161,6 +1167,7 @@ Scope {
                             visible: mcWin.cards.length === 0
                             opacity: root.progress
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: root.mode === "expose" ? I18n.tr("No open windows for this application")
                                                          : I18n.tr("No open windows on this Desktop")
                             color: Qt.rgba(1, 1, 1, 0.55)
@@ -1330,6 +1337,7 @@ Scope {
                                         Text {
                                             id: wsBadgeTxt
                                             anchors.centerIn: parent
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Desktop ") + wCard.modelData.wsName
                                             color: "#FFFFFF"
                                             font.pixelSize: 10
@@ -1464,6 +1472,7 @@ Scope {
                                         anchors { fill: parent; margins: 10 }
                                         spacing: 4
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Minimized")
                                             color: "#FEBC2E"
                                             font.pixelSize: 10
@@ -1495,6 +1504,7 @@ Scope {
                             Text {
                                 id: mcHint
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Drag a window onto a Desktop above to move it \u00b7 Press Esc to close")
                                 color: Qt.rgba(1, 1, 1, 0.82)
                                 font.pixelSize: 11

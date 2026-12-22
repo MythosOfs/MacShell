@@ -94,6 +94,7 @@ PanelWindow {
                         color: Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.18)
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: "Aa"
                             color: root.accent
                             font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -106,6 +107,7 @@ PanelWindow {
                         anchors.verticalCenter: parent.verticalCenter
                         spacing: 1
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.tr("Writing Tools")
                             color: root.fg
                             font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -113,6 +115,7 @@ PanelWindow {
                             font.pixelSize: 16
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: root.selectionSource === "clipboard" ? I18n.tr("Aus der Zwischenablage") : I18n.tr("Aus der Auswahl")
                             color: root.fg2
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
@@ -126,6 +129,7 @@ PanelWindow {
                         color: closeMa.containsMouse ? Qt.rgba(1, 0.37, 0.34, 0.92) : root.tile
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: "\u00d7"
                             color: closeMa.containsMouse ? "#FFFFFF" : root.fg2
                             font.pixelSize: 16
@@ -160,6 +164,7 @@ PanelWindow {
                             Text {
                                 id: chipText
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: modelData.label
                                 color: selected ? "#FFFFFF" : root.fg
                                 font.family: Fonts.forWeight(Font.Medium, root.fam)
@@ -230,6 +235,7 @@ PanelWindow {
                             anchors.left: parent.left; anchors.leftMargin: 11
                             anchors.verticalCenter: parent.verticalCenter
                             visible: instrField.text.length === 0
+                            textFormat: Text.PlainText
                             text: I18n.tr("Eigene Anweisung, z. B. freundlicher formulieren")
                             color: root.fg3
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
@@ -276,6 +282,7 @@ PanelWindow {
                     Text {
                         anchors.left: parent.left
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Vorschau")
                         color: root.fg2
                         font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -299,6 +306,7 @@ PanelWindow {
                                 Text {
                                     id: segText
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: modelData.label
                                     color: selected ? root.fg : root.fg3
                                     font.family: Fonts.forWeight(Font.Medium, root.fam)
@@ -358,6 +366,7 @@ PanelWindow {
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
                     visible: root.sourceText.length === 0
+                    textFormat: Text.PlainText
                     text: I18n.tr("Markiere Text in einer App, öffne Writing Tools,\nund wähle einen Stil.")
                     color: root.fg3
                     font.family: Fonts.forWeight(Font.Normal, root.fam)
@@ -397,6 +406,7 @@ PanelWindow {
                             maximumLineCount: 2
                             elide: Text.ElideRight
                             wrapMode: Text.Wrap
+                            textFormat: Text.PlainText
                             text: root.errorText.length > 0 ? root.errorText : (root.busy ? I18n.tr("Schreibe Vorschau…") : root.statusText)
                             color: root.errorText.length > 0 ? (root.dark ? "#FF9F9A" : "#C4271F") : root.fg2
                             font.family: Fonts.forWeight(Font.Normal, root.fam)
@@ -449,6 +459,7 @@ PanelWindow {
         Text {
             id: btnText
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: btn.label
             color: btn.primary ? "#FFFFFF" : wtWin.root.fg
             font.family: Fonts.forWeight(btn.primary ? Font.DemiBold : Font.Medium, wtWin.root.fam)

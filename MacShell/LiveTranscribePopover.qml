@@ -134,6 +134,7 @@ Item {
                 anchors.left: txIcon.right
                 anchors.leftMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "Live Transcription"
                 color: txPop._pal.fg
                 font.family: txPop._font(Font.DemiBold)
@@ -160,6 +161,7 @@ Item {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: txPop.statusText
                         color: txPop._pal.fg2
                         font.family: txPop._font(Font.DemiBold)
@@ -175,6 +177,7 @@ Item {
             height: 28
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "Source"
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
@@ -196,6 +199,7 @@ Item {
                         border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: modelData.label
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
@@ -218,6 +222,7 @@ Item {
             height: 28
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "Mode"
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
@@ -239,6 +244,7 @@ Item {
                         border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: modelData.label
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
@@ -261,6 +267,7 @@ Item {
             height: 28
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "Language"
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
@@ -282,6 +289,7 @@ Item {
                         border.color: active ? "transparent" : txPop._pal.tileBorder
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: modelData.label
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
@@ -308,6 +316,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 spacing: 0
                 Text {
+                    textFormat: Text.PlainText
                     text: txPop.clockText(barRef ? barRef.txSecs : 0)
                     color: txPop._pal.fg
                     font.family: txPop._font(Font.DemiBold)
@@ -315,6 +324,7 @@ Item {
                     font.weight: Font.DemiBold
                 }
                 Text {
+                    textFormat: Text.PlainText
                     text: txPop.recording ? (barRef && barRef.txSource === "system" ? "Call monitor" : "Microphone")
                                          : (barRef && String(barRef.txTranscript || "") !== "" ? "Transcript saved" : "Ready when you are")
                     color: txPop._pal.fg2
@@ -342,6 +352,7 @@ Item {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: txPop.recording ? "Stop" : "Record"
                         color: txPop.recording ? "white" : (txPop._pal.dark ? "white" : "#1D1D1F")
                         font.family: txPop._font(Font.DemiBold)
@@ -362,6 +373,7 @@ Item {
         Text {
             visible: !!barRef && String(barRef.txError || "") !== ""
             width: parent.width
+            textFormat: Text.PlainText
             text: barRef ? String(barRef.txError || "") : ""
             wrapMode: Text.WordWrap
             color: "#FF453A"
@@ -412,6 +424,7 @@ Item {
             Text {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "Summary"
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
@@ -431,6 +444,7 @@ Item {
                     opacity: (barRef && barRef.txSummaryAvailable) && !txPop.busy && !txPop.recording ? 1 : 0.4
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: (barRef && String(barRef.txSummary || "") !== "") ? "Regenerate" : "Summarize"
                         color: txPop._pal.fg
                         font.family: txPop._font(Font.DemiBold)
@@ -453,6 +467,7 @@ Item {
                     border.color: txPop._pal.tileBorder
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: "Copy"
                         color: txPop._pal.fg
                         font.family: txPop._font(Font.DemiBold)
@@ -493,6 +508,7 @@ Item {
         Text {
             visible: !!barRef && String(barRef.txFile || "") !== ""
             width: parent.width
+            textFormat: Text.PlainText
             text: barRef ? ("Saved to " + String(barRef.txFile || "")) : ""
             elide: Text.ElideMiddle
             color: txPop._pal.fg3

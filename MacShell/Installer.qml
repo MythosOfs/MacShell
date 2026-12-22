@@ -209,6 +209,7 @@ Scope {
                                 Behavior on color { ColorAnimation { duration: 260 } }
                             }
                             Text {
+                                textFormat: Text.PlainText
                                 text: parent.modelData
                                 color: parent.index === root.step ? pal.text : pal.text2
                                 font.family: Fonts.forWeight((parent.index === root.step ? Font.DemiBold : Font.Normal), root.fam); font.pixelSize: 13
@@ -228,6 +229,7 @@ Scope {
 
                 Text {
                     id: title
+                    textFormat: Text.PlainText
                     text: ["Welcome to the MacShell Installer", I18n.tr("Components"), root.running ? I18n.tr("Installing…") : I18n.tr("Installation"), "The installation was successful."][root.step]
                     color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 18; font.weight: Font.DemiBold
                 }
@@ -237,6 +239,7 @@ Scope {
                     visible: root.step === 0
                     y: 44; width: page.width; wrapMode: Text.WordWrap
                     lineHeight: 1.25
+                    textFormat: Text.PlainText
                     text: I18n.tr("This installs the programs MacShell needs: the shell itself, wallpapers and video, screenshots, the system controls and its fonts.\n\n")
                         + "Nothing you already have is replaced: packages you already have stay as they are, and nothing is upgraded on its own. "
                         + "If installing would require newer versions of what you have, you'll be asked to update your system first.\n\n"
@@ -254,6 +257,7 @@ Scope {
                     Text {
                         visible: root.planning || !root.plan
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: root.planning ? I18n.tr("Checking what is installed…") : I18n.tr("Couldn't read the installer (") + root.installer + ")."
                         color: pal.text2; font.family: root.fam; font.pixelSize: 13
                     }
@@ -274,8 +278,8 @@ Scope {
                                     required property var modelData
                                     width: compCol.width
                                     spacing: 4
-                                    Text { text: parent.modelData.name; color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
-                                    Text { width: parent.width; wrapMode: Text.WordWrap; text: parent.modelData.about; color: pal.text3; font.family: root.fam; font.pixelSize: 11 }
+                                    Text { textFormat: Text.PlainText; text: parent.modelData.name; color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                                    Text { width: parent.width; wrapMode: Text.WordWrap; textFormat: Text.PlainText; text: parent.modelData.about; color: pal.text3; font.family: root.fam; font.pixelSize: 11 }
                                     Flow {
                                         width: parent.width
                                         spacing: 6
@@ -291,6 +295,7 @@ Scope {
                                                 Text {
                                                     id: pkgT
                                                     anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
                                                     text: (parent.st === "installed" ? "✓ " : parent.st === "install" ? "+ " : parent.st === "skipped" ? "– " : "") + parent.modelData
                                                     color: pal.text; font.family: root.fam; font.pixelSize: 11
                                                 }
@@ -313,6 +318,7 @@ Scope {
                     spacing: 12
                     Text {
                         width: parent.width; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: !root.plan ? "" :
                               (!root.plan.pacman ? "This isn't an Arch-based system: install the parts marked in Components with your package manager."
                               : root.needsUpdate ? "Installing would also update " + root.plan.upgrades.join(", ") + " without the rest of your system, which can break it. Update your system first, then install."
@@ -350,12 +356,13 @@ Scope {
                             contentHeight: logT.height
                             clip: true
                             onContentHeightChanged: contentY = Math.max(0, contentHeight - height)
-                            Text { id: logT; width: logFlick.width; wrapMode: Text.WrapAnywhere; text: root.log; color: pal.text2; font.family: root.fam; font.pixelSize: 11 }
+                            Text { id: logT; width: logFlick.width; wrapMode: Text.WrapAnywhere; textFormat: Text.PlainText; text: root.log; color: pal.text2; font.family: root.fam; font.pixelSize: 11 }
                         }
                     }
                     Text {
                         visible: root.result === "cancelled" || root.result === "no-polkit" || root.result === "failed"
                         width: parent.width; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: root.result === "cancelled" ? I18n.tr("Cancelled: nothing was installed.")
                             : (root.result === "no-polkit" ? I18n.tr("No polkit authentication agent is available. Start hyprpolkitagent or run ./install.sh --deps in a terminal.")
                             : I18n.tr("Something went wrong (see above). Nothing you had was removed."))
@@ -374,6 +381,7 @@ Scope {
                     }
                     Text {
                         width: parent.width; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: I18n.tr("Everything MacShell needs is installed.") + (root.plan && root.plan.aur && root.plan.aur.length > 0 ? I18n.tr(" From the AUR, still to install: ") + root.plan.aur.join(", ") + "." : "")
                         color: pal.text2; font.family: root.fam; font.pixelSize: 13
                     }
@@ -415,7 +423,7 @@ Scope {
         color: main ? (bm.pressed ? Qt.darker(root.accent, 1.15) : root.accent) : (bm.pressed ? pal.lightOff : pal.pill)
         scale: bm.pressed ? 0.96 : 1
         Behavior on scale { NumberAnimation { duration: 160; easing.type: Easing.OutQuint } }
-        Text { id: bt; anchors.centerIn: parent; text: b.text; color: b.main ? "white" : pal.text; font.family: Fonts.forWeight((b.main ? Font.DemiBold : Font.Normal), root.fam); font.pixelSize: 13; font.weight: b.main ? Font.DemiBold : Font.Normal }
+        Text { id: bt; anchors.centerIn: parent; textFormat: Text.PlainText; text: b.text; color: b.main ? "white" : pal.text; font.family: Fonts.forWeight((b.main ? Font.DemiBold : Font.Normal), root.fam); font.pixelSize: 13; font.weight: b.main ? Font.DemiBold : Font.Normal }
         MouseArea { id: bm; anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: b.clicked() }
     }
     // a small hover tooltip
@@ -429,7 +437,7 @@ Scope {
             y: -height - 6; x: (tta.width - width) / 2; z: 10
             width: ttT.implicitWidth + 16; height: 22; radius: 6
             color: pal.dark ? "#3A3A3C" : "#1D1D1F"
-            Text { id: ttT; anchors.centerIn: parent; text: tta.tip; color: "white"; font.family: root.fam; font.pixelSize: 11 }
+            Text { id: ttT; anchors.centerIn: parent; textFormat: Text.PlainText; text: tta.tip; color: "white"; font.family: root.fam; font.pixelSize: 11 }
         }
     }
 }

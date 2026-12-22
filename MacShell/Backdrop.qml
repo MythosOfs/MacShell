@@ -33,6 +33,69 @@ import Quickshell
     Component.onDestruction: leavePool(attachedPool)
     // does this view still hold the capture of row q of the shared model? (the pool's sweep waits for every view)
     function holdsCapture(q) { var it = bd.repItem(wrep, q); return !!(it && it.cap && it.cap.held !== null); }
+            Component {
+                id: capComp
+                // SafeCapture: the source outlives `want` by a moment, so a capture is never destroyed with a frame in flight
+                // (that was the "closed a window right after opening it -> the shell dies" crash)
+                GlassCapture {
+                id: sv
+                property var gw: parent && parent.parent ? parent.parent : null
+                anchors.fill: parent
+                placeholder: barRef.darkMode ? "#1e1e20" : "#f2f2f7"
+                glassOn: gw.captureActive && bd.hostShown && flatRoot.needed
+                want: gw.captureActive ? gw.tl : null
+                // While a screen recording / screen share runs the window captures sit out (barRef.captureQuiet). `hush` follows it
+                // with a random 0.6 s spread, so dozens of captures never start or stop in the same instant (that burst, with a
+                // recorder pulling frames at the same time, is what the compositor choked on).
+                property bool hush: barRef.captureQuiet
+                Connections {
+                    target: barRef
+                    function onCaptureQuietChanged() { hushT.interval = 20 + Math.random() * 600; hushT.restart(); }
+                }
+                Timer { id: hushT; onTriggered: sv.hush = barRef.captureQuiet }
+                hold: barRef.captureHeld || barRef.backdropDraining || sv.hush || gw.gone || gw.closing
+                retiling: !!barRef.hub && barRef.hub.retiling
+                // REAL-TIME: with glassRealtime every capture stays live all the time, so a popover opens on
+                // frames that are already current and nothing is torn down / restarted when it opens (the restart
+                // is what used to show the bare wallpaper first). Backdrops that live in a window which is
+                // hidden right now (Spotlight, switcher, ...) stay detached until their overlay is actually shown.
+                // While recording only the windows behind visible glass stay live (so the glass is real-time exactly where you see it,
+                // e.g. a video behind the Control Center), every other window sits out.
+                // Without real-time glass only windows behind an open popover stream; the glass bar alone uses the 4 Hz snaps below.
+                wantLive: gw.captureActive && !gw.gone && !barRef.captureHeld && !barRef.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass) && (barRef.glassRealtime || (flatRoot.needed && gw.onGlass))
+                // a panel / menu just opened: every stream behind it starts afresh (a stream that died while the windows were
+                // re-tiled would otherwise leave the wallpaper behind the glass), and while it stays open the windows behind it
+                // are re-armed now and then, so the glass keeps following them (opening an app next to them, a resize, ...)
+                Connections {
+                    target: uiRef
+                    function onAnyVisibleChanged() { if (uiRef.anyVisible && bd.hostShown && !barRef.captureHeld) sv.heal(); }
+                }
+                Timer {
+                    interval: 1500; repeat: true
+                    running: sv.wantLive && uiRef.anyVisible && gw.onGlass
+                    onTriggered: sv.nudge()
+                }
+                onHeldChanged: {
+                    // a brand-new capture grabs its first frame immediately instead of waiting for the timer
+                    // (a short delay: asking before the capture context exists only logged "no recording context is ready")
+                    if (held !== null && !wantLive && !sv.hush && !barRef.captureHeld && !barRef.backdropDraining) firstShot.restart();
+                }
+                Timer {
+                    id: firstShot
+                    interval: 90
+                    onTriggered: { if (!sv.wantLive) sv.snap(); }
+                }
+                // single captures: hidden backdrops stay detached; visible bar backdrop refreshes at 4 Hz behind active glass
+                // or 0.7 Hz while idle so menus open on warm frames.
+                readonly property bool busy: bd.hostShown && (flatRoot.needed || (barRef.barGlass && gw.y < barRef.barH + 40))
+                Timer {
+                    interval: sv.hush ? 1500 : (sv.busy ? 250 : 3000); repeat: true
+                    running: gw.captureActive && !barRef.captureHeld && !barRef.backdropDraining && !sv.wantLive && sv.armed
+                             && (!sv.hush || (bd.hostShown && flatRoot.needed))
+                    onTriggered: sv.snap()
+                }
+                }
+            }
                         id: flatRoot
                         opacity: 0
                         property alias hostShown: bd.hostShown
@@ -230,11 +293,11 @@ import Quickshell
                                 required property real wz
                                 required property bool gone      // window closed: capture is released first, the item is swept shortly after
                                 required property int index
-                                property alias cap: sv
+                                property var cap: capL.item
                                 x: wx; y: wy; width: ww; height: wh; z: wz
                                 // a window that left (closed, other workspace) leaves the backdrop at once (its kept frame must not linger)
                                 visible: !gone
-                                onGoneChanged: if (!gone && !sv.wantLive && sv.armed) sv.snap()
+                                onGoneChanged: if (!gone && cap && !cap.wantLive && cap.armed) cap.snap()
                                 // staggered start: when many windows appear in the same instant (a workspace switch, a batch of apps) their captures
                                 // begin 25 ms apart instead of all together (a burst of first-frame requests is what the compositor chokes on)
                                 property bool startOk: false
@@ -248,64 +311,18 @@ import Quickshell
                                 readonly property bool overBar: barRef.barGlass && gw.y < barRef.barH
                                 readonly property bool captureActive: bd.hostShown && !barRef.backdropDraining && (bd.regionOnly ? onGlass : (bd.captureDemand || overBar))
                                 readonly property var tl: { if (!barRef.hub || gone || closing || !startOk || !captureActive) return null; var t = barRef.hub.tlTick; return barRef.hub.tlFor(addr); }
-                                // SafeCapture: the source outlives `want` by a moment, so a capture is never destroyed with a frame in flight
-                                // (that was the "closed a window right after opening it -> the shell dies" crash)
-                                GlassCapture {
-                                    id: sv
+                                // The capture item is only kept while it is needed (plus a short linger for SafeCapture's grace):
+                                // an idle ScreencopyView keeps its last buffer textures alive after the source is released,
+                                // so dropping the item returns ~11 MB of VRAM after a popover closes.
+                                property bool capLinger: false
+                                onCaptureActiveChanged: { if (captureActive) { capLinger = true; capLingerT.stop(); } else if (capLinger) capLingerT.restart(); }
+                                Timer { id: capLingerT; interval: 1200; onTriggered: { gw.capLinger = false; Qt.callLater(function () { if (gw.Window.window) gw.Window.window.update(); }); } }
+                                Loader {
+                                    id: capL
                                     anchors.fill: parent
-                                    placeholder: barRef.darkMode ? "#1e1e20" : "#f2f2f7"
-                                    glassOn: gw.captureActive && bd.hostShown && flatRoot.needed
-                                    want: gw.captureActive ? gw.tl : null
-                                    // While a screen recording / screen share runs the window captures sit out (barRef.captureQuiet). `hush` follows it
-                                    // with a random 0.6 s spread, so dozens of captures never start or stop in the same instant (that burst, with a
-                                    // recorder pulling frames at the same time, is what the compositor choked on).
-                                    property bool hush: barRef.captureQuiet
-                                    Connections {
-                                        target: barRef
-                                        function onCaptureQuietChanged() { hushT.interval = 20 + Math.random() * 600; hushT.restart(); }
-                                    }
-                                    Timer { id: hushT; onTriggered: sv.hush = barRef.captureQuiet }
-                                    hold: barRef.captureHeld || barRef.backdropDraining || sv.hush || gw.gone || gw.closing
-                                    retiling: !!barRef.hub && barRef.hub.retiling
-                                    // REAL-TIME: with glassRealtime every capture stays live all the time, so a popover opens on
-                                    // frames that are already current and nothing is torn down / restarted when it opens (the restart
-                                    // is what used to show the bare wallpaper first). Backdrops that live in a window which is
-                                    // hidden right now (Spotlight, switcher, ...) stay detached until their overlay is actually shown.
-                                    // While recording only the windows behind visible glass stay live (so the glass is real-time exactly where you see it,
-                                    // e.g. a video behind the Control Center), every other window sits out.
-                                    // Without real-time glass only windows behind an open popover stream; the glass bar alone uses the 4 Hz snaps below.
-                                    wantLive: gw.captureActive && !gw.gone && !barRef.captureHeld && !barRef.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass) && (barRef.glassRealtime || (flatRoot.needed && gw.onGlass))
-                                    // a panel / menu just opened: every stream behind it starts afresh (a stream that died while the windows were
-                                    // re-tiled would otherwise leave the wallpaper behind the glass), and while it stays open the windows behind it
-                                    // are re-armed now and then, so the glass keeps following them (opening an app next to them, a resize, ...)
-                                    Connections {
-                                        target: uiRef
-                                        function onAnyVisibleChanged() { if (uiRef.anyVisible && bd.hostShown && !barRef.captureHeld) sv.heal(); }
-                                    }
-                                    Timer {
-                                        interval: 1500; repeat: true
-                                        running: sv.wantLive && uiRef.anyVisible && gw.onGlass
-                                        onTriggered: sv.nudge()
-                                    }
-                                    onHeldChanged: {
-                                        // a brand-new capture grabs its first frame immediately instead of waiting for the timer
-                                        // (a short delay: asking before the capture context exists only logged "no recording context is ready")
-                                        if (held !== null && !wantLive && !sv.hush && !barRef.captureHeld && !barRef.backdropDraining) firstShot.restart();
-                                    }
-                                    Timer {
-                                        id: firstShot
-                                        interval: 90
-                                        onTriggered: { if (!sv.wantLive) sv.snap(); }
-                                    }
-                                    // single captures: hidden backdrops stay detached; visible bar backdrop refreshes at 4 Hz behind active glass
-                                    // or 0.7 Hz while idle so menus open on warm frames.
-                                    readonly property bool busy: bd.hostShown && (flatRoot.needed || (barRef.barGlass && gw.y < barRef.barH + 40))
-                                    Timer {
-                                        interval: sv.hush ? 1500 : (sv.busy ? 250 : 3000); repeat: true
-                                        running: gw.captureActive && !barRef.captureHeld && !barRef.backdropDraining && !sv.wantLive && sv.armed
-                                                 && (!sv.hush || (bd.hostShown && flatRoot.needed))
-                                        onTriggered: sv.snap()
-                                    }
+                                    property string addr: gw.addr
+                                    active: gw.captureActive || gw.capLinger
+                                    sourceComponent: capComp
                                 }
                             }
                         }

@@ -16,18 +16,13 @@ const evalFbo = (s) => vm.runInNewContext(`(${fboExpr})`, {
     hh: { hovered: s.hovered ?? false },
     fboBurst: { running: s.fboBurst ?? false },
     capBurst: { running: s.capBurst ?? false },
-    snapBurst: { running: s.snapBurst ?? false },
 });
 
-// Real-time glass off: a static overlapping window must not keep the FBO live forever (idle saving).
-assert.equal(evalFbo({ glassRT: false, glassWindows: 1 }), false, "RT off idle overlap must hold the last frame");
-assert.equal(evalFbo({ glassRT: false, glassWindows: 0 }), false);
+// Real-time glass off: an overlapping window keeps the FBO live (R6 behaviour; the R7 250 ms pulse burst was worse).
+assert.equal(evalFbo({ glassRT: false, glassWindows: 1 }), true, "RT off overlap must update the FBO when the capture lands");
+assert.equal(evalFbo({ glassRT: false, glassWindows: 0 }), false, "no overlapping window, no FBO updates");
 assert.equal(evalFbo({ glassRT: false, glassWindows: 1, capBurst: true }), true, "capture burst keeps the FBO live");
-// Each 1 Hz snap pulses the FBO live so the new frame is rendered, then returns to idle.
-assert.equal(evalFbo({ glassRT: false, glassWindows: 1, snapBurst: true }), true, "an idle 1 Hz snap must make the FBO live");
-assert.equal(evalFbo({ glassRT: false, glassWindows: 0, snapBurst: true }), false, "no overlapping window, no FBO pulse");
-assert.equal(evalFbo({ glassRT: false, glassWindows: 1, snapBurst: true, tucked: true }), false);
-assert.equal(evalFbo({ glassRT: false, glassWindows: 1, snapBurst: true, menuOpen: true }), false);
+assert.doesNotMatch(fboExpr, /snapBurst/, "a snap must not hold the FBO live for a 250 ms burst");
 // Real-time glass on: bursts still cover streaming, no permanent live just because a window overlaps.
 assert.equal(evalFbo({ glassRT: true, glassWindows: 1 }), false);
 assert.equal(evalFbo({ glassRT: true, glassWindows: 1, capBurst: true }), true);
@@ -69,32 +64,8 @@ assert.ok(snappedHandler, "DockBackdrop sc onSnapped handler not found");
     vm.runInContext(`(() => { ${snappedHandler[1]} })()`, ctx);
     assert.equal(ctx.flatRoot.glassSnapTick, 1, "a snap increments the DockBackdrop tick the DockGlass Connections listens to");
 }
-assert.match(dockGlass, /Timer \{ id: snapBurst; interval: 250 \}/);
-const snapHandler = dockGlass.match(/function onGlassSnapTickChanged\(\) \{[\s\S]*?\n        \}/);
-assert.ok(snapHandler, "DockGlass onGlassSnapTickChanged handler not found");
-{
-    let restarts = 0;
-    const ctx = vm.createContext({
-        ui: { glassWindows: 1, tucked: false, menuOpen: false },
-        snapBurst: { restart: () => { restarts++; } },
-    });
-    const handler = vm.runInContext(`(function(){ ${snapHandler[0].slice(snapHandler[0].indexOf("{") + 1, -1)} })`, ctx);
-    handler();
-    assert.equal(restarts, 1, "a snap tick starts the per-snap FBO pulse");
-    ctx.ui.tucked = true;
-    handler();
-    assert.equal(restarts, 1, "tucked Dock does not pulse");
-    ctx.ui.tucked = false;
-    ctx.ui.menuOpen = true;
-    handler();
-    assert.equal(restarts, 1, "open menu does not pulse");
-    ctx.ui.menuOpen = false;
-    ctx.ui.glassWindows = 0;
-    handler();
-    assert.equal(restarts, 1, "no overlapping window, no pulse");
-}
-
-// Leaving fboLive schedules the final FBO update (held frame after capBurst/snapBurst).
+assert.match(dockGlass, /\(\(!root\.glassRT \|\| capBurst\.running\) && ui\.glassWindows > 0\)/);
+// Leaving fboLive schedules the final FBO update (held frame after capBurst).
 const liveHandler = dockGlass.match(/onFboLiveChanged: ([\s\S]*?)\n/);
 assert.ok(liveHandler, "onFboLiveChanged not found");
 {

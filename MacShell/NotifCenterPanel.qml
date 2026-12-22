@@ -112,6 +112,7 @@ Item {
                             opacity: notifPop.chrome
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Notification Center")
                                 color: palCtx.fg
                                 font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 17; font.weight: Font.DemiBold
@@ -124,6 +125,7 @@ Item {
                                 Text {
                                     id: clrText
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Clear All")
                                     color: palCtx.fg
                                     font.family: barCtx.fontForWeight(Font.Medium, palCtx.fam); font.pixelSize: 12; font.weight: Font.Medium
@@ -138,6 +140,7 @@ Item {
                             Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 15; height: 15; kind: "moon"; color: palCtx.fg }
                             Text {
                                 x: 36; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Do Not Disturb")
                                 color: palCtx.fg
                                 font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 13
@@ -157,6 +160,7 @@ Item {
                             Behavior on opacity { NumberAnimation { duration: 360; easing.type: Easing.OutCubic } }
                             x: 0; y: 96; width: parent.width; height: 60
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                             text: I18n.tr("No Notifications")
                             color: palCtx.fg2
                             font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 14
@@ -248,6 +252,7 @@ Item {
                                             border.width: 1; border.color: palCtx.sep
                                             Text {
                                                 anchors.centerIn: parent
+                                                textFormat: Text.PlainText
                                                 text: hcd.grpInfo ? (hcd.grpInfo.expanded
                                                     ? I18n.tr("Show less")
                                                     : ("+" + hcd.grpInfo.hidden + " " + I18n.tr("more from") + " " + (hcd.app || "App"))) : ""
@@ -358,14 +363,17 @@ Item {
                                     Column {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: I18n.locale().toString(sysClock.date, "dddd").toUpperCase()
                                             color: barCtx.effDark ? "#FF8A80" : "#D70015"; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 10; font.weight: Font.DemiBold
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: I18n.locale().toString(sysClock.date, "d")
                                             color: palCtx.fg; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 24; font.weight: Font.DemiBold
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: I18n.locale().toString(sysClock.date, "MMMM yyyy")
                                             color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.Normal, palCtx.fam); font.pixelSize: 10
                                         }
@@ -382,16 +390,19 @@ Item {
                                         anchors.fill: parent; anchors.margins: 10; spacing: 2
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: (wxCard.wgt && wxCard.wgt.wxReady) ? wxCard.wgt.wxCity : I18n.tr("Weather")
                                             color: palCtx.fg2; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                         }
                                         Text {
+                                            textFormat: Text.PlainText
                                             text: (wxCard.wgt && wxCard.wgt.wxReady) ? (Math.round(wxCard.wgt.wxTemp) + "\u00b0") : "\u2014"
                                             color: palCtx.fg; font.family: barCtx.fontForWeight(Font.DemiBold, palCtx.fam); font.pixelSize: 22; font.weight: Font.DemiBold
                                         }
                                         Text {
                                             width: parent.width; elide: Text.ElideRight
                                             readonly property bool wxEmpty: !(wxCard.wgt && wxCard.wgt.wxReady && wxCard.wgt.wxInfo)
+                                            textFormat: Text.PlainText
                                             text: wxEmpty ? I18n.tr("No location data") : wxCard.wgt.wxInfo.t
                                             // the empty state sits on bare glass with no icon or value beside it: full foreground, a touch muted
                                             color: wxEmpty ? Qt.rgba(palCtx.fg.r, palCtx.fg.g, palCtx.fg.b, 0.78) : palCtx.fg2
@@ -408,6 +419,7 @@ Item {
                                 color: editWgtMa.containsMouse ? palCtx.btnHover : palCtx.btnOff
                                 Text {
                                     id: editWgtTxt; anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Edit Widgets\u2026")
                                     color: palCtx.fg; font.family: barCtx.fontForWeight(Font.Medium, palCtx.fam); font.pixelSize: 11
                                 }

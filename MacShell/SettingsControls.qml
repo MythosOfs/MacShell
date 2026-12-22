@@ -72,6 +72,7 @@ QtObject {
             spacing: 2
             Text {
                 width: parent.width
+                textFormat: Text.PlainText
                 text: r.title
                 elide: Text.ElideRight
                 color: r.t.text
@@ -81,6 +82,7 @@ QtObject {
             Text {
                 visible: r.subtitle !== ""
                 width: parent.width
+                textFormat: Text.PlainText
                 text: r.subtitle
                 wrapMode: r.subtitleOneLine ? Text.NoWrap : Text.WordWrap
                 elide: r.subtitleOneLine ? Text.ElideMiddle : Text.ElideNone
@@ -168,6 +170,7 @@ QtObject {
             Behavior on opacity { NumberAnimation { duration: 150 } }
             x: (parent.width - width) / 2
             y: 25
+            textFormat: Text.PlainText
             text: I18n.tr("Reset to default")
             color: parent.t.accent
             font.family: parent.t.fam
@@ -219,6 +222,7 @@ QtObject {
         Text {
             id: lbl
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: b.text
             color: b.destructive ? b.t.danger : b.t.text
             font.family: b.t.dock.fontForWeight(Font.Normal, b.t.fam)
@@ -262,6 +266,7 @@ QtObject {
             x: 8; width: parent.width - 16
             anchors.verticalCenter: parent.verticalCenter
             elide: Text.ElideMiddle
+            textFormat: Text.PlainText
             text: f.placeholder
             color: f.t.text3
             font.family: f.t.dock.fontForWeight(Font.Normal, f.t.fam)
@@ -337,6 +342,7 @@ QtObject {
         Text {
             y: 60
             anchors.horizontalCenter: parent.horizontalCenter
+            textFormat: Text.PlainText
             text: I18n.tr(tile.label)
             color: tile.t.text
             font.family: tile.t.dock.fontForWeight(Font.Normal, tile.t.fam)
@@ -450,6 +456,7 @@ QtObject {
                 }
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: "i"
                     color: "white"
                     font.family: Fonts.forWeight(Font.Bold, gl.fam); font.pixelSize: 10

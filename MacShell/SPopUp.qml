@@ -21,6 +21,7 @@ Item {
     Text {
         anchors.right: chev.left; anchors.rightMargin: 7; anchors.verticalCenter: parent.verticalCenter
         width: parent.width - 30; horizontalAlignment: Text.AlignRight; elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: pu.model[pu.current] !== undefined ? pu.model[pu.current] : ""
         color: pu.t.text; font.family: pu.t.fam; font.pixelSize: 13
     }
@@ -96,12 +97,14 @@ Item {
                     Behavior on color { ColorAnimation { duration: 90 } }
                     Text {
                         x: 8; anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: "\u2713"; visible: row.index === pu.current
                         color: rowMa.containsMouse ? "white" : pu.t.text; font.family: Fonts.forWeight(Font.Bold, pu.t.fam); font.pixelSize: 12; font.bold: true
                     }
                     Text {
                         x: 26; anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 34; elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: row.modelData
                         color: rowMa.containsMouse ? "white" : pu.t.text; font.family: pu.t.fam; font.pixelSize: 13
                     }

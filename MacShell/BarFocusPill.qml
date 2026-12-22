@@ -32,6 +32,7 @@ Item {
             Text {
                 visible: focusPillBtn.prof !== null
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: focusPillBtn.prof ? I18n.tr(focusPillBtn.prof.name) : ""
                 color: barBpal.fg
                 font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam)

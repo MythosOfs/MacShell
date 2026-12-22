@@ -88,6 +88,7 @@ Item {
                             Text {
                                 visible: !(clipGhost.en && clipGhost.en.kind === "image")
                                 anchors.fill: parent; anchors.margins: 12
+                                textFormat: Text.PlainText
                                 text: clipGhost.en ? clipGhost.en.text : ""
                                 wrapMode: Text.Wrap; elide: Text.ElideRight; maximumLineCount: 2
                                 color: barCtx.panelTextWhite ? "white" : "#1d1d1f"; font.family: barCtx.fontForWeight(Font.Normal, barCtx.fontFamily); font.pixelSize: 13
@@ -152,12 +153,14 @@ Item {
                                 spacing: 6
                                 Text {
                                     width: parent.width; wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: spPreviewPane.isCard ? String(spPreviewPane.item.card.title || "") : ""
                                     color: panelPalCtx.fg
                                     font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 18; font.weight: Font.DemiBold
                                 }
                                 Text {
                                     width: parent.width; wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: spPreviewPane.isCard ? String(spPreviewPane.item.card.subtitle || "") : ""
                                     color: barCtx.accent
                                     font.family: Fonts.forWeight(Font.DemiBold, panelPalCtx.fam); font.pixelSize: 12
@@ -165,6 +168,7 @@ Item {
                                 Rectangle { width: parent.width; height: 1; color: panelPalCtx.sep }
                                 Text {
                                     width: parent.width; wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: spPreviewPane.cardBody
                                     color: panelPalCtx.fg2
                                     font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -194,6 +198,7 @@ Item {
                                     clip: true
                                     Text {
                                         anchors.fill: parent; anchors.margins: 8
+                                        textFormat: Text.PlainText
                                         text: (barCtx.spPreviewData && barCtx.spPreviewData.text) ? barCtx.spPreviewData.text : ""
                                         color: panelPalCtx.fg
                                         font.family: "monospace"; font.pixelSize: 10
@@ -202,12 +207,14 @@ Item {
                                 }
                                 Text {
                                     width: parent.width; elide: Text.ElideMiddle
+                                    textFormat: Text.PlainText
                                     text: spPreviewPane.item ? String(spPreviewPane.item.title || "") : ""
                                     color: panelPalCtx.fg
                                     font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
                                 Text {
                                     width: parent.width; elide: Text.ElideMiddle
+                                    textFormat: Text.PlainText
                                     text: {
                                         if (!spPreviewPane.item) return "";
                                         var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Spotlight.formatBytes(barCtx.spPreviewData.size) : "");
@@ -222,19 +229,19 @@ Item {
                                     Rectangle {
                                         height: 22; radius: 6; width: qlOpenT.implicitWidth + 14
                                         color: qlOpenMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
-                                        Text { id: qlOpenT; anchors.centerIn: parent; text: I18n.tr("Open"); color: qlOpenMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
+                                        Text { id: qlOpenT; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Open"); color: qlOpenMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
                                         MouseArea { id: qlOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var bar = barCtx; var p = spPreviewPane.item.filePath; uiCtx.pop = ""; if (bar) bar.openPath(p); } }
                                     }
                                     Rectangle {
                                         height: 22; radius: 6; width: qlCopyT.implicitWidth + 14
                                         color: qlCopyMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
-                                        Text { id: qlCopyT; anchors.centerIn: parent; text: I18n.tr("Copy Path"); color: qlCopyMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
+                                        Text { id: qlCopyT; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Copy Path"); color: qlCopyMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
                                         MouseArea { id: qlCopyMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["wl-copy", spPreviewPane.item.filePath]); uiCtx.pop = ""; } }
                                     }
                                     Rectangle {
                                         height: 22; radius: 6; width: qlFullT.implicitWidth + 14
                                         color: qlFullMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
-                                        Text { id: qlFullT; anchors.centerIn: parent; text: I18n.tr("Quick Look"); color: qlFullMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
+                                        Text { id: qlFullT; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Quick Look"); color: qlFullMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
                                         MouseArea { id: qlFullMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { var bar = barCtx; var p = spPreviewPane.item.filePath; uiCtx.pop = ""; if (bar && bar.hub && bar.hub.quickLook) bar.hub.quickLook.openPath(p); } }
                                     }
                                 }
@@ -509,6 +516,7 @@ Item {
                                             Glyph { anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: spTag.files ? "folder" : "layers"; color: barCtx.panelDarkMode ? "white" : "#1D1D1F" }
                                             Text {
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr(spTag.files ? "Files" : "Actions")
                                                 color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.85) : "#1D1D1F"
                                                 font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 14
@@ -734,7 +742,7 @@ Item {
                                 readonly property int selIdx: Math.max(0, Math.min(uiCtx.spSel, items.length - 1))
                                 opacity: (!uiCtx.spFull && items.length > 0) ? 1 : 0
                                 visible: opacity > 0
-                                Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 120 } }
+                                Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 90 } }
                                 // file search shows 5 rows at a time, the other scopes 8 (Apps / Settings list up to 12); more results scroll
                                 readonly property int maxRows: uiCtx.spScopeEff === "files" ? 5 : 8
                                 // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
@@ -742,7 +750,7 @@ Item {
                                 Spring {
                                     id: resHS
                                     target: resPanel.listTop + Math.max(resPanel.splitShown ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
-                                    response: 0.22; epsilon: 0.25
+                                    response: 0.16; epsilon: 0.4
                                     animated: !barCtx.reduceMotion
                                 }
                                 GGlass { anchors.fill: parent; gx: spg; cornerR: 28; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
@@ -807,14 +815,14 @@ Item {
                                             property real enterY: 0
                                             transform: Translate { y: rr.enterY }
                                             Component.onCompleted: {
-                                                if (!barCtx.reduceMotion && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
+                                                if (!barCtx.reduceMotion && spotRoot.vis < 0.99 && resPanel.opacity < 0.5) { rr.opacity = 0; rr.enterY = 4; rowEnter.start(); }
                                             }
                                             SequentialAnimation {
                                                 id: rowEnter
                                                 PauseAnimation { duration: Math.max(0, Math.min(rr.index, 7)) * 16 }
                                                 ParallelAnimation {
-                                                    NumberAnimation { target: rr; property: "opacity"; to: 1; duration: 160; easing.type: Easing.OutCubic }
-                                                    NumberAnimation { target: rr; property: "enterY"; to: 0; duration: 160; easing.type: Easing.OutCubic }
+                                                    NumberAnimation { target: rr; property: "opacity"; to: 1; duration: 90; easing.type: Easing.OutCubic }
+                                                    NumberAnimation { target: rr; property: "enterY"; to: 0; duration: 90; easing.type: Easing.OutCubic }
                                                 }
                                             }
                                             Item {
@@ -929,6 +937,7 @@ Item {
                                         id: clipLabel
                                         x: 46
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Clipboard")
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 24; font.weight: Font.Medium
@@ -1045,6 +1054,7 @@ Item {
                                             x: 62; y: 9
                                             width: parent.width - 62 - 56
                                             elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: cr.modelData ? cr.modelData.title : ""
                                             color: cr.sel ? "white" : panelPalCtx.fg
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
@@ -1053,6 +1063,7 @@ Item {
                                             x: 62; y: 31
                                             width: parent.width - 62 - 56
                                             elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: cr.modelData ? cr.modelData.sub : ""
                                             color: cr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPalCtx.fg2
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -1109,6 +1120,7 @@ Item {
                                     Text {
                                         width: parent.width
                                         horizontalAlignment: Text.AlignHCenter
+                                        textFormat: Text.PlainText
                                         text: clipPanel.emptyTitle
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 15; font.weight: Font.Medium
@@ -1117,6 +1129,7 @@ Item {
                                         width: parent.width
                                         horizontalAlignment: Text.AlignHCenter
                                         wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
                                         text: clipPanel.emptySub
                                         color: panelPalCtx.fg2
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -1160,6 +1173,7 @@ Item {
                                                 Text {
                                                     x: 38
                                                     anchors.verticalCenter: parent.verticalCenter
+                                                    textFormat: Text.PlainText
                                                     text: cm.modelData === "auto" ? I18n.tr("Paste Automatically")
                                                           : (cm.modelData === "del" ? "Delete Selected"
                                                           : (cm.armedNow ? "Click again to confirm" : "Clear History"))
@@ -1218,6 +1232,7 @@ Item {
                                         id: emojiLabel
                                         x: 46
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Emoji")
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 24; font.weight: Font.Medium
@@ -1257,6 +1272,7 @@ Item {
                                             }
                                             Text {
                                                 anchors.centerIn: parent
+                                                textFormat: Text.PlainText
                                                 text: tab.modelData
                                                 font.family: barCtx.emojiFont; font.pixelSize: 22
                                             }
@@ -1308,6 +1324,7 @@ Item {
                                         Text {
                                             id: emoGlyph
                                             anchors.centerIn: parent
+                                            textFormat: Text.PlainText
                                             text: ec.modelData ? ec.modelData[0] : ""
                                             font.family: barCtx.emojiFont; font.pixelSize: 36
                                         }
@@ -1331,6 +1348,7 @@ Item {
                                     height: emojiPanel.gridRows * emojiPanel.cell
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
                                     text: uiCtx.spQuery.trim() !== "" ? I18n.tr("No Results") : I18n.tr("No recently used emoji")
                                     color: panelPalCtx.fg2
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
@@ -1346,6 +1364,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: parent.width - 180
                                         elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: emojiPanel.cur ? (emojiPanel.cur[0] + "  " + emojiPanel.cur[1]) : ""
                                         color: panelPalCtx.fg2
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 13
@@ -1354,6 +1373,7 @@ Item {
                                         anchors.right: parent.right
                                         anchors.rightMargin: 4
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: barCtx.clipAutoPaste ? I18n.tr("Return to insert") : I18n.tr("Return to copy")
                                         color: panelPalCtx.fg3
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -1409,6 +1429,7 @@ Item {
                                         x: 40 + 3
                                         anchors.verticalCenter: parent.verticalCenter
                                         visible: appsInput.text === ""
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Applications")
                                         color: panelPalCtx.fg3
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 24
@@ -1475,6 +1496,7 @@ Item {
                                                     height: 38
                                                     Text {
                                                         anchors.verticalCenter: parent.verticalCenter
+                                                        textFormat: Text.PlainText
                                                         text: I18n.tr(sec.modelData.name)
                                                         color: panelPalCtx.fg
                                                         font.family: barCtx.fontForWeight(Font.Bold, panelPalCtx.fam); font.pixelSize: 13; font.weight: Font.Bold
@@ -1483,6 +1505,7 @@ Item {
                                                         visible: !sec.searching && !sec.picked && sec.modelData.apps.length > 5
                                                         anchors.right: parent.right
                                                         anchors.verticalCenter: parent.verticalCenter
+                                                        textFormat: Text.PlainText
                                                         text: sec.expanded ? I18n.tr("Show Less") : I18n.tr("Show More")
                                                         color: barCtx.accent
                                                         font.family: barCtx.fontForWeight(Font.Bold, panelPalCtx.fam); font.pixelSize: 12; font.weight: Font.Bold
@@ -1525,6 +1548,7 @@ Item {
                                                                 x: 4
                                                                 horizontalAlignment: Text.AlignHCenter
                                                                 elide: Text.ElideRight
+                                                                textFormat: Text.PlainText
                                                                 text: cell.e.name
                                                                 color: panelPalCtx.fg
                                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -1547,6 +1571,7 @@ Item {
                                             height: 90
                                             horizontalAlignment: Text.AlignHCenter
                                             verticalAlignment: Text.AlignVCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("No Results")
                                             color: panelPalCtx.fg2
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
@@ -1580,6 +1605,7 @@ Item {
                                 MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 18; dark: barCtx.panelDarkMode; tint: barCtx.menuBorderColor }
                                 Text {
                                     x: 14; y: 12
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Actions")
                                     color: panelPalCtx.fg2
                                     font.family: barCtx.fontForWeight(Font.DemiBold, panelPalCtx.fam); font.pixelSize: 11; font.weight: Font.DemiBold
@@ -1587,6 +1613,7 @@ Item {
                                 }
                                 Text {
                                     anchors.right: parent.right; anchors.rightMargin: 14; y: 12
+                                    textFormat: Text.PlainText
                                     text: actionPanel.items.length > 0 ? (actionPanel.selIdx + 1) + "/" + actionPanel.items.length : ""
                                     color: panelPalCtx.fg2
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
@@ -1642,6 +1669,7 @@ Item {
                                 Text {
                                     visible: actionPanel.items.length === 0
                                     x: 14; y: 34
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("No actions for this result")
                                     color: panelPalCtx.fg2
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
@@ -1684,6 +1712,7 @@ Item {
                                                 Text {
                                                     id: keyT
                                                     anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
                                                     text: modelData.k
                                                     color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.95) : Qt.rgba(0.08, 0.08, 0.10, 0.95)
                                                     font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam)
@@ -1692,6 +1721,7 @@ Item {
                                             }
                                             Text {
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
                                                 text: modelData.l
                                                 color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.88) : Qt.rgba(0.10, 0.10, 0.12, 0.88)
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam)

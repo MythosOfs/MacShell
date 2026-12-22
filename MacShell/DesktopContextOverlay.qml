@@ -170,6 +170,7 @@ PanelWindow {
                             visible: !mrow.sep && !mrow.colors
                             x: 11 * menu.k; anchors.verticalCenter: parent.verticalCenter
                             // translate the fixed text and its value separately (a joined string has no translation)
+                            textFormat: Text.PlainText
                             text: (mrow.modelData.checked ? "\u2713 " : "")
                                   + (mrow.modelData.arg !== undefined ? I18n.tr(mrow.modelData.t).arg(I18n.tr(mrow.modelData.arg)) : I18n.tr(mrow.modelData.t))
                             color: mMa.containsMouse ? "white"
@@ -296,6 +297,7 @@ PanelWindow {
             }
             Text {
                 x: Math.round(18 * linkSheet.k); y: Math.round(0 * linkSheet.k)
+                textFormat: Text.PlainText
                 text: I18n.tr("Shows the folder on your desktop as a link. The original stays where it is.")
                 width: linkSheet.width - 2 * x
                 wrapMode: Text.Wrap
@@ -324,6 +326,7 @@ PanelWindow {
                     Text {
                         visible: pathIn.text === ""
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: "/home/" + (Quickshell.env("USER") || "user")
                         color: linkSheet.fg2
                         font: pathIn.font
@@ -339,6 +342,7 @@ PanelWindow {
                                     : (ov.app.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.09))
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: I18n.tr("Choose…")
                     color: linkSheet.fg
                     font.family: ov.app.fam; font.pixelSize: Math.max(10, Math.round(13 * linkSheet.k))
@@ -348,6 +352,7 @@ PanelWindow {
             Text {
                 x: Math.round(18 * linkSheet.k); y: Math.round(88 * linkSheet.k)
                 width: linkSheet.width - 2 * x - addBtn.width - Math.round(10 * linkSheet.k)
+                textFormat: Text.PlainText
                 text: linkSheet.error
                 color: "#FF6A5F"
                 font.family: ov.app.fam; font.pixelSize: Math.max(9, Math.round(12 * linkSheet.k))
@@ -361,6 +366,7 @@ PanelWindow {
                 color: addMa.pressed ? Qt.darker(ov.app.accent, 1.2) : ov.app.accent
                 Text {
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: I18n.tr("Add")
                     color: "white"
                     font.family: ov.app.fam; font.weight: Font.DemiBold; font.pixelSize: Math.max(10, Math.round(13 * linkSheet.k))

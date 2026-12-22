@@ -102,6 +102,7 @@ Item {
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: actPill.actText
                         color: barBpal.fg
                         font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam)

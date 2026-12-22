@@ -23,6 +23,7 @@ import "shared/I18n.js" as I18n
                             }
                             Text {
                                 x: btCol.showBack ? 30 : 6; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Bluetooth")
                                 color: pp.fg
                                 font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 15; font.weight: Font.DemiBold
@@ -41,6 +42,7 @@ import "shared/I18n.js" as I18n
                             visible: !barRef.btOn
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                             text: I18n.tr("Bluetooth is turned off")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
@@ -50,6 +52,7 @@ import "shared/I18n.js" as I18n
                             visible: barRef.btOn && barRef.btDevices.length === 0
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                             text: barRef.btScanning ? I18n.tr("Searching for devices\u2026") : I18n.tr("No devices found")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
@@ -60,6 +63,7 @@ import "shared/I18n.js" as I18n
                             width: parent.width; height: 22
                             Text {
                                 x: 6; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Devices")
                                 color: pp.fg2
                                 font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 11; font.weight: Font.DemiBold
@@ -70,11 +74,13 @@ import "shared/I18n.js" as I18n
                                 spacing: 4
                                 Text {
                                     visible: barRef.btScanning
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Scanning\u2026")
                                     color: pp.fg2; font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 11
                                 }
                                 Text {
                                     visible: !barRef.btScanning
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Scan")
                                     color: barRef.accent; font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                     MouseArea { anchors.fill: parent; anchors.margins: -4; onClicked: barRef.scanBt() }
@@ -131,6 +137,7 @@ import "shared/I18n.js" as I18n
                                             anchors.verticalCenter: parent.verticalCenter
                                             width: parent.width - 30 - 100
                                             elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: devRow.modelData.name || devRow.modelData.mac
                                             color: bma.containsMouse ? "white" : pp.fg
                                             font.family: barRef.fontForWeight((devRow.modelData.connected ? Font.DemiBold : Font.Normal), pp.fam); font.pixelSize: 13
@@ -141,6 +148,7 @@ import "shared/I18n.js" as I18n
                                             visible: devRow.busy
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: devRow.modelData.connected ? I18n.tr("Disconnecting\u2026") : I18n.tr("Connecting\u2026")
                                             color: bma.containsMouse ? "white" : pp.fg2
                                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -150,6 +158,7 @@ import "shared/I18n.js" as I18n
                                             visible: !devRow.busy && devRow.modelData.connected && bma.containsMouse
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Disconnect")
                                             color: "white"
                                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -159,6 +168,7 @@ import "shared/I18n.js" as I18n
                                             visible: !devRow.busy && devRow.modelData.connected && !bma.containsMouse
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Connected")
                                             color: pp.fg2
                                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -168,6 +178,7 @@ import "shared/I18n.js" as I18n
                                             visible: !devRow.busy && !devRow.modelData.connected && bma.containsMouse
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Connect")
                                             color: "white"
                                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -177,6 +188,7 @@ import "shared/I18n.js" as I18n
                                             visible: !devRow.busy && !devRow.modelData.connected && !bma.containsMouse && devRow.modelData.paired
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Paired")
                                             color: pp.fg2
                                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -199,6 +211,7 @@ import "shared/I18n.js" as I18n
                             width: parent.width
                             leftPadding: 6; rightPadding: 6
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: barRef.btError
                             color: "#FF6961"
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -214,6 +227,7 @@ import "shared/I18n.js" as I18n
                             }
                             Text {
                                 x: 10; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Bluetooth Settings\u2026")
                                 color: bsa.containsMouse ? "white" : pp.fg
                                 font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13

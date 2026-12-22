@@ -78,11 +78,13 @@ import Quickshell
                                     spacing: 1
                                     anchors.verticalCenter: parent.verticalCenter
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: "Activity Monitor"
                                         color: panelPalRef.fg
                                         font.family: panelPalRef.fam; font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: "Hardware Statistics"
                                         color: panelPalRef.fg2
                                         font.family: panelPalRef.fam; font.pixelSize: 10
@@ -130,11 +132,13 @@ import Quickshell
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
                                         visible: barRef.hasTemp
+                                        textFormat: Text.PlainText
                                         text: barRef.cpuTemp + "°C"
                                         color: barRef.cpuTemp > 80 ? "#FF453A" : (barRef.cpuTemp > 68 ? "#FF9F0A" : panelPalRef.fg2)
                                         font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: barRef.cpuUsage + "%"
                                         color: barRef.cpuUsage > 85 ? "#FF453A" : (barRef.cpuUsage > 60 ? "#FF9F0A" : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
@@ -164,10 +168,12 @@ import Quickshell
                                 Row {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: (barRef.ramUsedGb > 0 ? (barRef.ramUsedGb + " / " + barRef.ramTotalGb + " GB") : "")
                                         color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: barRef.ramUsage + "%"
                                         color: barRef.ramUsage > 85 ? "#FF453A" : (barRef.ramUsage > 75 ? "#FF9F0A" : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
@@ -197,6 +203,7 @@ import Quickshell
                                 }
                                 Text {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: barRef.gpuUsage + "%"
                                     color: barRef.gpuUsage > 85 ? "#FF453A" : (barRef.gpuUsage > 60 ? "#FF9F0A" : panelPalRef.fg)
                                     font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
@@ -225,10 +232,12 @@ import Quickshell
                                 Row {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: barRef.diskFreeGb > 0 ? (barRef.diskFreeGb + " GB free") : ""
                                         color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: barRef.diskUsage + "%"
                                         color: barRef.diskUsage > 90 ? "#FF453A" : (barRef.diskUsage > 75 ? "#FF9F0A" : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
@@ -257,10 +266,12 @@ import Quickshell
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 spacing: 8
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: "↓ " + barRef.netDownSpeed
                                     color: barRef.accent; font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                 }
                                 Text {
+                                    textFormat: Text.PlainText
                                     text: "↑ " + barRef.netUpSpeed
                                     color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.Medium
                                 }
@@ -273,6 +284,7 @@ import Quickshell
                         Column {
                             width: parent.width; spacing: 6
                             Text {
+                                textFormat: Text.PlainText
                                 text: "Show in Menu Bar:"
                                 color: panelPalRef.fg2
                                 font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
@@ -301,6 +313,7 @@ import Quickshell
                                         Text {
                                             id: pillTxt
                                             anchors.centerIn: parent
+                                            textFormat: Text.PlainText
                                             text: pillItem.modelData.label
                                             color: pillItem.active ? "white" : panelPalRef.fg
                                             font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -329,6 +342,7 @@ import Quickshell
                             }
                             Text {
                                 x: 8; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: "Open Activity Monitor\u2026"
                                 color: oma.containsMouse ? "white" : panelPalRef.fg
                                 font.family: panelPalRef.fam; font.pixelSize: 12

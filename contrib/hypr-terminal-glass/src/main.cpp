@@ -294,7 +294,7 @@ void drawGlass(Render::CRenderContext& ctx, const SGeo& g, const SShared& sh, in
   glUniform1f(U.alpha, std::clamp(a, 0.f, 1.f));
   // the scissor has to be set per damage rectangle, otherwise the previous element's scissor applies
   for (auto& r : clip.getRects()) {
-    Render::GL::g_pHyprOpenGL->scissor(ctx, &r);
+    Render::GL::gl()->scissor(ctx, &r);
     glDrawArrays(GL_TRIANGLE_STRIP, 0, 4);
   }
   glBindTexture(GL_TEXTURE_2D, prevTex);
@@ -496,7 +496,7 @@ class CGlassDeco : public IHyprWindowDecoration {
   void updateWindow(PHLWINDOW) override {}
   void damageEntire() override {
     if (m_sh) m_sh->initialized = false;
-    if (auto w = m_win.lock()) g_pHyprRenderer->damageWindow(w, true);
+    if (auto w = m_win.lock()) Render::renderer()->damageWindow(w, true);
   }
   eDecorationLayer getDecorationLayer() override { return m_over ? DECORATION_LAYER_OVER : DECORATION_LAYER_UNDER; }
   uint64_t getDecorationFlags() override { return DECORATION_NON_SOLID; }
@@ -511,8 +511,8 @@ int luaVersion(lua_State* L) { lua_pushinteger(L, 1); return 1; }
 CHyprSignalListener g_lOpen, g_lClass, g_lClose, g_lDestroy, g_lReload;
 
 void cleanupGL() {
-  if (Render::GL::g_pHyprOpenGL && Render::GL::g_pHyprOpenGL->m_eglContext) {
-    Render::GL::g_pHyprOpenGL->makeEGLCurrent();
+  if (Render::GL::gl()) {
+    Render::GL::gl()->makeEGLCurrent();
     reapGL();
     if (g_vao) { glDeleteVertexArrays(1, &g_vao); g_vao = 0; }
     if (g_prog) { glDeleteProgram(g_prog); g_prog = 0; }

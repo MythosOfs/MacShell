@@ -203,6 +203,7 @@ Item {
                 required property int index
                 x: Math.round((index + 0.5) * grid.cw - implicitWidth / 2)
                 y: Math.round((grid.wdH - implicitHeight) / 2)
+                textFormat: Text.PlainText
                 text: w.letters[(index + w.weekStart) % 7]
                 color: w.fgSub
                 font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -234,6 +235,7 @@ Item {
                     anchors.fill: parent
                     horizontalAlignment: Text.AlignHCenter
                     verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
                     text: cell.day
                     color: cell.isToday ? "white" : w.fg
                     font.family: Fonts.forWeight((cell.isToday ? Font.Bold : Font.DemiBold), w.fam)
@@ -249,6 +251,7 @@ Item {
         visible: w.isSmall
         x: 13 * w.s
         y: 10 * w.s
+        textFormat: Text.PlainText
         text: w.monthNames[w.cal.month].toUpperCase()
         color: w.red
         font.family: Fonts.forWeight(Font.Bold, w.fam)
@@ -269,6 +272,7 @@ Item {
         y: 14 * w.s
         width: 142 * w.s
         elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: w.dayNames[w.cal.weekday].toUpperCase()
         color: w.red
         font.family: Fonts.forWeight(Font.Bold, w.fam)
@@ -279,6 +283,7 @@ Item {
         visible: w.isMedium
         x: w.pad - 1 * w.s
         y: 30 * w.s
+        textFormat: Text.PlainText
         text: w.cal.today
         color: w.fg
         font.family: w.fam
@@ -291,6 +296,7 @@ Item {
         y: w.height - w.pad + 1 * w.s - implicitHeight
         width: 142 * w.s
         elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: w.monthNames[w.cal.month] + " " + w.cal.year
         color: w.fgSub
         font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -305,6 +311,7 @@ Item {
         y: 13 * w.s
         spacing: 7 * w.s
         Text {
+            textFormat: Text.PlainText
             text: w.monthNames[w.cal.month]
             color: w.red
             font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -312,6 +319,7 @@ Item {
             font.weight: Font.DemiBold
         }
         Text {
+            textFormat: Text.PlainText
             text: w.cal.year
             color: w.fgSub
             font.family: Fonts.forWeight(Font.DemiBold, w.fam)

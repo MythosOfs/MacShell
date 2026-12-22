@@ -31,6 +31,7 @@ Item {
             // room for "100%" so the icons beside it do not shift as the charge changes
             width: Math.ceil(Math.max(implicitWidth, batPctFull.advanceWidth))
             horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
             text: barRef.batPct + "%"
             color: barBpal.fg
             font.family: barRef.fontForWeight(Font.Normal, barBpal.fam); font.pixelSize: 12

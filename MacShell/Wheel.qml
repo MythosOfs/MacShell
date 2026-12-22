@@ -25,6 +25,7 @@ ListView {
         required property int index
         width: wh.width; height: wh.rowH
         readonly property real d: Math.abs(y - wh.contentY + height / 2 - wh.height / 2) / wh.rowH
+        textFormat: Text.PlainText
         text: wh.labels[index]
         horizontalAlignment: wh.align; verticalAlignment: Text.AlignVCenter
         color: wh.ink

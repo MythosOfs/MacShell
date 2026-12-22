@@ -189,6 +189,7 @@ Column {
                         visible: barLogoPathInput.text === ""
                         x: 8
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: "~/Pictures/logo.png"
                         color: pal.text3
                         font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -776,6 +777,7 @@ Column {
                         visible: shotDirInput.text === ""
                         x: 8
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: "~/Pictures/Screenshots"
                         color: pal.text3
                         font.family: root.fontForWeight(Font.Normal, pal.fam)

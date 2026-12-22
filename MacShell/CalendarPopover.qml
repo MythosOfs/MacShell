@@ -55,11 +55,13 @@ import "shared/I18n.js" as I18n
                         spacing: 8
 
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.locale().toString(clockRef.date, "dddd")
                             color: palRef.fg2
                             font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold
                         }
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.locale().toString(clockRef.date, I18n.tr("d MMMM yyyy"))
                             color: palRef.fg
                             font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 22; font.weight: Font.DemiBold
@@ -69,6 +71,7 @@ import "shared/I18n.js" as I18n
                             width: parent.width; height: 26
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.locale().monthName(uiRef.calMonth, Locale.LongFormat) + " " + uiRef.calYear
                                 color: palRef.fg
                                 font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 14; font.weight: Font.DemiBold
@@ -96,6 +99,7 @@ import "shared/I18n.js" as I18n
                                     required property int index
                                     width: calCol.width / 7
                                     horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.locale().dayName((index + (barRef.weekStartsMonday ? 1 : 0)) % 7, Locale.ShortFormat).substring(0, 2)
                                     color: palRef.fg2
                                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold
@@ -117,6 +121,7 @@ import "shared/I18n.js" as I18n
                                     }
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: parent.modelData.n
                                         color: parent.modelData.today ? "white" : (parent.modelData.cur ? palRef.fg : palRef.fg3)
                                         font.family: barRef.fontForWeight((parent.modelData.today ? Font.DemiBold : Font.Normal), palRef.fam)

@@ -530,6 +530,7 @@ Loader {
                                 spacing: 8
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Target Display")
                                     color: pal.text; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                                 }
@@ -555,6 +556,7 @@ Loader {
                                 spacing: 8
                                 Text {
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Background")
                                     color: pal.text; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                                 }
@@ -602,6 +604,7 @@ Loader {
                                     width: parent.width; height: 54
                                     Text {
                                         x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Add App")
                                         color: pal.text
                                         font.family: root.fontForWeight(Font.DemiBold, pal.fam)
@@ -638,6 +641,7 @@ Loader {
                                             anchors.fill: pickerSearch
                                             anchors.leftMargin: 0
                                             verticalAlignment: Text.AlignVCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Search apps…")
                                             color: pal.text3
                                             font: pickerSearch.font
@@ -648,6 +652,7 @@ Loader {
                                     width: parent.width; height: 34
                                     Text {
                                         x: 18; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Choose an app to start at login")
                                         color: pal.text2
                                         font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -681,6 +686,7 @@ Loader {
                                                 iconSource: pickerRow.modelData.icon ? root.iconSrc(pickerRow.modelData.icon) : root.iconSrc("")
                                                 Text {
                                                     visible: pickerRow.added
+                                                    textFormat: Text.PlainText
                                                     text: I18n.tr("Added")
                                                     color: pal.text3
                                                     font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -708,6 +714,7 @@ Loader {
                                     Text {
                                         anchors.centerIn: parent
                                         visible: loginPaneCol.pickerResults.length === 0
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("No apps found")
                                         color: pal.text2
                                         font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -917,6 +924,7 @@ Loader {
                             elide: Text.ElideRight
                             color: pal.text2
                             font: mirrorName.font
+                            textFormat: Text.PlainText
                             text: shPaneCol.hostName || "MacShell"
                         }
                     }
@@ -960,6 +968,7 @@ Loader {
                             Text {
                                 id: hidBadge
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: hidRow.badge[0]
                                 color: hidRow.badge[1]
                                 font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 10; font.weight: Font.DemiBold
@@ -1107,6 +1116,7 @@ Loader {
                         y: 108
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
                         text: "macshell"
                         color: pal.text
                         font.family: root.fontForWeight(Font.DemiBold, pal.fam)
@@ -1117,6 +1127,7 @@ Loader {
                         y: 138
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Version 0.5.3 \u2022 Hyprland \u2022 Quickshell")
                         color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -1131,6 +1142,7 @@ Loader {
                     t: pal
                     title: I18n.tr("Configuration")
                     Text {
+                        textFormat: Text.PlainText
                         text: "~/.config/macdock"
                         color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -1218,11 +1230,12 @@ Loader {
                             x: 70; anchors.verticalCenter: parent.verticalCenter
                             width: parent.width - 70 - 90
                             spacing: 2
-                            Text { text: cr.modelData.name; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
-                            Text { width: parent.width; text: I18n.tr(cr.modelData.role); wrapMode: Text.WordWrap; color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
+                            Text { textFormat: Text.PlainText; text: cr.modelData.name; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                            Text { width: parent.width; textFormat: Text.PlainText; text: I18n.tr(cr.modelData.role); wrapMode: Text.WordWrap; color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
                         }
                         Text {
                             anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: "@" + cr.modelData.gh
                             color: pal.accent; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                             font.underline: crMa.containsMouse
@@ -1235,6 +1248,7 @@ Loader {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 topPadding: 4
+                textFormat: Text.PlainText
                 text: I18n.tr("Designed by Rick.\nRebuilt on Linux by two people who could not afford the Mac.")
                 color: pal.text3; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
             }
@@ -1255,17 +1269,20 @@ Loader {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter; y: 64
+                        textFormat: Text.PlainText
                         text: I18n.tr("Protect your MacShell with AppleCare+")
                         color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter; y: 90
                         width: parent.width - 60; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: I18n.tr("Unlimited repairs for accidental damage, 24/7 priority access to Apple experts, and battery service coverage. Same price as for a MacBook Pro.")
                         color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter; y: 136
+                        textFormat: Text.PlainText
                         text: I18n.tr("$279.00 for 3 years or $99.99/yr.")
                         color: pal.text; font.family: root.fontForWeight(Font.Medium, pal.fam); font.pixelSize: 13; font.weight: Font.Medium
                     }
@@ -1275,7 +1292,7 @@ Loader {
                         color: careMa.pressed ? Qt.darker(pal.accent, 1.15) : pal.accent
                         scale: careMa.pressed ? 0.96 : 1
                         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutQuint } }
-                        Text { anchors.centerIn: parent; text: I18n.tr("Add AppleCare+"); color: "white"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Add AppleCare+"); color: "white"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
                         MouseArea { id: careMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor }
                     }
                 }

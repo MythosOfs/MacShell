@@ -2648,6 +2648,7 @@ Scope {
                                     Text {
                                         id: badgeTxt
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: DockLogic.formatBadgeText(cell.badgeCount)
                                         color: "#FFFFFF"
                                         font.family: root.fontForWeight(Font.Bold, root.fontFamily)

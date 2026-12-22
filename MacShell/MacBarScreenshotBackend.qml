@@ -213,6 +213,7 @@ Scope {
                     Text {
                         id: sizeTxt
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: Math.round(shw.selW * shw.k) + " \u00D7 " + Math.round(shw.selH * shw.k)
                         color: "white"
                         font.family: barCtx.fontForWeight(Font.Medium, barCtx.fontFamily); font.pixelSize: 12; font.weight: Font.Medium
@@ -227,6 +228,7 @@ Scope {
                     Text {
                         id: hintTxt
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: I18n.tr("Drag to select an area   \u2022   Return: whole screen   \u2022   Esc: cancel")
                         color: "white"
                         font.family: barCtx.fontForWeight(Font.Normal, barCtx.fontFamily); font.pixelSize: 13

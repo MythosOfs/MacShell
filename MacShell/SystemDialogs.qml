@@ -350,12 +350,14 @@ Scope {
                     Column {
                         anchors.fill: parent; anchors.margins: 16; spacing: 10
                         Text {
+                            textFormat: Text.PlainText
                             text: I18n.tr("Force Quit Applications")
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                             font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold
                         }
                         Text {
                             width: parent.width; wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: I18n.tr("If an app doesn't respond, select its name and click Force Quit.")
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.78) : Qt.rgba(0, 0, 0, 0.70)
                             font.pixelSize: 12
@@ -374,6 +376,7 @@ Scope {
                                     color: root.fqSelected === index ? root.accent : "transparent"
                                     Text {
                                         x: 10; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: fqRow.modelData.label || fqRow.modelData.name
                                         color: root.fqSelected === fqRow.index ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                         font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 13
@@ -384,6 +387,7 @@ Scope {
                             Text {
                                 visible: runningApps.length === 0
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("No open applications")
                                 color: "#8E8E93"; font.pixelSize: 12
                             }
@@ -393,13 +397,13 @@ Scope {
                             Rectangle {
                                 anchors.left: parent.left; height: 30; radius: 8; width: fqCan.implicitWidth + 20
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                                Text { id: fqCan; anchors.centerIn: parent; text: I18n.tr("Close"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                                Text { id: fqCan; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Close"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closeForceQuit() }
                             }
                             Rectangle {
                                 anchors.right: parent.right; height: 30; radius: 8; width: fqKill.implicitWidth + 24
                                 color: runningApps.length > 0 ? (root.fqConfirmArmed ? "#D70015" : "#FF453A") : (root.darkMode ? Qt.rgba(1, 1, 1, 0.15) : Qt.rgba(0, 0, 0, 0.06))
-                                Text { id: fqKill; anchors.centerIn: parent; text: root.fqConfirmArmed ? (I18n.tr("Confirm: ") + root.fqArmedName) : I18n.tr("Force Quit")
+                                Text { id: fqKill; anchors.centerIn: parent; textFormat: Text.PlainText; text: root.fqConfirmArmed ? (I18n.tr("Confirm: ") + root.fqArmedName) : I18n.tr("Force Quit")
                                     // disabled in light mode: white on the pale fill was invisible
                                     color: runningApps.length > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                 MouseArea {
@@ -469,6 +473,7 @@ Scope {
                             Text {
                                 x: 24; anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 190; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Activity Monitor")
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
@@ -495,6 +500,7 @@ Scope {
                                 Text {
                                     visible: root.actFilter === ""
                                     x: 8; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Filter\u2026"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.4) : Qt.rgba(0, 0, 0, 0.4); font.pixelSize: 12
                                 }
                             }
@@ -512,7 +518,7 @@ Scope {
                                     id: aTab; required property var modelData
                                     height: 26; radius: 8; width: aTabTxt.implicitWidth + 18
                                     color: root.actTab === aTab.modelData.id ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.06))
-                                    Text { id: aTabTxt; anchors.centerIn: parent; text: aTab.modelData.label; color: root.actTab === aTab.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                    Text { id: aTabTxt; anchors.centerIn: parent; textFormat: Text.PlainText; text: aTab.modelData.label; color: root.actTab === aTab.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.actTab = aTab.modelData.id }
                                 }
                             }
@@ -534,8 +540,8 @@ Scope {
                                     color: root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.04)
                                     Column {
                                         anchors.centerIn: parent; spacing: 1
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.label; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 10 }
-                                        Text { anchors.horizontalCenter: parent.horizontalCenter; text: modelData.val; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 14; font.weight: Font.DemiBold }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: modelData.label; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 10 }
+                                        Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: modelData.val; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 14; font.weight: Font.DemiBold }
                                     }
                                 }
                             }
@@ -544,10 +550,10 @@ Scope {
                         // Table header
                         Row {
                             width: parent.width; height: 20
-                            Text { width: parent.width - 240; text: I18n.tr("Process Name"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: parent.width - 240; textFormat: Text.PlainText; text: I18n.tr("Process Name"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                             Text { width: 70; text: "PID"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
-                            Text { width: 75; text: root.actTab === "disk" ? I18n.tr("Disk I/O") : "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
-                            Text { width: 95; text: I18n.tr("Memory"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 75; textFormat: Text.PlainText; text: root.actTab === "disk" ? I18n.tr("Disk I/O") : "% CPU"; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
+                            Text { width: 95; textFormat: Text.PlainText; text: I18n.tr("Memory"); color: root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64); font.pixelSize: 11 }
                         }
 
                         // Process list
@@ -565,10 +571,10 @@ Scope {
                                     color: sel ? root.accent : "transparent"
                                     Row {
                                         anchors.fill: parent; anchors.leftMargin: 6
-                                        Text { width: parent.width - 240; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; text: prRow.modelData.name; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
-                                        Text { width: 70; anchors.verticalCenter: parent.verticalCenter; text: String(prRow.modelData.pid); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.65) : Qt.rgba(0, 0, 0, 0.65)); font.pixelSize: 12 }
-                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; text: root.actTab === "disk" ? ((prRow.modelData.ioKbs || 0).toFixed(0) + " KB/s") : (prRow.modelData.cpu.toFixed(1) + "%"); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
-                                        Text { width: 95; anchors.verticalCenter: parent.verticalCenter; text: prRow.modelData.rssMb + " MB"; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                        Text { width: parent.width - 240; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: prRow.modelData.name; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                        Text { width: 70; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: String(prRow.modelData.pid); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.65) : Qt.rgba(0, 0, 0, 0.65)); font.pixelSize: 12 }
+                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: root.actTab === "disk" ? ((prRow.modelData.ioKbs || 0).toFixed(0) + " KB/s") : (prRow.modelData.cpu.toFixed(1) + "%"); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                        Text { width: 95; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: prRow.modelData.rssMb + " MB"; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                     }
                                     MouseArea { anchors.fill: parent; onClicked: root.actSelectedPid = prRow.modelData.pid }
                                 }
@@ -581,6 +587,7 @@ Scope {
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 210; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: root.actError !== "" ? root.actError : (filteredProcs.length + " " + I18n.tr("processes shown"))
                                 color: root.actError !== "" ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64)); font.pixelSize: 12
                             }
@@ -589,7 +596,7 @@ Scope {
                                 Rectangle {
                                     height: 28; radius: 8; width: actTerm.implicitWidth + 18
                                     color: root.actSelectedPid > 0 ? (root.darkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)) : Qt.rgba(1, 1, 1, 0.06)
-                                    Text { id: actTerm; anchors.centerIn: parent; text: I18n.tr("Quit"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                                    Text { id: actTerm; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Quit"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                                     MouseArea {
                                         anchors.fill: parent; enabled: root.actSelectedPid > 0; cursorShape: Qt.PointingHandCursor
                                         onClicked: root.actKill("-TERM")
@@ -598,7 +605,7 @@ Scope {
                                 Rectangle {
                                     height: 28; radius: 8; width: actForce.implicitWidth + 18
                                     color: root.actSelectedPid > 0 ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.06))
-                                    Text { id: actForce; anchors.centerIn: parent; text: root.actArmedPid > 0 ? (I18n.tr("Confirm: ") + root.actArmedName) : I18n.tr("Force Quit"); color: root.actSelectedPid > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    Text { id: actForce; anchors.centerIn: parent; textFormat: Text.PlainText; text: root.actArmedPid > 0 ? (I18n.tr("Confirm: ") + root.actArmedName) : I18n.tr("Force Quit"); color: root.actSelectedPid > 0 || root.darkMode ? "#FFFFFF" : Qt.rgba(0, 0, 0, 0.35); font.pixelSize: 12; font.weight: Font.DemiBold }
                                     MouseArea {
                                         anchors.fill: parent; enabled: root.actSelectedPid > 0; cursorShape: Qt.PointingHandCursor
                                         onClicked: root.actForceQuit()

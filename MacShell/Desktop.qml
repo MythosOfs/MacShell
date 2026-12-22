@@ -1138,12 +1138,14 @@ Scope {
                             width: parent.width; height: 24
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: root.activeStack ? (root.activeStack.stackName + " (" + root.activeStack.stackCount + ")") : ""
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
                             }
                             Text {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Close"); color: root.accent; font.pixelSize: 12
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.activeStack = null }
                             }
@@ -1161,12 +1163,14 @@ Scope {
                                         color: dscRowMa.containsMouse ? root.accent : "transparent"
                                         Text {
                                             x: 10; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 78; elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: dscRow.modelData.name
                                             color: dscRowMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                             font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 12
                                         }
                                         Text {
                                             anchors.right: parent.right; anchors.rightMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Preview"); color: dscRowMa.containsMouse ? "#FFFFFF" : root.accent; font.pixelSize: 11
                                             MouseArea {
                                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
@@ -1462,6 +1466,7 @@ Scope {
                             spacing: Math.round(4 * previewSheet.k)
                             Text {
                                 width: parent.width
+                                textFormat: Text.PlainText
                                 text: previewSheet.item ? (previewSheet.item.isApp ? previewSheet.item.name.replace(/\.desktop$/i, "") : previewSheet.item.name) : ""
                                 color: previewSheet.fg
                                 font.family: root.fam; font.weight: Font.DemiBold; font.pixelSize: Math.max(11, Math.round(15 * previewSheet.k))
@@ -1469,6 +1474,7 @@ Scope {
                             }
                             Text {
                                 width: parent.width
+                                textFormat: Text.PlainText
                                 text: previewSheet.item ? root.kindOf(previewSheet.item, root.info) : ""
                                 color: previewSheet.fg2
                                 font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * previewSheet.k))
@@ -1489,6 +1495,7 @@ Scope {
                                     Text {
                                         width: Math.round(88 * previewSheet.k)
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: pr.modelData[0]
                                         color: previewSheet.fg2
                                         font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * previewSheet.k))
@@ -1497,6 +1504,7 @@ Scope {
                                         x: Math.round(92 * previewSheet.k)
                                         width: parent.width - x
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: pr.modelData[1]
                                         color: previewSheet.fg
                                         font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * previewSheet.k))
@@ -1650,6 +1658,7 @@ Scope {
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     y: Math.round(52 * glyphSheet.k)
                                     width: parent.width - 4; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: gcell.modelData === "" ? I18n.tr("Default") : gcell.modelData.charAt(0).toUpperCase() + gcell.modelData.slice(1)
                                     color: glyphSheet.fg2
                                     font.family: root.fam; font.pixelSize: Math.max(8, Math.round(11 * glyphSheet.k))
@@ -1750,6 +1759,7 @@ Scope {
                             visible: emojiSheet.current !== ""
                             x: heroImg.x + Math.round((heroImg.width - width) / 2)
                             y: heroImg.y + Math.round(heroImg.height * 0.30)
+                            textFormat: Text.PlainText
                             text: emojiSheet.current
                             font.pixelSize: Math.round(hero.isz * 0.46)
                             renderType: Text.QtRendering
@@ -1759,6 +1769,7 @@ Scope {
                             width: parent.width - 2 * x
                             horizontalAlignment: Text.AlignHCenter
                             elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
                             text: emojiSheet.items.length > 1 ? (emojiSheet.items.length + " " + I18n.tr("folders"))
                                                               : (emojiSheet.items.length === 1 ? emojiSheet.items[0].name : "")
                             color: emojiSheet.fg2
@@ -1800,6 +1811,7 @@ Scope {
                             Text {
                                 visible: emojiIn.text === ""
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Search, or paste an emoji")
                                 color: emojiSheet.fg2
                                 font: emojiIn.font
@@ -1815,6 +1827,7 @@ Scope {
                                             : (pbMa.containsMouse ? (root.darkMode ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.12)) : emojiSheet.pillBg)
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.tr("Paste")
                             color: emojiSheet.fg
                             font.family: root.fam; font.weight: Font.Medium; font.pixelSize: Math.max(10, Math.round(13 * emojiSheet.k))
@@ -1843,6 +1856,7 @@ Scope {
                                     }
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: modelData
                                         opacity: emojiSheet.cat === index ? 1 : 0.62
                                         font.pixelSize: Math.max(10, Math.round(16 * emojiSheet.k))
@@ -1855,6 +1869,7 @@ Scope {
                             visible: emojiSheet.searching
                             anchors.verticalCenter: parent.verticalCenter
                             x: Math.round(4 * emojiSheet.k)
+                            textFormat: Text.PlainText
                             text: emojiSheet.shown.length === 0 ? I18n.tr("No emoji found") : (emojiSheet.shown.length + " " + I18n.tr("results"))
                             color: emojiSheet.fg2
                             font.family: root.fam; font.pixelSize: Math.max(9, Math.round(12 * emojiSheet.k))
@@ -1889,6 +1904,7 @@ Scope {
                             }
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: ec.modelData
                                 font.pixelSize: Math.max(10, Math.round(22 * emojiSheet.k))
                                 renderType: Text.QtRendering
@@ -1908,6 +1924,7 @@ Scope {
                         color: live && rmMa.containsMouse ? Qt.rgba(1, 0.27, 0.23, 0.26) : Qt.rgba(1, 0.27, 0.23, 0.14)
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.tr("Remove Emoji")
                             color: "#FF6A5F"
                             font.family: root.fam; font.weight: Font.Medium; font.pixelSize: Math.max(10, Math.round(13 * emojiSheet.k))
@@ -1921,6 +1938,7 @@ Scope {
                         color: dnMa.pressed ? Qt.darker(root.accent, 1.2) : root.accent
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.tr("Done")
                             color: "white"
                             font.family: root.fam; font.weight: Font.DemiBold; font.pixelSize: Math.max(10, Math.round(13 * emojiSheet.k))

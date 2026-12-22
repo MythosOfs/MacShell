@@ -82,17 +82,20 @@ Column {
                 spacing: 6
                 Text {
                     width: parent.width; elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: wpPane.curPath !== "" ? wpPane.nameOf(wpPane.curPath) : I18n.tr("No wallpaper")
                     color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 15; font.weight: Font.DemiBold
                 }
                 Text {
                     width: parent.width
+                    textFormat: Text.PlainText
                     text: wpPane.curVideo !== "" ? I18n.tr("Animated wallpaper") : I18n.tr("Picture")
                     color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                 }
                 Text {
                     width: parent.width; wrapMode: Text.WordWrap
                     visible: wpPane.curVideo !== ""
+                    textFormat: Text.PlainText
                     text: I18n.tr("Plays on every display and pauses behind fullscreen windows. The Liquid Glass and the lock screen use it too.")
                     color: pal.text3; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
                 }
@@ -214,6 +217,7 @@ Column {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Desktop") + " " + spTile.modelData
                         color: spTile.front ? pal.accent : pal.text2
                         font.family: root.fontForWeight(spTile.front ? Font.DemiBold : Font.Normal, pal.fam); font.pixelSize: 11
@@ -251,6 +255,7 @@ Column {
             spacing: 8
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: "⌕"
                 color: pal.text3
                 font.family: Fonts.forWeight(Font.Normal, pal.fam); font.pixelSize: 19
@@ -273,6 +278,7 @@ Column {
                 Text {
                     anchors.fill: parent
                     verticalAlignment: Text.AlignVCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("Search wallpapers")
                     color: pal.text3
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
@@ -284,6 +290,7 @@ Column {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 visible: wpSearchInput.text !== ""
+                textFormat: Text.PlainText
                 text: "×"
                 color: pal.text2
                 font.family: Fonts.forWeight(Font.Normal, pal.fam); font.pixelSize: 18
@@ -368,6 +375,7 @@ Column {
                             Text {
                                 id: wtBadge
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("\u25B6  Animated")
                                 color: "white"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 9; font.weight: Font.DemiBold
                             }
@@ -395,6 +403,7 @@ Column {
                             color: Qt.rgba(0, 0, 0, wtFavMa.containsMouse ? 0.72 : 0.52)
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: wt.modelData.fav ? "★" : "☆"
                                 color: wt.modelData.fav ? "#ffd60a" : "white"
                                 font.family: Fonts.forWeight(Font.Normal, pal.fam); font.pixelSize: 16
@@ -413,6 +422,7 @@ Column {
                     width: parent.width - 10
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideMiddle
+                    textFormat: Text.PlainText
                     text: wt.modelData.name
                     color: wt.cur ? pal.text : pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11

@@ -39,6 +39,7 @@ Column {
                 Text {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("General")
                     color: pal.text
                     font.family: root.fontForWeight(Font.DemiBold, pal.fam)
@@ -50,6 +51,7 @@ Column {
                     anchors.horizontalCenter: parent.horizontalCenter
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.WordWrap
+                    textFormat: Text.PlainText
                     text: I18n.tr("Manage the language, which parts of the shell are shown, and software updates.")
                     color: pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam)

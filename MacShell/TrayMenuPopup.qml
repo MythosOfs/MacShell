@@ -102,6 +102,7 @@ import "shared/I18n.js" as I18n
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - 24
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: "\u2039  " + (uiRef.trayStack.length > 0 ? trayPop.clean(uiRef.trayStack[uiRef.trayStack.length - 1].text) : "")
                                     color: backMa.containsMouse ? "white" : panelPalRef.fg
                                     font.family: barRef.fontForWeight(Font.DemiBold, panelPalRef.fam); font.pixelSize: 13; font.weight: Font.DemiBold
@@ -148,6 +149,7 @@ import "shared/I18n.js" as I18n
                                         visible: !te.isSep && te.modelData.buttonType !== QsMenuButtonType.None && te.modelData.checkState === Qt.Checked
                                         x: 10
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: te.modelData.buttonType === QsMenuButtonType.RadioButton ? I18n.tr("\u25CF") : "\u2713"
                                         color: te.hot ? "white" : (te.live ? panelPalRef.fg : panelPalRef.fg2)
                                         font.family: barRef.fontForWeight(Font.Normal, panelPalRef.fam)
@@ -169,6 +171,7 @@ import "shared/I18n.js" as I18n
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: parent.width - x - 12 - (te.modelData.hasChildren ? 14 : 0)
                                         elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: te.isSep ? "" : trayPop.clean(te.modelData.text)
                                         color: te.hot ? "white" : (te.live ? panelPalRef.fg : panelPalRef.fg2)
                                         font.family: barRef.fontForWeight(Font.Normal, panelPalRef.fam)
@@ -179,6 +182,7 @@ import "shared/I18n.js" as I18n
                                         anchors.right: parent.right
                                         anchors.rightMargin: 10
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: "\u203A"
                                         color: te.hot ? "white" : panelPalRef.fg2
                                         font.family: barRef.fontForWeight(Font.Normal, panelPalRef.fam); font.pixelSize: 15

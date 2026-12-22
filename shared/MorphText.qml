@@ -77,6 +77,7 @@ Item {
             anchors.fill: parent
             opacity: 1 - ly.fx
             visible: opacity > 0.001
+            textFormat: Text.PlainText
             text: ly.text
             horizontalAlignment: Text.AlignLeft
             elide: mt.elide
@@ -99,6 +100,7 @@ Item {
                 Text {
                     x: pbox.pad; y: pbox.pad
                     width: ly.width; height: ly.height
+                    textFormat: Text.PlainText
                     text: ly.text
                     elide: mt.elide
                     font: mt.font

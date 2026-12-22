@@ -230,12 +230,14 @@ Item {
                     spacing: 0
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.cpuPct + "%"
                         font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Bold
                         color: w.dark ? "#FFFFFF" : "#1D1D1F"
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "CPU"
                         font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                         color: "#007AFF"
@@ -257,12 +259,14 @@ Item {
                     spacing: 0
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.gpuPct + "%"
                         font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Bold
                         color: w.dark ? "#FFFFFF" : "#1D1D1F"
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "GPU"
                         font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                         color: "#30B0C7"
@@ -284,12 +288,14 @@ Item {
                     spacing: 0
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.ramPct + "%"
                         font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Bold
                         color: w.dark ? "#FFFFFF" : "#1D1D1F"
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "RAM"
                         font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                         color: "#BF5AF2"
@@ -311,12 +317,14 @@ Item {
                     spacing: 0
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.diskPct + "%"
                         font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Bold
                         color: w.dark ? "#FFFFFF" : "#1D1D1F"
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "DISK"
                         font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                         color: "#FF9500"
@@ -357,12 +365,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.cpuPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "CPU"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#007AFF"
@@ -371,6 +381,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "Usage"
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -389,12 +400,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.ramPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "RAM"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#BF5AF2"
@@ -403,6 +416,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.ramUsed
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -434,6 +448,7 @@ Item {
                         Text {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: "Storage " + w.diskPct + "%"
                             font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
@@ -441,6 +456,7 @@ Item {
                         Text {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: w.diskFree + " free"
                             font.family: w.fam; font.pixelSize: 9.5 * w.s
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -473,12 +489,14 @@ Item {
                             spacing: 2 * w.s
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.gpuPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: "#30B0C7"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "GPU"
                                 font.family: w.fam; font.pixelSize: 8 * w.s; font.weight: Font.Medium
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -497,12 +515,14 @@ Item {
                             spacing: 2 * w.s
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.tempVal + "°C"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.tempVal >= 75 ? "#FF3B30" : (w.dark ? "#FFFFFF" : "#1D1D1F")
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "Thermal"
                                 font.family: w.fam; font.pixelSize: 8 * w.s; font.weight: Font.Medium
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -523,6 +543,7 @@ Item {
                             width: parent.width - 4 * w.s
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.netSpeed
                                 font.family: w.fam; font.pixelSize: 8.5 * w.s; font.weight: Font.Bold
                                 color: "#34C759"
@@ -532,6 +553,7 @@ Item {
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "Net"
                                 font.family: w.fam; font.pixelSize: 8 * w.s; font.weight: Font.Medium
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -564,6 +586,7 @@ Item {
                 Text {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: "Activity Monitor"
                     font.family: w.fam
                     font.pixelSize: 13.5 * w.s
@@ -573,6 +596,7 @@ Item {
                 Text {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: "System Overview"
                     font.family: w.fam
                     font.pixelSize: 10.5 * w.s
@@ -599,12 +623,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.cpuPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "CPU"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#007AFF"
@@ -613,6 +639,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "Processor"
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -633,12 +660,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.gpuPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "GPU"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#30B0C7"
@@ -647,6 +676,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: "Graphics"
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -667,12 +697,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.ramPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "RAM"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#BF5AF2"
@@ -681,6 +713,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.ramUsed
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -701,12 +734,14 @@ Item {
                             spacing: 0
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: w.diskPct + "%"
                                 font.family: w.fam; font.pixelSize: 11.5 * w.s; font.weight: Font.Bold
                                 color: w.dark ? "#FFFFFF" : "#1D1D1F"
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: "DISK"
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#FF9500"
@@ -715,6 +750,7 @@ Item {
                     }
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: w.diskFree
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -744,6 +780,7 @@ Item {
                             Text {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: "Memory (RAM)"
                                 font.family: w.fam; font.pixelSize: 11 * w.s; font.weight: Font.DemiBold
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
@@ -751,6 +788,7 @@ Item {
                             Text {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: w.ramUsed + " / " + w.ramTotal
                                 font.family: w.fam; font.pixelSize: 10 * w.s
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.5) : Qt.rgba(0, 0, 0, 0.5)
@@ -777,6 +815,7 @@ Item {
                             Text {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: "Storage"
                                 font.family: w.fam; font.pixelSize: 11 * w.s; font.weight: Font.DemiBold
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
@@ -784,6 +823,7 @@ Item {
                             Text {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: w.diskFree + " free / " + w.diskTotal + " total"
                                 font.family: w.fam; font.pixelSize: 10 * w.s
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.5) : Qt.rgba(0, 0, 0, 0.5)
@@ -818,12 +858,14 @@ Item {
                         spacing: 3 * w.s
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: w.tempVal + "°C"
                             font.family: w.fam; font.pixelSize: 13 * w.s; font.weight: Font.Bold
                             color: w.tempVal >= 75 ? "#FF3B30" : (w.dark ? "#FFFFFF" : "#1D1D1F")
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: "Thermal"
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -844,6 +886,7 @@ Item {
                         width: parent.width - 6 * w.s
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: w.netSpeed
                             font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Bold
                             color: "#34C759"
@@ -853,6 +896,7 @@ Item {
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: "Network Speed"
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -871,12 +915,14 @@ Item {
                         spacing: 3 * w.s
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: w.cpuPct < 30 ? "Light" : (w.cpuPct < 70 ? "Moderate" : "Heavy")
                             font.family: w.fam; font.pixelSize: 12 * w.s; font.weight: Font.Bold
                             color: w.cpuPct < 70 ? "#007AFF" : "#FF9500"
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: "System Load"
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)

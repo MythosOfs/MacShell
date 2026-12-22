@@ -25,6 +25,7 @@ Item {
     Text {
         id: probe
         visible: false
+        textFormat: Text.PlainText
         text: m.text
         font.family: m.fam
         font.pixelSize: m.pixelSize
@@ -41,6 +42,7 @@ Item {
             x: m.startPad + m.scrollX
             spacing: m.gap
             Text {
+                textFormat: Text.PlainText
                 text: m.text
                 color: m.color
                 height: strip.height
@@ -51,6 +53,7 @@ Item {
             }
             Text {
                 visible: m.overflow
+                textFormat: Text.PlainText
                 text: m.text
                 color: m.color
                 height: strip.height

@@ -149,6 +149,7 @@ PanelWindow {
                     Text {
                         id: inputCode
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: barRef.keyboardLayout
                         color: palRef.fg
                         font.family: barRef.fontForWeight(Font.Bold, palRef.fam); font.pixelSize: 11; font.weight: Font.Bold
@@ -156,6 +157,7 @@ PanelWindow {
                 }
                 Text {
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr(OsdKinds.label(barRef.osdKind, barRef.osdValue, barRef.osdText))
                     color: palRef.fg
                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 14; font.weight: Font.DemiBold

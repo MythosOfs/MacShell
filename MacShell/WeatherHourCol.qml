@@ -11,6 +11,7 @@ Column {
     Text {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
         text: hc.info.h
         color: hc.wd.fgHour
         font.family: Fonts.forWeight(Font.DemiBold, hc.wd.fam)
@@ -30,6 +31,7 @@ Column {
     Text {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
+        textFormat: Text.PlainText
         text: hc.info.t + hc.wd.unitSuffix
         color: hc.wd.fg
         font.family: Fonts.forWeight(Font.DemiBold, hc.wd.fam)

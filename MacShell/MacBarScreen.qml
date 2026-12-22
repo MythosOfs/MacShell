@@ -1262,6 +1262,7 @@ Scope {
                                         id: tl
                                         visible: mt.modelData.id !== "apple" && mt.modelData.id !== "hub"
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: I18n.tr(mt.modelData.label)
                                         color: barBpal.fg
                                         font.family: mt.activeApp ? Fonts.forWeight((mt.activeApp ? Font.DemiBold : Font.Normal), barRef.boldFontFamily)
@@ -1311,6 +1312,7 @@ Scope {
                                     }
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: "" + wsi.modelData
                                         color: wsi.cur ? barBpal.fg : (wsi.busy ? barBpal.fg2 : barBpal.fg3)
                                         font.family: barRef.fontForWeight((wsi.cur ? Font.DemiBold : Font.Normal), barBpal.fam)
@@ -1512,6 +1514,7 @@ Scope {
                                 color: "#FF453A"
                                 Text {
                                     id: hideBadgeT; anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: "\u00d7 " + I18n.tr("Hide")
                                     color: "#FFFFFF"; font.pixelSize: 10; font.weight: Font.DemiBold
                                 }
@@ -1678,6 +1681,7 @@ Scope {
                                     width: kbTxt.implicitWidth + 1; height: kbTxt.implicitHeight
                                     Text {
                                         x: 0.4; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: barRef.keyboardLayout
                                         color: barBpal.fg
                                         font.family: barRef.fontForWeight(Font.Bold, barBpal.fam); font.pixelSize: 12; font.weight: Font.Bold
@@ -1685,6 +1689,7 @@ Scope {
                                     Text {
                                         id: kbTxt
                                         x: 0; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: barRef.keyboardLayout
                                         color: barBpal.fg
                                         font.family: barRef.fontForWeight(Font.Bold, barBpal.fam); font.pixelSize: 12; font.weight: Font.Bold
@@ -1939,6 +1944,7 @@ Scope {
                             anchors.centerIn: parent
                             width: Math.min(implicitWidth, 300)
                             elide: Text.ElideRight
+                            textFormat: Text.PlainText
                             text: ui.tipText
                             color: barPanelPal.fg
                             font.family: barRef.fontForWeight(Font.Medium, barPanelPal.fam); font.pixelSize: 12; font.weight: Font.Medium

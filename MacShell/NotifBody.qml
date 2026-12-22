@@ -220,6 +220,7 @@ Item {
                     Text {
                         id: repLbl
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: I18n.tr("Reply")
                         color: nb.t.fg
                         font.family: barCtx.fontForWeight(Font.Medium, nb.t.fam); font.pixelSize: 12; font.weight: Font.Medium
@@ -278,6 +279,7 @@ Item {
                     Text {
                         id: sendLbl
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: I18n.tr("Send")
                         color: replyInput.text.trim() !== "" ? "white" : nb.t.fg2
                         font.family: barCtx.fontForWeight(Font.Medium, nb.t.fam); font.pixelSize: 12; font.weight: Font.Medium
@@ -297,6 +299,7 @@ Item {
             visible: nb.showTime && !nb.showClose
             anchors.right: parent.right; anchors.rightMargin: 14
             y: 15
+            textFormat: Text.PlainText
             text: nb.agoText
             color: nb.t.fg2
             font.family: barCtx.fontForWeight(Font.Normal, nb.t.fam); font.pixelSize: 12

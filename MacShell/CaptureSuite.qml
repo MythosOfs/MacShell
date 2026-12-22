@@ -253,6 +253,7 @@ Scope {
                     border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.22)
                     Text {
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: I18n.tr("Capturing in ") + root.countdown + "s"
                         color: "#FFFFFF"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13
                     }
@@ -289,6 +290,7 @@ Scope {
                                 color: tbMa.containsMouse ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
                                 Text {
                                     id: tbLbl; anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: tbBtn.modelData.label
                                     color: tbMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                     font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 12
@@ -309,6 +311,7 @@ Scope {
                             color: (optMa.containsMouse || root.optionsOpen) ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.08) : Qt.rgba(0, 0, 0, 0.05))
                             Text {
                                 id: optLbl; anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Options") + "  \u25BE"
                                 color: (optMa.containsMouse || root.optionsOpen) ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                 font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 12
@@ -367,6 +370,7 @@ Scope {
                                 Text {
                                     visible: orow.modelData.h !== undefined
                                     x: 22; anchors.bottom: parent.bottom; anchors.bottomMargin: 3
+                                    textFormat: Text.PlainText
                                     text: orow.modelData.h || ""
                                     color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                                     font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 11
@@ -377,12 +381,13 @@ Scope {
                                     color: ormA.containsMouse ? root.accent : "transparent"
                                     Text {
                                         x: 7; anchors.verticalCenter: parent.verticalCenter
-                                        visible: !!orow.modelData.c; text: "\u2713"
+                                        visible: !!orow.modelData.c; textFormat: Text.PlainText; text: "\u2713"
                                         color: ormA.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                         font.pixelSize: 12
                                     }
                                     Text {
                                         x: 22; width: parent.width - 30; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: orow.modelData.l || ""; elide: Text.ElideRight
                                         color: ormA.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                         font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 13
@@ -452,13 +457,13 @@ Scope {
                     Rectangle {
                         height: 22; radius: 7; width: thEd.implicitWidth + 12
                         color: thEdMa.containsMouse ? root.accent : Qt.rgba(0.08, 0.08, 0.10, 0.88)
-                        Text { id: thEd; anchors.centerIn: parent; text: I18n.tr("Markup"); color: "#FFFFFF"; font.pixelSize: 11 }
+                        Text { id: thEd; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Markup"); color: "#FFFFFF"; font.pixelSize: 11 }
                         MouseArea { id: thEdMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.openMarkup(root.thumbPath) }
                     }
                     Rectangle {
                         height: 22; radius: 7; width: thCp.implicitWidth + 12
                         color: thCpMa.containsMouse ? root.accent : Qt.rgba(0.08, 0.08, 0.10, 0.88)
-                        Text { id: thCp; anchors.centerIn: parent; text: I18n.tr("Copy"); color: "#FFFFFF"; font.pixelSize: 11 }
+                        Text { id: thCp; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Copy"); color: "#FFFFFF"; font.pixelSize: 11 }
                         MouseArea { id: thCpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\"", "sh", root.thumbPath]); root.dismissThumbnail(); } }
                     }
                     Rectangle {
@@ -521,7 +526,7 @@ Scope {
                                 id: mTool; required property var modelData
                                 height: 28; radius: 8; width: mtL.implicitWidth + 16
                                 color: root.markupTool === mTool.modelData.id ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07))
-                                Text { id: mtL; anchors.centerIn: parent; text: mTool.modelData.label; color: root.markupTool === mTool.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                Text { id: mtL; anchors.centerIn: parent; textFormat: Text.PlainText; text: mTool.modelData.label; color: root.markupTool === mTool.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.markupTool = mTool.modelData.id }
                             }
                         }
@@ -553,7 +558,7 @@ Scope {
                         Rectangle {
                             height: 28; radius: 8; width: mkUndo.implicitWidth + 14
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
-                            Text { id: mkUndo; anchors.centerIn: parent; text: I18n.tr("Undo"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                            Text { id: mkUndo; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Undo"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
@@ -566,7 +571,7 @@ Scope {
                         }
                         Rectangle {
                             height: 28; radius: 8; width: mkSave.implicitWidth + 18; color: root.accent
-                            Text { id: mkSave; anchors.centerIn: parent; text: I18n.tr("Save & Copy"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            Text { id: mkSave; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Save & Copy"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
@@ -591,7 +596,7 @@ Scope {
                         Rectangle {
                             height: 28; radius: 8; width: mkClose.implicitWidth + 14
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
-                            Text { id: mkClose; anchors.centerIn: parent; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                            Text { id: mkClose; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closeMarkup() }
                         }
                     }

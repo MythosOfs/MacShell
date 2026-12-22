@@ -591,6 +591,7 @@ Scope {
                     spacing: 8
 
                     Text {
+                        textFormat: Text.PlainText
                         text: I18n.tr("Move & Resize")
                         color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.50)
                         font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -669,6 +670,7 @@ Scope {
                             color: actMa.containsMouse ? (root.dock ? root.dock.accent : "#0A84FF") : "transparent"
                             Text {
                                 anchors { left: parent.left; leftMargin: 8; verticalCenter: parent.verticalCenter }
+                                textFormat: Text.PlainText
                                 text: modelData.label
                                 color: actMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#F5F5F7" : "#1D1D1F")
                                 font.family: root.fam

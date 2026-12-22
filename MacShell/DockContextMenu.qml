@@ -81,6 +81,7 @@ DockGlassPanel {
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - 2 * Math.round(11 * menu.k)
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: mi.isSep ? "" : (mi.armedNow ? I18n.tr("Click again to confirm") : I18n.tr(mi.modelData.label))
                                     color: (!mi.isSep && !mi.off && mia.containsMouse) ? "white"
                                          : (mi.off ? (menu.dark ? Qt.rgba(1, 1, 1, 0.30) : Qt.rgba(0, 0, 0, 0.28))

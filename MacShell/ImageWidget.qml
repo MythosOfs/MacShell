@@ -52,6 +52,7 @@ Item {
             width: parent.width - 24
             horizontalAlignment: Text.AlignHCenter
             wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: w.mediaUrl.toString() === "" ? I18n.tr("No image") : (img.status === Image.Loading ? "" : I18n.tr("Image not found"))
             color: w.darkGlass ? Qt.rgba(1, 1, 1, 0.5) : Qt.rgba(0, 0, 0, 0.45)
             font.family: w.fam

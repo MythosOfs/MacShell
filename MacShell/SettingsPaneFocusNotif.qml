@@ -183,6 +183,7 @@ Loader {
                                 border.width: 1; border.color: picked ? pal.accent : pal.cardBorder
                                 Text {
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: fDayBtn.modelData
                                     color: fDayBtn.picked ? "white" : pal.text2
                                     font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold

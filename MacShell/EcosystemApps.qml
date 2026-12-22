@@ -104,12 +104,14 @@ Scope {
                             width: parent.width; height: 24
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("AirDrop & Continuity")
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold
                             }
                             Text {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Close"); color: root.accent; font.pixelSize: 12
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closeContinuity() }
                             }
@@ -126,7 +128,7 @@ Scope {
                                     id: cAct; required property var modelData
                                     height: 30; radius: 8; width: cActT.implicitWidth + 18
                                     color: cActMa.containsMouse ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
-                                    Text { id: cActT; anchors.centerIn: parent; text: cAct.modelData.label; color: cActMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                    Text { id: cActT; anchors.centerIn: parent; textFormat: Text.PlainText; text: cAct.modelData.label; color: cActMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                     MouseArea {
                                         id: cActMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
@@ -143,6 +145,7 @@ Scope {
                         Text {
                             visible: root.kdeDevices.length === 0
                             width: parent.width; wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: I18n.tr("No KDE Connect / GSConnect devices detected. Pair a device in KDE Connect or use LocalSend / scrcpy above.")
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55); font.pixelSize: 12
                         }
@@ -154,8 +157,8 @@ Scope {
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.06) : Qt.rgba(0, 0, 0, 0.04)
                                 Column {
                                     x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 1
-                                    Text { text: devRow.modelData.name; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                    Text { text: devRow.modelData.reachable ? I18n.tr("Connected") : I18n.tr("Offline"); color: devRow.modelData.reachable ? "#30D158" : "#8E8E93"; font.pixelSize: 11 }
+                                    Text { textFormat: Text.PlainText; text: devRow.modelData.name; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13; font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; text: devRow.modelData.reachable ? I18n.tr("Connected") : I18n.tr("Offline"); color: devRow.modelData.reachable ? "#30D158" : "#8E8E93"; font.pixelSize: 11 }
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
@@ -163,7 +166,7 @@ Scope {
                                         height: 24; radius: 6; width: cbTxt.implicitWidth + 12
                                         color: devRow.modelData.reachable ? root.accent : Qt.rgba(1, 1, 1, 0.10)
                                         opacity: devRow.modelData.reachable ? 1 : 0.45
-                                        Text { id: cbTxt; anchors.centerIn: parent; text: I18n.tr("Send Clipboard"); color: "#FFFFFF"; font.pixelSize: 11 }
+                                        Text { id: cbTxt; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Send Clipboard"); color: "#FFFFFF"; font.pixelSize: 11 }
                                         MouseArea {
                                             anchors.fill: parent; enabled: devRow.modelData.reachable; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                             onClicked: root.sendClipboardToDevice(devRow.modelData.id, devRow.modelData.name)
@@ -173,13 +176,13 @@ Scope {
                                         height: 24; radius: 6; width: rgTxt.implicitWidth + 12
                                         color: root.darkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.08)
                                         opacity: devRow.modelData.reachable ? 1 : 0.45
-                                        Text { id: rgTxt; anchors.centerIn: parent; text: I18n.tr("Ring"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
+                                        Text { id: rgTxt; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Ring"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
                                         MouseArea { anchors.fill: parent; enabled: devRow.modelData.reachable; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor; onClicked: Quickshell.execDetached(["kdeconnect-cli", "-d", devRow.modelData.id, "--ring"]) }
                                     }
                                 }
                             }
                         }
-                        Text { visible: root.continuityNotice !== ""; text: root.continuityNotice; color: "#30D158"; font.pixelSize: 12 }
+                        Text { visible: root.continuityNotice !== ""; textFormat: Text.PlainText; text: root.continuityNotice; color: "#30D158"; font.pixelSize: 12 }
                     }
                 }
             }
@@ -383,12 +386,14 @@ Scope {
                             width: parent.width; height: 28
                             Text {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Time Machine (Btrfs Snapshots)")
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold
                             }
                             Text {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Close"); color: root.accent; font.pixelSize: 12
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closeTimeMachine() }
                             }
@@ -409,8 +414,8 @@ Scope {
                                         color: root.tmSelected === index ? root.accent : "transparent"
                                         Column {
                                             x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 16
-                                            Text { width: parent.width; elide: Text.ElideRight; text: "#" + tmRow.modelData.id + " · " + tmRow.modelData.desc; color: root.tmSelected === tmRow.index ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12; font.weight: Font.DemiBold }
-                                            Text { width: parent.width; elide: Text.ElideRight; text: tmRow.modelData.date; color: root.tmSelected === tmRow.index ? Qt.rgba(1, 1, 1, 0.85) : "#8E8E93"; font.pixelSize: 10 }
+                                            Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: "#" + tmRow.modelData.id + " · " + tmRow.modelData.desc; color: root.tmSelected === tmRow.index ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12; font.weight: Font.DemiBold }
+                                            Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: tmRow.modelData.date; color: root.tmSelected === tmRow.index ? Qt.rgba(1, 1, 1, 0.85) : "#8E8E93"; font.pixelSize: 10 }
                                         }
                                         MouseArea { anchors.fill: parent; onClicked: { root.tmSelected = tmRow.index; root.tmBrowseCurrent(); } }
                                     }
@@ -418,6 +423,7 @@ Scope {
                                 Text {
                                     visible: root.tmSnapshots.length === 0
                                     anchors.centerIn: parent; width: parent.width - 24; wrapMode: Text.WordWrap; horizontalAlignment: Text.AlignHCenter
+                                    textFormat: Text.PlainText
                                     text: root.tmStatus !== "" ? root.tmStatus : I18n.tr("No Snapper or Timeshift snapshots found.")
                                     color: "#8E8E93"; font.pixelSize: 12
                                 }
@@ -446,7 +452,7 @@ Scope {
                                                 }
                                             }
                                         }
-                                        Text { anchors.verticalCenter: parent.verticalCenter; text: "/" + root.tmSubPath; color: "#8E8E93"; font.pixelSize: 12; elide: Text.ElideMiddle; width: parent.width - 70 }
+                                        Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "/" + root.tmSubPath; color: "#8E8E93"; font.pixelSize: 12; elide: Text.ElideMiddle; width: parent.width - 70 }
                                     }
                                     ListView {
                                         width: parent.width; height: parent.height - 32; clip: true
@@ -457,6 +463,7 @@ Scope {
                                             color: tmfMa.containsMouse ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.24) : "transparent"
                                             Text {
                                                 x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 150; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: (tmf.modelData.isDir ? "\ud83d\udcc1 " : "\ud83d\udcc4 ") + tmf.modelData.name
                                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12
                                             }
@@ -465,12 +472,12 @@ Scope {
                                                 Rectangle {
                                                     visible: !tmf.modelData.isDir
                                                     height: 22; radius: 5; width: tmPv.implicitWidth + 10; color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                                                    Text { id: tmPv; anchors.centerIn: parent; text: I18n.tr("Preview"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 10 }
+                                                    Text { id: tmPv; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Preview"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 10 }
                                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (root.hub && root.hub.quickLook) root.hub.quickLook.openPath(tmf.modelData.path); } }
                                                 }
                                                 Rectangle {
                                                     height: 22; radius: 5; width: tmRs.implicitWidth + 12; color: root.accent
-                                                    Text { id: tmRs; anchors.centerIn: parent; text: I18n.tr("Restore"); color: "#FFFFFF"; font.pixelSize: 10 }
+                                                    Text { id: tmRs; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Restore"); color: "#FFFFFF"; font.pixelSize: 10 }
                                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.tmRestoreFile(tmf.modelData.path, tmf.modelData.name) }
                                                 }
                                             }
@@ -488,7 +495,7 @@ Scope {
                                 }
                             }
                         }
-                        Text { visible: root.tmStatus !== ""; text: root.tmStatus; color: root.tmStatusOk ? "#30D158" : "#FF453A"; font.pixelSize: 12 }
+                        Text { visible: root.tmStatus !== ""; textFormat: Text.PlainText; text: root.tmStatus; color: root.tmStatusOk ? "#30D158" : "#FF453A"; font.pixelSize: 12 }
                     }
                 }
             }
@@ -678,6 +685,7 @@ Scope {
                             }
                             Text {
                                 x: 24; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Finder") + " \u2014 " + (root.finderTagFilter ? ("Tag: " + root.finderTagFilter) : root.finderDir)
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
@@ -686,7 +694,7 @@ Scope {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 height: 24; radius: 6; width: fnExtT.implicitWidth + 14
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                                Text { id: fnExtT; anchors.centerIn: parent; text: I18n.tr("Open External"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
+                                Text { id: fnExtT; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Open External"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
                                 MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["xdg-open", root.finderDir]); root.closeFinder(); } }
                             }
                         }
@@ -724,7 +732,7 @@ Scope {
                                     Column {
                                         id: fnSideCol
                                         width: parent.width; spacing: 1
-                                    Text { text: I18n.tr("Favorites"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Favorites"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
                                     Repeater {
                                         model: [
                                             { label: "Home", path: root.home },
@@ -737,12 +745,12 @@ Scope {
                                             id: favR; required property var modelData
                                             width: parent.width; height: 22; radius: 6
                                             color: root.finderDir === modelData.path && root.finderTagFilter === "" ? root.accent : "transparent"
-                                            Text { x: 8; anchors.verticalCenter: parent.verticalCenter; text: favR.modelData.label; color: root.finderDir === favR.modelData.path && root.finderTagFilter === "" ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                            Text { x: 8; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: favR.modelData.label; color: root.finderDir === favR.modelData.path && root.finderTagFilter === "" ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.finderNavigate(favR.modelData.path) }
                                         }
                                     }
                                     Item { width: 1; height: 4 }
-                                    Text { text: I18n.tr("Tags"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Tags"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
                                     Repeater {
                                         model: Eco.FINDER_TAGS
                                         delegate: Rectangle {
@@ -752,7 +760,7 @@ Scope {
                                             Row {
                                                 x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 7
                                                 Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: tagF.modelData.color }
-                                                Text { text: tagF.modelData.name; color: root.finderTagFilter === tagF.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 11 }
+                                                Text { textFormat: Text.PlainText; text: tagF.modelData.name; color: root.finderTagFilter === tagF.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 11 }
                                             }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.finderTagFilter = root.finderTagFilter === tagF.modelData.id ? "" : tagF.modelData.id; root.finderSelected = null; } }
                                         }
@@ -782,7 +790,7 @@ Scope {
                                         id: pColR; required property var modelData
                                         width: ListView.view.width; height: 26; radius: 6
                                         color: root.finderDir === modelData.path ? Qt.rgba(root.accent.r, root.accent.g, root.accent.b, 0.32) : "transparent"
-                                        Text { x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 14; elide: Text.ElideRight; text: "\ud83d\udcc1 " + pColR.modelData.name; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                                        Text { x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 14; elide: Text.ElideRight; textFormat: Text.PlainText; text: "\ud83d\udcc1 " + pColR.modelData.name; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                                         MouseArea { anchors.fill: parent; onClicked: root.finderNavigate(pColR.modelData.path) }
                                     }
                                 }
@@ -805,6 +813,7 @@ Scope {
                                             x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6; width: parent.width - 16
                                             Text {
                                                 width: parent.width - 36; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: (cColR.modelData.isDir ? "\ud83d\udcc1 " : "\ud83d\udcc4 ") + cColR.modelData.name
                                                 color: cColR.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12
                                             }
@@ -860,11 +869,13 @@ Scope {
                                     }
                                     Text {
                                         width: parent.width; wrapMode: Text.WordWrap
+                                        textFormat: Text.PlainText
                                         text: root.finderSelected ? root.finderSelected.name : ""
                                         color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 14; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         width: parent.width; elide: Text.ElideMiddle
+                                        textFormat: Text.PlainText
                                         text: root.finderSelected ? root.finderSelected.path : ""
                                         color: "#8E8E93"; font.pixelSize: 10
                                     }
@@ -899,7 +910,7 @@ Scope {
                                             visible: modelData.id !== "markup" || !!(root.finderSelected && root.finderSelected.isImage)
                                             width: parent.width; height: 28; radius: 7
                                             color: qaMa.containsMouse ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06))
-                                            Text { anchors.centerIn: parent; text: qaBtn.modelData.label; color: qaMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: qaBtn.modelData.label; color: qaMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                             MouseArea {
                                                 id: qaMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                                 onClicked: {
@@ -921,6 +932,7 @@ Scope {
                                     width: parent.width - 16
                                     horizontalAlignment: Text.AlignHCenter
                                     wrapMode: Text.WordWrap
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Select a file to inspect")
                                     color: "#8E8E93"; font.pixelSize: 12
                                 }

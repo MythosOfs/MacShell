@@ -56,6 +56,7 @@ Item {
                                             anchors.centerIn: parent
                                             width: Math.min(implicitWidth, parent.width - 14)
                                             elide: Text.ElideRight
+                                            textFormat: Text.PlainText
                                             text: fanItem.modelData.name
                                             color: "#FFFFFF"
                                             font.family: app.fontForWeight(Font.Medium, app.fontFamily)
@@ -92,6 +93,7 @@ Item {
                                 border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.2)
                                 Text {
                                     id: fanOpenTxt; anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
                                     color: "#FFFFFF"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
                                 }
@@ -118,12 +120,14 @@ Item {
                                 Row {
                                     width: parent.width; spacing: 8
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: stackPop.folder ? stackPop.folder.name : ""
                                         color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
                                         font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Item { width: 1; height: 1 }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Open in Files \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); app.closeFolderStack(); } }
@@ -148,6 +152,7 @@ Item {
                                                 }
                                                 Text {
                                                     x: 4; y: 50; width: parent.width - 8; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                                                    textFormat: Text.PlainText
                                                     text: sgCell.modelData.name
                                                     color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
                                                     font.family: app.fontForWeight(Font.Normal, app.fontFamily); font.pixelSize: 10
@@ -170,11 +175,13 @@ Item {
                                 Row {
                                     width: parent.width; spacing: 8
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: stackPop.folder ? stackPop.folder.name : ""
                                         color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
                                         font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Text {
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Open \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); app.closeFolderStack(); } }
@@ -198,6 +205,7 @@ Item {
                                                 }
                                                 Text {
                                                     x: 30; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 38; elide: Text.ElideRight
+                                                    textFormat: Text.PlainText
                                                     text: slRow.modelData.name
                                                     color: slMa.containsMouse ? "#FFFFFF" : (app.darkMode ? "#FFFFFF" : "#1D1D1F")
                                                     font.family: app.fontForWeight(Font.Normal, app.fontFamily); font.pixelSize: 12

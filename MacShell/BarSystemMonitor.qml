@@ -31,6 +31,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.cpuUsage + "%"
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -49,6 +50,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.ramUsage + "%"
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -67,6 +69,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.gpuUsage + "%"
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -85,6 +88,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.diskUsage + "%"
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -103,6 +107,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.cpuTemp + "°C"
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium
@@ -121,6 +126,7 @@ Item {
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: barRef.netSpeed
                 color: barBpal.fg
                 font.family: barBpal.fam; font.pixelSize: 11; font.weight: Font.Medium

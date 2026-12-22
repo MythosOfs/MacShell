@@ -20,6 +20,7 @@ Item {
         Text {
             id: plText
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: pl.text
             color: pl.t.fg; font.family: barCtx.fontForWeight((pl.strong ? Font.DemiBold : Font.Normal), pl.t.fam); font.pixelSize: 12
             font.weight: pl.strong ? Font.DemiBold : Font.Normal

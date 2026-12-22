@@ -80,6 +80,7 @@ Item {
     Text {
         visible: b.badge !== ""
         anchors.centerIn: parent
+        textFormat: Text.PlainText
         text: b.badge
         color: b.col
         font.family: Fonts.forWeight(Font.Bold, b.wd.fam)

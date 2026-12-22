@@ -489,6 +489,7 @@ Scope {
                         Text {
                             id: snapTxt
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: root.zoneLabel(root.snapPreviewZone)
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                             font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -1003,6 +1004,7 @@ Scope {
                                             color: Qt.rgba(1, 1, 1, 0.24)
                                             Text {
                                                 anchors.centerIn: parent
+                                                textFormat: Text.PlainText
                                                 text: String(card.modelData.windows.length)
                                                 color: "#FFFFFF"
                                                 font.pixelSize: 10
@@ -1032,6 +1034,7 @@ Scope {
                                     border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.35)
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: "+"
                                         color: "#FFFFFF"
                                         font.pixelSize: 13
@@ -1219,6 +1222,7 @@ Scope {
 
                     Text {
                         anchors { left: parent.left; leftMargin: 14; verticalCenter: parent.verticalCenter }
+                        textFormat: Text.PlainText
                         text: I18n.tr("Quick Note")
                         color: root.darkMode ? "#FFD60A" : "#9A6700"
                         font.family: Fonts.forWeight(Font.DemiBold, root.fam)
@@ -1234,6 +1238,7 @@ Scope {
                             color: clrMa.containsMouse ? Qt.rgba(1, 1, 1, 0.16) : "transparent"
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Clear")
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(0, 0, 0, 0.65)
                                 font.pixelSize: 11
@@ -1248,6 +1253,7 @@ Scope {
                             color: xMa.containsMouse ? Qt.rgba(1, 0.37, 0.34, 0.9) : (root.darkMode ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.10))
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: "\u00d7"
                                 color: xMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                 font.pixelSize: 13
@@ -1265,6 +1271,7 @@ Scope {
                     TextArea {
                         id: qnEdit
                         text: root.quickNoteText
+                        textFormat: TextEdit.PlainText
                         wrapMode: TextEdit.Wrap
                         color: root.darkMode ? "#F5F5F7" : "#1D1D1F"
                         selectionColor: root.accent

@@ -92,6 +92,7 @@ Item {
         color: Qt.rgba(0.12, 0.12, 0.14, 0.86); border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.32)
         Text {
             id: stackBadgeTxt; anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: ic.isStack ? String(ic.item.stackCount || "") : ""
             color: "#FFFFFF"; font.pixelSize: 10; font.weight: Font.Bold
         }
@@ -102,6 +103,7 @@ Item {
         visible: ic.emoji !== ""
         anchors.horizontalCenter: img.horizontalCenter
         y: ic.pad + Math.round(ic.iconH * 0.34)
+        textFormat: Text.PlainText
         text: ic.emoji
         font.pixelSize: Math.round(ic.iconSize * 0.42)
         renderType: Text.QtRendering
@@ -114,6 +116,7 @@ Item {
         width: parent.width - 8
         horizontalAlignment: Text.AlignHCenter
         maximumLineCount: 2; wrapMode: Text.Wrap; elide: Text.ElideRight
+        textFormat: Text.PlainText
         text: ic.item ? (ic.item.isApp ? ic.item.name.replace(/\.desktop$/i, "") : ic.item.name) : ""
         color: "white"; font.family: ic.fam; font.pixelSize: 11
         layer.enabled: text !== ""

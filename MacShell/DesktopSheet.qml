@@ -59,6 +59,7 @@ Item {
             y: Math.round((sh.headH - height) / 2) + 1
             width: closeBtn.x - x - Math.round(10 * sh.k)
             elide: Text.ElideMiddle
+            textFormat: Text.PlainText
             text: sh.title
             color: sh.fg
             font.family: sh.fam

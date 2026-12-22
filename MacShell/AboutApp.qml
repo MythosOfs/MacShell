@@ -310,6 +310,7 @@ Scope {
                     wrapMode: Text.Wrap
                     maximumLineCount: 2
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: "MacShell"
                     color: pal.text
                     font.family: root.fontForWeight(Font.Bold, root.fam); font.pixelSize: 24; font.weight: Font.Bold
@@ -319,6 +320,7 @@ Scope {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     elide: Text.ElideRight
+                    textFormat: Text.PlainText
                     text: root.info.sub || ""
                     color: pal.text3
                     font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 12
@@ -339,6 +341,7 @@ Scope {
                                 width: 96
                                 horizontalAlignment: Text.AlignRight
                                 wrapMode: Text.Wrap
+                                textFormat: Text.PlainText
                                 text: modelData.k
                                 color: pal.text
                                 font.family: root.fontForWeight(Font.DemiBold, root.fam); font.pixelSize: 12; font.weight: Font.DemiBold
@@ -348,6 +351,7 @@ Scope {
                                 Text {
                                     width: parent.width
                                     wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
                                     text: modelData.v
                                     color: pal.text
                                     font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 12
@@ -356,6 +360,7 @@ Scope {
                                     visible: modelData.s !== ""
                                     width: parent.width
                                     wrapMode: Text.Wrap
+                                    textFormat: Text.PlainText
                                     text: modelData.s
                                     color: pal.text2
                                     font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 11
@@ -374,7 +379,7 @@ Scope {
                         width: moreTxt.implicitWidth + 30; height: 24; radius: 7
                         color: moreMa.pressed ? pal.btnDown : pal.btn
                         border.width: 1; border.color: pal.border
-                        Text { id: moreTxt; anchors.centerIn: parent; text: I18n.tr("More Info\u2026"); color: pal.text; font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 12 }
+                        Text { id: moreTxt; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("More Info\u2026"); color: pal.text; font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 12 }
                         MouseArea {
                             id: moreMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                             onClicked: {
@@ -391,6 +396,7 @@ Scope {
                     Text {
                         id: siteTxt
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: (root.info.osname || "Linux") + " " + I18n.tr("Website")
                         color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 11; font.underline: true
@@ -408,6 +414,7 @@ Scope {
                     width: parent.width
                     horizontalAlignment: Text.AlignHCenter
                     wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
                     text: "Linux® is a registered trademark of Linus Torvalds.\nMacShell 0.5.3"
                     color: pal.text3
                     font.family: root.fontForWeight(Font.Normal, root.fam); font.pixelSize: 10

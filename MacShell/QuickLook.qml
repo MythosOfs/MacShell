@@ -185,6 +185,7 @@ Scope {
                             anchors.centerIn: parent
                             width: parent.width - 190
                             horizontalAlignment: Text.AlignHCenter; elide: Text.ElideMiddle
+                            textFormat: Text.PlainText
                             text: root.fileName
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                             font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
@@ -202,6 +203,7 @@ Scope {
                             Keys.onEnterPressed: root.activate()
                             Text {
                                 id: qlOpenLbl; anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Open")
                                 color: qlOpenBtnMa.containsMouse ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F")
                                 font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 12
@@ -243,6 +245,7 @@ Scope {
                             TextArea {
                                 readOnly: true
                                 selectByMouse: true
+                                textFormat: TextEdit.PlainText
                                 wrapMode: TextEdit.Wrap
                                 text: (root.previewData && root.previewData.text) ? root.previewData.text : ""
                                 color: root.darkMode ? "#EAECEF" : "#1D1D1F"
@@ -262,6 +265,7 @@ Scope {
                             spacing: 10
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: root.previewError !== "" ? root.previewError
                                       : (root.loading ? I18n.tr("Loading preview\u2026")
                                       : (root.fileKind === "video" || root.fileKind === "audio"
@@ -274,6 +278,7 @@ Scope {
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: root.filePath
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                                 font.pixelSize: 12
@@ -292,6 +297,7 @@ Scope {
                         }
                         Text {
                             anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: {
                                 var sz = root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size) : "";
                                 return root.fileKind.toUpperCase() + (sz ? " \u00b7 " + sz : "");
@@ -301,6 +307,7 @@ Scope {
                         }
                         Text {
                             anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: I18n.tr("Space to close \u00b7 Return to open")
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                             font.pixelSize: 11

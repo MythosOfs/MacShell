@@ -360,6 +360,7 @@ Item {
             layer.sourceRect: Qt.rect(-12, -8, width + 24, height + 16)
             layer.effect: MultiEffect { blurEnabled: true; blurMax: 24; blur: Math.min(1, (1 - titleItem.opacity) * 0.9) }
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
             text: w.shownTitle
             elide: Text.ElideRight
             color: w.fg
@@ -521,6 +522,7 @@ Item {
                                     readonly property real prog: Math.max(0.0, Math.min(1.0, rawProg))
                                     readonly property bool activeNow: ln.cur && prog > 0.05 && prog < 0.96
 
+                                    textFormat: Text.PlainText
                                     text: modelData
                                     font.family: w.fam
                                     font.pixelSize: (w.isLarge ? (ln.cur ? 26 : 21) : (ln.cur ? 21 : 17)) * w.k
@@ -585,6 +587,7 @@ Item {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 visible: w.lyrics.length === 0
+                textFormat: Text.PlainText
                 text: w.lyricsState === "none" ? I18n.tr("No lyrics found") : I18n.tr("Searching for lyrics\u2026")
                 color: w.fg2
                 font.family: w.fam
@@ -649,6 +652,7 @@ Item {
             y: w.timeCY * w.k - height / 2
             height: 18 * w.k
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
             text: w.hasPlayer ? w.fmt(w.shownPos) : ""
             color: w.fg2
             font.family: w.fam
@@ -667,6 +671,7 @@ Item {
             y: w.timeCY * w.k - height / 2
             height: 18 * w.k
             verticalAlignment: Text.AlignVCenter
+            textFormat: Text.PlainText
             text: "\u2212" + w.fmt(Math.max(0, w.length - w.shownPos))
             color: w.fg2
             font.family: w.fam

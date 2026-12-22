@@ -84,7 +84,7 @@ Item {
                                 width: volFlick.width - 28
                                 spacing: 3
 
-                                Text { x: 4; text: I18n.tr("Output"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 3 }
+                                Text { x: 4; textFormat: Text.PlainText; text: I18n.tr("Output"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 3 }
                                 Item {
                                     width: parent.width; height: 32
                                     CCSlider {
@@ -112,9 +112,9 @@ Item {
                                         onClicked: barRef.chooseAudio(modelData)
                                     }
                                 }
-                                Text { visible: barRef.audioOutputs.length === 0; x: 4; text: I18n.tr("No output devices"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
+                                Text { visible: barRef.audioOutputs.length === 0; x: 4; textFormat: Text.PlainText; text: I18n.tr("No output devices"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
                                 Item { width: 1; height: 5 }
-                                Text { x: 4; text: I18n.tr("Apps"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 2 }
+                                Text { x: 4; textFormat: Text.PlainText; text: I18n.tr("Apps"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 2 }
                                 Repeater {
                                     model: barRef.appAudioKeys
                                     delegate: Item {
@@ -134,6 +134,7 @@ Item {
                                         width: volCol.width - 28; height: app ? 54 + tabsBox.fullH * tabsT : 0
                                         Text {
                                             x: 4; y: 0; width: parent.width - 8 - (tabsPill.visible ? tabsPill.width + 6 : 0)
+                                            textFormat: Text.PlainText
                                             text: (appRow.app ? appRow.app.name : "") + "  ·  " + Math.round(appRow.vol * 100) + "%"
                                             color: palRef.fg; elide: Text.ElideRight
                                             font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
@@ -153,6 +154,7 @@ Item {
                                                 spacing: 2
                                                 Text {
                                                     anchors.verticalCenter: parent.verticalCenter
+                                                    textFormat: Text.PlainText
                                                     text: barRef.heliumTabs.length
                                                     color: palRef.fg; font.features: { "tnum": 1 }
                                                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold
@@ -233,6 +235,7 @@ Item {
                                                                 Text {
                                                                     x: 23; width: parent.width - 23 - tabPct.width - 8
                                                                     anchors.verticalCenter: parent.verticalCenter
+                                                                    textFormat: Text.PlainText
                                                                     text: tabRow.tab ? tabRow.tab.title : ""
                                                                     color: palRef.fg; elide: Text.ElideRight; maximumLineCount: 1
                                                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
@@ -240,6 +243,7 @@ Item {
                                                                 Text {
                                                                     id: tabPct
                                                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                                                    textFormat: Text.PlainText
                                                                     text: Math.round(tabRow.vol * 100) + "%"
                                                                     color: palRef.fg2; font.features: { "tnum": 1 }
                                                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11
@@ -285,13 +289,13 @@ Item {
                                         }
                                     }
                                 }
-                                Text { visible: barRef.appAudioKeys.length === 0; x: 4; text: I18n.tr("No apps are playing audio"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11; topPadding: 2; bottomPadding: 4 }
+                                Text { visible: barRef.appAudioKeys.length === 0; x: 4; textFormat: Text.PlainText; text: I18n.tr("No apps are playing audio"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11; topPadding: 2; bottomPadding: 4 }
                                 Item { width: 1; height: 5 }
                                 Rectangle { width: parent.width; height: 1; color: palRef.sep }
                                 Item { width: 1; height: 5 }
                                 Item {
                                     width: parent.width; height: 32
-                                    Text { x: 4; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Input"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
+                                    Text { x: 4; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: I18n.tr("Input"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
                                     Rectangle {
                                         anchors.right: parent.right
                                         anchors.verticalCenter: parent.verticalCenter
@@ -327,7 +331,7 @@ Item {
                                         onClicked: barRef.chooseAudio(modelData)
                                     }
                                 }
-                                Text { visible: barRef.audioInputs.length === 0; x: 4; text: I18n.tr("No input devices"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
+                                Text { visible: barRef.audioInputs.length === 0; x: 4; textFormat: Text.PlainText; text: I18n.tr("No input devices"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; topPadding: 4; bottomPadding: 4 }
                             }
                         }
                         }

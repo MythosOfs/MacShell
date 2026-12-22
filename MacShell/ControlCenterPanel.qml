@@ -276,11 +276,13 @@ Item {
                                     Text {
                                         width: parent.width
                                         wrapMode: Text.WordWrap; maximumLineCount: 2; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Screen Mirroring"); color: mirBtn.fg
                                         font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         width: parent.width; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: barCtx.mirroringActive ? (barCtx.mirrorSource + " \u2192 " + barCtx.mirrorDest) : I18n.tr("Displays")
                                         color: mirBtn.fg2
                                         font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
@@ -457,6 +459,7 @@ Item {
                                     spacing: 1
                                     Text {
                                         width: parent.width; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: np.pl && np.pl.trackTitle ? np.pl.trackTitle : (np.wide ? I18n.tr("Not Playing") : I18n.tr("Now Playing"))
                                         color: np.pl ? ccPalCtx.fg : ccPalCtx.fg2
                                         font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
@@ -464,6 +467,7 @@ Item {
                                     Text {
                                         visible: np.pl !== null && np.pl !== undefined
                                         width: parent.width; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: np.pl && np.pl.trackArtist ? np.pl.trackArtist : ""
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
                                     }
@@ -540,11 +544,13 @@ Item {
                                     }
                                     Text {
                                         y: 16
+                                        textFormat: Text.PlainText
                                         text: np.hasLen ? np.fmt(np.pl.position) : "-:--"
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         y: 16; anchors.right: parent.right
+                                        textFormat: Text.PlainText
                                         text: np.hasLen ? "-" + np.fmt(Math.max(0, np.pl.length - np.pl.position)) : "--:--"
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
                                     }
@@ -560,6 +566,7 @@ Item {
                                     x: 14 + (uiCtx.ccEdit ? 14 : 0); y: 8
                                     Behavior on x { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                                     text: I18n.tr("Display")
+                                    textFormat: Text.PlainText
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
                                 HoverHandler { id: tileHovDisplay }
@@ -585,6 +592,7 @@ Item {
                                     x: 14 + (uiCtx.ccEdit ? 14 : 0); y: 8
                                     Behavior on x { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                                     text: I18n.tr("Sound")
+                                    textFormat: Text.PlainText
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
                                 HoverHandler { id: tileHovSound }
@@ -617,12 +625,14 @@ Item {
                                 radius: 26
                                 Text {
                                     x: 14; y: 8
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Keyboard Brightness")
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
                                 Text {
                                     visible: !barCtx.kbBrightAvailable
                                     anchors.right: parent.right; anchors.rightMargin: 14; y: 8
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Unavailable")
                                     color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 11
                                 }
@@ -743,6 +753,7 @@ Item {
                                         }
                                         Text {
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Focus")
                                             color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                         }
@@ -771,11 +782,13 @@ Item {
                                             spacing: 1
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr(fRow.modelData.name)
                                                 color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                             }
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: fRow.modelData.schedule && fRow.modelData.schedule.enabled
                                                       ? (fRow.modelData.schedule.start + " \u2013 " + fRow.modelData.schedule.end)
                                                       : (fRow.modelData.allowApps && fRow.modelData.allowApps.length > 0
@@ -788,6 +801,7 @@ Item {
                                             visible: fRow.active
                                             anchors.right: parent.right; anchors.rightMargin: 12
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("On")
                                             color: fRow.modelData.color; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                         }
@@ -804,6 +818,7 @@ Item {
                                     Rectangle { visible: fSetMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPalCtx.hover }
                                     Text {
                                         x: 8; anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Focus Settings\u2026")
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                     }
@@ -845,6 +860,7 @@ Item {
                                         }
                                         Text {
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: I18n.tr("Screen Mirroring")
                                             color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                         }
@@ -863,12 +879,14 @@ Item {
                                                           : (mMonMa.containsMouse && !isSource ? ccPalCtx.hover : Qt.rgba(1, 1, 1, ccPalCtx.dark ? 0.05 : 0.25))
                                         Text {
                                             x: 10; anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: mMonRow.modelData.name + " (" + mMonRow.modelData.width + "\u00d7" + mMonRow.modelData.height + ")"
                                             color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                         }
                                         Text {
                                             anchors.right: parent.right; anchors.rightMargin: 10
                                             anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: mMonRow.isSource ? I18n.tr("This Display") : (mMonRow.isMirrored ? I18n.tr("Stop") : I18n.tr("Mirror"))
                                             color: mMonRow.isMirrored ? barCtx.accent : ccPalCtx.fg2
                                             font.family: Fonts.forWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 11
@@ -897,6 +915,7 @@ Item {
                                         Rectangle { visible: castMa.containsMouse; anchors.fill: parent; radius: 8; color: ccPalCtx.hover }
                                         Text {
                                             x: 8; anchors.verticalCenter: parent.verticalCenter
+                                            textFormat: Text.PlainText
                                             text: castRow.modelData.label
                                             color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                         }
@@ -969,6 +988,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: Math.min(implicitWidth, privPill.width - x - 14 - (barCtx.recording ? 52 : 0))
                                         elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: ccPriv.names
                                         color: ccPalCtx.fg
                                         font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
@@ -996,6 +1016,7 @@ Item {
                                 Text {
                                     visible: barCtx.ccPlan.items.length === 0
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("No controls. Use Edit Controls to add some.")
                                     color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
                                 }
@@ -1237,6 +1258,7 @@ Item {
                                     Text {
                                         visible: ccQueryIn.text === ""
                                         anchors.verticalCenter: parent.verticalCenter
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("Search Controls")
                                         color: ccPalCtx.fg2; font: ccQueryIn.font
                                     }
@@ -1254,6 +1276,7 @@ Item {
                             Text {
                                 visible: uiCtx.ccEdit && uiCtx.ccQuery !== "" && ccSuggestCol.shown.length === 0 && ccAddRep.count === 0
                                 width: parent.width; horizontalAlignment: Text.AlignHCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("No Results")
                                 color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                             }
@@ -1270,6 +1293,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     leftPadding: 4
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Suggested")
                                     color: ccPalCtx.fg2
                                     font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
@@ -1305,6 +1329,7 @@ Item {
                                                 horizontalAlignment: Text.AlignHCenter
                                                 wrapMode: Text.WordWrap
                                                 maximumLineCount: 2
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr(sug.def.label)
                                                 color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 11
                                             }
@@ -1326,6 +1351,7 @@ Item {
                                 spacing: 8
                                 Text {
                                     leftPadding: 4
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Add Controls")
                                     color: ccPalCtx.fg2
                                     font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
@@ -1359,6 +1385,7 @@ Item {
                                                 }
                                                 Text {
                                                     anchors.verticalCenter: parent.verticalCenter
+                                                    textFormat: Text.PlainText
                                                     text: I18n.tr(chip.modelData.label)
                                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
                                                 }

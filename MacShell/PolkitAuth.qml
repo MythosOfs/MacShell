@@ -407,12 +407,14 @@ Scope {
                     }
                     Text {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: I18n.tr("Authentication Required")
                         color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                         font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold
                     }
                     Text {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: root.message
                         color: root.darkMode ? Qt.rgba(1, 1, 1, 0.82) : Qt.rgba(0, 0, 0, 0.72)
                         font.pixelSize: 12
@@ -446,6 +448,7 @@ Scope {
                         Text {
                             visible: pkPw.text === ""
                             x: 10; anchors.verticalCenter: parent.verticalCenter
+                            textFormat: Text.PlainText
                             text: I18n.tr("Password for ") + root.userName
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.42) : Qt.rgba(0, 0, 0, 0.42); font.pixelSize: 12
                         }
@@ -453,6 +456,7 @@ Scope {
                     Text {
                         visible: root.errorText !== ""
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: root.errorText
                         // darker red on light glass, lighter red on dark glass, both >= 4.5:1 over the scrim
                         color: root.darkMode ? "#FF7A70" : "#B3140B"; font.pixelSize: 12; font.weight: Font.DemiBold
@@ -463,13 +467,13 @@ Scope {
                         Rectangle {
                             width: 120; height: 30; radius: 8
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                            Text { anchors.centerIn: parent; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
+                            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
                         }
                         Rectangle {
                             width: 120; height: 30; radius: 8; color: root.accent
                             opacity: (root.busy || root.backoff || root.commandBlocked) ? 0.55 : 1
-                            Text { anchors.centerIn: parent; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
+                            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
                                 anchors.fill: parent; enabled: !root.busy && !root.backoff && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
                                 onClicked: {

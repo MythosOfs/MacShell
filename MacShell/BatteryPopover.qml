@@ -97,15 +97,17 @@ Item {
 
                             Item {
                                 width: parent.width; height: 24
-                                Text { x: 2; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Battery"); color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                                Text { x: 2; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: I18n.tr("Battery"); color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
                                 Text {
                                     anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: barRef.batPct + " %"; color: palRef.fg2
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13; font.features: { "tnum": 1 }
                                 }
                             }
                             Text {
                                 x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Power Source:") + " " + (UPower.onBattery ? I18n.tr("Battery") : I18n.tr("Power Adapter"))
                                 color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
                                 topPadding: 2; bottomPadding: 2
@@ -113,6 +115,7 @@ Item {
                             Text {
                                 visible: batPop.statusLine !== ""
                                 x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: batPop.statusLine
                                 color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
                                 bottomPadding: 2
@@ -121,7 +124,7 @@ Item {
                             Rectangle { width: parent.width; height: 1; color: palRef.sep }
                             Item { width: 1; height: 7 }
 
-                            Text { x: 2; text: I18n.tr("Energy Mode"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
+                            Text { x: 2; textFormat: Text.PlainText; text: I18n.tr("Energy Mode"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
                             Item {
                                 width: parent.width; height: 34
                                 Rectangle {
@@ -134,6 +137,7 @@ Item {
                                 }
                                 Text {
                                     anchors.left: lpChip.right; anchors.leftMargin: 10; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Low Power"); color: palRef.fg
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
                                 }
@@ -148,7 +152,7 @@ Item {
                             Rectangle { width: parent.width; height: 1; color: palRef.sep }
                             Item { width: 1; height: 7 }
 
-                            Text { x: 2; text: I18n.tr("Apps Using Significant Energy"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
+                            Text { x: 2; textFormat: Text.PlainText; text: I18n.tr("Apps Using Significant Energy"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
                             Repeater {
                                 model: batPop.hogs
                                 delegate: Item {
@@ -158,11 +162,12 @@ Item {
                                     Rectangle {
                                         x: 2; anchors.verticalCenter: parent.verticalCenter
                                         width: 20; height: 20; radius: 5; color: palRef.btnOff
-                                        Text { anchors.centerIn: parent; text: String(modelData.name).charAt(0).toUpperCase(); color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold }
+                                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: String(modelData.name).charAt(0).toUpperCase(); color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold }
                                     }
                                     Text {
                                         x: 32; width: parent.width - 34; anchors.verticalCenter: parent.verticalCenter
                                         elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: modelData.name; color: palRef.fg
                                         font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
                                     }
@@ -171,6 +176,7 @@ Item {
                             Text {
                                 visible: batPop.hogs.length === 0
                                 x: 2; height: 30; verticalAlignment: Text.AlignVCenter
+                                textFormat: Text.PlainText
                                 text: batPop.hogsKnown ? I18n.tr("No Apps Using Significant Energy") : I18n.tr("Measuring…")
                                 color: batPop.hogsKnown ? palRef.fg2 : Qt.rgba(palRef.fg2.r, palRef.fg2.g, palRef.fg2.b, 0.72)
                                 font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
@@ -184,6 +190,7 @@ Item {
                                 Rectangle { anchors.fill: parent; anchors.leftMargin: -6; anchors.rightMargin: -6; radius: 8; color: palRef.hover; visible: batSetMa.containsMouse }
                                 Text {
                                     x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Battery Settings…"); color: palRef.fg
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
                                 }

@@ -151,6 +151,7 @@ Loader {
                             Behavior on y { NumberAnimation { duration: 450; easing.type: Easing.OutCubic } }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.locale().toString(lockPane.clockNow, ckPrev.b && ckPrev.b.lockClockDate === "short" ? I18n.tr("ddd MMM d") : I18n.tr("dddd, MMMM d"))
                                       + (ckPrev.big ? "" : "  " + lockPane.clockStr)
                                 color: Qt.rgba(1, 1, 1, 0.92)
@@ -158,6 +159,7 @@ Loader {
                             }
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
+                                textFormat: Text.PlainText
                                 text: lockPane.clockStr
                                 height: ckPrev.big ? implicitHeight : 0
                                 opacity: ckPrev.big ? 1 : 0
@@ -214,6 +216,7 @@ Loader {
                                     Behavior on border.width { NumberAnimation { duration: 160 } }
                                     Text {
                                         anchors.centerIn: parent
+                                        textFormat: Text.PlainText
                                         text: lockPane.clockStr
                                         font.family: Fonts.forWeight(Math.max(100, Math.min(900, tile.modelData.w)), tile.modelData.fam); font.pixelSize: tile.modelData.tall ? 40 : 30
                                         font.weight: Math.max(100, Math.min(900, tile.modelData.w))
@@ -224,7 +227,7 @@ Loader {
                                     }
                                     MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: if (root.bar) root.bar.applyLockClockPreset(tile.modelData.id) }
                                 }
-                                Text { anchors.horizontalCenter: parent.horizontalCenter; text: I18n.tr(tile.modelData.name); color: tile.sel ? pal.accent : pal.text; font.family: root.fontForWeight((tile.sel ? Font.DemiBold : Font.Normal), pal.fam); font.pixelSize: 12; font.weight: tile.sel ? Font.DemiBold : Font.Normal }
+                                Text { anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: I18n.tr(tile.modelData.name); color: tile.sel ? pal.accent : pal.text; font.family: root.fontForWeight((tile.sel ? Font.DemiBold : Font.Normal), pal.fam); font.pixelSize: 12; font.weight: tile.sel ? Font.DemiBold : Font.Normal }
                             }
                         }
                     }

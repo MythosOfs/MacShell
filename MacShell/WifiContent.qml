@@ -24,6 +24,7 @@ import "shared/I18n.js" as I18n
                             }
                             Text {
                                 x: wifiCol.showBack ? 30 : 6; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Wi-Fi")
                                 color: pp.fg
                                 font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 15; font.weight: Font.DemiBold
@@ -40,12 +41,13 @@ import "shared/I18n.js" as I18n
                         Text {
                             visible: barRef.wifiSsid !== ""
                             width: parent.width; leftPadding: 6
+                            textFormat: Text.PlainText
                             text: barRef.wifiSsid + " · " + barRef.wifiSignal + "%" + (barRef.wifiIp !== "" ? " · " + barRef.wifiIp : "")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 11
                             elide: Text.ElideRight
                         }
-                        Text { visible: barRef.otherConnections.length>0; width:parent.width; leftPadding:6; text:I18n.tr("Ethernet & VPN"); color:pp.fg2; font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize:11; font.weight:Font.DemiBold }
+                        Text { visible: barRef.otherConnections.length>0; width:parent.width; leftPadding:6; textFormat: Text.PlainText; text:I18n.tr("Ethernet & VPN"); color:pp.fg2; font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize:11; font.weight:Font.DemiBold }
                         Column {
                             width: parent.width
                             Repeater {
@@ -60,6 +62,7 @@ import "shared/I18n.js" as I18n
                                     Glyph { x:8; anchors.verticalCenter:parent.verticalCenter; width:14; height:14; kind:(modelData.type==="vpn"||modelData.type==="wireguard")?"lock":((modelData.type==="802-3-ethernet"||modelData.type==="ethernet")?"ethernet":"wifi"); color: effectiveActive ? barRef.accent : pp.fg }
                                     Text {
                                         x:30; anchors.verticalCenter:parent.verticalCenter; width:parent.width-42; elide:Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: modelData.name + (pending ? (effectiveActive ? I18n.tr(" · Connecting…") : I18n.tr(" · Disconnecting…")) : (effectiveActive ? I18n.tr(" · Connected") : ""))
                                         color: pp.fg; opacity: pending ? 0.72 : 1
                                         font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize:12
@@ -73,6 +76,7 @@ import "shared/I18n.js" as I18n
                             visible: !barRef.wifiOn
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                             text: I18n.tr("Wi-Fi is turned off")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
@@ -81,6 +85,7 @@ import "shared/I18n.js" as I18n
                             visible: barRef.wifiOn && barRef.wifiNets.length === 0
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                            textFormat: Text.PlainText
                             text: barRef.wifiScanning ? I18n.tr("Searching\u2026") : I18n.tr("No networks found")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
@@ -88,6 +93,7 @@ import "shared/I18n.js" as I18n
                         Text {
                             visible: barRef.wifiOn && barRef.wifiNets.length > 0
                             leftPadding: 6
+                            textFormat: Text.PlainText
                             text: I18n.tr("Networks")
                             color: pp.fg2
                             font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 11; font.weight: Font.DemiBold
@@ -136,6 +142,7 @@ import "shared/I18n.js" as I18n
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 width: parent.width - 30 - 96
                                                 elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: nr.modelData.ssid
                                                 color: wma.containsMouse ? "white" : pp.fg
                                                 font.family: barRef.fontForWeight((nr.modelData.inUse ? Font.DemiBold : Font.Normal), pp.fam); font.pixelSize: 13
@@ -145,6 +152,7 @@ import "shared/I18n.js" as I18n
                                                 visible: nr.busy
                                                 anchors.right: parent.right; anchors.rightMargin: 12
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr("Connecting\u2026")
                                                 color: pp.fg2
                                                 font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -153,6 +161,7 @@ import "shared/I18n.js" as I18n
                                                 visible: !nr.busy && nr.modelData.inUse && wma.containsMouse
                                                 anchors.right: parent.right; anchors.rightMargin: 12
                                                 anchors.verticalCenter: parent.verticalCenter
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr("Disconnect")
                                                 color: "white"
                                                 font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -198,6 +207,7 @@ import "shared/I18n.js" as I18n
                                                 x: 42; y: 3; height: 32
                                                 verticalAlignment: Text.AlignVCenter
                                                 visible: pw.text === ""
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr("Password")
                                                 color: pp.fg3
                                                 font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
@@ -225,6 +235,7 @@ import "shared/I18n.js" as I18n
                                                 anchors.right: parent.right; anchors.rightMargin: 16
                                                 y: 3; height: 32
                                                 verticalAlignment: Text.AlignVCenter
+                                                textFormat: Text.PlainText
                                                 text: I18n.tr("Join")
                                                 color: pw.text.length > 0 ? barRef.accent : pp.fg3
                                                 font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize: 13; font.weight: Font.DemiBold
@@ -244,6 +255,7 @@ import "shared/I18n.js" as I18n
                             width: parent.width
                             leftPadding: 6; rightPadding: 6
                             wrapMode: Text.WordWrap
+                            textFormat: Text.PlainText
                             text: barRef.wifiError
                             color: "#FF6961"
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
@@ -259,6 +271,7 @@ import "shared/I18n.js" as I18n
                             }
                             Text {
                                 x: 10; anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: I18n.tr("Wi-Fi Settings\u2026")
                                 color: wsa.containsMouse ? "white" : pp.fg
                                 font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13

@@ -69,6 +69,7 @@ Item {
 
                             Text {
                                 x: 2; width: parent.width - 4; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: wxPop.wx ? wxPop.wx.wxCity : ""
                                 color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 13; font.weight: Font.DemiBold
                             }
@@ -77,6 +78,7 @@ Item {
                                 Text {
                                     id: wxNow
                                     x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: wxPop.wx ? Math.round(wxPop.wx.wxTemp) + "\u00b0" : ""
                                     color: palRef.fg; font.family: barRef.fontForWeight(Font.Light, palRef.fam); font.pixelSize: 38; font.weight: Font.Light
                                     font.features: { "tnum": 1 }
@@ -87,11 +89,13 @@ Item {
                                     WeatherIcon { anchors.right: parent.right; size: 20; kind: wxPop.wx && wxPop.wx.wxInfo ? wxPop.wx.wxInfo.k : "sun" }
                                     Text {
                                         anchors.right: parent.right
+                                        textFormat: Text.PlainText
                                         text: wxPop.wx && wxPop.wx.wxInfo ? I18n.tr(wxPop.wx.wxInfo.t) : ""
                                         color: palRef.fg; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
                                     }
                                     Text {
                                         anchors.right: parent.right
+                                        textFormat: Text.PlainText
                                         text: wxPop.wx ? "H:" + Math.round(wxPop.wx.wxHi) + "\u00b0  L:" + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
                                         color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
                                     }
@@ -112,12 +116,14 @@ Item {
                                         spacing: 4
                                         Text {
                                             anchors.horizontalCenter: parent.horizontalCenter
+                                            textFormat: Text.PlainText
                                             text: modelData.h === "Now" ? I18n.tr("Now") : String(modelData.h)
                                             color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                         }
                                         WeatherIcon { anchors.horizontalCenter: parent.horizontalCenter; size: 18; kind: String(modelData.k || "sun") }
                                         Text {
                                             anchors.horizontalCenter: parent.horizontalCenter
+                                            textFormat: Text.PlainText
                                             text: Math.round(Number(modelData.t)) + "\u00b0"
                                             color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold
                                             font.features: { "tnum": 1 }
@@ -133,6 +139,7 @@ Item {
                                 Rectangle { anchors.fill: parent; anchors.leftMargin: -6; anchors.rightMargin: -6; radius: 8; color: palRef.hover; visible: wxSetMa.containsMouse }
                                 Text {
                                     x: 2; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Menu Bar Settings…"); color: palRef.fg
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13
                                 }

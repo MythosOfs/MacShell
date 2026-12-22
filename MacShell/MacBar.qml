@@ -3167,12 +3167,17 @@ Scope {
     }
     readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("shared/assets/macshell-logo.png")).replace(/^file:\/\//, ""))
     // ── applications for Spotlight ──
+    property var _iconSrcCache: new Map()
     function iconSrc(name) {
         var fb = Quickshell.iconPath("application-x-executable", true);
         if (!name) return fb;
         if (name.indexOf("/") === 0) return FileUrl.fromPath(name);
+        var hit = _iconSrcCache.get(name);
+        if (hit !== undefined) return hit;
         var p = Quickshell.iconPath(name, true);
-        return p !== "" ? p : fb;
+        if (p === "") p = fb;
+        if (_iconSrcCache.size < 512) _iconSrcCache.set(name, p);
+        return p;
     }
     readonly property var appList: {
         var vals = DesktopEntries.applications.values, out = [];

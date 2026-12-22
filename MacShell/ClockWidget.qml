@@ -286,6 +286,7 @@ Item {
         y: 0.20 * w.height - height / 2
         height: 17 * w.u
 
+        textFormat: Text.PlainText
         text: w.cityCode
 
         color: w.dark
@@ -316,6 +317,7 @@ Item {
         width: (w.width - 56 * w.u) / xs      // layout width before the squeeze
         height: 64 * w.u * 1.25
 
+        textFormat: Text.PlainText
         text: w.displayTime
 
         color: w.dark ? "#FFFFFF" : "#0C0D0F"

@@ -155,6 +155,7 @@ Item {
         spacing: 4 * w.s
         Text {
             id: cityText
+            textFormat: Text.PlainText
             text: w.city
             width: Math.min(implicitWidth, 158 * w.s - 2 * w.pad - (w.located ? 14 * w.s : 0))
             elide: Text.ElideRight
@@ -192,6 +193,7 @@ Item {
     Text {
         x: w.pad - 1 * w.s
         y: 30 * w.s
+        textFormat: Text.PlainText
         text: w.hasData ? (w.temp + w.unitSuffix) : "–°"
         color: w.fg
         font.family: w.fam
@@ -220,6 +222,7 @@ Item {
         Text {
             width: parent.width
             horizontalAlignment: w.isLarge ? Text.AlignRight : Text.AlignLeft
+            textFormat: Text.PlainText
             text: w.cond
             elide: Text.ElideRight
             color: w.fg
@@ -230,6 +233,7 @@ Item {
         Text {
             width: parent.width
             horizontalAlignment: w.isLarge ? Text.AlignRight : Text.AlignLeft
+            textFormat: Text.PlainText
             text: w.hasData ? ("H:" + w.hi + w.unitSuffix + " L:" + w.lo + w.unitSuffix) : " "
             color: w.fg
             font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -299,6 +303,7 @@ Item {
                     x: 0
                     width: 66 * w.s
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: dr.modelData.d
                     color: w.fg
                     font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -317,6 +322,7 @@ Item {
                     width: 32 * w.s
                     horizontalAlignment: Text.AlignRight
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: dr.modelData.lo + w.unitSuffix
                     color: w.fgSub
                     font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -344,6 +350,7 @@ Item {
                     width: 32 * w.s
                     horizontalAlignment: Text.AlignRight
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: dr.modelData.hi + w.unitSuffix
                     color: w.fg
                     font.family: Fonts.forWeight(Font.DemiBold, w.fam)

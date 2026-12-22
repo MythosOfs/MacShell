@@ -22,6 +22,8 @@ Exit: 0 all scenarios passed, 1 a scenario failed, 77 prerequisites missing, 2 h
 from __future__ import annotations
 
 import argparse
+import http.server
+import io
 import json
 import os
 import random
@@ -2610,6 +2612,34 @@ def s18_live_content(ctx: Ctx, sc: Scenario):
     sc.check("no runtime faults while opening seeded clipboard/wallpapers/network", not new, new[:3])
 
 
+def s19_clipboard_html_plaintext(ctx: Ctx, sc: Scenario):
+    """R8 P0: copied HTML must render as literal plain text and never fetch remote <img> resources."""
+    ctx.focus(WIN["A"][0])
+    ctx.move_neutral()
+    ctx.probe_hits.clear()
+    m_log = ctx.log_mark()
+    rc, out, _ = ctx.ipc("spotlight", "clipboard")
+    ok, lat = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0, 0.02)
+    sc.lat("clipboard_html_open", lat)
+    sc.check("clipboard panel opens for the HTML probe entry", bool(ok))
+    time.sleep(0.8)
+    ctx.wait_settle(SPOT_BOX, 2.0, 0.05)
+    img = ctx.grab(SPOT_BOX)
+    magenta = ctx.color_fraction(img, [(255, 0, 255)], 12) if img is not None else 1.0
+    sc.shot("clipboard-html-plain", SPOT_BOX)
+    sc.info["probe_hits"] = list(ctx.probe_hits)
+    sc.info["magenta_fraction"] = magenta
+    sc.check("copied HTML triggers 0 HTTP requests when Spotlight clipboard opens",
+             len(ctx.probe_hits) == 0, ctx.probe_hits[:4])
+    sc.check("copied HTML is rendered as literal plain text, not rich text/remote image",
+             magenta < 0.00005, f"magenta={magenta:.6f}")
+    ctx.inp.key("Escape")
+    gone, _ = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.02)
+    sc.check("Escape closes the clipboard HTML probe panel", bool(gone))
+    new = [ln for ln in ctx.log_since(m_log) if FAULT_RE.search(ln)]
+    sc.check("no runtime faults during the clipboard HTML probe", not new, new[:3])
+
+
 def s9_idle(ctx: Ctx, sc: Scenario):
     for w in ctx.wins.values():
         pass
@@ -3260,6 +3290,7 @@ SCENARIOS = [
     ("S16", "MacPreview & MacText on real files: float, size, no faults, clean exit", s16_preview_text_apps),
     ("S17", "Media island: MPRIS pill, popover, playlists & idle", s17_media_island),
     ("S18", "Seeded clipboard history, wallpaper picker & Network empty state", s18_live_content),
+    ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 
@@ -3414,6 +3445,27 @@ def inner(work: Path) -> int:
             ctx.window(k, app, title, col, pos, size)
         ctx.focus(WIN["A"][0])
         ctx.move_neutral()
+        from PIL import Image
+        buf = io.BytesIO()
+        Image.new("RGB", (64, 64), (255, 0, 255)).save(buf, "PNG")
+        probe_png = buf.getvalue()
+        ctx.probe_hits = []
+        class _ProbeHandler(http.server.BaseHTTPRequestHandler):
+            def do_GET(self):
+                ctx.probe_hits.append(self.path)
+                self.send_response(200)
+                self.send_header("Content-Type", "image/png")
+                self.send_header("Content-Length", str(len(probe_png)))
+                self.end_headers()
+                self.wfile.write(probe_png)
+            def log_message(self, *_args):
+                pass
+        probe = http.server.ThreadingHTTPServer(("127.0.0.1", 0), _ProbeHandler)
+        threading.Thread(target=probe.serve_forever, daemon=True).start()
+        ctx.clip_probe = probe
+        clip_env = dict(os.environ, HOME=str(work / "home"), XDG_CACHE_HOME=str(work / "home/.cache"))
+        probe_text = f'Harmlos <span style="color:#FF00FF"><b>nicht fett</b></span> <img src="http://127.0.0.1:{probe.server_port}/clip-probe.png">'
+        subprocess.run(["cliphist", "store"], input=probe_text, text=True, env=clip_env, check=True)
         ctx.startup = ctx.start_shell()
         time.sleep(4.0)
         subprocess.run(["hyprctl", "dismissnotify"], capture_output=True)
@@ -3477,6 +3529,12 @@ def inner(work: Path) -> int:
         ctx.say(f"HARNESS ERROR {e!r}")
         rc = 2
     finally:
+        try:
+            if getattr(ctx, "clip_probe", None) is not None:
+                ctx.clip_probe.shutdown()
+                ctx.clip_probe.server_close()
+        except Exception:
+            pass
         (work / "results.json").write_text(json.dumps(results, indent=1))
         teardown(ctx)
     return rc

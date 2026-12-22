@@ -200,6 +200,7 @@ Column {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: monBox.width - 12; horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: (monBox.modelData.description || monBox.modelData.name).replace(/\s*\(.*\)$/, "")
                         color: pal.text; font.family: pal.fam; font.pixelSize: Math.min(12, Math.max(9, monBox.height * 0.16)); font.weight: Font.DemiBold
                     }
@@ -207,6 +208,7 @@ Column {
                         anchors.horizontalCenter: parent.horizontalCenter
                         width: monBox.width - 8; horizontalAlignment: Text.AlignHCenter
                         elide: Text.ElideRight
+                        textFormat: Text.PlainText
                         text: monBox.monRect.w + " × " + monBox.monRect.h
                               + ((!monBox.entry.enabled && monBox.height < 64) ? " · " + I18n.tr("Off") : "")
                         color: pal.text2; font.family: pal.fam
@@ -218,14 +220,14 @@ Column {
                     anchors.top: parent.top; anchors.left: parent.left; anchors.margins: 4
                     width: 32; height: 14; radius: 7
                     color: root.accent
-                    Text { anchors.centerIn: parent; text: I18n.tr("Main"); color: "white"; font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
+                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Main"); color: "white"; font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
                 }
                 Rectangle {
                     visible: !monBox.entry.enabled && monBox.height >= 64
                     anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.margins: 4
                     width: 26; height: 14; radius: 7
                     color: Qt.rgba(pal.text.r, pal.text.g, pal.text.b, 0.16)
-                    Text { anchors.centerIn: parent; text: I18n.tr("Off"); color: pal.text2; font.family: pal.fam; font.pixelSize: 9 }
+                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Off"); color: pal.text2; font.family: pal.fam; font.pixelSize: 9 }
                 }
                 MouseArea {
                     anchors.fill: parent
@@ -265,6 +267,7 @@ Column {
         Text {
             anchors.bottom: parent.bottom; anchors.right: parent.right; anchors.margins: 10
             visible: root.monList.length === 0
+            textFormat: Text.PlainText
             text: I18n.tr("No displays detected")
             color: pal.text2; font.family: pal.fam; font.pixelSize: 12
         }
@@ -293,6 +296,7 @@ Column {
                         Text {
                             id: chipLabel
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: chip.modelData.name
                             color: chip.active ? "white" : pal.text
                             font.family: pal.fam; font.pixelSize: 12; font.weight: chip.active ? Font.DemiBold : Font.Normal
@@ -347,6 +351,7 @@ Column {
         Text {
             x: 14; anchors.verticalCenter: parent.verticalCenter
             width: parent.width - 220; wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
             text: (root.pendingLabel !== "" ? root.pendingLabel + ": " : "") + I18n.tr("Keep these display settings? Reverting in ") + root.revertLeft + " s."
             color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold
         }

@@ -117,6 +117,7 @@ PanelWindow {
                 Text {
                     id: wpTitle
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("Wallpapers")
                     color: palRef.fg
                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 15; font.weight: Font.DemiBold
@@ -127,7 +128,7 @@ PanelWindow {
                     anchors.verticalCenter: parent.verticalCenter
                     width: 84; height: 30; radius: 10
                     color: wpChooseMa.containsMouse ? palRef.btnHover : palRef.btnOff
-                    Text { anchors.centerIn: parent; text: I18n.tr("Choose\u2026"); color: palRef.fg; font.family: barRef.fontForWeight(Font.Medium, palRef.fam); font.pixelSize: 12; font.weight: Font.Medium }
+                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Choose\u2026"); color: palRef.fg; font.family: barRef.fontForWeight(Font.Medium, palRef.fam); font.pixelSize: 12; font.weight: Font.Medium }
                     MouseArea { id: wpChooseMa; anchors.fill: parent; hoverEnabled: true; onClicked: barRef.wpPickFolder() }
                 }
                 Rectangle {
@@ -181,6 +182,7 @@ PanelWindow {
                     Text {
                         visible: wpSearch.text === "" && !wpSearch.activeFocus
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Search")
                         color: palRef.fg2
                         font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
@@ -203,6 +205,7 @@ PanelWindow {
                 y: 54; height: 28
                 verticalAlignment: Text.AlignVCenter
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: barRef.wpStatus !== "" ? barRef.wpStatus
                       : ((barRef.wpShown.length === 1 ? I18n.tr("%1 image") : I18n.tr("%1 images")).arg(barRef.wpShown.length)
                          + ((barRef.wallpaperFavs || []).length > 0 ? "  \u00b7  " + I18n.tr("\u2605 first") : "")
@@ -306,6 +309,7 @@ PanelWindow {
                                     anchors.leftMargin: 10; anchors.rightMargin: 36
                                     verticalAlignment: Text.AlignVCenter
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: wc.modelData.name
                                     color: "white"
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11
@@ -354,6 +358,7 @@ PanelWindow {
                                 Text {
                                     id: wcBadge
                                     anchors.centerIn: parent
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("\u25B6  Animated")
                                     color: "white"
                                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 10; font.weight: Font.DemiBold
@@ -384,6 +389,7 @@ PanelWindow {
                             color: Qt.rgba(0, 0, 0, wcStarMa.containsMouse ? 0.62 : 0.45)
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: wc.modelData.fav ? "\u2605" : "\u2606"
                                 color: wc.modelData.fav ? "#ffd60a" : "white"
                                 font.family: Fonts.forWeight(Font.Normal, palRef.fam); font.pixelSize: 15
@@ -448,6 +454,7 @@ PanelWindow {
                 width: parent.width - 80
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 text: barRef.wpQuery !== "" ? I18n.tr("No wallpapers match \u201c") + barRef.wpQuery + "\u201d"
                       : I18n.tr("No images in ") + barRef.wpDirEff + I18n.tr("\nDrop some in, or pick another folder with Choose\u2026")
                 color: palRef.fg2

@@ -66,6 +66,7 @@ import QtQuick
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - 84
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: kr.modelData.name
                                     color: palRef.fg
                                     font.family: barRef.fontForWeight((kr.index === barRef.kbIndex ? Font.DemiBold : Font.Normal), palRef.fam); font.pixelSize: 13
@@ -74,6 +75,7 @@ import QtQuick
                                 Text {
                                     anchors.right: parent.right; anchors.rightMargin: 40
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: kr.modelData.code.toUpperCase()
                                     color: palRef.fg2
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11

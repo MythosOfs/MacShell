@@ -32,6 +32,7 @@ Loader {
                     Text {
                         visible: !prefsWindow.faceExists
                         anchors.centerIn: parent
+                        textFormat: Text.PlainText
                         text: prefsWindow.userInitials(root.userName)
                         color: pal.text
                         font.family: root.fontForWeight(Font.DemiBold, pal.fam)
@@ -48,13 +49,13 @@ Loader {
                         }
                     }
                 }
-                Text { anchors.top: upic.bottom; anchors.topMargin: 8; anchors.horizontalCenter: parent.horizontalCenter; text: root.userName; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold }
+                Text { anchors.top: upic.bottom; anchors.topMargin: 8; anchors.horizontalCenter: parent.horizontalCenter; textFormat: Text.PlainText; text: root.userName; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 17; font.weight: Font.DemiBold }
             }
             SettingsControls.SCard {
                 t: pal
-                SettingsControls.SRow { t: pal; title: I18n.tr("Full name"); Text { text: root.userName; color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
-                SettingsControls.SRow { t: pal; title: I18n.tr("Account name"); Text { text: Quickshell.env("USER"); color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
-                SettingsControls.SRow { t: pal; title: I18n.tr("Home folder"); Text { text: Quickshell.env("HOME"); color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
+                SettingsControls.SRow { t: pal; title: I18n.tr("Full name"); Text { textFormat: Text.PlainText; text: root.userName; color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
+                SettingsControls.SRow { t: pal; title: I18n.tr("Account name"); Text { textFormat: Text.PlainText; text: Quickshell.env("USER"); color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
+                SettingsControls.SRow { t: pal; title: I18n.tr("Home folder"); Text { textFormat: Text.PlainText; text: Quickshell.env("HOME"); color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 13 } }
                 SettingsControls.SRow {
                     t: pal; title: I18n.tr("Picture")
                     subtitle: I18n.tr("Used on the lock screen and here")

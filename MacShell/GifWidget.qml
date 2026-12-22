@@ -63,6 +63,7 @@ Item {
 
             Text {
                 anchors.horizontalCenter: parent.horizontalCenter
+                textFormat: Text.PlainText
                 text: "🎞️"
                 font.pixelSize: 24 * w.s
             }
@@ -72,6 +73,7 @@ Item {
                 width: parent.width
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
+                textFormat: Text.PlainText
                 text: w.mediaUrl.toString() === "" ? "No GIF selected" : (gif.status === AnimatedImage.Loading ? "Loading GIF…" : "GIF not found")
                 color: w.darkGlass ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
                 font.family: w.fam
@@ -134,6 +136,7 @@ Item {
 
         Text {
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: w.paused ? "⏸" : "▶"
             font.pixelSize: 18 * w.s
             color: "white"

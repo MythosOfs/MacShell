@@ -141,6 +141,7 @@ import "shared/Fonts.js" as Fonts
                                 Text {
                                     visible: uiRef.helpQuery === ""
                                     x: 26; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: I18n.tr("Search menu items\u2026")
                                     color: panelPalRef.fg2
                                     font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -169,6 +170,7 @@ import "shared/Fonts.js" as Fonts
                                     spacing: 0
                                     Text {
                                         width: parent.width; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: hHit.modelData.label
                                         color: hHit.hot ? "white" : panelPalRef.fg
                                         font.family: Fonts.forWeight(Font.DemiBold, "Open Runde")
@@ -176,6 +178,7 @@ import "shared/Fonts.js" as Fonts
                                     }
                                     Text {
                                         width: parent.width; elide: Text.ElideRight
+                                        textFormat: Text.PlainText
                                         text: hHit.modelData.path
                                         color: hHit.hot ? Qt.rgba(1, 1, 1, 0.8) : panelPalRef.fg2
                                         font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -187,6 +190,7 @@ import "shared/Fonts.js" as Fonts
                                     visible: hHit.modelData.shortcut !== ""
                                     anchors.right: parent.right; anchors.rightMargin: 10
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: hHit.modelData.shortcut
                                     color: hHit.hot ? Qt.rgba(1, 1, 1, 0.85) : panelPalRef.fg2
                                     font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -208,6 +212,7 @@ import "shared/Fonts.js" as Fonts
                             width: menuCol.width; height: visible ? 28 : 0
                             Text {
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: I18n.tr("No matching menu items")
                                 color: panelPalRef.fg2
                                 font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -224,6 +229,7 @@ import "shared/Fonts.js" as Fonts
                             Text {
                                 x: 24; anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 32; elide: Text.ElideRight
+                                textFormat: Text.PlainText
                                 text: uiRef.menuSubStack.length > 0 ? uiRef.menuSubStack[uiRef.menuSubStack.length - 1].title : ""
                                 color: subBackMa.containsMouse ? "white" : panelPalRef.fg
                                 font.family: Fonts.forWeight(Font.DemiBold, "Open Runde")
@@ -275,6 +281,7 @@ import "shared/Fonts.js" as Fonts
                                     visible: !it.isSep && it.modelData.checked === true
                                     x: 11
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: "\u2713"
                                     color: it.hot ? "white" : panelPalRef.fg
                                     font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -287,6 +294,7 @@ import "shared/Fonts.js" as Fonts
                                     anchors.verticalCenter: parent.verticalCenter
                                     width: parent.width - x - 12 - (sc.visible ? sc.implicitWidth + 12 : (it.hasSub ? 18 : 0))
                                     elide: Text.ElideRight
+                                    textFormat: Text.PlainText
                                     text: it.isSep ? "" : (it.armedNow ? I18n.tr("Click again to confirm") : I18n.tr(it.modelData.label))
                                     color: it.hot ? "white" : (it.off ? panelPalRef.fg2 : panelPalRef.fg)
                                     font.family: Fonts.forWeight(Font.Normal, "Open Runde")
@@ -306,6 +314,7 @@ import "shared/Fonts.js" as Fonts
                                     anchors.right: parent.right
                                     anchors.rightMargin: 12
                                     anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
                                     text: it.isSep ? "" : (it.modelData.shortcut || "")
                                     color: it.hot ? Qt.rgba(1, 1, 1, 0.8) : panelPalRef.fg2
                                     font.family: Fonts.forWeight(Font.Normal, "Open Runde")

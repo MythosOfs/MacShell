@@ -24,6 +24,7 @@ DockGlassPanel {
 
     Text {
         id: tt
+        textFormat: Text.PlainText
         text: lp.title
         width: Math.min(implicitWidth, Math.round(320 * lp.k))
         elide: Text.ElideRight
@@ -37,6 +38,7 @@ DockGlassPanel {
     Text {
         id: st
         visible: lp.sub !== ""
+        textFormat: Text.PlainText
         text: lp.sub
         width: Math.min(implicitWidth, Math.round(320 * lp.k))
         elide: Text.ElideRight

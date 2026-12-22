@@ -82,6 +82,7 @@ import "shared/I18n.js" as I18n
                                     spacing: 1
                                     Text {
                                         width: parent.width
+                                        textFormat: Text.PlainText
                                         text: I18n.tr("AI SUMMARY") + (summaryBanner.entry && summaryBanner.entry.app ? " · " + summaryBanner.entry.app.toUpperCase() : "")
                                         color: pal.fg2
                                         font.family: barRef.fontForWeight(Font.DemiBold, pal.fam)

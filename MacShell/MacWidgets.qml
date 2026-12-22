@@ -1163,6 +1163,7 @@ Scope {
                             border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.25)
                             Text {
                                 id: monMoveTxt; anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: "\u21c4 " + win.modelData.name
                                 color: "#FFFFFF"; font.pixelSize: 10
                             }
@@ -1254,7 +1255,7 @@ Scope {
                             color: chooseMa.pressed ? "#D8D8DC" : "#F2F2F5"
                             border.width: 1
                             border.color: Qt.rgba(0, 0, 0, 0.18)
-                            Text { id: chooseText; anchors.centerIn: parent; text: ww.wtype === "gif" ? "Choose GIF\u2026" : I18n.tr("Choose Image\u2026"); color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12 }
+                            Text { id: chooseText; anchors.centerIn: parent; textFormat: Text.PlainText; text: ww.wtype === "gif" ? "Choose GIF\u2026" : I18n.tr("Choose Image\u2026"); color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12 }
                             MouseArea { id: chooseMa; anchors.fill: parent; onClicked: ww.wtype === "gif" ? root.pickGif(ww.wid, "small") : root.pickImage(ww.wid, "small") }
                         }
                         // resize knob (bottom-right corner): drag it to step through Small / Medium / Large

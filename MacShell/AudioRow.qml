@@ -34,6 +34,7 @@ Item {
             Text {
                 width: parent.width
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: ar.title
                 color: ar.t.fg
                 font.family: barCtx.fontForWeight((ar.selected ? Font.DemiBold : Font.Normal), ar.t.fam); font.pixelSize: 13
@@ -43,6 +44,7 @@ Item {
                 visible: ar.sub !== ""
                 width: parent.width
                 elide: Text.ElideRight
+                textFormat: Text.PlainText
                 text: ar.sub
                 color: ar.t.fg2
                 font.family: barCtx.fontForWeight(Font.Normal, ar.t.fam); font.pixelSize: 11

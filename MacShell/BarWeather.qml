@@ -21,6 +21,7 @@ Item {
         WeatherIcon { anchors.verticalCenter: parent.verticalCenter; size: 17; kind: wxBtn.wx && wxBtn.wx.wxInfo ? wxBtn.wx.wxInfo.k : "sun" }
         Text {
             anchors.verticalCenter: parent.verticalCenter
+            textFormat: Text.PlainText
             text: wxBtn.wx ? Math.round(wxBtn.wx.wxTemp) + "\u00b0" : ""
             color: barBpal.fg
             font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam); font.pixelSize: 13; font.weight: Font.DemiBold

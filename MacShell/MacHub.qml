@@ -198,6 +198,7 @@ Item {
                                             Row {
                                                 spacing: 5
                                                 Text {
+                                                    textFormat: Text.PlainText
                                                     text: "Discord Mic"
                                                     color: dcMicTile.fg
                                                     font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -250,6 +251,7 @@ Item {
                                             spacing: 1
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: "Call Audio"
                                                 color: dcDeafTile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -990,6 +992,7 @@ Item {
                                                     Text {
                                                         id: podBadgeLbl
                                                         anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
                                                         text: (podNode.hasVal || barCtx.earbudsState.connected)
                                                               ? (podNode.modelData.shortTag + " · " + Math.round(podNode.pct) + "%")
                                                               : podNode.modelData.fullTag
@@ -1166,6 +1169,7 @@ Item {
                                             spacing: 1
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: "360° Audio"
                                                 color: sp360Tile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -1209,6 +1213,7 @@ Item {
                                             spacing: 1
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
+                                                textFormat: Text.PlainText
                                                 text: "Gaming Mode"
                                                 color: gameSyncTile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -1357,6 +1362,7 @@ Item {
                                             width: parent.width - 102
                                             spacing: 1
                                             Text {
+                                                textFormat: Text.PlainText
                                                 text: "Equalizer"
                                                 color: ccPalCtx.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -1710,6 +1716,7 @@ Item {
 
                                                     Text {
                                                         anchors.centerIn: parent
+                                                        textFormat: Text.PlainText
                                                         text: modelData
                                                         color: ccPalCtx.fg
                                                         opacity: active ? 1.0 : (hovered ? 0.98 : 0.86)
