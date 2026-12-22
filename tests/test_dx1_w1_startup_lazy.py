@@ -333,7 +333,7 @@ QtObject {
     id: root
     property var hub: null
     property QtObject spotContent: QtObject { property bool panelOpen: %s }
-    property int spotRequest: %d
+    property int fileSearchReqSeq: %d
     property var log: []
     property real t0: 0
     function prewarmSpotlightSearch() { log.push("start@" + (t0 ? Date.now() - t0 : -1)); }

@@ -2086,7 +2086,7 @@ Scope {
             var p = backlightPct(parseInt(blCurFile.text()), parseInt(blMaxFile.text()));
             if (p >= 0) { if (p !== Math.round(brightness * 100)) brightness = p / 100; return; }
             brightUnreadable = brightDev; brightDev = "";                 // device gone: ask the script again
-        }
+        } else brightUnreadable = "";
         brightProc.running = true;
     }
     // laptop backlight is read in-process from sysfs once the script has named the device (no sh + brightnessctl every tick);
@@ -2096,7 +2096,7 @@ Scope {
         return Math.round(Math.fround(Math.fround(Math.fround(cur) / Math.fround(max)) * 100));
     }
     property string brightDev: ""
-    property string brightUnreadable: ""  // a device without a readable sysfs entry is not polled: every tick would start the script
+    property string brightUnreadable: ""  // a device without a readable sysfs entry is not polled (every tick would start the script); opening Control Center tries it again
     FileView { id: blCurFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
     FileView { id: blMaxFile; path: root.brightDev ? "/sys/class/backlight/" + root.brightDev + "/max_brightness" : ""; preload: false; blockAllReads: true; printErrors: false }
     Timer { interval: 700; running: true; onTriggered: root.refreshBrightness() }     // the one reading at start-up
@@ -2691,7 +2691,7 @@ Scope {
     // counts down only while Spotlight is closed: an open panel keeps its client however long the user pauses
     Timer {
         id: spotSearchIdleTimer
-        interval: root.spotRequest > 0 ? 45000 : 12000
+        interval: root.fileSearchReqSeq > 0 ? 45000 : 12000
         repeat: false
         onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()
     }

@@ -2271,6 +2271,8 @@ Scope {
                                 readonly property bool closingWin: winAddr !== "" && root.hub && root.hub.closingWins[winAddr] === true
                                 onThumbWinChanged: if (thumbWin !== heldTl) heldTl = thumbWin
                                 readonly property bool useThumb: thumbWin !== null
+                                property bool hadThumb: false
+                                onUseThumbChanged: if (useThumb) hadThumb = true
                                 readonly property var thumbView: thumbLoad.item
                                 readonly property var sv: useThumb && thumbView ? thumbView.capture : null
                                 readonly property bool thumbReady: useThumb && !leavingCell && !closingWin && !!sv && sv.hasContent === true && sv.held !== null && sv.held === sv.want
@@ -2501,7 +2503,8 @@ Scope {
                                 Loader {
                                     id: thumbLoad
                                     anchors.fill: img
-                                    active: cell.useThumb
+                                    active: cell.hadThumb        // stays until the cell goes: a closed window's capture needs its grace period
+                                    visible: cell.useThumb
                                     Component.onCompleted: thumbLoad.setSource(Qt.resolvedUrl("DockThumb.qml"), { app: root, hostUi: ui, cell: cell, dockHover: hh, pointer: ma })
                                 }
                                 // small app icon in the corner, so you can tell which app the window belongs to

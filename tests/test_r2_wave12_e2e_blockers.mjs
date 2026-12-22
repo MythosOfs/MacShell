@@ -278,4 +278,12 @@ test("MacBar asks the brightness script once more, not on every tick, when the b
     root.sysfs = "70";
     ticks("bl1", 3);
     assert.deepEqual([root.brightDev, root.brightness, root.brightProc.starts], ["bl1", 0.7, 1]);
+
+    root.sysfs = "";                             // one failed read, then Control Center opens with the device readable again
+    ticks("bl1", 3);
+    assert.equal(root.brightDev, "");
+    root.sysfs = "30";
+    refresh(root);
+    stream("bl 30 bl1\n", root);
+    assert.equal(root.brightDev, "bl1", "a device that recovers is polled again");
 });

@@ -12,6 +12,7 @@ keeps its 2 Hz copy, and a single-shot capture that asks for nothing does not re
 """
 import json
 import os
+import re
 import shutil
 import subprocess
 import tempfile
@@ -43,6 +44,7 @@ Item {
     onCaptureSourceChanged: { reqT.stop(); pending = false; hasContent = false; implicitWidth = 0; implicitHeight = 0;
                               ctx = captureSource !== null; if (ctx) { contexts++; captureFrame(); } }
     onLiveChanged: if (live) captureFrame()
+    Component.onDestruction: console.log("GONE " + (captureSource !== null ? "attached" : "released"))
     Timer {
         id: reqT
         onTriggered: {
@@ -115,6 +117,51 @@ Window {
 """
 
 
+# A Dock cell with the lines that decide about its thumbnail, taken from MacDock.qml. Its window closes while the thumbnail streams:
+# the cell stays as an empty "leaving" cell for leaveMs + 30, then it is destroyed.
+DOCK_CELL = """
+import QtQuick
+Window {
+    id: w
+    visible: true; width: 64; height: 64
+    QtObject { id: root; property var hub: null; property bool previewHold: false; property bool dockDark: false; readonly property int leaveMs: %(leave)s }
+    QtObject { id: ui; property bool tucked: false; function hyprOf(t) { return null; } }
+    QtObject { id: hh; property bool hovered: true }
+    MouseArea { id: ma }
+    Loader {
+        id: cellL
+        sourceComponent: Item {
+            id: cell
+            width: 64; height: 64
+            property var modelData: ({ kind: "win", tl: { base: 0 } })
+            readonly property bool isSep: false
+            readonly property bool leavingCell: modelData.leaving === true
+            %(props)s
+            Component.onCompleted: heldTl = thumbWin
+            Item { id: img; anchors.fill: parent }
+            %(loader)s
+        }
+    }
+    Timer { interval: 400; running: true; onTriggered: { console.log("STREAM " + (cellL.item.sv !== null && cellL.item.sv.live)); cellL.item.modelData = { kind: "win", tl: null, leaving: true }; leaveT.start(); } }
+    Timer { id: leaveT; interval: root.leaveMs + 30; onTriggered: { console.log("CELL ends"); cellL.active = false; quitT.start(); } }
+    Timer { id: quitT; interval: 100; onTriggered: Qt.quit() }
+}
+"""
+
+
+def dock_cell():
+    dock = (MACSHELL / "MacDock.qml").read_text()
+    at = dock.index("id: thumbLoad")
+    start = dock.rindex("Loader {", 0, at)
+    indent = dock[dock.rindex("\n", 0, start):start]
+    loader = dock[start:dock.index(indent + "}", at)] + "\n}"
+    return DOCK_CELL % {
+        "leave": re.search(r"property int leaveMs: (\d+)", dock)[1],
+        "props": dock[dock.index("readonly property var thumbWin:"):dock.index("property real dx: {")],
+        "loader": loader.replace('Qt.resolvedUrl("DockThumb.qml")', f'"file://{MACSHELL}/DockThumb.qml"'),
+    }
+
+
 def frame_of(ppm):
     """Frame number painted at the centre of a binary PPM (P6) grab; None if it is not a frame colour."""
     data = ppm.read_bytes()
@@ -134,19 +181,23 @@ def frame_of(ppm):
     return r + 256 * g if b == 200 else None
 
 
+def run_qml(d, text):
+    fake = Path(d) / "fake" / "Quickshell"
+    (fake / "Wayland").mkdir(parents=True)
+    (fake / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
+    (fake / "Quickshell.qml").write_text("pragma Singleton\nimport QtQml\nQtObject { function env(k) { return undefined; } }\n")
+    (fake / "Wayland" / "qmldir").write_text("module Quickshell.Wayland\nScreencopyView 1.0 ScreencopyView.qml\n")
+    (fake / "Wayland" / "ScreencopyView.qml").write_text(FAKE_VIEW)
+    f = Path(d) / "t.qml"
+    f.write_text(text)
+    env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
+    qml = str(QML) if QML.exists() else "qml"
+    return subprocess.run([qml, "-I", str(Path(d) / "fake"), str(f)], env=env, capture_output=True, text=True, timeout=60)
+
+
 def run(steps):
     with tempfile.TemporaryDirectory() as d:
-        fake = Path(d) / "fake" / "Quickshell"
-        (fake / "Wayland").mkdir(parents=True)
-        (fake / "qmldir").write_text("module Quickshell\nsingleton Quickshell 1.0 Quickshell.qml\n")
-        (fake / "Quickshell.qml").write_text("pragma Singleton\nimport QtQml\nQtObject { function env(k) { return undefined; } }\n")
-        (fake / "Wayland" / "qmldir").write_text("module Quickshell.Wayland\nScreencopyView 1.0 ScreencopyView.qml\n")
-        (fake / "Wayland" / "ScreencopyView.qml").write_text(FAKE_VIEW)
-        f = Path(d) / "t.qml"
-        f.write_text(HARNESS % {"macshell": MACSHELL, "steps": json.dumps(steps), "out": d})
-        env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_FORCE_STDERR_LOGGING="1")
-        qml = str(QML) if QML.exists() else "qml"
-        out = subprocess.run([qml, "-I", str(Path(d) / "fake"), str(f)], env=env, capture_output=True, text=True, timeout=60)
+        out = run_qml(d, HARNESS % {"macshell": MACSHELL, "steps": json.dumps(steps), "out": d})
         evs = [json.loads(l.split("EV ", 1)[1]) for l in (out.stdout + out.stderr).splitlines() if "EV " in l]
         res = {"count": {}, "probe": {}, "fading": {}, "contexts": None, "frames": None, "log": out.stderr[-3000:]}
         for e in evs:
@@ -208,6 +259,12 @@ class GlassKeep(unittest.TestCase):
         self.assertIsNotNone(p, f"probe {tag} missing\n{r['log']}")
         self.assertEqual(p["kept"], p["last"] if frame is None else frame,
                          f"{tag}: the glass shows frame {p['kept']} but the last frame ({p['last']}) landed {p['lastAge']} ms ago")
+
+    def test_closed_window_releases_its_dock_thumbnail_before_it_is_destroyed(self):
+        with tempfile.TemporaryDirectory() as d:
+            out = run_qml(d, dock_cell())
+        log = re.findall(r"STREAM \w+|CELL ends|GONE \w+", out.stdout + out.stderr)
+        self.assertEqual(log, ["STREAM true", "CELL ends", "GONE released"], out.stderr[-3000:])
 
     def test_first_resize_takes_a_new_frame(self):
         r = get_run(RESIZE_STEPS)
