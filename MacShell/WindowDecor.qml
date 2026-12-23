@@ -176,7 +176,7 @@ Scope {
                 var cAddr = addrOf(c);
                 var ax = c.at[0], ay = c.at[1];
                 if (dragAddr !== "" && cAddr === dragAddr) { ax = dragX; ay = dragY; }
-                var z = (special ? 5000 : 0) + (c.floating || c.fullscreen ? 1000 + (500 - Math.min(fh, 499)) : 0);
+                var z = (special ? 5000 : 0) + (c.floating || c.fullscreen ? (c.pinned ? 2000 : 1000) + (500 - Math.min(fh, 499)) : 0);
                 var excluded = excludeClasses.indexOf(String(c["class"] || "")) >= 0 || excludeClasses.indexOf(String(c.initialClass || "")) >= 0;
                 var decorated = c.size[0] >= 220 && c.size[1] >= 120 && !excluded;
                 var inset = !decorated || (ay - barH) < top;   // no room above the window: lay the bar over its first 28 px

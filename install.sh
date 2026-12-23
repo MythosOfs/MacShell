@@ -1822,6 +1822,7 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     # kept the installation in a mixed state after a rollback (BUG-212).
     [ -n "${HYPR_MAC_DIR:-}" ] && { restore_component "$HYPR_MAC_DIR" hypr-macshell || true; }
     restore_file bin "$BIN_DIR" || true
+    restore_file hyprlua "$HYPR_DIR" || true            # an older shell does not know the events newer keybinds send
     # otherwise the version that did not start counts as installed and the next check says "up to date"
     [ -z "$STATE_BEFORE" ] || printf '%s\n' "$STATE_BEFORE" > "$STATE_DIR/state.env"
     [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
@@ -2422,6 +2423,7 @@ write_macshell_lua() {
         cp -p "$f" "$f.macshell-backup"
         ok "saved the existing $f to $f.macshell-backup"
     fi
+    backup_file hyprlua "$f"
     # the module that ships with the shell (MacShell/macshell.lua) is the one that matches this version of the shell: use it.
     # The copy below is only the fallback for a source tree that does not contain it.
     local shipped="${QML_ROOT:-}/macshell.lua"

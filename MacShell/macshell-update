@@ -392,6 +392,10 @@ cmd_rollback() {
         atomic_restore_dir "${last}MacLock" "$lock_dest" MACLOCK_DEST || return 1
         touch "$lock_dest/shell.qml"
     fi
+    # the keybinds of that version: an older shell does not know the events newer ones send
+    if [ -f "${last}hyprlua/macshell.lua" ]; then
+        cp -p -- "${last}hyprlua/macshell.lua" "$CONFIG_HOME/hypr/macshell.lua" || echo "The keybinds in $CONFIG_HOME/hypr/macshell.lua could not be restored." >&2
+    fi
     if [ -f "$STATE_FILE" ]; then
         # Rewrite atomically so a crash mid-write cannot leave a truncated state.env.
         local state_tmp="$STATE_FILE.tmp.$$"

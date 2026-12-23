@@ -475,6 +475,9 @@ function extractBlockContaining(src, anchor) {
     recompute();
     assert.equal(state.barMap["0x1"].shown, true, "a maximized window keeps its titlebar over a floating one behind it");
     assert.equal(state.barMap["0x4"].shown, false, "the titlebar of a window behind a maximized one must not be drawn over it");
+    state.clients = [{ ...state.clients[0] }, { ...state.clients[1], pinned: true }];
+    recompute();
+    assert.equal(state.barMap["0x4"].shown, true, "Hyprland draws a pinned window above a maximized one");
     state.clients = [tiled, floating];
     assert.equal((decorQml.match(/visible:\s*!!m && m\.outlineShown/g) || []).length, 2, "both outline rectangles bind outlineShown");
 

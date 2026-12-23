@@ -220,17 +220,19 @@ class FoldersBeyondTheWatchLimit(unittest.TestCase):       # MS2-13
 
 
 class RolledBackUpdate(unittest.TestCase):       # MS2-20
-    def test_the_state_names_the_version_that_runs_again(self):
+    def test_state_and_keybinds_belong_to_the_version_that_runs_again(self):
         with tempfile.TemporaryDirectory(prefix="item746-") as home:
             script = (f"export MACSHELL_INSTALL_LIB_ONLY=1 HOME='{home}' XDG_DATA_HOME='{home}/data' XDG_CONFIG_HOME='{home}/cfg'\n"
                       f"set --\nsource '{ASSETS.parents[1] / 'install.sh'}'\nset +e\n"
                       'mkdir -p "$STATE_DIR"; printf "installed=alt\\nchannel=branch\\n" > "$STATE_DIR/state.env"\n'
                       "RESOLVED_ID=kaputt; RESOLVED_TYPE=branch; BACKUP_TS=20260101-000000\n"
-                      "write_state; state_get installed; update_rollback; cat \"$STATE_DIR/state.env\"\n")
+                      'mkdir -p "$HYPR_DIR"; echo "-- alte Tasten" > "$HYPR_DIR/macshell.lua"; write_macshell_lua > /dev/null\n'
+                      'grep -c "alte Tasten" "$HYPR_DIR/macshell.lua"\n'
+                      "write_state; state_get installed; update_rollback; cat \"$STATE_DIR/state.env\" \"$HYPR_DIR/macshell.lua\"\n")
             env = {"PATH": "/usr/local/bin:/usr/bin:/bin", "HOME": home, "LC_ALL": "C"}
             out = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True, timeout=60,
                                  stdin=subprocess.DEVNULL)
-            self.assertEqual(out.stdout.split(), ["kaputt", "installed=alt", "channel=branch"], out.stderr[-500:])
+            self.assertEqual(out.stdout.split(), ["0", "kaputt", "installed=alt", "channel=branch", "--", "alte", "Tasten"], out.stderr[-500:])
 
 
 if __name__ == "__main__":

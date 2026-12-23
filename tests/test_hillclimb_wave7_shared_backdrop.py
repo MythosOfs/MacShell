@@ -231,8 +231,8 @@ Item {
                 // f1 floats, m1 is tiled and maximized (or fullscreen) and focused last: it covers f1. f2 floats and is focused after that.
                 var tiled = top.win("m1", 0, 10, 40, 1900, 1000), f1 = top.win("f1", 0, 500, 300, 400, 300), f2 = top.win("f2", 0, 600, 300, 400, 300);
                 f1.floating = f2.floating = true; f1.focusHistoryID = 2; tiled.focusHistoryID = 1; f2.focusHistoryID = 0;
-                var order = [0, 1, 2].map(function (state) {
-                    tiled.fullscreen = state; bar.glassClients = [tiled, f1, f2].map(function (o) { return Object.assign({}, o); });
+                var order = [0, 1, 2, "pinned"].map(function (state) {
+                    if (state === "pinned") f1.pinned = true; else tiled.fullscreen = state; bar.glassClients = [tiled, f1, f2].map(function (o) { return Object.assign({}, o); });
                     var m = top.pool("DP-1").model, z = [];
                     for (var i = 0; i < m.count; i++) if (!m.get(i).gone) z.push(m.get(i));
                     return z.sort(function (p, q) { return p.wz - q.wz; }).map(function (r) { return r.addr; }).join(" ");
@@ -340,7 +340,7 @@ class SharedBackdropRuntime(unittest.TestCase):
         self.assertEqual(y["overlayShown"], 650, "an overlay must open on the current layout")
 
     def test_maximized_window_covers_the_floating_ones_behind_it(self):
-        self.assertEqual(self.s["stacking"]["order"], ["m1 f1 f2", "f1 m1 f2", "f1 m1 f2"])
+        self.assertEqual(self.s["stacking"]["order"], ["m1 f1 f2", "f1 m1 f2", "f1 m1 f2", "m1 f2 f1"])
 
     def test_texture_reference_for_luminance(self):
         st = self.s["start"]

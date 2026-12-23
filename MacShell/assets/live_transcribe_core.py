@@ -3004,6 +3004,7 @@ class Recorder:
         # signal when the starting *thread* ends, so a thread of its own starts the recorder and stays until it exits.
         started = _threading().Event()
         failed: list[BaseException] = []
+        _load("ai_core").lazy("ctypes")         # loaded before the fork: another thread's import lock would hang the child
 
         def own() -> None:
             try:

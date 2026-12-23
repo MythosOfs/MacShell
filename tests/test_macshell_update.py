@@ -98,6 +98,19 @@ class MacShellUpdateTest(unittest.TestCase):
         self.assertEqual((dest / "VERSION").read_text(), "old-shell\n")
         self.assertEqual((lock / "VERSION").read_text(), "old-lock\n")
 
+    def test_rollback_restores_the_keybinds_of_that_version(self):
+        # Item 746: an older shell does not know the events the newer keybinds send.
+        self._rollback_fixture()
+        tmp = Path(self._tmp.name)
+        backup = next((tmp / "data" / "macshell" / "backups").iterdir()) / "hyprlua"
+        for folder, text in ((backup, "old-keys\n"), (tmp / "config" / "hypr", "new-keys\n")):
+            folder.mkdir()
+            (folder / "macshell.lua").write_text(text)
+        r = subprocess.run(["bash", str(self.script), "rollback", "--yes"], env=self.env,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual((tmp / "config" / "hypr" / "macshell.lua").read_text(), "old-keys\n")
+
     def test_rollback_lock_dest_from_state_env(self):
         # MAC-026: a custom MacLock location recorded by install.sh is honoured.
         dest, default_lock = self._rollback_fixture()
