@@ -241,6 +241,12 @@ class Capture:
         self.cancel_grabbing = False
         tries = [0]
 
+        def held(dev):
+            try:
+                return dev.active_keys()
+            except OSError:                 # unplugged: grab() below fails too and closes it
+                return []
+
         def try_grab():
             if self.cancel_grabbing:
                 self.busy = False
@@ -248,7 +254,7 @@ class Capture:
                 for d in devs:
                     d.close()
                 return False
-            if any(d.active_keys() for d in devs):
+            if any(held(d) for d in devs):
                 tries[0] += 1
                 if tries[0] < self.WAIT_TRIES:
                     return True

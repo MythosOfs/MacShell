@@ -236,7 +236,7 @@ Item {
                                         height: 22; radius: 6; width: qlCopyT.implicitWidth + 14
                                         color: qlCopyMa.containsMouse ? barCtx.accent : panelPalCtx.btnOff
                                         Text { id: qlCopyT; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Copy Path"); color: qlCopyMa.containsMouse ? "white" : panelPalCtx.fg; font.pixelSize: 11 }
-                                        MouseArea { id: qlCopyMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["wl-copy", spPreviewPane.item.filePath]); uiCtx.pop = ""; } }
+                                        MouseArea { id: qlCopyMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: { Quickshell.execDetached(["wl-copy", "--", spPreviewPane.item.filePath]); uiCtx.pop = ""; } }
                                     }
                                     Rectangle {
                                         height: 22; radius: 6; width: qlFullT.implicitWidth + 14

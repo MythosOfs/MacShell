@@ -1154,10 +1154,13 @@ Scope {
     property string quickNoteText: ""
     property bool quickNoteLoaded: false
 
+    property string quickNoteError: ""             // shown in the note: it could not be read or saved
+    property var quickNotePending: []              // lines that wait until the note has been read
+
     function openQuickNote() { quickNoteOpen = true; }
     function closeQuickNote() { quickNoteOpen = false; }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
-    onQuickNoteOpenChanged: if (!quickNoteOpen) { flushQuickNote(); qnKeep.restart(); }
+    onQuickNoteOpenChanged: if (!quickNoteOpen) { flushQuickNote(); qnKeep.restart(); } else if (!quickNoteLoaded && quickNoteError !== "") quickNoteFile.reload();
     Timer { id: qnKeep; interval: 400 }
     function toggleQuickNote() { quickNoteOpen = !quickNoteOpen; }
 
@@ -1165,12 +1168,64 @@ Scope {
         id: quickNoteFile
         path: root.home + "/.config/macshell/quick-note.md"
         printErrors: false
-        onLoaded: { root.quickNoteText = text(); root.quickNoteLoaded = true; }
-        onLoadFailed: root.quickNoteLoaded = true
+        atomicWrites: true
+        blockWrites: true                          // the last save must be on disk before the shell goes away
+        property bool privateMode: false
+        onLoaded: { if (!root.quickNoteLoaded) { root.quickNoteText = text(); root.quickNoteReady(); } }
+        // only a missing file is an empty note; one that cannot be read is never written over
+        onLoadFailed: (error) => {
+            if (error === FileViewError.FileNotFound) root.quickNoteReady();
+            else root.quickNoteError = I18n.tr("The note could not be read.");
+        }
+        onSaved: {
+            root.quickNoteError = "";
+            if (!quickNoteFile.privateMode) { quickNoteFile.privateMode = true; Quickshell.execDetached(["chmod", "600", quickNoteFile.path]); }
+        }
+        onSaveFailed: (error) => {
+            root.quickNoteError = I18n.tr("The note could not be saved.");
+            Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("Quick Note"), root.quickNoteError]);
+        }
+    }
+    // Spotlight notes of earlier versions went into this file, which nothing showed: move them into the note once.
+    FileView {
+        id: oldNoteFile
+        path: root.home + "/.config/macbar/quicknote.txt"
+        printErrors: false
+        property bool imported: false
+        onLoaded: root.importOldQuickNotes()
+    }
+
+    function quickNoteReady() {
+        quickNoteLoaded = true;
+        quickNoteError = "";
+        addPendingQuickNotes();
+        importOldQuickNotes();
+    }
+    function appendQuickNote(txt) {
+        quickNotePending = quickNotePending.concat([String(txt)]);
+        addPendingQuickNotes();
+        openQuickNote();
+    }
+    function addPendingQuickNotes() {
+        if (!quickNoteLoaded || quickNotePending.length === 0) return;
+        var add = quickNotePending.join("\n");
+        quickNotePending = [];
+        quickNoteText += (quickNoteText === "" || /\n$/.test(quickNoteText) ? "" : "\n") + add + "\n";
+        quickNoteSaveT.stop();
+        saveQuickNoteNow();
+    }
+    function importOldQuickNotes() {
+        if (!quickNoteLoaded || oldNoteFile.imported) return;
+        var old = String(oldNoteFile.text() || "").replace(/^\n+|\n+$/g, "");
+        if (old === "") return;
+        oldNoteFile.imported = true;
+        quickNotePending = quickNotePending.concat([old]);
+        addPendingQuickNotes();
+        if (quickNoteError === "") Quickshell.execDetached(["mv", "--", oldNoteFile.path, oldNoteFile.path + ".imported"]);
     }
 
     function saveQuickNoteNow() {
-        Quickshell.execDetached(["sh", "-c", "d=\"$HOME/.config/macshell\"; mkdir -p \"$d\" && t=$(mktemp \"$d/quick-note.md.XXXXXX\") && printf '%s' \"$1\" > \"$t\" && mv -f \"$t\" \"$d/quick-note.md\"", "sh", root.quickNoteText]);
+        if (root.quickNoteLoaded) quickNoteFile.setText(root.quickNoteText);
     }
 
     function flushQuickNote() {
@@ -1244,7 +1299,7 @@ Scope {
                                 font.pixelSize: 11
                             }
                             MouseArea {
-                                id: clrMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                id: clrMa; anchors.fill: parent; hoverEnabled: true; enabled: root.quickNoteLoaded; cursorShape: Qt.PointingHandCursor
                                 onClicked: { qnEdit.text = ""; root.quickNoteText = ""; quickNoteSaveT.restart(); }
                             }
                         }
@@ -1266,11 +1321,24 @@ Scope {
                     }
                 }
 
+                Text {
+                    id: qnErr
+                    anchors { bottom: parent.bottom; left: parent.left; right: parent.right; margins: 10 }
+                    height: root.quickNoteError === "" ? 0 : implicitHeight
+                    visible: root.quickNoteError !== ""
+                    textFormat: Text.PlainText
+                    text: root.quickNoteError
+                    wrapMode: Text.Wrap
+                    color: root.darkMode ? "#FF9F9A" : "#C4271F"
+                    font.family: root.fam
+                    font.pixelSize: 11
+                }
                 ScrollView {
-                    anchors { top: qnHead.bottom; bottom: parent.bottom; left: parent.left; right: parent.right; margins: 10 }
+                    anchors { top: qnHead.bottom; bottom: qnErr.top; left: parent.left; right: parent.right; margins: 10; bottomMargin: root.quickNoteError === "" ? 0 : 6 }
                     TextArea {
                         id: qnEdit
                         text: root.quickNoteText
+                        readOnly: !root.quickNoteLoaded
                         textFormat: TextEdit.PlainText
                         wrapMode: TextEdit.Wrap
                         color: root.darkMode ? "#F5F5F7" : "#1D1D1F"

@@ -662,12 +662,33 @@ def write_transcript(text: str, when: float | None = None, mode: str = "note",
     return path
 
 
+def keep_recording(path: str) -> str:
+    """Moves a recording without a transcript out of its temporary folder. Returns where it is now, "" without audio."""
+    try:
+        if os.path.getsize(path) <= 44:         # only the WAV header
+            return ""
+    except OSError:
+        return ""
+    folder = os.path.join(TRANSCRIPT_DIR, "recovery")
+    part = ""
+    try:
+        os.makedirs(folder, mode=0o700, exist_ok=True)
+        fd, part = _tempfile().mkstemp(prefix=time.strftime("%Y-%m-%d_%H-%M-%S-"), suffix=".wav", dir=folder)  # 0600
+        with os.fdopen(fd, "wb") as out, open(path, "rb") as src:
+            _shutil().copyfileobj(src, out)
+        return part
+    except OSError:
+        if part:
+            os.unlink(part)
+        return path
+
+
 def copy_to_clipboard(text: str) -> bool:
     if not str(text or "").strip() or not _which("wl-copy"):
         return False
     try:
-        _subprocess().run(["wl-copy", text], check=False, timeout=5)
-        return True
+        # through stdin: an argument may not start with "-" or be larger than 128 KiB
+        return _subprocess().run(["wl-copy"], input=text.encode(), check=False, timeout=5).returncode == 0
     except (OSError, _subprocess().SubprocessError):
         return False
 
@@ -3057,6 +3078,7 @@ class Daemon:
         self._wake: Any = None
         self.state = "idle"
         self.recorder: Recorder | None = None
+        self._transcribing: Recorder | None = None      # stopped, but its transcript is not saved yet
         self.seconds = 0
         self.transcript = ""
         self.summary = ""
@@ -3157,6 +3179,11 @@ class Daemon:
                 self.state = "idle"
                 self._notify_event()
                 return self.status()
+            if need_monitor and not monitor:
+                # without a device the recorder would take the default source, the microphone
+                self.error = "could not find the system sound source, nothing was recorded"
+                self._notify_event()
+                return self.status()
             self.source = "system" if system else "mic"
             self.mode = "dictation" if mode == "dictation" else "note"
             self.language = language or "auto"
@@ -3204,9 +3231,20 @@ class Daemon:
                 )
                 self.streamer = streamer
                 streamer.start()
+            if getattr(rec, "proc", None) is not None:
+                _threading().Thread(target=self._watch_recorder, args=(rec,), daemon=True).start()
             _spawn_summary_prewarm()
             self._notify_event()
             return self.status()
+
+    def _watch_recorder(self, rec: Recorder) -> None:
+        """A recorder that ends by itself ends the recording; what it got so far is transcribed."""
+        rec.proc.wait()
+        with self.lock:
+            if self.recorder is not rec:
+                return
+            self.stop(background=True)
+            self.error = self.error or "the recorder stopped by itself"
 
     def stop(self, background: bool = False) -> dict[str, Any]:
         """background: answer at once with state "transcribing" and transcribe in a worker thread; the caller
@@ -3222,6 +3260,7 @@ class Daemon:
             code = rec.stop()
             self.recorder = None
             self.streamer = None
+            self._transcribing = rec
             self.state = "transcribing"
             self.error = "" if code == 0 else f"recorder exited with {code}"
         self._notify_event()
@@ -3252,6 +3291,7 @@ class Daemon:
                 self.last_path = str(write_transcript(
                     self.transcript, mode=self.mode, source=self.source, language=self.language
                 ))
+                self._transcribing = None
                 if self.mode == "dictation":
                     copy_to_clipboard(self.transcript)
                     if self.auto_paste:
@@ -3262,10 +3302,22 @@ class Daemon:
         finally:
             if streamer is not None:
                 streamer.abort()
-            rec.cleanup()
+            self._release(rec)
             with self.lock:
                 self.state = "idle"
             self._notify_event()
+
+    def _release(self, rec: Recorder) -> None:
+        """Deletes the temporary recording; without a saved transcript it is kept and the error says where."""
+        with self.lock:
+            kept = ""
+            if self._transcribing is rec:
+                self._transcribing = None
+                kept = keep_recording(rec.path)
+            if kept:
+                self.error = (self.error + ". " if self.error else "") + "Recording kept: " + kept
+            if kept != rec.path:
+                rec.cleanup()
 
     def toggle(self, background: bool = False, **kwargs: Any) -> dict[str, Any]:
         with self.lock:
@@ -3323,9 +3375,15 @@ class Daemon:
         worker_client = None
         with self.lock:
             streamer, self.streamer = self.streamer, None
-            if self.recorder:
-                self.recorder.cleanup()
-                self.recorder = None
+            rec, self.recorder = self.recorder, None
+            if rec:
+                try:
+                    rec.stop(3)         # lets it finish the file
+                except (OSError, _subprocess().SubprocessError):
+                    pass
+                self._transcribing = rec
+            if self._transcribing:
+                self._release(self._transcribing)
             worker_client = self.worker_client
             self.state = "idle"
         if streamer is not None:

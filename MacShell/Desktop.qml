@@ -365,6 +365,7 @@ Scope {
     FileView {
         id: colorFile
         path: root.home + "/.config/macshell/desktop-colors.json"
+        blockWrites: true                          // in order: the newer of two quick changes stays
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
@@ -377,6 +378,7 @@ Scope {
     FileView {
         id: glyphFile
         path: root.home + "/.config/macshell/desktop-glyphs.json"
+        blockWrites: true
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
@@ -386,13 +388,14 @@ Scope {
         var m = {}; for (var k in folderGlyphs) m[k] = folderGlyphs[k];
         for (var i = 0; i < paths.length; i++) { if (name === "") delete m[paths[i]]; else m[paths[i]] = name; }
         folderGlyphs = m;
-        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-glyphs.json", JSON.stringify(m));
+        glyphFile.setText(JSON.stringify(m));
     }
     // ── folder emoji (any emoji drawn on a folder), kept in ~/.config/macshell/desktop-emojis.json ──
     property var folderEmoji: ({})
     FileView {
         id: emojiFile
         path: root.home + "/.config/macshell/desktop-emojis.json"
+        blockWrites: true
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
@@ -419,7 +422,7 @@ Scope {
         var m = {}; for (var k in folderEmoji) m[k] = folderEmoji[k];
         for (var i = 0; i < paths.length; i++) { if (emoji === "") delete m[paths[i]]; else m[paths[i]] = emoji; }
         folderEmoji = m;
-        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-emojis.json", JSON.stringify(m));
+        emojiFile.setText(JSON.stringify(m));
     }
     // Only the picker needs the full list. Existing folder icons resolve their saved glyph directly.
     Process {
@@ -442,7 +445,7 @@ Scope {
         var m = {}; for (var k in folderColors) m[k] = folderColors[k];
         for (var i = 0; i < paths.length; i++) { if (name === "none") delete m[paths[i]]; else m[paths[i]] = name; }
         folderColors = m;
-        root.writeJsonAtomic(root.home + "/.config/macshell/desktop-colors.json", JSON.stringify(m));
+        colorFile.setText(JSON.stringify(m));
     }
 
     // ── info for Quick Preview ──
@@ -626,17 +629,15 @@ Scope {
     FileView {
         id: placeFile
         path: root.home + "/.config/macshell/desktop.json"
+        blockWrites: true
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
         onLoaded: { try { root.places = JSON.parse(text()); } catch (e) { root.places = ({}); } }
     }
 
-    function writeJsonAtomic(path, json) {
-        Quickshell.execDetached(["sh", "-c", "d=$(dirname -- \"$1\"); mkdir -p \"$d\" || exit 1; f=$(mktemp \"$d/.tmp.XXXXXX\") || exit 1; printf '%s' \"$2\" > \"$f\" && mv -f -- \"$f\" \"$1\"", "sh", path, json]);
-    }
     function savePlaces() {
-        writeJsonAtomic(root.home + "/.config/macshell/desktop.json", JSON.stringify(places));
+        placeFile.setText(JSON.stringify(places));
     }
     function setPlace(name, screenName, x, y) {
         var m = {}; for (var k in places) m[k] = places[k];

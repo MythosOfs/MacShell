@@ -81,7 +81,7 @@ const spot = read("MacShell/SpotlightContent.qml");
 {
     const sent = [];
     const env = {
-        sourceText: "x".repeat(100000), instruction: "y".repeat(10000), mode: "concise",
+        maxText: 8000, tooLongText: "too long", sourceText: "x".repeat(8000), instruction: "y".repeat(10000), mode: "concise",
         activeId: 0, reqSeq: 0, busy: false, resultText: "", errorText: "", statusText: "",
         clearStream() {}, rewriteTimeout: { restart() {}, stop() {} },
         sendClient(o) { sent.push(o); }, focusInstruction() {}, I18n: { tr: x => x },
@@ -90,11 +90,18 @@ const spot = read("MacShell/SpotlightContent.qml");
     startRewrite();
     assert.equal(sent.length, 1);
     assert.equal(sent[0].op, "rewrite");
-    assert.equal(sent[0].text.length, 8000, "rewrite text must clamp to 8000 chars");
+    assert.equal(sent[0].text.length, 8000, "a text up to the limit is sent whole");
     assert.equal(sent[0].instruction.length, 400, "rewrite instruction must clamp to 400 chars");
     assert.equal(sent[0].stream, true);
     assert.equal(env.activeId, 1);
     assert.equal(env.busy, true);
+
+    // one character more is refused with a visible reason: a clamped request would delete the rest on Replace
+    Object.assign(env, { sourceText: "x".repeat(8001), busy: false });
+    startRewrite();
+    assert.equal(sent.length, 1, "an over-long text must not be sent shortened");
+    assert.equal(env.errorText, "too long");
+    assert.equal(env.busy, false);
 
     assert.match(wt, /id:\s*selectionTimeout[\s\S]*?interval:\s*5000/);
     const root = {

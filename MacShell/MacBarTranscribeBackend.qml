@@ -350,6 +350,6 @@ Scope {
     }
     function txCopy() {
         if (barCtx.txTranscript === "") return;
-        Quickshell.execDetached(["wl-copy", barCtx.txTranscript]);
+        Quickshell.execDetached(["wl-copy", "--", barCtx.txTranscript]);
     }
 }

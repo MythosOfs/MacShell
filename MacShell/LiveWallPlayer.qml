@@ -19,7 +19,9 @@ Item {
         loops: MediaPlayer.Infinite
         videoOutput: vo
         onErrorOccurred: function (error, errorString) { console.warn("[livewall] cannot play", wall.video, error, errorString); }
-        Component.onCompleted: { if (box.run) { box.resumeFrom(); play(); } }
+        // a seek before the video is loaded is dropped, so a decoder created again after a pause seeks here
+        onMediaStatusChanged: if (mediaStatus === MediaPlayer.LoadedMedia) box.resumeFrom()
+        Component.onCompleted: { if (box.run) play(); }
     }
     VideoOutput {
         id: vo

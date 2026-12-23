@@ -158,6 +158,14 @@ def clean_text(value: object, limit: int) -> str:
     return s.strip()[:limit]
 
 
+def selected_text(value: object) -> str:
+    """The text to rewrite. Over the limit it is an error: a cut text would replace the whole selection."""
+    text = clean_text(value, MAX_TEXT + 1)
+    if len(text) > MAX_TEXT:
+        raise RewriteError(f"Der Text ist zu lang (höchstens {MAX_TEXT} Zeichen).")
+    return text
+
+
 def detect_language(text: str) -> str:
     """Cheap DE/EN guess for the translate hint. Not a translator; the prompt still auto-detects."""
     words = _re().findall(r"[A-Za-zÄÖÜäöüß]+", text.lower())
@@ -184,7 +192,7 @@ def build_messages(mode: str, text: str, instruction: str = "") -> list[dict]:
     """Build the system + user messages for one mode. Raises RewriteError on bad input."""
     if mode not in MODES:
         raise RewriteError("unknown mode")
-    body = clean_text(text, MAX_TEXT)
+    body = selected_text(text)
     if not body:
         raise RewriteError("empty text")
     note = clean_text(instruction, MAX_INSTRUCTION)
@@ -207,7 +215,7 @@ def clean_output(value: object) -> str:
     if m:
         s = m.group(1).strip()
     s = _re().sub(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]", "", s)
-    return s.strip()[:2 * MAX_TEXT]
+    return s.strip()
 
 
 def _config_file() -> str:
@@ -295,10 +303,13 @@ def read_selection(run=None) -> dict:
             break
         try:
             r = run(argv, capture_output=True, text=True, timeout=remaining)
-        except (OSError, _subprocess().SubprocessError):
-            continue
+        except (OSError, UnicodeDecodeError, _subprocess().SubprocessError):
+            continue                    # UnicodeDecodeError: an image or other binary data was copied
         if getattr(r, "returncode", 1) == 0:
-            text = clean_text(getattr(r, "stdout", "") or "", MAX_TEXT)
+            try:
+                text = selected_text(getattr(r, "stdout", ""))
+            except RewriteError:
+                return {"ok": True, "text": "", "source": source, "error": "too-long"}
             if text:
                 return {"ok": True, "text": text, "source": source}
     return {"ok": True, "text": "", "source": ""}
@@ -329,7 +340,8 @@ def build_chat_body(messages: list[dict], stream: bool, slot: int | None = None)
         "messages": messages,
         "temperature": 0.2,
         "top_p": 0.9,
-        "max_tokens": 1024,
+        # a rewrite is about as long as its text; even dense text stays above two characters per token
+        "max_tokens": max(1024, sum(len(m["content"]) for m in messages) // 2),
         "stream": bool(stream),
         "cache_prompt": True,
         "chat_template_kwargs": {"enable_thinking": False},
@@ -349,6 +361,14 @@ def parse_reply(data: dict) -> str:
 
 
 parse_sse_line = _core.parse_sse_line
+
+
+def finish_reason(obj: dict) -> str:
+    """"" while the answer is still running, "length" when the model ran out of tokens."""
+    try:
+        return str(obj["choices"][0].get("finish_reason") or "")
+    except (KeyError, IndexError, TypeError, AttributeError):
+        return ""
 
 
 def sse_content(obj: dict) -> str:
@@ -468,7 +488,8 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
     """POST a streaming completion, forwarding content deltas. Returns (status, accumulated text).
 
     `timeout` is an overall deadline. A set `cancel` stops it immediately. 499 = cancelled, 408 = timed out,
-    413 = the SSE line/stream exceeded SSE_LINE_MAX/SSE_TOTAL_MAX (a hard, visible error instead of a silent drop).
+    413 = the SSE line/stream exceeded SSE_LINE_MAX/SSE_TOTAL_MAX (a hard, visible error instead of a silent drop),
+    206 = the answer is incomplete: the model ran out of tokens or the stream ended without its end mark.
     """
     req_body = {**body, "stream": True}
     payload = _json().dumps(req_body, allow_nan=False)
@@ -520,8 +541,9 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                     text = parse_reply(obj)
                     if text and on_delta is not None:
                         on_delta(text)
-                    return r.status, text
+                    return (206 if finish_reason(obj) == "length" else r.status), text
                 total = 0
+                reason = ""
                 line_buf = bytearray()
                 read_chunk = getattr(r, "read1", None) or r.read
                 while True:
@@ -546,7 +568,10 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                             return 413, "".join(parts)
                         raw, line_buf = bytes(line_buf), bytearray()
                         kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
+                        if kind == "done":
+                            reason = reason or "stop"
                         if kind == "data" and obj is not None:
+                            reason = finish_reason(obj) or reason
                             delta = sse_content(obj)
                             if delta:
                                 saw_data = True
@@ -575,8 +600,10 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         kind, obj = parse_sse_line(raw.decode("utf-8", errors="replace"))
                         if kind == "done":
                             finished = True
+                            reason = reason or "stop"
                             break
                         if kind == "data" and obj is not None:
+                            reason = finish_reason(obj) or reason
                             delta = sse_content(obj)
                             if delta:
                                 saw_data = True
@@ -599,7 +626,7 @@ def http_chat_stream(host: str, port: int, body: dict, key: str, timeout: float,
                         return 413, "".join(parts)
                 if not _core.response_drained(r):
                     ka._drop_locked()
-                return 200, "".join(parts)
+                return (206 if reason in ("", "length") else 200), "".join(parts)
             except (OSError, ValueError, _http().HTTPException):
                 ka._drop_locked()
                 if cancel is not None and cancel.is_set():
@@ -909,6 +936,9 @@ class Daemon:
                     + str(getattr(e, "strerror", e))}
         if status == 408:
             return {"ok": False, "error": "timeout", "text": "", "message": "Das Modell hat zu lange gebraucht."}
+        if status == 206:
+            return {"ok": False, "error": "truncated", "text": "",
+                    "message": "Die Antwort ist unvollständig. Wähle einen kürzeren Text."}
         if status == 413:
             # an over-long SSE line is a hard, visible error now, never a silently dropped answer.
             return {"ok": False, "error": "too-large", "text": "",
@@ -1163,7 +1193,7 @@ class Daemon:
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "text": ""})
                 return
             mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
-            text = clean_text(req.get("text"), MAX_TEXT)
+            text = clean_text(req.get("text"), MAX_TEXT + 1)      # one more, so rewrite() sees an over-long text
             instruction = clean_text(req.get("instruction"), MAX_INSTRUCTION)
             if req.get("stream"):
                 def emit_delta(delta: str) -> None:
@@ -1279,7 +1309,10 @@ def _with_daemon(call_fn):
 
 
 def rewrite(mode: str, text: str, instruction: str = "") -> dict:
-    text = clean_text(text, MAX_TEXT)
+    try:
+        text = selected_text(text)
+    except RewriteError as e:
+        return {"ok": False, "error": "input", "text": "", "message": str(e)}
     if not text:
         return {"ok": False, "error": "input", "text": "", "message": "Kein Text ausgewählt."}
     if not load_config()["enabled"]:
@@ -1314,7 +1347,7 @@ def _client_request(req: dict, client) -> None:
                     req_id, "prewarm", {"ok": False, "error": "request"}, 5)
     elif op == "rewrite":
         mode = req.get("mode") if isinstance(req.get("mode"), str) else "concise"
-        text = clean_text(req.get("text"), MAX_TEXT)
+        text = clean_text(req.get("text"), MAX_TEXT + 1)
         instruction = clean_text(req.get("instruction"), MAX_INSTRUCTION)
         try:
             build_messages(mode, text, instruction)

@@ -926,7 +926,7 @@ Scope {
                                                     else if (aid === "ql" && root.hub && root.hub.quickLook) root.hub.quickLook.openPath(s.path);
                                                     else if (aid === "markup" && root.hub && root.hub.capture) { root.closeFinder(); root.hub.capture.openMarkup(s.path); }
                                                     else if (aid === "share") root.shareFile(s.path);
-                                                    else if (aid === "copy") Quickshell.execDetached(["wl-copy", s.path]);
+                                                    else if (aid === "copy") Quickshell.execDetached(["wl-copy", "--", s.path]);
                                                 }
                                             }
                                         }

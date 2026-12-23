@@ -269,7 +269,7 @@ Scope {
     function wsOccupied(id) { var b = root.switcherBackend(); return b ? b.wsOccupied(id) : undefined; }
 
     // Objects the lazy backends drive (ids are not visible across files)
-    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, connectionRefresh: connectionRefresh, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, audioOptTimer: audioOptTimer })
+    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, recordProc: recordProc, audioOptTimer: audioOptTimer })
     // Lazy URL-loaded cold-path backends, created on first use with barCtx (their MacBar public API) set before they complete
     Loader { id: spotlightBackendL; active: false; Component.onCompleted: spotlightBackendL.setSource(Qt.resolvedUrl("MacBarSpotlightBackend.qml"), { barCtx: root }) }
     readonly property bool appsWanted: !!spotlightBackendL.item
@@ -1566,8 +1566,22 @@ Scope {
     Timer { id: audioOptTimer; interval: 3000; onTriggered: { root.pendingSinkId = -1; root.pendingSourceId = -1; } }
     onSinkChanged: if (pendingSinkId >= 0 && sink && sink.id === pendingSinkId) pendingSinkId = -1
     onMicSourceChanged: if (pendingSourceId >= 0 && micSource && micSource.id === pendingSourceId) pendingSourceId = -1
+    // Switches that the user may flip again before the command has ended: one command at a time, and of the wishes that
+    // came meanwhile only the last one (per key) runs afterwards. Side by side, the older could finish last and win.
+    function runLatest(p, key, start) {
+        if (p.running) p.queue = p.queue.filter(function (j) { return j.key !== key; }).concat([{ key: key, start: start }]);
+        else start();
+    }
+    function runNext(p) {
+        if (p.running || p.queue.length === 0) return;
+        var start = p.queue[0].start;
+        p.queue = p.queue.slice(1);
+        start();
+    }
     Process {
         id: audioChooseProc
+        property var queue: []
+        onRunningChanged: root.runNext(audioChooseProc)
         property int seq: 0
         property bool isSink: true
         onExited: (code) => {
@@ -1916,6 +1930,8 @@ Scope {
     onWifiActualChanged: { if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); } rfkillReadT.restart(); }
     Process {
         id: wifiToggleProc
+        property var queue: []
+        onRunningChanged: root.runNext(wifiToggleProc)
         property int seq: 0
         onExited: (code) => { if (code !== 0 && seq === root.wifiOptSeq) { root.wifiOpt = -1; wifiOptTimer.stop(); } }
     }
@@ -1996,6 +2012,8 @@ Scope {
     Timer { id: connPendingTimer; interval: 10000; onTriggered: { root.connPending = []; root.refreshConnections(); } }
     Process {
         id: connToggleProc
+        property var queue: []
+        onRunningChanged: root.runNext(connToggleProc)
         property string connName: ""
         onExited: (code) => {
             var nm = connName;
@@ -2007,7 +2025,6 @@ Scope {
         }
     }
     function toggleConnection(c) { var b = root.hubBackend(); return b ? b.toggleConnection(c) : undefined; }
-    Timer { id: connectionRefresh; interval: 1200; onTriggered: root.refreshConnections() }
 
     // ═════════════ BLUETOOTH ═════════════
     // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
@@ -2019,6 +2036,8 @@ Scope {
     onBtActualChanged: { if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); } rfkillReadT.restart(); }
     Process {
         id: btToggleProc
+        property var queue: []
+        onRunningChanged: root.runNext(btToggleProc)
         property int seq: 0
         onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); } }
     }
@@ -2066,6 +2085,8 @@ Scope {
     Timer { id: rfkillReadT; interval: 300; running: true; onTriggered: if (rfkillProc.running) restart(); else rfkillProc.running = true }
     Process {
         id: airplaneToggleProc
+        property var queue: []
+        onRunningChanged: root.runNext(airplaneToggleProc)
         property int seq: 0
         onExited: (code) => {
             if (code !== 0 && seq === root.airplaneOptSeq) {
@@ -2391,6 +2412,7 @@ Scope {
     // the recorder starts only after they have settled, and it can never outlive the shell: before, every crash left a
     // wf-recorder behind that kept recording (that is where the extra wf-recorder processes came from).
     property bool recRun: false                 // wf-recorder is allowed to run (it follows `recording` after a short delay)
+    property bool recQueued: false              // a new recording was asked for while the last one is still being finished
     property real recGuardUntil: 0
     Timer { interval: 1000; repeat: true; running: root.recRun; onTriggered: root.recSecs++ }
     // A recorder orphaned by an earlier crash of this shell would keep recording: finish it once at start-up. Only our own
@@ -4496,6 +4518,7 @@ Scope {
             Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; rm -f \"$run/macbar-recorder.pid\"; if [ -s \"$1\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \"$run/macbar-recorder.log\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \"$1${w:+ ($w)}\"; "
                 + "elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; "
                 + "else notify-send -a macbar 'Screen Recording Failed' \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", root.recordFile]);
+            if (root.recQueued) { root.recQueued = false; root.recGuardUntil = 0; root.toggleRecording(); }
         }
     }
     function toggleAirDrop() { var b = root.hubBackend(); return b ? b.toggleAirDrop() : undefined; }

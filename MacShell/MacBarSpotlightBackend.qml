@@ -617,8 +617,7 @@ Scope {
                     glyph: "doc",
                     run: (function (txt) {
                         return function () {
-                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '\\n%s\\n' \"$1\" >> \"$HOME/.config/macbar/quicknote.txt\"", "sh", txt]);
-                            if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.openQuickNote();
+                            if (barCtx.hub) barCtx.hub.addQuickNote(txt);
                         };
                     })(qa.text)
                 });
@@ -659,7 +658,7 @@ Scope {
                     sub: dr && dr.defs.length > 0 ? dr.defs[0].text : I18n.tr("Dictionary"),
                     glyph: "doc",
                     card: { kind: "dictionary", title: dr ? dr.word : qa.word, subtitle: dr ? (dr.phonetic || "Dictionary") : "Dictionary", body: defBody },
-                    run: (function (txt) { return function () { Quickshell.execDetached(["wl-copy", txt]); }; })(defBody)
+                    run: (function (txt) { return function () { Quickshell.execDetached(["wl-copy", "--", txt]); }; })(defBody)
                 });
             } else if (qa.kind === "weather") {
                 var wgt = barCtx.hub && barCtx.hub.widgets ? barCtx.hub.widgets : null;

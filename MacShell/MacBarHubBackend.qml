@@ -670,7 +670,9 @@ Scope {
     function toggleRecording() {
         if (Date.now() < barCtx.recGuardUntil) return;          // a double click must not start two recorders
         barCtx.recGuardUntil = Date.now() + 1500;
-        if (!barCtx.recording) {
+        if (!barCtx.recording && (barCtx.recRun || barCtx.lazyIds.recordProc.running)) {
+            barCtx.recQueued = !barCtx.recQueued;               // the last recording is still being finished: start when it is
+        } else if (!barCtx.recording) {
             barCtx.recordFile = Quickshell.env("HOME") + "/Videos/Screen-Recording-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".mp4";
             barCtx.recSecs = 0;
             barCtx.recording = true;                            // the glass captures go quiet right away ...
@@ -681,11 +683,13 @@ Scope {
             if (barCtx.recRun) {
                 // ask the recorder to finish (SIGINT: it writes the end of the file); recRun goes false when it has exited
                 Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; kill -INT \"$(cat \"$run/macbar-recorder.pid\" 2>/dev/null)\" 2>/dev/null || pkill -INT -x wf-recorder"]);
+                recKill.recFile = barCtx.recordFile;
                 recKill.restart();
             }
         }
     }
-    Timer { id: recKill; interval: 10000; onTriggered: barCtx.recRun = false }      // it did not finish by itself: stop the process
+    // it did not finish by itself: stop the process, but only while it still writes the file this timer was started for
+    Timer { id: recKill; property string recFile: ""; interval: 10000; onTriggered: { if (barCtx.recordFile === recKill.recFile) barCtx.recRun = false; } }
     function recTime() {
         var m = Math.floor(barCtx.recSecs / 60), r = barCtx.recSecs % 60;
         return m + ":" + (r < 10 ? "0" : "") + r;
@@ -790,13 +794,11 @@ Scope {
             Networking.wifiEnabled = want;
         } else {
             var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
-            if (!barCtx.lazyIds.wifiToggleProc.running) {
+            barCtx.runLatest(barCtx.lazyIds.wifiToggleProc, "", function () {
                 barCtx.lazyIds.wifiToggleProc.seq = s;
                 barCtx.lazyIds.wifiToggleProc.command = cmd;
                 barCtx.lazyIds.wifiToggleProc.running = true;
-            } else {
-                Quickshell.execDetached(cmd);
-            }
+            });
         }
     }
     function toggleAirplane() {
@@ -810,13 +812,11 @@ Scope {
         barCtx.lazyIds.wifiOptTimer.restart();
         barCtx.lazyIds.btOptTimer.restart();
         var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all"];
-        if (!barCtx.lazyIds.airplaneToggleProc.running) {
+        barCtx.runLatest(barCtx.lazyIds.airplaneToggleProc, "", function () {
             barCtx.lazyIds.airplaneToggleProc.seq = s;
             barCtx.lazyIds.airplaneToggleProc.command = cmd;
             barCtx.lazyIds.airplaneToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
+        });
     }
     function toggleBt() {
         var want = !barCtx.btOn;
@@ -828,13 +828,11 @@ Scope {
         var cmd = ["sh", "-c",
             want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
                  : "bluetoothctl power off"];
-        if (!barCtx.lazyIds.btToggleProc.running) {
+        barCtx.runLatest(barCtx.lazyIds.btToggleProc, "", function () {
             barCtx.lazyIds.btToggleProc.seq = s;
             barCtx.lazyIds.btToggleProc.command = cmd;
             barCtx.lazyIds.btToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
+        });
     }
     function toggleConnection(c) {
         if (!c || !c.name) return;
@@ -844,14 +842,11 @@ Scope {
         barCtx.connPending = barCtx.connPending.filter(function (x) { return x.name !== c.name; }).concat([{ name: c.name, target: want }]);
         barCtx.lazyIds.connPendingTimer.restart();
         var args = curActive ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
-        if (!barCtx.lazyIds.connToggleProc.running) {
+        barCtx.runLatest(barCtx.lazyIds.connToggleProc, c.name, function () {
             barCtx.lazyIds.connToggleProc.connName = c.name;
             barCtx.lazyIds.connToggleProc.command = args;
             barCtx.lazyIds.connToggleProc.running = true;
-        } else {
-            Quickshell.execDetached(args);
-            barCtx.lazyIds.connectionRefresh.restart();
-        }
+        });
     }
     function toggleAirDrop() {
         if (barCtx.airdropTool === "") {
@@ -1095,14 +1090,12 @@ Scope {
         barCtx.lazyIds.audioOptTimer.restart();
         var cmd = ["sh", "-c", "wpctl set-default \"$1\" 2>/dev/null || pactl \"$3\" \"$2\"", "sh", String(n.id), String(n.name),
                    isSink ? "set-default-sink" : "set-default-source"];
-        if (!barCtx.lazyIds.audioChooseProc.running) {
+        barCtx.runLatest(barCtx.lazyIds.audioChooseProc, isSink ? "sink" : "source", function () {
             barCtx.lazyIds.audioChooseProc.seq = s;
             barCtx.lazyIds.audioChooseProc.isSink = isSink;
             barCtx.lazyIds.audioChooseProc.command = cmd;
             barCtx.lazyIds.audioChooseProc.running = true;
-        } else {
-            Quickshell.execDetached(cmd);
-        }
+        });
     }
     // → { icon, alt }: alt is the next candidate, shown when icon (a file that may be missing) fails to load
     function notifIconChoices(n) {

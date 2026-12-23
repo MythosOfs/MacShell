@@ -1,10 +1,7 @@
 // Regression tests for Hillclimb Wave 18: WindowMgmt, MissionControl, and WindowDecor
 // Covers BUG-011, BUG-040, BUG-041, BUG-111, BUG-119, BUG-155, BUG-156, BUG-157, BUG-170..173, and PERF-008.
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
-import { mkdtempSync, readFileSync, readdirSync, rmSync } from "node:fs";
-import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
@@ -392,24 +389,25 @@ function extractBlockContaining(src, anchor) {
     assert.match(wmQml, /WM\.buildStages\(cs,\s*m\.id,\s*wsId,\s*stageGroupOverrides,\s*stageParkedOrigin\)/);
 }
 
-// ── 8. BUG-157: Quick Note atomic write (mktemp + mv) & flush on close / destruction ──
+// ── 8. BUG-157: Quick Note atomic, finished write & flush on close / destruction ──
 {
     const saveSpec = extractFn(wmQml, "saveQuickNoteNow");
     const flushSpec = extractFn(wmQml, "flushQuickNote");
-    let lastCmd = null;
-    const saveQuickNoteNow = new Function("Quickshell", "root", saveSpec.body);
+    const written = [];
+    const saveQuickNoteNow = new Function("quickNoteFile", "root", saveSpec.body);
     const flushQuickNote = new Function("quickNoteSaveT", "saveQuickNoteNow", flushSpec.body);
 
-    const tmpHome = mkdtempSync(join(tmpdir(), "macshell-qn-"));
-    try {
-        saveQuickNoteNow({ execDetached: (cmd) => { lastCmd = cmd; } }, { quickNoteText: "hello %s atomic" });
-        assert.ok(lastCmd && lastCmd[2].includes("mktemp") && lastCmd[2].includes("mv -f"));
-        execFileSync(lastCmd[0], lastCmd.slice(1), { env: { ...process.env, HOME: tmpHome } });
-        assert.equal(readFileSync(join(tmpHome, ".config/macshell/quick-note.md"), "utf8"), "hello %s atomic");
-        assert.deepEqual(readdirSync(join(tmpHome, ".config/macshell")), ["quick-note.md"]);
-    } finally {
-        rmSync(tmpHome, { recursive: true, force: true });
-    }
+    // the text goes to the FileView as it is (no argv, no shell); test_item741_qml.mjs covers what ends up on disk
+    const file = { setText: (t) => written.push(t) };
+    saveQuickNoteNow(file, { quickNoteLoaded: true, quickNoteText: "hello %s atomic" });
+    assert.deepEqual(written, ["hello %s atomic"]);
+    saveQuickNoteNow(file, { quickNoteLoaded: false, quickNoteText: "" });
+    assert.equal(written.length, 1, "a note that was not read yet must not be written over");
+    const noteView = wmQml.slice(wmQml.indexOf("id: quickNoteFile"), wmQml.indexOf("id: oldNoteFile"));
+    assert.match(noteView, /path: root\.home \+ "\/\.config\/macshell\/quick-note\.md"/);
+    assert.match(noteView, /atomicWrites: true/);
+    assert.match(noteView, /blockWrites: true/);
+    assert.match(noteView, /\["chmod", "600", quickNoteFile\.path\]/);
 
     let stops = 0, saves = 0;
     flushQuickNote({ running: false, stop: () => stops++ }, () => saves++);

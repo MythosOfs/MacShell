@@ -121,7 +121,7 @@ class Bug012SystemMonitorTests(unittest.TestCase):
             "summaryModel": "/tmp/summary.gguf", "nanoModel": "",
         }
 
-    def test_daemon_start_system_calls_monitor_once_even_when_empty(self):
+    def test_daemon_start_system_calls_monitor_once_and_never_records_without_one(self):
         created = []
 
         class RecordingRecorder(lt.Recorder):
@@ -141,9 +141,11 @@ class Bug012SystemMonitorTests(unittest.TestCase):
             daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "ok"}, use_worker=False, streaming=False)
             try:
                 st = daemon.start(source="system")
-                self.assertEqual(st["state"], "recording")
+                # item 741 (MS2-6): a recorder without a monitor would record the microphone
+                self.assertEqual(st["state"], "idle")
+                self.assertIn("system sound", st["error"])
                 self.assertEqual(mon.call_count, 1)
-                self.assertEqual(created[0].monitor, "")
+                self.assertEqual(created, [])
             finally:
                 daemon.cleanup()
 

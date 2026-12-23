@@ -174,6 +174,15 @@ die()  { printf '%serror:%s %s\n' "$R" "$N" "$*" >&2; exit 1; }
 have() { command -v "$1" >/dev/null 2>&1; }
 # sed -i that edits through a symlink (dotfile managers link hyprland.lua) instead of replacing it with a plain file
 sedi() { sed -i --follow-symlinks "$@" 2>/dev/null || sed -i "$@"; }
+# drop_block <file> <begin> <end>: deletes our block. If its end line is gone, nothing is changed: everything after the
+# begin line would be deleted, the user's own lines too.
+drop_block() {
+    if ! B="$2" E="$3" awk '!o && index($0, ENVIRON["B"]) { o = 1; next } o && index($0, ENVIRON["E"]) { o = 0 } END { exit o }' "$1"; then
+        warn "$1: the MacShell block has no end line, nothing changed. Delete the block by hand, it starts with: $2"
+        return 1
+    fi
+    sedi "\|$2|,\|$3|d" "$1"
+}
 # "does this text match": a here-string, not a pipe. With pipefail, `cmd | grep -q` reports failure whenever grep quits
 # early and cmd is killed by SIGPIPE, which made the installer claim that installed fonts were missing.
 text_has() { grep -Eqi -- "$2" <<<"$1"; }
@@ -362,14 +371,14 @@ UNIT
 # ───────────────────────── uninstall ─────────────────────────
 remove_hypr_blocks() {
     local f="$HYPR_DIR/hyprland.lua"
-    [ -f "$f" ] && grep -qF -- "$MARK_BEGIN" "$f" && { sedi "\|$MARK_BEGIN|,\|$MARK_END|d" "$f"; ok "removed the MacShell block from $f"; }
+    [ -f "$f" ] && grep -qF -- "$MARK_BEGIN" "$f" && { drop_block "$f" "$MARK_BEGIN" "$MARK_END" && ok "removed the MacShell block from $f"; }
     f="$HYPR_DIR/macshell.lua"
     if [ -f "$f" ] && grep -qF -- "$MACLUA_BEGIN" "$f"; then
         if [ -f "$f.macshell-backup" ]; then mv -f "$f.macshell-backup" "$f"; else rm -f "$f"; fi
         ok "removed the generated MacShell module from $f"
     fi
     f="$HYPR_DIR/hyprland.conf"
-    [ -f "$f" ] && grep -qF -- "$CONF_BEGIN" "$f" && { sedi "\|$CONF_BEGIN|,\|$CONF_END|d" "$f"; ok "removed the MacShell block from $f"; }
+    [ -f "$f" ] && grep -qF -- "$CONF_BEGIN" "$f" && { drop_block "$f" "$CONF_BEGIN" "$CONF_END" && ok "removed the MacShell block from $f"; }
     return 0
 }
 
@@ -402,7 +411,7 @@ KITTY_GLASS
         if [ -f "$conf" ] && grep -qF -- "$KGLASS_BEGIN" "$conf"; then
             local mark last
             mark=$(grep -F -- "$KGLASS_BEGIN" "$conf" | head -n 1); last=$(tail -n 1 "$conf")
-            sedi "\|$KGLASS_BEGIN|,\|$KGLASS_END|d" "$conf"
+            drop_block "$conf" "$KGLASS_BEGIN" "$KGLASS_END" || return 0
             case "$mark" in
                 *" newline added") [ "$last" = "$KGLASS_END" ] && truncate -s -1 "$conf" ;;   # nothing was added after the block
                 *" new file") [ -s "$conf" ] || rm -f "$conf" ;;
@@ -1142,12 +1151,17 @@ json_merge() { # json_merge <file> <json-object>
     if [ ! -s "$f" ]; then printf '%s\n' "$obj" > "$f"; return 0; fi
     if have python3; then
         python3 - "$f" "$obj" <<'PY'
-import json, sys
-f, add = sys.argv[1], json.loads(sys.argv[2])
-try: cur = json.load(open(f))
-except Exception: cur = {}
-cur.update(add)
-json.dump(cur, open(f, "w"), indent=2)
+import json, os, shutil, sys
+f, add = os.path.realpath(sys.argv[1]), json.loads(sys.argv[2])
+try:
+    with open(f, encoding="utf-8") as h: cur = json.load(h)
+    cur.update(add)
+except (OSError, ValueError, AttributeError) as e:
+    sys.exit(f"  ! {f} is not readable as settings and was not changed: {e}")
+tmp = f + ".macshell-tmp"
+with open(tmp, "w", encoding="utf-8") as h: json.dump(cur, h, indent=2)
+shutil.copymode(f, tmp)
+os.replace(tmp, f)
 PY
         return $?
     fi
@@ -2557,7 +2571,7 @@ add_autostart() {
         if grep -qF -- "$MARK_BEGIN" "$lua"; then
             # refresh our own block (keeps the start command current), keeps everything else as it is
             local had_rules=0; grep -q 'hl.layer_rule({ name = "macdock"' "$lua" && had_rules=1
-            sedi "\|$MARK_BEGIN|,\|$MARK_END|d" "$lua"
+            drop_block "$lua" "$MARK_BEGIN" "$MARK_END" || return 0
             trim_blank_tail "$lua"
             { echo; lua_block "$had_rules"; } >> "$lua"
             ok "autostart block in $lua refreshed"
@@ -2580,7 +2594,7 @@ add_autostart() {
         fi
     elif [ -f "$conf" ]; then
         if grep -qF -- "$CONF_BEGIN" "$conf"; then
-            sedi "\|$CONF_BEGIN|,\|$CONF_END|d" "$conf"
+            drop_block "$conf" "$CONF_BEGIN" "$CONF_END" || return 0
             trim_blank_tail "$conf"
             { echo; printf '%s\nexec-once = %s\n%s\n' "$CONF_BEGIN" "$(START_CMD)" "$CONF_END"; } >> "$conf"
             ok "autostart line in $conf refreshed"

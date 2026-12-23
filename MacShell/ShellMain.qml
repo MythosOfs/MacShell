@@ -64,6 +64,7 @@ ShellRoot {
         })
         property var decor: decorL.item
         property var wm: wmL.item
+        function addQuickNote(txt) { shellRoot.mod(wmL).appendQuickNote(txt); }
         // on-demand modules: until the first call the hub hands out a stub that loads the module and runs the call
         property var about: aboutL.item || ({
             open: (...a) => shellRoot.mod(aboutL).open(...a),

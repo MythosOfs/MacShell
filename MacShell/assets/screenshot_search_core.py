@@ -1783,6 +1783,16 @@ def _migrate_legacy_stamps(db):
                       WHERE length(stamp) - length(replace(stamp, ':', '')) = 3""")
 
 
+def _folder_unreadable(folder):
+    try:
+        os.scandir(folder).close()
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return True
+    return False
+
+
 def _full_index(db, folder, port, rename_since_ms):
     _migrate_legacy_stamps(db)
     files = {path: (stamp, mtime) for path, stamp, mtime in _h("screenshot_files")(folder)}
@@ -1790,6 +1800,8 @@ def _full_index(db, folder, port, rename_since_ms):
     to_delete = []
     for rowid, path, stamp in existing:
         current = files.get(path)
+        if current is None and _folder_unreadable(os.path.dirname(path)):
+            continue                    # a passing error must not delete its texts and descriptions
         if current is None or stamp != current[0]:
             to_delete.append((rowid,))
         else:

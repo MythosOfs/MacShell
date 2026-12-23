@@ -34,6 +34,10 @@ Scope {
         { id: "custom", label: I18n.tr("Custom Instruction") }
     ]
 
+    // The local model rewrites the whole text or nothing: a shortened one would delete the rest of the selection on Replace.
+    readonly property int maxText: 8000
+    readonly property string tooLongText: I18n.tr("The selected text is too long for Writing Tools. Select a shorter part.")
+
     property bool open: false
     property bool clientReady: false
     property var pendingMsgs: []
@@ -227,7 +231,10 @@ Scope {
             selectionTimeout.stop();
             selectionSource = String(msg.source || "");
             sourceText = String(msg.text || "");
-            if (sourceText.length === 0) {
+            if (msg.error === "too-long") {
+                errorText = tooLongText;
+                busy = false;
+            } else if (sourceText.length === 0) {
                 errorText = I18n.tr("Select text in an app first.");
                 busy = false;
             } else {
@@ -272,6 +279,7 @@ Scope {
 
     function startRewrite() {
         if (!sourceText) { errorText = I18n.tr("Select text in an app first."); return; }
+        if (sourceText.length > maxText) { errorText = tooLongText; return; }
         if (mode === "custom" && instruction.trim().length === 0) {
             errorText = I18n.tr("Please enter an instruction.");
             focusInstruction();
@@ -284,9 +292,8 @@ Scope {
         statusText = "";
         busy = true;
         rewriteTimeout.restart();
-        var text = String(sourceText).slice(0, 8000);
         var instr = String(instruction).slice(0, 400);
-        sendClient({ op: "rewrite", id: activeId, mode: mode, text: text, instruction: instr, stream: true });
+        sendClient({ op: "rewrite", id: activeId, mode: mode, text: String(sourceText), instruction: instr, stream: true });
     }
 
     function copyResult() {

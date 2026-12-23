@@ -457,7 +457,7 @@ Scope {
     }
     function semanticRun(h) {
         if (h && h.path && String(h.path).charAt(0) === "/") return function () { if (sc.bar) sc.bar.openPath(String(h.path)); };
-        return function () { if (h && h.title) Quickshell.execDetached(["wl-copy", String(h.title)]); };
+        return function () { if (h && h.title) Quickshell.execDetached(["wl-copy", "--", String(h.title)]); };
     }
     function semanticItems(q, taken) {
         return sc.semanticItemsImpl(q, taken, false);

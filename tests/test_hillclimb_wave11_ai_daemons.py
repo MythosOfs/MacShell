@@ -642,10 +642,11 @@ class LiveTranscribe(unittest.TestCase):
         daemon = lt.Daemon()
         with unittest.mock.patch.object(lt, "system_monitor", fake_monitor), \
                 unittest.mock.patch.object(lt, "Recorder", Rec):
-            daemon.start(source="system")
+            status = daemon.start(source="system")
             daemon.cleanup()
         self.assertEqual(calls, [True])                  # called once, and the lock was free meanwhile
-        self.assertEqual(recorders[0].monitor, "")
+        self.assertEqual(recorders, [])                  # item 741 (MS2-6): without a monitor it would record the microphone
+        self.assertIn("system sound", status["error"])
 
     def test_real_recorder_does_not_resolve_a_given_empty_monitor_again(self):
         with unittest.mock.patch.object(lt, "system_monitor", side_effect=AssertionError("resolved twice")):

@@ -18,6 +18,7 @@ CLIENT_NAMES = ("vesktop", "discord", "equibop", "legcord", "webcord", "armcord"
 
 
 def _run_cmd_impl(args, timeout=2.5):
+    """The output, or None when the command failed."""
     try:
         r = subprocess.run(
             args,
@@ -26,12 +27,21 @@ def _run_cmd_impl(args, timeout=2.5):
             text=True,
             timeout=timeout,
         )
-        return r.stdout.strip()
+        return r.stdout.strip() if r.returncode == 0 else None
     except Exception:
-        return ""
+        return None
 
 
 run_cmd = _run_cmd_impl
+
+
+def set_source_mute(muted):
+    """Mutes or unmutes the microphone. False when that failed: a failure must never be shown as "muted"."""
+    if run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if muted else "0"], timeout=0.8) is not None:
+        return True
+    # without any microphone there is nothing to mute; the sound server itself must answer though
+    return (run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8) is None
+            and run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=0.8) is not None)
 
 
 def _parse_discord_window(raw):
@@ -103,6 +113,7 @@ def get_pw_state():
 
 
 def _parse_default_mic(out):
+    out = out or ""
     muted = "[MUTED]" in out
     vol = 1.0
     for part in out.split():
@@ -381,7 +392,8 @@ def toggle_mute(explicit=None):
             in_streams = st["inStreams"]
             need_shortcut = True
         target_mute = "1" if target_bool else "0"
-        run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", target_mute], timeout=0.8)
+        if not set_source_mute(target_bool):
+            return {"ok": False, "error": "microphone not changed"}
         if in_streams is None:
             in_streams, _ = get_pw_state()
         for stream in in_streams:
@@ -404,8 +416,6 @@ def toggle_deaf(explicit=None):
             target_deaf = not st["deafened"]
         target_val = "1" if target_deaf else "0"
         in_streams, out_streams = get_pw_state()
-        for s in out_streams:
-            run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
         if target_deaf:
             if "muteBeforeDeafen" not in saved:
                 mic_muted, _ = get_default_mic()
@@ -419,19 +429,24 @@ def toggle_deaf(explicit=None):
                     "source": source_before,
                     "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
                 }
-            run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1"], timeout=0.8)
+            if not set_source_mute(True):
+                return {"ok": False, "error": "microphone not changed"}
             for s in in_streams:
                 run_cmd(["wpctl", "set-mute", str(s["id"]), "1"], timeout=0.8)
-        else:
-            prev = saved.pop("muteBeforeDeafen", None) or {}
-            src_val = "1" if prev.get("source") else "0"
-            run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", src_val], timeout=0.8)
+        elif saved.get("muteBeforeDeafen"):      # without it the microphone stays as it is: it may be muted on purpose
+            prev = saved.pop("muteBeforeDeafen")
+            if not set_source_mute(bool(prev.get("source"))):
+                return {"ok": False, "error": "microphone not changed"}
             prev_streams = prev.get("streams") or {}
             for s in in_streams:
                 sid = str(s["id"])
                 val = "1" if prev_streams.get(sid, False) else "0"
                 run_cmd(["wpctl", "set-mute", sid, val], timeout=0.8)
             saved["muted"] = bool(prev.get("source"))
+        else:
+            saved["muted"] = bool(get_default_mic()[0])
+        for s in out_streams:
+            run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
         if explicit is None or target_deaf != bool(saved.get("deafened", False)):
             send_discord_shortcut("D")
         saved["deafened"] = target_deaf
@@ -475,7 +490,7 @@ def resolve_launch_cmd():
         if shutil.which(candidate):
             return candidate
     if shutil.which("flatpak"):
-        fp_list = run_cmd(["flatpak", "list", "--app", "--columns=application"], timeout=1.5)
+        fp_list = run_cmd(["flatpak", "list", "--app", "--columns=application"], timeout=1.5) or ""
         for app_id in ("dev.vencord.Vesktop", "com.discordapp.Discord"):
             if app_id in fp_list:
                 return f"flatpak run {app_id}"
