@@ -3956,7 +3956,7 @@ Scope {
     // IPC: qs -c MacShell ipc call notifications open | close | clear   (opens on the focused screen)
     signal notifPopRequest(bool open)
     property bool notifDnd: false            // Do Not Disturb: still stored in the centre, but no popups
-    property real notifBlur: 14              // blur of the notification glass (smooth two-pass Gaussian, same method as the Blur slider)
+    property real notifBlur: 91              // blur of the notification glass (smooth two-pass Gaussian, same method as the Blur slider)
     property int notifUnread: 0
     property var notifAppCounts: ({})
     function recomputeNotifAppCounts() { var b = root.hubBackend(); return b ? b.recomputeNotifAppCounts() : undefined; }

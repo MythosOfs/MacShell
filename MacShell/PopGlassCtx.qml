@@ -11,7 +11,7 @@ Item {
         property real fullW: pop.width
         property real fullH: pop.height
         property bool fromCC: false                 // opened from the Control Center: keeps the global blur setting
-        readonly property real topBarBlur: 28       // opened from the top bar (volume, Wi-Fi, Bluetooth, notifications): between the old 42 and the later 16
+        property real topBarBlur: 28             // opened from the top bar (volume, Wi-Fi, Bluetooth, notifications): between the old 42 and the later 16
         property alias ctx: pgc
         readonly property real m: 64
         // The popover is drawn scaled by barPopupScale around its top-left corner, but the glass shaders position every slab in the

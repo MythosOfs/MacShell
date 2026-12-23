@@ -83,7 +83,7 @@ Item {
                         // icon cell plus its file name stayed legible through the slab and the tiles. Measured with an
                         // icon cell right behind the Now Playing tile: the panel changed by up to 78 grey levels (blob of
                         // 2000 pixels > 20) at 18, 30 at 64 and 15 at 96 - below one percent of contrast, i.e. gone.
-                        readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 96)
+                        readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 91)
                         readonly property real ds: cc.bb >= 8 ? 0.5 : 1.0
                         Timer {
                             id: ccRefresh

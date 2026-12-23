@@ -173,6 +173,12 @@ import "shared/I18n.js" as I18n
                                 }
                                 HoverHandler { id: thov }
 
+                                // near-opaque backing like the Control Center: desktop icons behind the banner stay hidden
+                                Rectangle {
+                                    anchors.fill: tslab
+                                    radius: tslab.cornerR
+                                    color: barRef.effDark ? Qt.rgba(0.11, 0.11, 0.13, 0.97) : Qt.rgba(0.96, 0.96, 0.98, 0.97)
+                                }
                                 LGlass {
                                     barCtx: barRef
                                     id: tslab

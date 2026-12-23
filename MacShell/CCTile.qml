@@ -25,6 +25,12 @@ Item {
         scale: (clickable && tma.pressed) ? 0.97 : 1
         Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutBack; easing.overshoot: 2.4 } }
         GGlass { anchors.fill: parent; gx: tile.gx; cornerR: tile.radius; thickness: 22; shadowAmt: 0; flatInner: 1 }
+        Rectangle {     // dark mode: the glass picks up a bright window behind the panel, keep white text readable
+            anchors.fill: parent
+            radius: tile.radius
+            visible: tile.t.dark && !tile.whole
+            color: Qt.rgba(0, 0, 0, 0.5)
+        }
         Rectangle {     // enabled (small tiles only): the whole tile background is solid white
             anchors.fill: parent
             radius: tile.radius

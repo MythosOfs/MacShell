@@ -15,6 +15,7 @@ Item {
     property bool dropTarget: false      // another icon is being dragged over this one
     property bool dragging: false
     property string emoji: ""            // emoji shown on a folder ("" = none)
+    property bool lightMode: false       // light appearance: the name gets a dark pill, white text vanishes on bright wallpapers
 
     readonly property int pad: 10
     readonly property int boxSize: iconSize + 2 * pad
@@ -110,7 +111,16 @@ Item {
     }
 
     // ── name ──
+    Rectangle {
+        visible: ic.lightMode && label.text !== ""
+        anchors.horizontalCenter: label.horizontalCenter
+        y: label.y - 1
+        width: label.contentWidth + 10; height: label.contentHeight + 2
+        radius: 6
+        color: Qt.rgba(0, 0, 0, 0.6)
+    }
     Text {
+        id: label
         anchors.horizontalCenter: parent.horizontalCenter
         y: ic.boxH + 3
         width: parent.width - 8

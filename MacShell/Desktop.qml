@@ -856,6 +856,7 @@ Scope {
                 id: widgetHoles
                 model: {
                     var revision = w.widgetRevision, wd = root.hub ? root.hub.widgets : null;
+                    if (!w.modelData) return [];     // a removed monitor is tearing this window down
                     return wd ? wd.interactiveRects(w.modelData.name) : [];
                 }
                 Region {
@@ -961,7 +962,7 @@ Scope {
                 pulseT.interval = 380 + Math.min(list.length - 1, 8) * 55;
                 pulseT.restart();
             }
-            Timer { id: pulseT; onTriggered: if (root.dock && root.dock.trashPulse) root.dock.trashPulse(w.modelData.name) }
+            Timer { id: pulseT; onTriggered: if (w.modelData && root.dock && root.dock.trashPulse) root.dock.trashPulse(w.modelData.name) }
             // drop the dragged icons: onto a folder / another icon, or snap each to the nearest free cell
             function finishDrag(px, py) {
                 var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
@@ -1026,7 +1027,7 @@ Scope {
                         smooth: true
                         fillMode: Image.PreserveAspectCrop
                         sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
-                        source: w.glassNeeded && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
+                        source: w.glassNeeded && w.modelData && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
                             ? FileUrl.fromPath(root.dock.wallpaperFor(w.modelData.name)) : ""
                     }
                 }
@@ -1047,7 +1048,7 @@ Scope {
                     property bool ignoring: false         // the press landed on a widget: the desktop does nothing (no menu, no selection)
 
                     onPressed: mouse => {
-                        ignoring = root.pointOverWidget(mouse.x, mouse.y, w.modelData.name);
+                        ignoring = !!w.modelData && root.pointOverWidget(mouse.x, mouse.y, w.modelData.name);
                         if (ignoring) {
                             // on a widget the desktop does nothing, except offering its settings
                             if (mouse.button === Qt.RightButton) dctx.show({ widget: true }, mouse.x, mouse.y);
@@ -1099,7 +1100,7 @@ Scope {
                         if (w.dragActive) w.finishDrag(mouse.x, mouse.y);
                         else if (!moved && collapseTo !== "") root.selectOnly(collapseTo);
                         else if (!moved && !pressedItem && mouse.button === Qt.LeftButton && !hadSelectionAtPress
-                                 && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick)
+                                 && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick && w.modelData)
                             root.hub.wm.handleWallpaperClick(w.modelData.name);
                         w.marqueeActive = false;
                         pressedItem = null;
@@ -1199,6 +1200,7 @@ Scope {
                     model: root.items
                     delegate: DesktopIcon {
                         id: icon
+                        lightMode: !root.darkMode
                         required property var modelData
                         required property int index
                         readonly property var place: {

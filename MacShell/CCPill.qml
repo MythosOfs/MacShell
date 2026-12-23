@@ -12,6 +12,7 @@ Item {
         signal clicked()
         width: plText.implicitWidth + 32; height: 28
         GGlass { anchors.fill: parent; gx: pl.gx; cornerR: 14; thickness: 14; strengthMul: 0.6; shadowAmt: 0; flatInner: 1 }
+        Rectangle { anchors.fill: parent; radius: 14; visible: pl.t.dark; color: Qt.rgba(0, 0, 0, 0.5) }     // same as CCTile
         CornerBorder { z: 2; anchors.fill: parent; cornerR: 14; dark: pl.gx.dark; tint: pl.gx.borderTint; amount: pl.gx.borderAmount; lineW: 0.8 }
         Rectangle {
             anchors.fill: parent; radius: 14

@@ -68,13 +68,13 @@ Item {
                         }
 
                         // exactly the glass + border of the Wi-Fi / Bluetooth / audio popovers (same context, blur, rim, no drop shadow, no inner shading)
-                        PopGlassCtx { barCtx: notifPop.barCtx; id: notifPopGlass; pop: notifPop; frame: uiCtx; source: uiCtx.glassSrc; fullW: notifPop.fullW; fullH: notifPop.fullH }
+                        PopGlassCtx { barCtx: notifPop.barCtx; id: notifPopGlass; pop: notifPop; frame: uiCtx; source: uiCtx.glassSrc; fullW: notifPop.fullW; fullH: notifPop.fullH; topBarBlur: 91 }
                         Rectangle {
                             anchors.fill: parent
                             radius: Math.min(26, 8 + 18 * notifPop.t)
                             color: barCtx.effDark
-                                   ? Qt.rgba(0.11, 0.11, 0.13, barCtx.liquidActive ? 0.82 : 0.96)
-                                   : Qt.rgba(0.96, 0.96, 0.98, barCtx.liquidActive ? 0.84 : 0.97)
+                                   ? Qt.rgba(0.11, 0.11, 0.13, 0.97)
+                                   : Qt.rgba(0.96, 0.96, 0.98, 0.97)
                         }
                         GGlass {
                             anchors.fill: parent

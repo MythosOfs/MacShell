@@ -52,7 +52,13 @@ Scope {
     function open() {
         syncTheme();
         var w = winLoader.item;
-        if (w) { winShow(w); return; }
+        if (w) {
+            var wasVisible = winIsVisible(w);
+            winShow(w);
+            // already open behind an app: onVisibleChanged does not fire, so ask Hyprland for focus here
+            if (wasVisible) Hyprland.dispatch('hl.dsp.focus({ window = "title:^(About This Linux)$" })');
+            return;
+        }
         winEver = true;
         Qt.callLater(function () { winShow(winLoader.item); });
     }

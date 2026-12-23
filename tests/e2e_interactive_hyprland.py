@@ -1978,6 +1978,38 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
         reload_shell()
         probe.unlink(missing_ok=True)
         time.sleep(1.5)
+    # dark Control Center over a bright window: white tile text stays readable
+    old = set_appearance(True)
+    try:
+        sc.check("shell restarts dark for the bright-window probe", reload_shell_config(ctx))
+        ctx.window("W", "fw-white", "White", "FFFFFF", (760, 900), (SW - 760, 30))
+        ctx.hl('hl.dispatch(hl.dsp.window.resize({ x = 760, y = 900, "exact", window = "class:^fw-white$" }))')
+        ctx.place("fw-white", SW - 760, 30)
+        ctx.focus("fw-white")
+        time.sleep(1.0)
+        ctx.inp.click(cc_x, 14)
+        ctx.wait(ctx.menu_open, 3.0)
+        time.sleep(1.5)
+        win = ctx.client("fw-white") or {}
+        (wx, wy), (ww, wh) = win.get("at", (0, 0)), win.get("size", (0, 0))
+        sc.check("the bright window lies behind the whole Control Center",
+                 wx <= px0 and wy <= py0 and wx + ww >= px1 and wy + wh >= py1, [wx, wy, ww, wh, panel])
+        img = ctx.grab(CC_BOX)
+        sc.shot("r11-cc-dark-white-window", CC_BOX)
+        # median of the panel is tile background (text and glyphs are the minority)
+        rgb = np.asarray(img, dtype=np.float32)[py0 - CC_BOX[1] + 12:py1 - CC_BOX[1] - 12,
+                                                px0 - CC_BOX[0] + 12:px1 - CC_BOX[0] - 12]
+        c = np.median(rgb.reshape(-1, 3), axis=0) / 255.0
+        lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+        ratio = 1.05 / (float(lin @ np.array([0.2126, 0.7152, 0.0722])) + 0.05)
+        sc.info["cc_dark_bright_window_contrast"] = round(ratio, 2)
+        sc.check("dark Control Center tiles keep contrast >= 4.5 to white text over a bright window",
+                 ratio >= 4.5, round(ratio, 2))
+    finally:
+        if "W" in ctx.wins:
+            ctx.wins.pop("W").proc.p.kill()
+        restore_appearance(old)
+        reload_shell_config(ctx)
     # the reload closed the panel: open it again for the toggle/slider part below
     if not ctx.menu_open():
         ctx.inp.click(cc_x, 14)
@@ -2054,6 +2086,157 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     sc.lat("close_unmapped", unmapped_ms)
     sc.lat("close_escape", unmapped_ms)
     sc.check("Escape closes Control Center", unmapped_ms is not None)
+
+
+def reload_shell_config(ctx: Ctx) -> bool:
+    """Restart the shell (it reads settings.json files only at load). A restart, not a hot reload: after a hot reload
+    System Settings no longer opens (also on main), which would fail the scenarios that follow."""
+    ctx.stop_shell()
+    up = ctx.start_shell()
+    time.sleep(1.5)
+    return bool(up.get("layers_ready"))
+
+
+def set_appearance(dark: bool, wallpaper: str | None = None) -> dict:
+    """Writes bar and dock settings for a theme (and wallpaper); returns the old file texts for restore_appearance."""
+    old = {}
+    for name in ("macbar", "macdock"):
+        cfg = Path(os.environ["XDG_CONFIG_HOME"]) / name / "settings.json"
+        old[cfg] = cfg.read_text()
+        data = dict(json.loads(old[cfg]), darkMode=dark, appearanceMode="dark" if dark else "light")
+        if wallpaper:
+            data["wallpaperPath"] = wallpaper
+        cfg.write_text(json.dumps(data) + "\n")
+    return old
+
+
+def restore_appearance(old: dict) -> None:
+    for cfg, text in old.items():
+        cfg.write_text(text)
+
+
+def notification_bleed(ctx: Ctx, sc: Scenario, mode: str):
+    """A desktop icon and its name behind a banner or the Notification Center must not show through."""
+    import numpy as np
+    box = (1880, 30, 680, 900)
+    probes = [ctx.W / f"home/Desktop/R11 BLEED PROBE {i:02d}.txt" for i in range(12)]
+
+    def gray(img):
+        return np.asarray(img.convert("L"), dtype=np.float32)
+
+    def toggle(on):
+        for f in probes:
+            if on:
+                f.write_text("x\n")
+            else:
+                f.unlink(missing_ok=True)
+        time.sleep(3.8)
+
+    toggle(False)
+    ctx.ipc("notifications", "clear")
+    ctx.move_neutral()
+    time.sleep(1.5)
+    bare = ctx.grab(box)
+    toggle(True)
+    icons = np.abs(gray(ctx.grab(box)) - gray(bare)) > 60
+    toggle(False)
+    for surface in ("banner", "center"):
+        if surface == "banner":
+            subprocess.run(["notify-send", "-a", "E2E Bleed", "-u", "critical", "Bleed probe", "Notification over icons"],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+        else:
+            ctx.ipc("notifications", "open")
+            ctx.wait(ctx.menu_open, 3.0)
+        time.sleep(1.8)
+        without = ctx.grab(box)
+        ys, xs = np.nonzero(np.abs(gray(without) - gray(bare)) > 12)
+        if len(xs) < 2000:
+            sc.check(f"{surface} is visible ({mode})", False, len(xs))
+            continue
+        # inner area of the surface: away from the rounded corners, the rim and the drop shadow
+        pct = lambda v, q: int(np.percentile(v, q))
+        x0, x1, y0, y1 = pct(xs, 2) + 24, pct(xs, 98) - 24, pct(ys, 2) + 18, pct(ys, 98) - 18
+        toggle(True)
+        withicons = ctx.grab(box)
+        sc.shot(f"r11-{surface}-{mode}", box)
+        toggle(False)
+        d = np.abs(gray(without) - gray(withicons))[y0:y1, x0:x1]
+        behind = int(icons[y0:y1, x0:x1].sum())
+        info = {"max_diff": float(d.max()), "pixels_gt20": int((d > 20).sum()), "icon_pixels_behind": behind,
+                "rect": [x0, y0, x1, y1]}
+        sc.info[f"bleed_{surface}_{mode}"] = info
+        sc.check(f"desktop icons do not show through the notification {surface} ({mode})",
+                 behind > 500 and float(d.max()) <= 20, info)
+        if surface == "banner":
+            ctx.ipc("notifications", "clear")
+        else:
+            ctx.inp.key("Escape")
+            ctx.wait(lambda: not ctx.menu_open(), 3.0)
+        ctx.ipc("notifications", "clear")
+        time.sleep(1.5)
+
+
+def desktop_label_contrast(ctx: Ctx, sc: Scenario, mode: str):
+    """White icon names must keep WCAG contrast >= 4.5 on a very light wallpaper."""
+    import numpy as np
+    probe = ctx.W / "home/Desktop/MMMMMMMM.txt"
+    box = (1960, 30, 600, 900)
+    ctx.move_neutral()
+    probe.unlink(missing_ok=True)
+    aside = ctx.W / "desktop-aside"                # only the probe stays on the desktop, so its place is unambiguous
+    aside.mkdir(exist_ok=True)
+    for f in (ctx.W / "home/Desktop").iterdir():
+        f.rename(aside / f.name)
+    time.sleep(3.5)
+    without = ctx.grab(box)
+    probe.write_text("x\n")
+    time.sleep(3.8)
+    img = ctx.grab(box)
+    sc.shot(f"r11-label-{mode}", box)
+    changed = np.abs(np.asarray(img, dtype=np.int16) - np.asarray(without, dtype=np.int16)).max(axis=2) > 24
+    ys, xs = np.nonzero(changed)
+    probe.unlink(missing_ok=True)
+    for f in aside.iterdir():
+        f.rename(ctx.W / "home/Desktop" / f.name)
+    if len(xs) < 200:
+        sc.check(f"label probe icon appears ({mode})", False, len(xs))
+        return
+    cx = int(np.median(xs))
+    # the name sits below the icon box: rows 58..92 below the first changed row of the new icon
+    top = int(np.percentile(ys, 1)) + 56
+    rgb = np.asarray(img, dtype=np.float32)[top:top + 34, max(0, cx - 40):cx + 40]
+    # everything the name draws (glyphs plus whatever backs them) is its footprint; the glyphs are the minority in it, so the
+    # median colour is what white text actually sits on
+    foot = changed[top:top + 34, max(0, cx - 40):cx + 40]
+    if foot.sum() < 100:
+        sc.check(f"label found ({mode})", False, int(foot.sum()))
+        return
+    c = np.median(rgb[foot], axis=0) / 255.0
+    lin = np.where(c <= 0.04045, c / 12.92, ((c + 0.055) / 1.055) ** 2.4)
+    ratio = 1.05 / (float(lin @ np.array([0.2126, 0.7152, 0.0722])) + 0.05)
+    sc.info[f"label_contrast_{mode}"] = round(ratio, 2)
+    if mode == "light":       # dark mode is unchanged; its value and screenshot are recorded for comparison only
+        sc.check("desktop icon name has contrast >= 4.5 on a very light wallpaper (light)", ratio >= 4.5, round(ratio, 2))
+
+
+def r11_light_and_labels(ctx: Ctx, sc: Scenario):
+    from PIL import Image
+    wall = ctx.W / "wall-white.png"
+    Image.new("RGB", (SW, SH), (232, 234, 236)).save(wall)
+
+    def paint(path):
+        subprocess.run(["awww", "img", "--transition-type", "none", str(path)], capture_output=True, timeout=20)
+        time.sleep(1.0)
+    for mode in ("light", "dark"):
+        old = set_appearance(mode == "dark", str(wall))
+        try:
+            sc.check(f"shell reloads for the {mode} label probe", reload_shell_config(ctx))
+            paint(wall)
+            desktop_label_contrast(ctx, sc, mode)
+        finally:
+            restore_appearance(old)
+    paint(ctx.args["wall"])
+    reload_shell_config(ctx)
 
 
 def s6_notifications(ctx: Ctx, sc: Scenario):
@@ -2136,6 +2319,14 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
             ctx.place(WIN["F"][0], *WIN["F"][3])
             gone, glat = ctx.wait(lambda: ctx.layer("macosd") is None, 6.0, 0.05)
             sc.lat(f"osd_{tag}_hide_after_last_key", glat)
+    notification_bleed(ctx, sc, "dark")
+    old = set_appearance(False)
+    try:
+        sc.check("shell reloads for the light notification probe", reload_shell_config(ctx))
+        notification_bleed(ctx, sc, "light")
+    finally:
+        restore_appearance(old)
+        reload_shell_config(ctx)
     sc.check("an OSD appears for the volume or brightness key", sc.info.get("osd_volume_shown") or sc.info.get("osd_brightness_shown"),
              {k: v for k, v in sc.info.items() if k.startswith("osd_") and k.endswith("_shown")})
 
@@ -2439,6 +2630,23 @@ def s8_settings(ctx: Ctx, sc: Scenario):
         sc.lat("about_escape_after_apple_menu", esclat)
         sc.check("Escape closes the About window opened from the apple menu", bool(esc_closed))
         sc.check("the foreign app under it is still running", fw is None or fw.proc.p.poll() is None)
+        # R11: About already open but the app in front -> the menu entry must focus About again
+        ctx.ipc("about", "open")
+        ctx.wait(about_client, 5.0, 0.02)
+        time.sleep(1.0)
+        ctx.focus(WIN["A"][0])
+        ctx.wait(lambda: (ctx.hypr("j/activewindow") or {}).get("class") == WIN["A"][0], 3.0, 0.05)
+        ctx.move_neutral()
+        ctx.inp.click(*APPLE)
+        ctx.wait(ctx.menu_open, 2.0, 0.01)
+        time.sleep(0.35)
+        ctx.inp.key("Down")
+        time.sleep(0.15)
+        ctx.inp.key("Return")
+        back, _ = ctx.wait(lambda: str((ctx.hypr("j/activewindow") or {}).get("title")) == "About This Linux", 4.0, 0.05)
+        sc.check("About already open behind an app gets the focus from the apple menu", bool(back),
+                 (ctx.hypr("j/activewindow") or {}).get("title"))
+        sc.shot("r11-about-refocus")
         ctx.ipc("about", "close")
         ctx.wait(lambda: about_client() is None, 4.0, 0.02)
     else:
@@ -2578,19 +2786,6 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     got = [e for e in wa.events(mark, "button") if e.split(" ")[2:3] == ["273"]]
     sc.check("right click on a normal window reaches the window (not swallowed)", bool(got), str(got[:2]))
     sc.check("right click on a normal window does not open the desktop menu", ctx.layer("macdesktop") is None)
-    # monitor hotplug: adding and removing outputs must not log runtime errors (dead-monitor TypeError)
-    m0 = ctx.log_mark()
-    for name in ("HDMI-1", "DP-2"):
-        subprocess.run(["hyprctl", "output", "create", "headless", name], capture_output=True, timeout=10)
-        ctx.wait(lambda: any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.1)
-        time.sleep(1.0)
-        subprocess.run(["hyprctl", "output", "remove", name], capture_output=True, timeout=10)
-        ctx.wait(lambda: not any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.1)
-        time.sleep(1.0)
-    faults = [ln for ln in ctx.log_since(m0) if FAULT_RE.search(ln)]
-    sc.info["hotplug_faults"] = faults[:5]
-    sc.check("adding and removing monitors logs no runtime errors", not faults, faults[:3])
-    sc.check("shell alive after monitor hotplug", ctx.qs_alive())
     # New Folder from the background menu lands directly in rename mode: type a name, Return, the folder exists
     ctx.move_neutral()
     ctx.inp.click(*NEUTRAL, "r")
@@ -2610,6 +2805,36 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     sc.check("New Folder starts in rename mode and the typed name is applied", bool(made),
              sorted(x.name for x in (ctx.W / "home/Desktop").iterdir()))
     sc.check("shell alive after New Folder", ctx.qs_alive())
+    # monitor hotplug with desktop widgets loaded: adding and removing outputs must not log runtime errors
+    wcfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macwidgets/settings.json"
+    old_widgets = wcfg.read_text() if wcfg.exists() else None
+    wcfg.parent.mkdir(parents=True, exist_ok=True)
+    # interactive widgets on every screen that comes and goes: their click holes are what reads the screen's name
+    wcfg.write_text(json.dumps({"widgets": [
+        {"id": f"r11-{i}", "type": "notes", "size": "small", "screen": scr, "x": 200 + 200 * i, "y": 200}
+        for i, scr in enumerate(("DP-1", "HDMI-1", "DP-2", ""))]}) + "\n")
+    try:
+        sc.check("shell reloads with a desktop widget", reload_shell_config(ctx))
+        sc.check("the desktop widget layer is loaded", bool(ctx.wait(lambda: ctx.layer("macwidgets") is not None, 8, 0.1)[0]))
+        m0 = ctx.log_mark()
+        for name, settle in (("HDMI-1", 1.0), ("DP-2", 1.0), ("HDMI-1", 0.1), ("DP-2", 0.1)):
+            subprocess.run(["hyprctl", "output", "create", "headless", name], capture_output=True, timeout=10)
+            ctx.wait(lambda: any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.05)
+            time.sleep(settle)
+            subprocess.run(["hyprctl", "output", "remove", name], capture_output=True, timeout=10)
+            ctx.wait(lambda: not any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.05)
+            time.sleep(1.0)
+        faults = [ln for ln in ctx.log_since(m0) if FAULT_RE.search(ln)]
+        sc.info["hotplug_faults"] = faults[:5]
+        sc.check("adding and removing monitors logs no runtime errors", not faults, faults[:3])
+        sc.check("shell alive after monitor hotplug", ctx.qs_alive())
+    finally:
+        if old_widgets is None:
+            wcfg.unlink()
+        else:
+            wcfg.write_text(old_widgets)
+        reload_shell_config(ctx)
+    r11_light_and_labels(ctx, sc)
 
 
 def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
