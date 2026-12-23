@@ -192,6 +192,50 @@ def load_config(name: str, lab: Path, until_exit: bool = False) -> tuple[bool, s
     return ok, ("; ".join(errs[:3] + errs[3:][-1:]) or "no Configuration Loaded") + (" | " + " | ".join(tail) if not ok else "")
 
 
+def reload_config(name: str, lab: Path) -> str:
+    """Hot reload with a broken file keeps the running shell, the repaired file loads. "" = ok.
+
+    IPC is no proof in between: Quickshell answers "Not ready" while its own error popup is open.
+    """
+    target = lab / "cfg/quickshell" / name / "MacDock.qml"
+    good = target.read_text(encoding="utf-8")
+    log = lab / f"{name}.log"
+    ipc = ["qs", "-c", name, "ipc", "show"]
+
+    def wait_for(cond) -> bool:
+        t0 = time.time()
+        while time.time() - t0 < LOAD_TIMEOUT_S:
+            if cond():
+                return True
+            time.sleep(0.05)
+        return False
+
+    def answers() -> bool:
+        res = subprocess.run(ipc, env=config_env(lab), capture_output=True, text=True, timeout=10)
+        return "target " in res.stdout
+
+    with open(log, "wb") as out:
+        proc = subprocess.Popen(["qs", "--no-detailed-logs", "-c", name], stdout=out, stderr=subprocess.STDOUT,
+                                stdin=subprocess.DEVNULL, env=config_env(lab), start_new_session=True)
+    try:
+        if not wait_for(lambda: "Configuration Loaded" in log.read_text(errors="replace") and answers()):
+            return "first load failed"
+        target.write_text(good + "\nBroken {\n", encoding="utf-8")
+        if not wait_for(lambda: "Failed to load configuration" in log.read_text(errors="replace")):
+            return "broken file not reported"
+        time.sleep(3.0)                  # longer than the entry stub's own exit timer
+        if proc.poll() is not None:
+            return f"broken reload ended the shell, exit code {proc.returncode}"
+        if log.read_text(errors="replace").count("Configuration Loaded") != 1:
+            return "broken reload replaced the running shell"
+        target.write_text(good + "\n// repaired\n", encoding="utf-8")
+        if not wait_for(lambda: log.read_text(errors="replace").count("Configuration Loaded") == 2 and answers()):
+            return "repaired file did not load"
+        return ""
+    finally:
+        _kill_tree(proc, grace=8.0)
+
+
 def inside(lab: Path) -> int:
     for d in ("rt", "home", "cfg/quickshell"):
         (lab / d).mkdir(parents=True, exist_ok=True)
@@ -214,6 +258,7 @@ def inside(lab: Path) -> int:
     shutil.copytree(ROOT / "MacShell", broken)
     with (broken / "ShellMain.qml").open("a", encoding="utf-8") as f:
         f.write("\nBroken {\n")
+    shutil.copytree(ROOT / "MacShell", lab / "cfg/quickshell/MacShellReload")
     comp = start_compositor(lab)
     failed = []
     try:
@@ -225,6 +270,10 @@ def inside(lab: Path) -> int:
         if ok or "Failed to load configuration: ShellMain.qml" not in why or "exit code 1" not in why:
             failed.append("MacShellBroken")
             print(f"FAIL broken ShellMain.qml is reported  ({why})")
+        why = reload_config("MacShellReload", lab)
+        if why:
+            failed.append("MacShellReload")
+            print(f"FAIL broken hot reload keeps the running shell  ({why})")
         for name in CONFIGS:
             ok, why = load_config(name, lab)
             print(f"{'ok  ' if ok else 'FAIL'} {name} loads" + ("" if ok else f"  ({why})"), flush=True)

@@ -405,7 +405,7 @@ import Quickshell
                         }
                         // MACSHELL_CAPLOG=1: while a menu is open, twice a second, one line per window behind the glass (see GlassCapture)
                         Timer {
-                            interval: bd.stripFlow ? 500 : 700; repeat: true
+                            interval: 500; repeat: true
                             running: Quickshell.env("MACSHELL_CAPLOG") === "1" && uiRef.anyVisible
                             onTriggered: {
                                 var out = [];
