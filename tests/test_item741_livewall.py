@@ -56,10 +56,15 @@ ShellRoot {
                 next("resumedAt", p.position);
             } else if (step === 4 && p.position < out.resumedAt - 100) {
                 next("looped", true);
+            } else if (step === 5 && p.position > 1200) {
+                wall.paused = true; wall.video = Quickshell.env("VIDEO2"); wall.paused = false;
+                next("switched", true);
+            } else if (step === 6 && p && String(p.source).indexOf("other") > 0 && p.hasVideo && p.position > 0) {
+                next("otherAt", p.position);
                 wall.video = "";  second.video = "";
-            } else if (step === 5 && !p) {
+            } else if (step === 7 && !p) {
                 next("stopped", true);
-            } else if (step >= 6) {
+            } else if (step >= 8) {
                 console.log("RESULT:" + JSON.stringify(out));
                 Qt.quit();
             }
@@ -80,9 +85,10 @@ class LiveWallRuntime(unittest.TestCase):
             video = tmp / "wall paper #1.mp4"
             subprocess.run(["ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc=size=160x90:rate=30:duration=3",
                             "-pix_fmt", "yuv420p", str(video)], check=True, timeout=30)
+            other = shutil.copy2(video, tmp / "other.mp4")
             env = {"PATH": os.environ["PATH"], "HOME": str(tmp), "XDG_RUNTIME_DIR": str(tmp), "LANG": "C.UTF-8",
                    "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software", "QT_FFMPEG_DECODING_HW_DEVICE_TYPES": ",",
-                   "VIDEO": str(video)}
+                   "VIDEO": str(video), "VIDEO2": str(other)}
             tmp.chmod(0o700)
             run = subprocess.run(["quickshell", "-p", str(tmp / "shell.qml")], env=env, capture_output=True, text=True,
                                  timeout=60)
@@ -97,6 +103,7 @@ class LiveWallRuntime(unittest.TestCase):
         self.assertEqual(out["pausedState"], 2)
         self.assertGreater(out["resumePos"], 1000, out)
         self.assertGreater(out["resumedAt"], out["resumePos"] - 300, "the wallpaper jumped back to the start")
+        self.assertLess(out["otherAt"], 700, "a new wallpaper starts at the place of the old one")
 
 
 if __name__ == "__main__":

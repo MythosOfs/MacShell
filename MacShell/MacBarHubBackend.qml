@@ -801,6 +801,7 @@ Scope {
             });
         }
     }
+    // `timeout`: without a running bluetoothd, bluetoothctl waits forever, and the next wish would never run
     function toggleAirplane() {
         var turningOff = barCtx.airplane;
         var s = ++barCtx.airplaneOptSeq;
@@ -811,7 +812,7 @@ Scope {
         barCtx.btOpt = turningOff ? 1 : 0;
         barCtx.lazyIds.wifiOptTimer.restart();
         barCtx.lazyIds.btOptTimer.restart();
-        var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; bluetoothctl power on" : "rfkill block all"];
+        var cmd = ["sh", "-c", turningOff ? "rfkill unblock all; sleep 0.5; timeout 5 bluetoothctl power on" : "rfkill block all"];
         barCtx.runLatest(barCtx.lazyIds.airplaneToggleProc, "", function () {
             barCtx.lazyIds.airplaneToggleProc.seq = s;
             barCtx.lazyIds.airplaneToggleProc.command = cmd;
@@ -826,8 +827,8 @@ Scope {
         barCtx.btOpt = want ? 1 : 0;
         barCtx.lazyIds.btOptTimer.restart();
         var cmd = ["sh", "-c",
-            want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; bluetoothctl power on"
-                 : "bluetoothctl power off"];
+            want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; timeout 5 bluetoothctl power on"
+                 : "timeout 5 bluetoothctl power off"];
         barCtx.runLatest(barCtx.lazyIds.btToggleProc, "", function () {
             barCtx.lazyIds.btToggleProc.seq = s;
             barCtx.lazyIds.btToggleProc.command = cmd;
@@ -841,7 +842,7 @@ Scope {
         var want = !curActive;
         barCtx.connPending = barCtx.connPending.filter(function (x) { return x.name !== c.name; }).concat([{ name: c.name, target: want }]);
         barCtx.lazyIds.connPendingTimer.restart();
-        var args = curActive ? ["nmcli", "connection", "down", "id", c.name] : ["nmcli", "connection", "up", "id", c.name];
+        var args = curActive ? ["nmcli", "-w", "10", "connection", "down", "id", c.name] : ["nmcli", "-w", "10", "connection", "up", "id", c.name];
         barCtx.runLatest(barCtx.lazyIds.connToggleProc, c.name, function () {
             barCtx.lazyIds.connToggleProc.connName = c.name;
             barCtx.lazyIds.connToggleProc.command = args;

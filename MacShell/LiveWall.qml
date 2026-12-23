@@ -34,7 +34,7 @@ Item {
     Component.onCompleted: _syncLease()
     Component.onDestruction: { LiveWallRegistry.unregister(lw, lw._regKey); lw._regKey = ""; }
     onActiveChanged: { if (!active) unloaded = false; _syncLease(); }
-    onVideoChanged: _syncLease()
+    onVideoChanged: { resumePos = 0; _syncLease(); }
     onRoleChanged: _syncLease()
     onUsersChanged: _syncLease()
     onPausedChanged: {

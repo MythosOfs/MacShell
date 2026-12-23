@@ -273,8 +273,9 @@ try {
             ["toggleWifi", "wifiToggleProc", [], (c) => /\b(on|off|block|unblock)\b/.exec(c.join(" "))?.[1]],
             ["toggleBt", "btToggleProc", [], (c) => /power (on|off)/.exec(c.join(" "))?.[1]],
             ["toggleAirplane", "airplaneToggleProc", [], (c) => c.join(" ")],
-            ["toggleConnection", "connToggleProc", [{ name: "vpn", active: false }], (c) => c[2]],
+            ["toggleConnection", "connToggleProc", [{ name: "vpn", active: false }], (c) => c.find((x) => x === "up" || x === "down")],
         ];
+        const hanging = [];
         for (const [name, proc, args, state] of cases) {
             const run = (times) => {
                 const detached = [], done = [];
@@ -304,14 +305,25 @@ try {
                     const next = /onRunningChanged: (.*)/.exec(objectOf(bar, proc));
                     if (next) env.__run(next[1]);
                 }
-                return { detached, last: state(done[done.length - 1]), first: state(done[0]) };
+                return { done, detached, last: state(done[done.length - 1]), first: state(done[0]) };
             };
             const once = run(1), twice = run(2), thrice = run(3);
+            hanging.push(...twice.done);
             assert.ok(once.last, `${name}: no target state found`);
             assert.deepEqual(twice.detached, [], `MS-5: ${name} runs a second command beside the first`);
             assert.notEqual(twice.last, once.last, `MS-5: ${name}: the second wish got lost`);
             assert.equal(thrice.last, once.last, `MS-5: ${name}: the last wish must win`);
         }
+        // a command that hangs (no bluetoothd, a VPN that does not answer) must end, or the wishes after it never run
+        assert.deepEqual(hanging.filter((c) => c[0] === "nmcli" && c.includes("connection") && !/^-w \d+$/.test(c.slice(1, 3).join(" "))), [], "MS-5: nmcli waits 90 s");
+        const bin = mkdtempSync(join(tmp, "hang-"));
+        writeFileSync(join(bin, "rfkill"), "#!/bin/sh\n", { mode: 0o755 });
+        writeFileSync(join(bin, "bluetoothctl"), "#!/bin/sh\nexec sleep 30\n", { mode: 0o755 });
+        const bt = hanging.filter((c) => c.join(" ").includes("bluetoothctl")).map((c) => c[2]);
+        assert.ok(bt.length >= 3, "power on, power off and leaving airplane mode");
+        const all = spawnSync("sh", ["-c", bt.map((c) => `(${c}) & `).join("") + "wait"],
+            { timeout: 12000, env: { ...process.env, PATH: `${bin}:${process.env.PATH}` } });
+        assert.equal(all.error, undefined, "MS-5: a hanging bluetoothctl blocks every later switch");
         assert.doesNotMatch(fn(hub, "chooseAudio").body, /execDetached/, "MS-5: two set-default commands may finish in the wrong order");
     });
 
@@ -334,6 +346,8 @@ try {
         assert.deepEqual(JSON.parse(readFileSync(p, "utf8"))["DP-1/file-0"], { x: 7, y: 7 }, "MS-6: the older write won");
         assert.match(objectOf(desk, "placeFile"), /blockWrites: true/);
     });
+    // ── Quick Note "Clear": writing to the text field would cut its binding, and a later Spotlight note would get lost ──
+    check("Quick Note clear", () => assert.doesNotMatch(qmlSource("WindowMgmt.qml"), /qnEdit\.text\s*=[^=]/));
     assert.ok(qmlSource("MacBar.qml").includes("toggleRecording"));
 } finally {
     rmSync(tmp, { recursive: true, force: true });

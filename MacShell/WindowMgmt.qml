@@ -1300,7 +1300,7 @@ Scope {
                             }
                             MouseArea {
                                 id: clrMa; anchors.fill: parent; hoverEnabled: true; enabled: root.quickNoteLoaded; cursorShape: Qt.PointingHandCursor
-                                onClicked: { qnEdit.text = ""; root.quickNoteText = ""; quickNoteSaveT.restart(); }
+                                onClicked: { root.quickNoteText = ""; quickNoteSaveT.restart(); }
                             }
                         }
                         Rectangle {
