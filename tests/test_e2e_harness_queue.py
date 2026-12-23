@@ -1,0 +1,119 @@
+"""The E2E harness options that decide how long a gate takes: stacks of --only, worker-job registration, baseline drift."""
+import argparse
+import importlib.util
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+spec = importlib.util.spec_from_file_location("e2e_interactive_hyprland", ROOT / "tests" / "e2e_interactive_hyprland.py")
+e2e = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(e2e)
+
+
+def args(*argv):
+    return e2e.build_parser().parse_args(list(argv))
+
+
+class Shards(unittest.TestCase):
+    def test_full_run_and_serial(self):
+        self.assertEqual(e2e.plan_shards(set(), False, 0), e2e.SHARDS)
+        self.assertEqual(e2e.plan_shards({"S5", "S1"}, True, 0), [["S1", "S5"]])
+        self.assertEqual(len(e2e.plan_shards(set(), False, 3)), 1)
+
+    def test_only_uses_the_stacks_of_a_full_run(self):
+        self.assertEqual(e2e.plan_shards({"S1", "S5", "S15"}, False, 0), [["S1", "S5"], ["S15"]])
+        self.assertEqual(e2e.plan_shards({"S7"}, False, 0), [["S7a"], ["S7b"], ["S7c"]])
+
+    def test_every_picked_scenario_runs_somewhere(self):
+        sids = [sid for sid, _, _ in e2e.SCENARIOS]
+        for a in sids:
+            for b in sids:
+                shards = e2e.plan_shards({a, b}, False, 0)
+                ran = {u[:-1] if u in e2e.PARTS else u for shard in shards for u in shard}
+                self.assertEqual(ran, {a, b}, shards)
+                for shard in shards:      # S9 stops the shell; a live-Dock part starts its shell itself
+                    self.assertNotIn("S9", shard[:-1])
+                    if set(shard) & set(e2e.LIVE_DOCK):
+                        self.assertEqual(len(shard), 1, shards)
+
+
+class WorkerJobOptions(unittest.TestCase):
+    def options(self, *argv, inside=False):
+        a = args(*argv)
+        return e2e.worker_job_options(a, e2e.plan_shards(e2e.picked(a), a.serial, a.bench_ui), inside)
+
+    def test_flags(self):
+        self.assertEqual(self.options(), ["--kind", "build", "--gpu", "shared", "--class", "light", "--vram-gib", "5.5"])
+        self.assertEqual(self.options("--only", "S5"), ["--kind", "build", "--gpu", "shared", "--class", "light"])
+        self.assertEqual(self.options("--only", "S5", inside=True), ["--kind", "build"])
+        self.assertIn("--quiet", self.options("--bench-ui", "3"))
+        self.assertEqual(self.options("--bench-ui", "3", "--gpu-mode", "exclusive"), ["--kind", "bench", "--gpu", "exclusive"])
+
+
+class ReExec(unittest.TestCase):
+    """The scripts queue themselves through a stub worker-job that only records its arguments."""
+
+    def run_with_stub(self, cmd, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            stub = Path(tmp) / "worker-job"
+            stub.write_text('#!/bin/sh\necho "queued: $*"\n')
+            stub.chmod(0o755)
+            gpu = Path(tmp) / "gpu-job"
+            gpu.write_text('#!/bin/sh\necho "gpu-job: $*"\n')
+            gpu.chmod(0o755)
+            clean = {k: v for k, v in os.environ.items()
+                     if k not in ("WORKER_JOB_TICKET", "MACSHELL_NO_WORKER_JOB", "GPU_JOB_SUPERVISOR")}
+            clean["PATH"] = f"{tmp}:{clean['PATH']}"
+            clean.update({k: v.replace("@tmp", tmp) for k, v in env.items()})
+            (Path(tmp) / "ticket").write_text("{}")
+            r = subprocess.run(cmd, env=clean, capture_output=True, text=True, timeout=30)
+            return r.stdout
+
+    def test_check_sh_queues_unless_covered_or_disabled(self):
+        sh = ["bash", str(ROOT / "scripts" / "check.sh"), "--strict"]
+        self.assertIn("queued: --kind build -- bash scripts/check.sh --strict", self.run_with_stub(sh))
+        head = (ROOT / "scripts" / "check.sh").read_text().split("# No check may reach", 1)[0]
+        with tempfile.TemporaryDirectory() as repo:
+            (Path(repo) / "scripts").mkdir()
+            script = Path(repo) / "scripts" / "check.sh"
+            script.write_text(head + "echo ran\n")
+            for env in ({"MACSHELL_NO_WORKER_JOB": "1"}, {"WORKER_JOB_TICKET": "@tmp/ticket"}):
+                self.assertEqual(self.run_with_stub(["bash", str(script)], **env), "ran\n", env)
+            self.assertIn("queued:", self.run_with_stub(["bash", str(script)], WORKER_JOB_TICKET="@tmp/gone"))
+
+    @unittest.skipUnless(shutil.which("git"), "git")
+    def test_e2e_queues_unless_covered_or_disabled(self):
+        cmd = [sys.executable, "-I", str(ROOT / "tests" / "e2e_interactive_hyprland.py"), "--only", "S5"]
+        self.assertIn("queued: --kind build --gpu shared --class light --", self.run_with_stub(cmd))
+        for env in ({"MACSHELL_NO_WORKER_JOB": "1"}, {"WORKER_JOB_TICKET": "@tmp/ticket"}):
+            self.assertTrue(self.run_with_stub(cmd, **env).startswith("gpu-job: --shared"), env)
+
+
+class Baseline(unittest.TestCase):
+    def test_drift_needs_ten_percent_and_twenty_ms(self):
+        base = {"a_ms": [30, 31, 32], "b_ms": [500], "idle_rss_mb": [300]}
+        self.assertEqual(e2e.drifted(base, {"a_ms": [49], "b_ms": [540]}), {})
+        self.assertEqual(e2e.drifted(base, {"a_ms": [60], "b_ms": [560]}), {"a_ms": [31, 60], "b_ms": [500, 560]})
+        self.assertIn("b_ms", e2e.drifted(base, {"a_ms": [31]}))
+
+    def test_cache_is_bound_to_commit_and_parameters(self):
+        old = e2e.BASELINE_DIR
+        with tempfile.TemporaryDirectory() as tmp:
+            e2e.BASELINE_DIR = Path(tmp)
+            try:
+                a = args("--bench-ui", "3")
+                e2e.save_baseline(a, "c1", {"bench_ui": {"a_ms": [1]}})
+                self.assertEqual(e2e.load_baseline(a, "c1")["bench_ui"], {"a_ms": [1]})
+                self.assertIsNone(e2e.load_baseline(a, "c2"))
+                self.assertIsNone(e2e.load_baseline(args("--bench-ui", "5"), "c1"))
+            finally:
+                e2e.BASELINE_DIR = old
+
+
+if __name__ == "__main__":
+    unittest.main()

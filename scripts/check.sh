@@ -19,6 +19,11 @@ for arg in "$@"; do
     esac
 done
 [ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
+# Queue in worker-job (the one queue for heavy work on this host) unless a job of it already holds us: its ticket file
+# exists exactly as long as that job. MACSHELL_NO_WORKER_JOB=1 is for isolated tests and sub-calls.
+if [ "${MACSHELL_NO_WORKER_JOB:-0}" != 1 ] && [ ! -e "${WORKER_JOB_TICKET:-}" ] && command -v worker-job >/dev/null 2>&1; then
+    exec worker-job --kind build -- bash scripts/check.sh "$@"
+fi
 # No check may reach the live session: a test that needs a display starts its own private headless compositor
 # (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.
 unset WAYLAND_DISPLAY DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
@@ -94,8 +99,8 @@ trap 'cleanup; exit 143' TERM
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
-# parallelism (default nproc; BLAS/OpenMP threads are pinned to 1 so parallel jobs do not oversubscribe). Slowest jobs of the last run start first; their times live in the git dir.
-njobs=${MACSHELL_TEST_JOBS:-$(nproc)}
+# parallelism (default: worker-job's thread share, else nproc; BLAS/OpenMP threads are pinned to 1 so parallel jobs do not oversubscribe). Slowest jobs of the last run start first; their times live in the git dir.
+njobs=${MACSHELL_TEST_JOBS:-${WORKER_JOB_THREADS:-$(nproc)}}
 case "$njobs" in '' | *[!0-9]* | 0*) echo "MACSHELL_TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 GIT_OPTIONAL_LOCKS=0
 # Count the expected unittest total in parallel shards (same loader/discover root); summed below.

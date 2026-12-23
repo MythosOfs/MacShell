@@ -15,10 +15,13 @@ Before and after the run it records the live `qs` PIDs, the live Hyprland, `syst
 
 A full run starts one such stack per entry of SHARDS and runs them side by side; the results are merged into one report.
 
-Usage (re-execs itself through `gpu-job --shared` when not already under gpu-job):
+Usage (re-execs itself through `worker-job` if installed and not already inside one, MACSHELL_NO_WORKER_JOB=1 skips that;
+without it through `gpu-job --shared` when not already under gpu-job):
   python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--serial] [--keep DIR]
   python3 -I tests/e2e_interactive_hyprland.py --bench-ui 7 --json out.json     (UI latency benchmark, used by
                                                                                  tests/bench_macshell.py, exclusive gpu-job)
+  --reclaim-runs N            idle windows of --bench-ui (default: 1, all if the load is high)
+  --compare-baseline REV      --bench-ui also compares against REV, measured once per host/driver and cached
 Exit: 0 all scenarios passed, 1 a scenario failed, 77 prerequisites missing, 2 harness error.
 """
 from __future__ import annotations
@@ -26,6 +29,7 @@ from __future__ import annotations
 import argparse
 import concurrent.futures
 import functools
+import hashlib
 import http.server
 import io
 import json
@@ -3724,6 +3728,68 @@ SHARDS = [
     ["S17c", "S9"],
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
+STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
+DESKTOP_RESERVE_GIB = 3.5                             # gpu-job's VRAM reserve for the desktop
+
+
+def plan_shards(only: set, serial: bool, bench_ui: int) -> list:
+    """The unit ids of each private stack. --only keeps the grouping of a full run and drops what was not picked."""
+    order = [sid for sid, _, _ in SCENARIOS if not only or sid in only]
+    if serial or bench_ui:
+        return [order]
+    if not only:
+        return SHARDS
+    sid_of = lambda u: u[:-1] if u in PARTS else u
+    shards = [kept for kept in ([u for u in shard if sid_of(u) in only] for shard in SHARDS) if set(kept) - {"S9"}]
+    if "S9" in only and not any("S9" in shard for shard in shards):
+        # the idle check follows other scenarios; a stack that starts with the live Dock must stay alone
+        host = next((shard for shard in reversed(shards) if not set(shard) & set(LIVE_DOCK)), None)
+        if host:
+            host.append("S9")
+        else:
+            shards.append(["S9"])
+    return shards
+
+
+def vram_gib(shards: list) -> float:
+    return min(float(FULL_RUN_VRAM_GIB), max(1.0, STACK_VRAM_GIB * len(shards)))
+
+
+def free_vram_gib(drm: Path = Path("/sys/class/drm")) -> float | None:
+    """Free VRAM of the biggest card, measured now; None if the driver does not report it."""
+    cards = []
+    for total in drm.glob("card*/device/mem_info_vram_total"):
+        try:
+            cards.append((int(total.read_text()), int(total.with_name("mem_info_vram_used").read_text())))
+        except (OSError, ValueError):
+            continue
+    if not cards:
+        return None
+    total, used = max(cards)
+    return (total - used) / 2**30
+
+
+def in_worker_job() -> bool:
+    ticket = os.environ.get("WORKER_JOB_TICKET")
+    return bool(ticket) and os.path.exists(ticket)      # worker-job removes the ticket when the job ends
+
+
+def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
+    """worker-job flags for this run. It refuses a shared GPU for --kind bench, so a shared measurement takes the quiet
+    CPU slot through --quiet instead."""
+    gpu = []
+    if not inside_gpu_job:
+        if a.gpu_mode == "exclusive":
+            gpu = ["--gpu", "exclusive"]
+        else:
+            gpu = ["--gpu", "shared", "--class", "light"]
+            if len(shards) > 1:
+                gpu += ["--vram-gib", f"{vram_gib(shards):g}"]
+    if not a.bench_ui:
+        return ["--kind", "build", *gpu]
+    if a.gpu_mode == "exclusive":
+        return ["--kind", "bench", *gpu]
+    return ["--kind", "build", "--quiet", "--cpu-slots", str(os.cpu_count()), *gpu]
 
 
 def units(ids: list[str]) -> list[tuple]:
@@ -3734,6 +3800,9 @@ def units(ids: list[str]) -> list[tuple]:
 
 
 # ───────────────────────────── UI benchmark mode ─────────────────────────────
+# 43 earlier runs of 3 idle windows: below this 1-minute load 0 of 35 RSS samples were more than 5 % off their run's
+# median, above it single windows were off by up to 177 %.
+RECLAIM_QUIET_LOAD = 4.0
 def bench_ui(ctx: Ctx, runs: int) -> dict:
     res: dict[str, list] = {}
     idle_meta: list[dict] = []
@@ -3820,7 +3889,11 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
     include_overlap = bool(ctx.args.get("include_overlap", True))
     measure_warm = bool(ctx.args.get("measure_warm_start", True))
 
-    for i in range(max(3, runs // 2 + 1)):
+    starts = max(3, runs // 2 + 1)
+    reclaim = ctx.args.get("reclaim_runs")
+    want = 1 if reclaim is None else reclaim
+    reason = "default" if reclaim is None else "--reclaim-runs"
+    for i in range(starts):
         ctx.stop_shell()
         time.sleep(0.8)
         st_cold = ctx.start_shell(cold_cache=True)
@@ -3837,6 +3910,8 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
             add("shell_config_loaded_warm_ms", st_warm.get("config_loaded_ms"))
             add("shell_layers_ready_warm_ms", st_warm.get("layers_ready_ms"))
         ctx.move_neutral()
+        if i >= want:
+            continue
         idle = ctx.steady_state_idle_sample(warmup_s=warmup_s, window_s=window_s, threads_sample_at_s=threads_at_s)
         idle_meta.append({"iter": i, "layout": "ref", "window_start_s": idle.get("window_start_s"),
                           "window_end_s": idle.get("window_end_s"),
@@ -3846,6 +3921,9 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
                           "active_gpu_jobs_end": idle.get("active_gpu_jobs_end")})
         for k in ("cpu_ms_per_s", "wakeups_per_s", "rss_mb", "pss_mb", "threads", "hyprland_cpu_ms_per_s"):
             add(f"idle_{k}", idle.get(k))
+        load = (idle.get("loadavg_start") or [0])[0]
+        if reclaim is None and i == 0 and load >= RECLAIM_QUIET_LOAD:
+            want, reason = starts, f"load {load:.1f} >= {RECLAIM_QUIET_LOAD:g}: one idle window is not reliable"
         if include_overlap:
             # Second idle layout: place static fakewin A into the Dock area to measure R2-PERF-001 B feedback loop
             ctx.place(WIN["A"][0], *OVERLAP_WIN_POS)
@@ -3864,6 +3942,7 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
             ctx.place(WIN["A"][0], *WIN["A"][3])
             ctx.move_neutral()
     ctx.bench_idle_meta = idle_meta
+    ctx.bench_reclaim = {"runs": min(want, starts), "reason": reason}
     return res
 
 
@@ -3922,6 +4001,7 @@ def inner(work: Path) -> int:
         if args.get("bench_ui"):
             results["bench_ui"] = bench_ui(ctx, int(args["bench_ui"]))
             results["bench_ui_meta"] = getattr(ctx, "bench_idle_meta", [])
+            results["bench_ui_reclaim"] = getattr(ctx, "bench_reclaim", None)
         else:
             for unit, sid, name, fn in units(args["units"]):
                 if sid != "S9" and not ctx.qs_alive():
@@ -4090,6 +4170,7 @@ def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path
             "include_overlap": a.include_overlap,
             "measure_warm_start": a.measure_warm_start,
             "focus_diag": a.focus_diag,
+            "reclaim_runs": a.reclaim_runs,
         }))
         env = clean_env(work, rt, a.lang)
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"):
@@ -4173,9 +4254,7 @@ def outer(a) -> int:
         return 77
     src = Path(a.src).resolve()
     out = Path(a.out).resolve()
-    only = {s.strip() for s in a.only.split(",") if s.strip()}
-    order = [sid for sid, _, _ in SCENARIOS if not only or sid in only]
-    shards = [order] if only or a.serial or a.bench_ui else SHARDS
+    shards = plan_shards(picked(a), a.serial, a.bench_ui)
     cache = Path.home() / ".cache"
     cache.mkdir(exist_ok=True)
     t0 = time.time()
@@ -4251,6 +4330,8 @@ def outer(a) -> int:
     jpath.parent.mkdir(parents=True, exist_ok=True)
     jpath.write_text(json.dumps(results, indent=1, ensure_ascii=False))
     print(f"results: {jpath}")
+    if rc == 0 and safety["all_ok"] and results.get("bench_ui") and a.reclaim_runs != 0 and (commit := clean_commit(src)):
+        save_baseline(a, commit, results)
     if results.get("summary"):
         print("summary:", results["summary"])
         for s in results.get("scenarios", []):
@@ -4262,6 +4343,126 @@ def outer(a) -> int:
     if not safety["all_ok"]:
         print("SAFETY CHECK FAILED")
         return 2
+    return rc
+
+
+# ───────────────────────────── baseline cache ─────────────────────────────
+BASELINE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell-gate-baselines"
+SRC_DIRS = ("MacShell", "shared", "MacPreview", "MacText")    # what prepare() copies
+# Drift of the control run: more than 10 % and more than 20 ms. Frame pacing alone moved medians of the same commit on a
+# quiet host by up to 18.5 ms (30-45 % on the 30 ms metrics).
+DRIFT_REL, DRIFT_MS = 0.10, 20.0
+
+
+def git_out(repo: Path, *args: str) -> str | None:
+    r = subprocess.run(["git", "-C", str(repo), *args], capture_output=True, text=True)
+    return r.stdout.strip() if r.returncode == 0 else None
+
+
+def clean_commit(src: Path) -> str | None:
+    """The commit `src` holds, None if it is not an unmodified checkout."""
+    dirs = [d for d in (src, *(src.parent / n for n in SRC_DIRS[1:])) if d.is_dir()]
+    status = git_out(src, "status", "--porcelain", "--", *map(str, dirs))
+    return git_out(src, "rev-parse", "HEAD") if status == "" else None
+
+
+def first_line(cmd: list) -> str:
+    try:
+        return subprocess.run(cmd, capture_output=True, text=True).stdout.split("\n")[0].strip()
+    except OSError:
+        return "unknown"
+
+
+def baseline_key(a) -> tuple:
+    """(file name suffix, parameters a cached run must share with this one)."""
+    mesa = (first_line(["pacman", "-Q", "mesa"]).split() or ["unknown"])[-1]
+    host = socket.gethostname()
+    params = {k: getattr(a, k) for k in ("bench_ui", "idle_seconds", "idle_warmup", "threads_sample_at", "include_overlap",
+                                         "measure_warm_start", "gpu_mode", "lang", "wallpaper")}
+    params.update(harness=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(), mesa=mesa, host=host,
+                  hyprland=first_line(["Hyprland", "--version"]), quickshell=first_line(["qs", "--version"]))
+    return f"{host}-{re.sub(r'[^A-Za-z0-9._+-]', '_', mesa)}", params
+
+
+def save_baseline(a, commit: str, results: dict) -> None:
+    suffix, params = baseline_key(a)
+    BASELINE_DIR.mkdir(parents=True, exist_ok=True)
+    path = BASELINE_DIR / f"{commit}-{suffix}.json"
+    tmp = path.with_name(f".{path.name}.{os.getpid()}")
+    tmp.write_text(json.dumps({"commit": commit, "params": params, "measured_at": time.time(), "bench_ui": results["bench_ui"],
+                               "bench_ui_meta": results.get("bench_ui_meta")}, indent=1))
+    os.replace(tmp, path)
+
+
+def load_baseline(a, commit: str) -> dict | None:
+    suffix, params = baseline_key(a)
+    try:
+        entry = json.loads((BASELINE_DIR / f"{commit}-{suffix}.json").read_text())
+    except (OSError, ValueError):
+        return None
+    return entry if entry.get("params") == params and entry.get("bench_ui") else None
+
+
+def drifted(cached: dict, control: dict) -> dict:
+    """Timing metrics of the control run that left the cached ones; a metric only one of them has counts too."""
+    out = {}
+    for k in sorted(set(cached) | set(control)):
+        if not k.endswith("_ms") or k.startswith("idle_"):
+            continue
+        if not cached.get(k) or not control.get(k):
+            out[k] = [cached.get(k), control.get(k)]
+            continue
+        was, now_ = statistics.median(cached[k]), statistics.median(control[k])
+        if abs(now_ - was) > max(DRIFT_REL * was, DRIFT_MS):
+            out[k] = [was, now_]
+    return out
+
+
+def bench_copy(a, tmp: Path, commit: str, name: str, reclaim_runs) -> dict | None:
+    """--bench-ui of `commit`, taken from git into `tmp`, with this harness. None if it failed."""
+    tree = tmp / "tree"
+    if not tree.exists():
+        tree.mkdir()
+        have = [d for d in SRC_DIRS if git_out(ROOT, "cat-file", "-e", f"{commit}:{d}") is not None]
+        tar = subprocess.run(["git", "-C", str(ROOT), "archive", commit, "--", *have], capture_output=True, check=True).stdout
+        subprocess.run(["tar", "-x", "-C", str(tree)], input=tar, check=True)
+    run = argparse.Namespace(**{**vars(a), "src": str(tree / "MacShell"), "json": str(tmp / f"{name}.json"),
+                                "out": str(tmp / "out"), "keep": "", "reclaim_runs": reclaim_runs, "compare_baseline": ""})
+    if outer(run) != 0:
+        return None
+    results = json.loads(Path(run.json).read_text())
+    return results if results.get("bench_ui") else None
+
+
+def bench_against_baseline(a) -> int:
+    commit = git_out(ROOT, "rev-parse", "--verify", f"{a.compare_baseline}^{{commit}}")
+    if not commit:
+        print(f"unknown baseline commit: {a.compare_baseline}")
+        return 2
+    with tempfile.TemporaryDirectory(prefix="msh-baseline.", dir=Path.home() / ".cache") as tmp:
+        base, source, drift = load_baseline(a, commit), "cache", {}
+        if base:
+            control = bench_copy(a, Path(tmp), commit, "control", 0)    # latencies and start-up only, no idle windows
+            if not control:
+                return 2
+            drift = drifted(base["bench_ui"], control["bench_ui"])
+            if drift:
+                print(f"baseline drifted, measuring {commit[:12]} again: {json.dumps(drift)}")
+                base, source = None, "remeasured"
+        else:
+            source = "measured"
+        if not base:
+            base = bench_copy(a, Path(tmp), commit, "baseline", a.reclaim_runs)
+            if not base:
+                return 2
+            save_baseline(a, commit, base)
+    rc = outer(a)
+    jpath = Path(a.json) if a.json else Path(a.out).resolve() / "e2e-results.json"
+    results = json.loads(jpath.read_text())
+    results["baseline"] = {"commit": commit, "source": source, "drift": drift, "bench_ui": base["bench_ui"],
+                           "bench_ui_meta": base.get("bench_ui_meta")}
+    jpath.write_text(json.dumps(results, indent=1, ensure_ascii=False))
+    print(f"baseline {commit[:12]}: {source}")
     return rc
 
 
@@ -4290,31 +4491,60 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--focus-diag", action="store_true",
                     help="always attach full focus diagnostics (layers/activewindow/fakewin events) to scenario results")
     ap.add_argument("--bench-ui", type=int, default=0, help="UI latency benchmark with N repetitions instead of scenarios")
+    ap.add_argument("--reclaim-runs", type=int, default=None, metavar="N",
+                    help="idle windows in --bench-ui (default 1, all of them if the load is 4 or more; 0 skips them)")
+    ap.add_argument("--compare-baseline", default="", metavar="REV",
+                    help="with --bench-ui: results also hold REV's values, cached per commit, host and driver after a drift check")
     ap.add_argument("--gpu-mode", choices=["shared", "exclusive"], default="shared",
                     help="gpu-job class (exclusive gives the quietest timings for --bench-ui)")
     ap.add_argument("--inner", default="", help=argparse.SUPPRESS)
     return ap
 
 
+def picked(a) -> set:
+    return {v.strip() for v in a.only.split(",") if v.strip()}
+
+
 def main() -> int:
     a = build_parser().parse_args()
     if a.inner:
         return inner(Path(a.inner))
-    if not os.environ.get("GPU_JOB_SUPERVISOR"):
+    only = picked(a)
+    unknown = only - {sid for sid, _, _ in SCENARIOS}
+    if unknown:
+        build_parser().error(f"unknown scenario in --only: {', '.join(sorted(unknown))}")
+    if a.compare_baseline and not a.bench_ui:
+        build_parser().error("--compare-baseline needs --bench-ui")
+    shards = plan_shards(only, a.serial, a.bench_ui)
+    me = str(Path(__file__).resolve())
+    supervised = bool(os.environ.get("GPU_JOB_SUPERVISOR"))
+    if not supervised and not shutil.which("gpu-job"):
+        print("skipped: needs gpu-job (GPU guard + own cgroup)")
+        return 77
+    wj = shutil.which("worker-job")
+    if wj and os.environ.get("MACSHELL_NO_WORKER_JOB") != "1" and not in_worker_job():
+        options = worker_job_options(a, shards, supervised)
+        if "--vram-gib" in options:
+            os.environ["MSH_E2E_VRAM"] = "declared"
+        os.execv(wj, [wj, *options, "--", sys.executable, "-I", me, *sys.argv[1:]])
+    if not supervised:
         gj = shutil.which("gpu-job")
-        if not gj:
-            print("skipped: needs gpu-job (GPU guard + own cgroup)")
-            return 77
         # timing results need the GPU alone (gpu-job rules); functional runs share it
         mode = [] if a.gpu_mode == "exclusive" else ["--shared", "--class", "light"]
-        if mode and not (a.only or a.serial or a.bench_ui):
-            mode += ["--vram-gib", FULL_RUN_VRAM_GIB]
+        if mode and len(shards) > 1:
+            mode += ["--vram-gib", f"{vram_gib(shards):g}"]
             os.environ["MSH_E2E_VRAM"] = "declared"
-        os.execv(gj, [gj, *mode, sys.executable, "-I", str(Path(__file__).resolve()), *sys.argv[1:]])
-    if os.environ.pop("MSH_E2E_VRAM", "") != "declared" and not (a.only or a.serial or a.bench_ui or a.gpu_mode == "exclusive"):
-        print(f"already inside gpu-job: one stack only, the parallel run needs --vram-gib {FULL_RUN_VRAM_GIB} (call the script directly)")
-        a.serial = True
-    return outer(a)
+        os.execv(gj, [gj, *mode, sys.executable, "-I", me, *sys.argv[1:]])
+    if os.environ.pop("MSH_E2E_VRAM", "") != "declared" and len(shards) > 1 and a.gpu_mode != "exclusive":
+        # a gpu-job from outside without --vram-gib: measure now whether the stacks fit beside the desktop reserve
+        free, need = free_vram_gib(), vram_gib(shards) + DESKTOP_RESERVE_GIB
+        if free is not None and free >= need:
+            print(f"already inside gpu-job: {free:.1f} GiB VRAM free (need {need:g}), running {len(shards)} stacks")
+        else:
+            print(f"already inside gpu-job: {'unknown' if free is None else f'{free:.1f} GiB'} VRAM free, {need:g} needed; "
+                  "one stack only")
+            a.serial = True
+    return bench_against_baseline(a) if a.compare_baseline else outer(a)
 
 
 if __name__ == "__main__":
