@@ -80,7 +80,7 @@ Item {
             source: root.hasGlassWidgets ? FileUrl.fromPath(root.wallUrl) : ""
             fillMode: Image.PreserveAspectCrop
             asynchronous: true
-            sourceSize.width: root.screenW
+            sourceSize.width: Math.max(1, Math.round(root.screenW * 0.5))    // bsrc keeps at most half (ds), the rest was only memory
             smooth: true
             onStatusChanged: if (status === Image.Ready) root.recap()
         }
