@@ -119,6 +119,9 @@ class Baseline(unittest.TestCase):
         self.assertEqual(e2e.drifted(base, {"a_ms": [49], "b_ms": [540]}), {})
         self.assertEqual(e2e.drifted(base, {"a_ms": [60], "b_ms": [560]}), {"a_ms": [31, 60], "b_ms": [500, 560]})
         self.assertIn("b_ms", e2e.drifted(base, {"a_ms": [31]}))
+        menu = "macbar_apple_open_layer_ms"
+        self.assertEqual(e2e.drifted({menu: [47.3]}, {menu: [15.0]}), {})
+        self.assertIn(menu, e2e.drifted({menu: [15.0]}, {menu: [60.0]}))
 
     def test_cache_is_bound_to_commit_and_parameters(self):
         old = e2e.BASELINE_DIR

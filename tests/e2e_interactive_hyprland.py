@@ -4389,8 +4389,10 @@ def outer(a) -> int:
 BASELINE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell-gate-baselines"
 SRC_DIRS = ("MacShell", "shared", "MacPreview", "MacText")    # what prepare() copies
 # Drift of the control run: more than 10 % and more than 20 ms. Frame pacing alone moved medians of the same commit on a
-# quiet host by up to 18.5 ms (30-45 % on the 30 ms metrics).
+# quiet host by up to 18.5 ms (30-45 % on the 30 ms metrics). The Apple menu's layer lands on very different frames: its
+# medians for one commit ranged from 15 to 51 ms.
 DRIFT_REL, DRIFT_MS = 0.10, 20.0
+DRIFT_MS_BY_METRIC = {"macbar_apple_open_layer_ms": 40.0}
 
 
 def git_out(repo: Path, *args: str) -> str | None:
@@ -4452,7 +4454,7 @@ def drifted(cached: dict, control: dict) -> dict:
             out[k] = [cached.get(k), control.get(k)]
             continue
         was, now_ = statistics.median(cached[k]), statistics.median(control[k])
-        if abs(now_ - was) > max(DRIFT_REL * was, DRIFT_MS):
+        if abs(now_ - was) > max(DRIFT_REL * was, DRIFT_MS_BY_METRIC.get(k, DRIFT_MS)):
             out[k] = [was, now_]
     return out
 
