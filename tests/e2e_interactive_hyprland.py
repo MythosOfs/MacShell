@@ -4314,8 +4314,8 @@ def outer(a) -> int:
             cmdline = []
         admitted = stack_limit(cmdline, len(shards))
         if admitted < len(shards):
-            print(f"{admitted} of {len(shards)} stacks at a time: the gpu-job around this run admitted less than "
-                  f"{vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
+            print(f"WARNING: slow run, only {admitted} of {len(shards)} stacks at a time: the gpu-job around this run "
+                  f"admitted less than {vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
         width = min(admitted, a.workers or admitted)
         abort = threading.Event()
         with keep_fresh([d for pair in dirs for d in pair]):
@@ -4369,7 +4369,8 @@ def outer(a) -> int:
     results["meta"] = {"script": "tests/e2e_interactive_hyprland.py", "src": str(src), "duration_s": round(time.time() - t0, 1),
                        "git_head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
                                                   text=True).stdout.strip(),
-                       "screen": f"{SW}x{SH}", "gpu_job": os.environ.get("GPU_JOB_SUPERVISOR", ""),
+                       "screen": f"{SW}x{SH}", "stacks_at_once": width, "stacks": len(shards),
+                       "gpu_job": os.environ.get("GPU_JOB_SUPERVISOR", ""),
                        "loadavg_start": load0, "loadavg_end": list(os.getloadavg()),
                        "active_gpu_jobs_start": gj0, "active_gpu_jobs_end": detect_active_gpu_jobs()}
     if not results.get("bench_ui"):
@@ -4392,6 +4393,8 @@ def outer(a) -> int:
             for c in s["checks"]:
                 if not c["ok"]:
                     print(f"        FAIL {c['name']}: {c['detail'][:200]}")
+    if admitted < len(shards):
+        print(f"WARNING: ran only {width} of {len(shards)} stacks at once (too little VRAM declared, pass --vram-gib)")
     print("safety:", json.dumps(safety))
     if not safety["all_ok"]:
         print("SAFETY CHECK FAILED")
