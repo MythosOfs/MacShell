@@ -4107,7 +4107,8 @@ def teardown(ctx: Ctx):
             (ctx.L / f"fakewin-{w.app_id}.events").write_text("\n".join(ln for _, ln in w.proc.lines) + "\n")
         except OSError:
             pass
-    order = sorted(ctx.children, key=lambda p: {"Hyprland": 0, "mutter": 2}.get(str(p.args[0]), 1))
+    # awww-daemon goes first: it aborts when its compositor vanishes, and gpu-job quarantines the GPU for that core dump
+    order = sorted(ctx.children, key=lambda p: {"awww-daemon": -1, "Hyprland": 0, "mutter": 2}.get(str(p.args[0]), 1))
     for p in order:
         try:
             p.kill()
