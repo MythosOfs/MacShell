@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import concurrent.futures
+import contextlib
 import functools
 import hashlib
 import http.server
@@ -3754,6 +3755,27 @@ def vram_gib(shards: list) -> float:
     return min(float(FULL_RUN_VRAM_GIB), max(1.0, STACK_VRAM_GIB * len(shards)))
 
 
+@contextlib.contextmanager
+def keep_fresh(paths: list, every: float = 20.0):
+    """Touch `paths` while the run lasts: another run's reap_stale() removes an old dir that no process uses, which is what
+    the dirs of a stack still waiting for its turn look like."""
+    done = threading.Event()
+
+    def touch():
+        while not done.wait(every):
+            for path in list(paths):
+                with contextlib.suppress(OSError):
+                    os.utime(path)
+
+    thread = threading.Thread(target=touch, daemon=True)
+    thread.start()
+    try:
+        yield
+    finally:
+        done.set()
+        thread.join()
+
+
 def stack_limit(cmdline: list, stacks: int) -> int:
     """How many stacks may run at once under the gpu-job with this command line: all under an exclusive one, else as many
     as fit into its admitted VRAM (undeclared counts as 1 GiB, gpu-job's own figure for light). Stacks beyond what it
@@ -4286,13 +4308,14 @@ def outer(a) -> int:
         if width < len(shards):
             print(f"{width} of {len(shards)} stacks at a time: the gpu-job around this run admitted less than "
                   f"{vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
-        with concurrent.futures.ThreadPoolExecutor(width) as pool:
-            jobs = [pool.submit(run_stack, a, src, gradient, ids, *d) for ids, d in zip(shards, dirs)]
-            for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
-                st = job.result()
-                print(f"[{time.time() - t0:5.1f} s] {len([j for j in jobs if j.done()])}/{len(jobs)} stacks: " + ", ".join(
-                    f"{r['unit']} {r['status']}" for r in st["results"].get("scenarios", [])), flush=True)
-            stacks = [job.result() for job in jobs]
+        with keep_fresh([d for pair in dirs for d in pair]):
+            with concurrent.futures.ThreadPoolExecutor(width) as pool:
+                jobs = [pool.submit(run_stack, a, src, gradient, ids, *d) for ids, d in zip(shards, dirs)]
+                for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
+                    st = job.result()
+                    print(f"[{time.time() - t0:5.1f} s] {len([j for j in jobs if j.done()])}/{len(jobs)} stacks: " + ", ".join(
+                        f"{r['unit']} {r['status']}" for r in st["results"].get("scenarios", [])), flush=True)
+                stacks = [job.result() for job in jobs]
         shots_out = out / ("screenshots" if not a.bench_ui else "bench-screens")
         if not a.bench_ui:
             shots_out.mkdir(parents=True, exist_ok=True)

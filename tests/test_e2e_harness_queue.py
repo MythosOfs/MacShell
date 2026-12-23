@@ -2,10 +2,10 @@
 import argparse
 import importlib.util
 import os
-import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from pathlib import Path
 
@@ -66,6 +66,15 @@ class StackLimit(unittest.TestCase):
         self.assertEqual(e2e.stack_limit(job + ["--shared"], 1), 1)
 
 
+class KeepFresh(unittest.TestCase):
+    def test_waiting_dirs_stay_young_for_another_runs_reaper(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            os.utime(tmp, (0, 0))
+            with e2e.keep_fresh([Path(tmp)], every=0.01):
+                time.sleep(0.2)
+            self.assertLess(time.time() - os.stat(tmp).st_mtime, 60)
+
+
 class ReExec(unittest.TestCase):
     """The scripts queue themselves through a stub worker-job that only records its arguments."""
 
@@ -97,7 +106,6 @@ class ReExec(unittest.TestCase):
                 self.assertEqual(self.run_with_stub(["bash", str(script)], **env), "ran\n", env)
             self.assertIn("queued:", self.run_with_stub(["bash", str(script)], WORKER_JOB_TICKET="@tmp/gone"))
 
-    @unittest.skipUnless(shutil.which("git"), "git")
     def test_e2e_queues_unless_covered_or_disabled(self):
         cmd = [sys.executable, "-I", str(ROOT / "tests" / "e2e_interactive_hyprland.py"), "--only", "S5"]
         self.assertIn("queued: --kind build --gpu shared --class light --", self.run_with_stub(cmd))
