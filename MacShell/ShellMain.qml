@@ -652,6 +652,7 @@ ShellRoot {
                 var en = event && event.name !== undefined ? String(event.name) : "";
                 if (en === "screencast" || en === "screencastv2") return;     // our own previews / captures: not a change
                 var edata = event && event.data !== undefined ? String(event.data) : "";
+                if (en === "custom") { shellRoot.keyAction(edata); return; }
                 if (sharedHub.hyprRawEvent) sharedHub.hyprRawEvent(en, edata);
                 if (sharedHub.hyprActiveWindow && (en === "activewindow" || en === "activewindowv2")) sharedHub.hyprActiveWindow(edata);
                 if (sharedHub.hyprWorkspaceEvent && (en === "workspace" || en === "workspacev2" || en === "focusedmon" || en === "focusedmonv2"
@@ -1089,6 +1090,27 @@ ShellRoot {
                     shellRoot.clockWanted = true;
             } catch (e) { }
         }
+    }
+
+    // The key binds in macshell.lua: hl.dsp.event("macshell <target> <function>"), the same calls as `qs ipc call` below
+    // without starting a process for each key press.
+    readonly property var keyActions: ({
+        "settings toggle": () => macDock.togglePrefs("general"),
+        "spotlight toggle": () => macBar.search(),
+        "spotlight clipboard": () => macBar.spotOpen("clip"),
+        "spotlight emoji": () => macBar.spotOpen("emoji"),
+        "switcher next": () => macBar.swNext(1),
+        "wallpapers toggle": () => macBar.wpToggle(),
+        "writingtools toggle": () => shellRoot.mod(writingL).togglePanel(),
+        "screenshot region": () => macBar.shotStart(),
+        "menubar focus": () => macBar.menuFocusRequest(),
+        "missioncontrol toggle": () => shellRoot.mod(mcL).toggleMission(""),
+        "expose toggle": () => shellRoot.mod(mcL).toggleExpose("", ""),
+        "desktop toggle": () => shellRoot.mod(wmL).toggleRevealDesktop("")
+    })
+    function keyAction(data) {
+        var f = data.startsWith("macshell ") ? keyActions[data.slice(9)] : undefined;
+        if (f) f();
     }
 
     // reopen settings even when both the Dock and the Menu Bar are disabled:

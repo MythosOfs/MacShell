@@ -322,16 +322,17 @@ hl.layer_rule({ name = "macshot",  match = { namespace = "macshot"  }, no_anim =
 
 -- The Settings window floats and centres itself when it opens, so it needs no window rule.
 
--- keybinds (the name after -c is the config folder name, case-sensitive)
-local qs = "qs -c MacShell ipc call "
+-- keybinds
+-- The shell listens for these events on Hyprland's own socket: no `qs` process has to start first, so a panel opens about 20 ms sooner.
+local function act(a) return hl.dsp.event("macshell " .. a) end
 
-hl.bind("SUPER + V",          hl.dsp.exec_cmd(qs .. "spotlight clipboard"))
-hl.bind("SUPER + period",     hl.dsp.exec_cmd(qs .. "spotlight emoji"))
-hl.bind("SUPER + Space",      hl.dsp.exec_cmd(qs .. "spotlight toggle"))
-hl.bind("ALT + TAB",          hl.dsp.exec_cmd(qs .. "switcher next"))
-hl.bind("CTRL + ALT + W",     hl.dsp.exec_cmd(qs .. "wallpapers toggle"))
-hl.bind("SUPER + ALT + W",    hl.dsp.exec_cmd(qs .. "writingtools toggle"))
-hl.bind("PRINT",              hl.dsp.exec_cmd(qs .. "screenshot region"))
+hl.bind("SUPER + V",          act("spotlight clipboard"))
+hl.bind("SUPER + period",     act("spotlight emoji"))
+hl.bind("SUPER + Space",      act("spotlight toggle"))
+hl.bind("ALT + TAB",          act("switcher next"))
+hl.bind("CTRL + ALT + W",     act("wallpapers toggle"))
+hl.bind("SUPER + ALT + W",    act("writingtools toggle"))
+hl.bind("PRINT",              act("screenshot region"))
 
 -- MacLock (lock screen)
 hl.bind("SUPER + L",          hl.dsp.exec_cmd("sh ~/.config/quickshell/MacLock/lock-via-ipc.sh"))

@@ -2725,6 +2725,19 @@ def s8_settings(ctx: Ctx, sc: Scenario):
     sc.check("no runtime errors during hot reload", not faults, f"{len(faults)}: {faults[:3]}")
     sc.check("shell alive after hot reload", ctx.qs_alive())
     sc.shot("after-reload", (0, 0, SW, SH))
+    # The shipped key binds send Hyprland events instead of starting `qs`; they have to reach the reloaded shell too
+    for action, ns in (("spotlight toggle", "macspot"), ("missioncontrol toggle", "macmc")):
+        event = f'hl.dispatch(hl.dsp.event("macshell {action}"))'
+        ctx.hl(event)
+        opened, lat = ctx.wait(lambda: ctx.layer(ns) is not None, 4.0, 0.005)
+        sc.lat("event_" + action.split()[0], lat)
+        time.sleep(0.6)
+        ctx.hl(event)
+        closed, _ = ctx.wait(lambda: ctx.layer(ns) is None, 4.0, 0.02)
+        sc.check(f"the key bind event '{action}' opens and closes its panel", opened and closed, (bool(opened), bool(closed)))
+    binds = set(re.findall(r'\bact\("([^"]+)"\)', (ROOT / "MacShell/macshell.lua").read_text() + (ROOT / "install.sh").read_text()))
+    known = set(re.findall(r'^        "([a-z]+ [a-z]+)": \(\) =>', (ROOT / "MacShell/ShellMain.qml").read_text(), re.M))
+    sc.check("the shell knows every key bind event", len(binds) >= 8 and binds <= known, sorted(binds - known))
 
 
 def s8b_locale(ctx: Ctx, sc: Scenario):
