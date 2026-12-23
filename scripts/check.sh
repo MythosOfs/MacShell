@@ -22,7 +22,7 @@ done
 # Queue in worker-job (the one queue for heavy work on this host) unless a job of it already holds us: its ticket file
 # exists exactly as long as that job. MACSHELL_NO_WORKER_JOB=1 is for isolated tests and sub-calls.
 if [ "${MACSHELL_NO_WORKER_JOB:-0}" != 1 ] && [ ! -e "${WORKER_JOB_TICKET:-}" ] && command -v worker-job >/dev/null 2>&1; then
-    exec worker-job --kind build -- bash scripts/check.sh "$@"
+    exec worker-job --kind test --cpu-slots 4 -- bash scripts/check.sh "$@"
 fi
 # No check may reach the live session: a test that needs a display starts its own private headless compositor
 # (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.

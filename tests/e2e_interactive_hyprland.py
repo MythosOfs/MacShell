@@ -13,11 +13,12 @@ ydotool, xdotool, dotool) are logging stubs; pgrep/pkill only see their own stac
 Before and after the run it records the live `qs` PIDs, the live Hyprland, `systemctl --user show-environment`
 (WAYLAND_DISPLAY/DISPLAY), `ls -la /tmp/.X11-unix` and its own /tmp entries, and proves they are unchanged / gone.
 
-A full run starts one such stack per entry of SHARDS and runs them side by side; the results are merged into one report.
+A full run starts one such stack per entry of SHARDS and runs them side by side (--workers N: at most N at once); the results
+are merged into one report. SIGTERM or Ctrl-C kills the running stacks and removes their dirs.
 
 Usage (re-execs itself through `worker-job` if installed and not already inside one, MACSHELL_NO_WORKER_JOB=1 skips that;
 without it through `gpu-job --shared` when not already under gpu-job):
-  python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--serial] [--keep DIR]
+  python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--serial] [--workers N] [--keep DIR]
   python3 -I tests/e2e_interactive_hyprland.py --bench-ui 7 --json out.json     (UI latency benchmark, used by
                                                                                  tests/bench_macshell.py, exclusive gpu-job)
   --reclaim-runs N            idle windows of --bench-ui (default: 1, all if the load is high)
@@ -3730,6 +3731,7 @@ SHARDS = [
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
+FUNCTIONAL_SLOTS = "4"                                # worker-job CPU slots of a run that measures no timing
 
 
 def plan_shards(only: set, serial: bool, bench_ui: int) -> list:
@@ -3804,8 +3806,8 @@ def in_worker_job() -> bool:
 
 
 def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
-    """worker-job flags for this run. It refuses a shared GPU for --kind bench, so a shared measurement takes the quiet
-    CPU slot through --quiet instead."""
+    """worker-job flags for this run. A functional run reserves FUNCTIONAL_SLOTS and runs beside other jobs; only a timing
+    run is quiet. worker-job refuses a shared GPU for --kind bench, so a shared measurement takes --quiet instead."""
     gpu = []
     if not inside_gpu_job:
         if a.gpu_mode == "exclusive":
@@ -3815,7 +3817,7 @@ def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
             if len(shards) > 1:
                 gpu += ["--vram-gib", f"{vram_gib(shards):g}"]
     if not a.bench_ui:
-        return ["--kind", "build", *gpu]
+        return ["--kind", "test", "--cpu-slots", FUNCTIONAL_SLOTS, *gpu]
     if a.gpu_mode == "exclusive":
         return ["--kind", "bench", *gpu]
     return ["--kind", "build", "--quiet", "--cpu-slots", str(os.cpu_count()), *gpu]
@@ -4180,13 +4182,16 @@ def reap_stale() -> list:
     return removed
 
 
-def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path) -> dict:
-    """One private stack in `work` / `rt` runs the units `ids`; every process of it is gone afterwards."""
+def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path, abort: threading.Event) -> dict:
+    """One private stack in `work` / `rt` runs the units `ids`; every process of it is gone afterwards. `abort` ends it
+    early, or keeps it from starting."""
     cgroup = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[-1]
     t0 = time.time()
     proc = None
     rc = 2
     results: dict = {}
+    if abort.is_set():
+        return {"results": results, "rc": rc, "killed": [], "leftovers": [], "duration_s": 0.0}
     try:
         prep = prepare(work, src, cgroup, a.wallpaper, gradient)
         (work / "inner-args.json").write_text(json.dumps({
@@ -4208,11 +4213,13 @@ def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path
                                  str(Path(__file__).resolve()), "--inner", str(work)],
                                 env=env, start_new_session=True, stdin=subprocess.DEVNULL,
                                 stdout=open(work / "log" / "inner.log", "ab"), stderr=subprocess.STDOUT)
-        try:
-            rc = proc.wait(timeout=a.timeout)
-        except subprocess.TimeoutExpired:
-            rc = 2
-            results.setdefault("errors", []).append(f"timeout after {a.timeout}s")
+        deadline = time.monotonic() + a.timeout
+        while proc.poll() is None and time.monotonic() < deadline and not abort.wait(0.2):
+            pass
+        if proc.returncode is not None:
+            rc = proc.returncode
+        else:
+            results.setdefault("errors", []).append("aborted" if abort.is_set() else f"timeout after {a.timeout}s")
         rpath = work / "results.json"
         if not rpath.exists():
             rpath = work / "results.partial.json"
@@ -4304,18 +4311,24 @@ def outer(a) -> int:
             cmdline = Path(f"/proc/{int(owner)}/cmdline").read_bytes().decode(errors="replace").split("\0")
         except (OSError, ValueError):
             cmdline = []
-        width = stack_limit(cmdline, len(shards))
-        if width < len(shards):
-            print(f"{width} of {len(shards)} stacks at a time: the gpu-job around this run admitted less than "
+        admitted = stack_limit(cmdline, len(shards))
+        if admitted < len(shards):
+            print(f"{admitted} of {len(shards)} stacks at a time: the gpu-job around this run admitted less than "
                   f"{vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
+        width = min(admitted, a.workers or admitted)
+        abort = threading.Event()
         with keep_fresh([d for pair in dirs for d in pair]):
             with concurrent.futures.ThreadPoolExecutor(width) as pool:
-                jobs = [pool.submit(run_stack, a, src, gradient, ids, *d) for ids, d in zip(shards, dirs)]
-                for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
-                    st = job.result()
-                    print(f"[{time.time() - t0:5.1f} s] {len([j for j in jobs if j.done()])}/{len(jobs)} stacks: " + ", ".join(
-                        f"{r['unit']} {r['status']}" for r in st["results"].get("scenarios", [])), flush=True)
-                stacks = [job.result() for job in jobs]
+                jobs = [pool.submit(run_stack, a, src, gradient, ids, *d, abort) for ids, d in zip(shards, dirs)]
+                try:
+                    for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
+                        st = job.result()
+                        print(f"[{time.time() - t0:5.1f} s] {len([j for j in jobs if j.done()])}/{len(jobs)} stacks: " + ", ".join(
+                            f"{r['unit']} {r['status']}" for r in st["results"].get("scenarios", [])), flush=True)
+                    stacks = [job.result() for job in jobs]
+                except BaseException:
+                    abort.set()        # leaving the pool waits for its stacks
+                    raise
         shots_out = out / ("screenshots" if not a.bench_ui else "bench-screens")
         if not a.bench_ui:
             shots_out.mkdir(parents=True, exist_ok=True)
@@ -4514,6 +4527,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--serial", action="store_true", help="run all scenarios one after the other in a single stack")
+    ap.add_argument("--workers", type=int, default=0, metavar="N",
+                    help="at most N stacks at once (default: all that fit; 1 to debug one stack after the other)")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
     ap.add_argument("--wallpaper", nargs="*", default=[], metavar="IMAGE",
                     help="wallpaper instead of the generated gradient; a second one is used for the light shots of S17")
@@ -4546,6 +4561,11 @@ def picked(a) -> set:
     return {v.strip() for v in a.only.split(",") if v.strip()}
 
 
+def on_sigterm(signum, frame):
+    signal.signal(signum, signal.SIG_IGN)      # a second one must not cut the cleanup short
+    raise SystemExit(128 + signum)
+
+
 def main() -> int:
     a = build_parser().parse_args()
     if a.inner:
@@ -4573,6 +4593,7 @@ def main() -> int:
         if mode and len(shards) > 1:
             mode += ["--vram-gib", f"{vram_gib(shards):g}"]
         os.execv(gj, [gj, *mode, sys.executable, "-I", me, *sys.argv[1:]])
+    signal.signal(signal.SIGTERM, on_sigterm)
     return bench_against_baseline(a) if a.compare_baseline else outer(a)
 
 

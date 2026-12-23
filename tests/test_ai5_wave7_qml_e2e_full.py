@@ -1718,7 +1718,7 @@ print(json.dumps({{
         # Verify delayed wl-paste selection fired in Part B while Part A was purged pre-ready (0 leaked rewrites!)
         self.assertGreaterEqual(wl_paste_hits, 1, f"delayed wl-paste selection did not run in Part B: {wl_paste_hits}")
         # Exactly 5 rewrites from Part C's 5x applyMode storm (0 leaked from Part A/B!)
-        self.assertEqual(
+        self.assertCountEqual(     # one handler thread per connection: the stub's arrival order is not the send order
             wt_srv.rewrite_modes,
             ["concise", "professional", "casual", "proofread", "summary"],
             f"unexpected rewrite_modes (leaked from closed selection?): {wt_srv.rewrite_modes}",

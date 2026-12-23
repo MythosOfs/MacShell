@@ -48,9 +48,13 @@ class WorkerJobOptions(unittest.TestCase):
         return e2e.worker_job_options(a, e2e.plan_shards(e2e.picked(a), a.serial, a.bench_ui), inside)
 
     def test_flags(self):
-        self.assertEqual(self.options(), ["--kind", "build", "--gpu", "shared", "--class", "light", "--vram-gib", "5.5"])
-        self.assertEqual(self.options("--only", "S5"), ["--kind", "build", "--gpu", "shared", "--class", "light"])
-        self.assertEqual(self.options("--only", "S5", inside=True), ["--kind", "build"])
+        test = ["--kind", "test", "--cpu-slots", "4"]
+        shared = ["--gpu", "shared", "--class", "light"]
+        self.assertEqual(self.options(), [*test, *shared, "--vram-gib", "5.5"])
+        self.assertEqual(self.options("--only", "S5"), [*test, *shared])
+        self.assertEqual(self.options("--only", "S5", inside=True), test)
+        for argv in ([], ["--only", "S5"], ["--serial"], ["--workers", "1"], ["--gpu-mode", "exclusive"]):
+            self.assertNotIn("--quiet", self.options(*argv), argv)
         self.assertIn("--quiet", self.options("--bench-ui", "3"))
         self.assertEqual(self.options("--bench-ui", "3", "--gpu-mode", "exclusive"), ["--kind", "bench", "--gpu", "exclusive"])
 
@@ -64,6 +68,15 @@ class StackLimit(unittest.TestCase):
             self.assertEqual(e2e.stack_limit(job + flags + ["python3", "e2e.py", "--vram-gib", "9"], 12), want, flags)
         self.assertEqual(e2e.stack_limit([], 12), 2)          # unreadable: assume the least
         self.assertEqual(e2e.stack_limit(job + ["--shared"], 1), 1)
+
+
+class Abort(unittest.TestCase):
+    def test_a_queued_stack_does_not_start_after_an_abort(self):
+        abort = e2e.threading.Event()
+        abort.set()
+        got = e2e.run_stack(args(), Path("/nonexistent"), Path("/nonexistent"), ["S1"], Path("/nonexistent"),
+                            Path("/nonexistent"), abort)
+        self.assertEqual((got["rc"], got["results"]), (2, {}))
 
 
 class KeepFresh(unittest.TestCase):
@@ -96,7 +109,7 @@ class ReExec(unittest.TestCase):
 
     def test_check_sh_queues_unless_covered_or_disabled(self):
         sh = ["bash", str(ROOT / "scripts" / "check.sh"), "--strict"]
-        self.assertIn("queued: --kind build -- bash scripts/check.sh --strict", self.run_with_stub(sh))
+        self.assertIn("queued: --kind test --cpu-slots 4 -- bash scripts/check.sh --strict", self.run_with_stub(sh))
         head = (ROOT / "scripts" / "check.sh").read_text().split("# No check may reach", 1)[0]
         with tempfile.TemporaryDirectory() as repo:
             (Path(repo) / "scripts").mkdir()
@@ -108,7 +121,7 @@ class ReExec(unittest.TestCase):
 
     def test_e2e_queues_unless_covered_or_disabled(self):
         cmd = [sys.executable, "-I", str(ROOT / "tests" / "e2e_interactive_hyprland.py"), "--only", "S5"]
-        self.assertIn("queued: --kind build --gpu shared --class light --", self.run_with_stub(cmd))
+        self.assertIn("queued: --kind test --cpu-slots 4 --gpu shared --class light --", self.run_with_stub(cmd))
         for env in ({"MACSHELL_NO_WORKER_JOB": "1"}, {"WORKER_JOB_TICKET": "@tmp/ticket"}):
             self.assertTrue(self.run_with_stub(cmd, **env).startswith("gpu-job: --shared"), env)
 
