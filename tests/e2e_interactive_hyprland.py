@@ -8,13 +8,15 @@ Stack (all private, nothing of the user's session is read for input or written):
   fake windows (tests/e2e/fakewin.c) + one virtual pointer/keyboard (tests/e2e/vinput.c, zwlr_virtual_pointer_v1 /
   zwp_virtual_keyboard_v1 into the private socket only; both refuse any socket outside the private runtime dir).
 Hardware/network/systemd tools (brightnessctl, ddcutil, nmcli, wpctl, systemctl, curl, ...) and input injectors (wtype,
-ydotool, xdotool, dotool) are logging stubs; pgrep/pkill only see this cgroup.
+ydotool, xdotool, dotool) are logging stubs; pgrep/pkill only see their own stack.
 
 Before and after the run it records the live `qs` PIDs, the live Hyprland, `systemctl --user show-environment`
 (WAYLAND_DISPLAY/DISPLAY), `ls -la /tmp/.X11-unix` and its own /tmp entries, and proves they are unchanged / gone.
 
+A full run starts one such stack per entry of SHARDS and runs them side by side; the results are merged into one report.
+
 Usage (re-execs itself through `gpu-job --shared` when not already under gpu-job):
-  python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--keep DIR]
+  python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--serial] [--keep DIR]
   python3 -I tests/e2e_interactive_hyprland.py --bench-ui 7 --json out.json     (UI latency benchmark, used by
                                                                                  tests/bench_macshell.py, exclusive gpu-job)
 Exit: 0 all scenarios passed, 1 a scenario failed, 77 prerequisites missing, 2 harness error.
@@ -22,6 +24,8 @@ Exit: 0 all scenarios passed, 1 a scenario failed, 77 prerequisites missing, 2 h
 from __future__ import annotations
 
 import argparse
+import concurrent.futures
+import functools
 import http.server
 import io
 import json
@@ -339,7 +343,7 @@ def write_stubs(work: Path, cgroup: str) -> None:
     (s / "brightnessctl").write_text(f'#!/bin/sh\nprintf "%s %s\\n" brightnessctl "$*" >> "{log}"\n' + BRIGHTNESSCTL)
     (s / "wpctl").write_text(f'#!/bin/sh\nprintf "%s %s\\n" wpctl "$*" >> "{log}"\n' + WPCTL)
     for name in ("pgrep", "pkill"):
-        (s / name).write_text(f'#!/bin/sh\nexec /usr/bin/{name} --cgroup "{cgroup}" "$@"\n')
+        (s / name).write_text(f'#!/bin/sh\nexec /usr/bin/{name} --cgroup "{cgroup}" --env "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$@"\n')
     for f in s.iterdir():
         f.chmod(0o755)
 
@@ -361,7 +365,7 @@ hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(qs .. "hardware brightnessUp"), {
 """
 
 
-def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str]) -> dict:
+def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient: Path) -> dict:
     for d in ("log", "shots", "bus", "home/.config/quickshell", "home/.config/macbar", "home/.config/macdock",
               "home/.local/share/applications", "home/.cache", "home/.local/state", "home/Documents"):
         (work / d).mkdir(parents=True, exist_ok=True)
@@ -373,14 +377,14 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str]) -> dict:
         if (src.parent / app).is_dir():
             shutil.copytree(src.parent / app, cfg / "quickshell" / app, symlinks=True)
     wall = work / "wall.png"
-    make_wallpaper(work / "cover.png")
+    shutil.copyfile(gradient, work / "cover.png")
     wall_light = work / "wall-light.png"
     if wallpapers:
         shutil.copyfile(wallpapers[0], wall)
         shutil.copyfile(wallpapers[-1], wall_light)
     else:
-        make_wallpaper(wall)
-        shutil.copyfile(wall, wall_light)
+        shutil.copyfile(gradient, wall)
+        shutil.copyfile(gradient, wall_light)
     # Real sandbox clipboard history (cliphist DB in the isolated HOME) and two distinct test wallpapers.
     clip_env = dict(os.environ, HOME=str(work / "home"), XDG_CACHE_HOME=str(work / "home/.cache"))
     for item in ("E2E clipboard text entry", "#E02020", "#20C040"):
@@ -2144,26 +2148,37 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
         w = ctx.wins.pop(k, None)
         if w and w.alive():
             w.proc.send("quit")
-    dock_close_capture_safety(ctx, sc)
 
 
-def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3):
+CHURN_CYCLES = 25
+
+
+def live_dock_config() -> tuple[Path, str]:
+    """Settings file of the Dock and its content with live glass behind an always visible Dock."""
+    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macdock/settings.json"
+    return cfg, json.dumps(dict(json.loads(cfg.read_text()), hideMode="never", glassLive=True)) + "\n"
+
+
+def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds=(1, 2, 3), cycles=range(CHURN_CYCLES)):
     """Windows over a live-glass Dock die together after a quiet moment: the first close event pokes the Dock's captures
     while the other windows are already gone in Hyprland. A frame requested for one of them kills the Wayland connection
     ("wl_display#1: error 0: invalid object"), so the stream must not start in that instant."""
-    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macdock/settings.json"
+    cfg, live = live_dock_config()
     orig = cfg.read_text()
+    own_stack = orig == live      # inner() started this shell with the live Dock already, and nothing runs after it
 
     def restart():
+        if own_stack:
+            return
         ctx.stop_shell()
         ctx.start_shell()
         time.sleep(4.0)
 
-    cfg.write_text(json.dumps(dict(json.loads(orig), hideMode="never", glassLive=True)) + "\n")
+    cfg.write_text(live)
     try:
         restart()
         m = ctx.log_mark()
-        for r in range(rounds):
+        for r in rounds:
             wins = [ctx.window(f"DC{i}", f"fw-close{i}", f"Close {i}", "4a90c0", (500 + 300 * i, 1080), (900, 600))
                     for i in range(4)]
             ctx.move_neutral()
@@ -2173,9 +2188,9 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3):
             time.sleep(2.0)
             for i in range(4):
                 ctx.wins.pop(f"DC{i}", None)
-            if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r + 1})", ctx.qs_alive()):
+            if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r})", ctx.qs_alive()):
                 break
-        window_churn(ctx, sc)
+        window_churn(ctx, sc, cycles)
         bad = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
         sc.check("no wl_display / fatal Wayland error after closing captured windows", not bad, bad[:3])
     finally:
@@ -2183,33 +2198,38 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3):
         restart()
 
 
-def window_churn(ctx: Ctx, sc: Scenario, cycles: int = 25):
+def window_churn(ctx: Ctx, sc: Scenario, cycles: range):
     """Tiled windows opened and killed at random moments under live glass (Dock, every fourth time Control Center): a frame request
     crosses the close of its window on the wire, which QML cannot prevent. Quickshell without contrib/quickshell-capture-fix dies
     of it in about every second run of 60 cycles."""
     rnd = random.Random(614)
+    pauses = [{"open": [rnd.uniform(0.01, 0.09) for _ in range(3)], "hold": rnd.uniform(0, 0.9),
+               "kill": [rnd.uniform(0, 0.12) if n % 2 == 0 else 0 for _ in range(3)], "after": rnd.uniform(0, 0.4)}
+              for n in range(CHURN_CYCLES)]      # the same moments in every run, also when stacks share the cycles
     done = 0
-    while done < cycles and ctx.qs_alive():
+    for n in cycles:
+        if not ctx.qs_alive():
+            break
         done += 1
+        pause = pauses[n]
         wins = []
         for i in range(3):
             wins.append(FakeWin(ctx, f"churn{i}", f"Churn {i}", "c0504a", (900, 600)))
-            time.sleep(rnd.uniform(0.01, 0.09))
-        if done % 4 == 1:
+            time.sleep(pause["open"][i])
+        if n % 4 == 0:
             ctx.ipc("controlcenter", "open")
-        time.sleep(rnd.uniform(0, 0.9))
-        for w in wins:
+        time.sleep(pause["hold"])
+        for w, wait in zip(wins, pause["kill"]):
             w.proc.p.kill()
-            if done % 2:
-                time.sleep(rnd.uniform(0, 0.12))
-        time.sleep(rnd.uniform(0, 0.4))
-        if done % 4 == 1:
+            time.sleep(wait)
+        time.sleep(pause["after"])
+        if n % 4 == 0:
             ctx.ipc("controlcenter", "close")
         for w in wins:
             w.proc.p.wait(5)
     time.sleep(1.0)
-    sc.info["churn"] = {"cycles": done, "shell_binary": os.environ["MACSHELL_QS"]}
-    sc.check(f"shell survives {cycles} cycles of windows opening and closing under live glass", ctx.qs_alive(),
+    sc.info["churn"] = {"cycles": f"{cycles.start + 1}-{cycles.start + done}", "shell_binary": os.environ["MACSHELL_QS"]}
+    sc.check(f"shell survives {len(cycles)} cycles of windows opening and closing under live glass", ctx.qs_alive(),
              f"{done} cycles, {os.environ['MACSHELL_QS']}")
 
 
@@ -2459,7 +2479,7 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     sc.check("right click on a normal window does not open the desktop menu", ctx.layer("macdesktop") is None)
 
 
-def s17_media_island(ctx: Ctx, sc: Scenario):
+def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
     """Now-playing pill and popover against mock MPRIS players: transport, seek, shuffle / repeat, playlists, player
     switcher, dismissal, light and dark, the settings, and no work while nothing plays."""
     import numpy as np
@@ -2529,94 +2549,117 @@ def s17_media_island(ctx: Ctx, sc: Scenario):
     ctx.move_neutral()
     time.sleep(1.0)
     empty = ctx.grab(bar)
-    cpu_none = idle("no_player")
+    if part in ("", "a"):
+        cpu_none = idle("no_player")
     browser = player("chromium.instance4711", "Helium", "--art", str(ctx.W / "cover.png"))
     ctx.wait(lambda: drawn(px + 4, px + 296, empty) > 1500, 5.0)
     time.sleep(1.0)
-    sc.check("a playing player brings up the pill", drawn(px + 4, px + 296, empty) > 1500, drawn(px + 4, px + 296, empty))
-    sc.check("the equalizer moves while playing", not still((px + 184, 0, 26, 28)))
-    cpu_play = idle("playing")
-    sc.shot("compact-dark", (780, 0, 1000, 300))
-    expect(browser, "next button", "Next", lambda: ctx.inp.click(*nxt))
-    expect(browser, "previous button", "Previous", lambda: ctx.inp.click(*prev))
-    expect(browser, "pause button", "Pause", lambda: ctx.inp.click(*play))
-    sc.check("the buttons do not open the popover", not ctx.menu_open())
-    ctx.move_neutral()
-    time.sleep(1.0)
-    sc.check("a paused pill is completely still", still(bar))
-    cpu_pause = idle("paused")
-    sc.check("paused costs no more CPU than no player (+3 ms/s)", cpu_pause <= cpu_none + 3, (cpu_none, cpu_pause, cpu_play))
-    sc.shot("compact-paused", (780, 0, 1000, 300))
+    if part in ("", "a"):
+        sc.check("a playing player brings up the pill", drawn(px + 4, px + 296, empty) > 1500, drawn(px + 4, px + 296, empty))
+        sc.check("the equalizer moves while playing", not still((px + 184, 0, 26, 28)))
+        cpu_play = idle("playing")
+        sc.shot("compact-dark", (780, 0, 1000, 300))
+        expect(browser, "next button", "Next", lambda: ctx.inp.click(*nxt))
+        expect(browser, "previous button", "Previous", lambda: ctx.inp.click(*prev))
+        expect(browser, "pause button", "Pause", lambda: ctx.inp.click(*play))
+        sc.check("the buttons do not open the popover", not ctx.menu_open())
+        ctx.move_neutral()
+        time.sleep(1.0)
+        sc.check("a paused pill is completely still", still(bar))
+        cpu_pause = idle("paused")
+        sc.check("paused costs no more CPU than no player (+3 ms/s)", cpu_pause <= cpu_none + 3, (cpu_none, cpu_pause, cpu_play))
+        sc.shot("compact-paused", (780, 0, 1000, 300))
+    if part == "a":
+        browser.send("quit")
+        ctx.wait(lambda: drawn(px + 4, px + 296, empty) < 60, 5.0)
+        ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "1" }))')
+        return
+    if part == "b":                                     # where part a leaves the player
+        browser.send("status Paused")
+        time.sleep(1.0)
 
-    browser.send("track Midnight City|M83|Hurry Up, We\u2019re Dreaming|243")
-    browser.send("status Playing")
-    time.sleep(0.6)
-    sc.check("a click on the title opens the popover", opened())
-    sc.shot("expanded-browser", box)
-    expect(browser, "seek bar click jumps to the middle", "SetPosition", lambda: ctx.inp.click(left + 146, 149))
-    n = len(browser.lines)
-    ctx.inp.click(left + 17, 205)
-    time.sleep(0.8)
-    sc.check("shuffle is inert when the player has none", len(browser.lines) == n, browser.lines[n:])
-    sc.shot("expanded-tooltip", box)
-    ctx.inp.key("Escape")
-    sc.check("Escape closes the popover", closed())
-    opened()
-    ctx.inp.click(600, 800)
-    sc.check("a click outside closes the popover", closed())
-    opened()
-    stubs = ctx.L / "stubs.log"
-    n = len(stubs.read_text().splitlines()) if stubs.exists() else 0
-    ctx.inp.click(left + 80, 296)
-    want = "xdg-open https://music.youtube.com/playlist?list=LM"
-    ok, _ = ctx.wait(lambda: stubs.exists() and want in stubs.read_text().splitlines()[n:], 3.0)
-    sc.check("a quick playlist opens in the browser", ok, stubs.read_text().splitlines()[n:])
-    closed()
+    if part != "c":
+        browser.send("track Midnight City|M83|Hurry Up, We\u2019re Dreaming|243")
+        browser.send("status Playing")
+        time.sleep(0.6)
+        sc.check("a click on the title opens the popover", opened())
+        sc.shot("expanded-browser", box)
+        expect(browser, "seek bar click jumps to the middle", "SetPosition", lambda: ctx.inp.click(left + 146, 149))
+        n = len(browser.lines)
+        ctx.inp.click(left + 17, 205)
+        time.sleep(0.8)
+        sc.check("shuffle is inert when the player has none", len(browser.lines) == n, browser.lines[n:])
+        sc.shot("expanded-tooltip", box)
+        ctx.inp.key("Escape")
+        sc.check("Escape closes the popover", closed())
+        opened()
+        ctx.inp.click(600, 800)
+        sc.check("a click outside closes the popover", closed())
+        opened()
+        stubs = ctx.L / "stubs.log"
+        n = len(stubs.read_text().splitlines()) if stubs.exists() else 0
+        ctx.inp.click(left + 80, 296)
+        want = "xdg-open https://music.youtube.com/playlist?list=LM"
+        ok, _ = ctx.wait(lambda: stubs.exists() and want in stubs.read_text().splitlines()[n:], 3.0)
+        sc.check("a quick playlist opens in the browser", ok, stubs.read_text().splitlines()[n:])
+        closed()
 
-    native = player("mockplayer", "Mock Player", "--art", str(ctx.W / "cover.png"), "--full")
-    time.sleep(0.8)
-    browser.send("status Paused")
-    time.sleep(0.6)
-    ctx.move_neutral()
-    opened()
-    expect(native, "shuffle toggles on", "set Shuffle True", lambda: ctx.inp.click(left + 17, 241))
-    expect(native, "repeat: playlist", "set LoopStatus Playlist", lambda: ctx.inp.click(left + 275, 241))
-    time.sleep(0.3)
-    expect(native, "repeat: track", "set LoopStatus Track", lambda: ctx.inp.click(left + 275, 241))
-    ctx.inp.move(*NEUTRAL)
-    time.sleep(0.5)
-    sc.shot("expanded-dark", box)
-    expect(native, "a native playlist is activated over MPRIS", "ActivatePlaylist /mock/list/1", lambda: ctx.inp.click(left + 80, 362))
-    expect(native, "pause in the popover", "Pause", lambda: ctx.inp.click(left + 146, 241))
-    time.sleep(0.5)
-    expect(native, "play resumes the same player, not the other paused one", "Play", lambda: ctx.inp.click(left + 146, 241))
-    time.sleep(0.5)
-    native.send("status Paused")
-    time.sleep(0.5)
-    expect(native, "paused from outside: the player stays", "Play", lambda: ctx.inp.click(left + 146, 241))
-    n = len(browser.lines)
-    ctx.inp.click(left + 40, 156)                       # first chip: Helium
-    time.sleep(0.5)
-    sc.shot("expanded-switched", box)
-    ctx.inp.key("Escape")
-    closed()
-    expect(browser, "the pill controls the picked player", "Play", lambda: ctx.inp.click(*play))
-    ctx.move_neutral()
+        native = player("mockplayer", "Mock Player", "--art", str(ctx.W / "cover.png"), "--full")
+        time.sleep(0.8)
+        browser.send("status Paused")
+        time.sleep(0.6)
+        ctx.move_neutral()
+        opened()
+        expect(native, "shuffle toggles on", "set Shuffle True", lambda: ctx.inp.click(left + 17, 241))
+        expect(native, "repeat: playlist", "set LoopStatus Playlist", lambda: ctx.inp.click(left + 275, 241))
+        time.sleep(0.3)
+        expect(native, "repeat: track", "set LoopStatus Track", lambda: ctx.inp.click(left + 275, 241))
+        ctx.inp.move(*NEUTRAL)
+        time.sleep(0.5)
+        sc.shot("expanded-dark", box)
+        expect(native, "a native playlist is activated over MPRIS", "ActivatePlaylist /mock/list/1", lambda: ctx.inp.click(left + 80, 362))
+        expect(native, "pause in the popover", "Pause", lambda: ctx.inp.click(left + 146, 241))
+        time.sleep(0.5)
+        expect(native, "play resumes the same player, not the other paused one", "Play", lambda: ctx.inp.click(left + 146, 241))
+        time.sleep(0.5)
+        native.send("status Paused")
+        time.sleep(0.5)
+        expect(native, "paused from outside: the player stays", "Play", lambda: ctx.inp.click(left + 146, 241))
+        n = len(browser.lines)
+        ctx.inp.click(left + 40, 156)                       # first chip: Helium
+        time.sleep(0.5)
+        sc.shot("expanded-switched", box)
+        ctx.inp.key("Escape")
+        closed()
+        expect(browser, "the pill controls the picked player", "Play", lambda: ctx.inp.click(*play))
+        ctx.move_neutral()
 
-    opened()
-    ctx.inp.click(left + 280, 301)                      # "+" beside Quick Playlists
-    ok, _ = ctx.wait(lambda: settings_surface(ctx), 6.0)
-    sc.check("+ opens the settings", ok)
-    switch = find_setting("now playing island", "island")
-    sc.check("the settings search finds the switch, and it is on", switch is not None)
-    if switch:
-        ctx.inp.click(*switch)
-        time.sleep(1.5)
-        sc.check("switched off: no pill", drawn(px + 100, px + 296, empty) < 60, drawn(px + 100, px + 296, empty))
-        ctx.inp.click(*switch)
-        time.sleep(1.5)
-        sc.check("switched on: the pill is back", drawn(px + 100, px + 296, empty) > 1000)
-    find_setting("quick playlists", "quick-playlists")
+        opened()
+        ctx.inp.click(left + 280, 301)                      # "+" beside Quick Playlists
+        ok, _ = ctx.wait(lambda: settings_surface(ctx), 6.0)
+        sc.check("+ opens the settings", ok)
+        switch = find_setting("now playing island", "island")
+        sc.check("the settings search finds the switch, and it is on", switch is not None)
+        if switch:
+            ctx.inp.click(*switch)
+            time.sleep(1.5)
+            sc.check("switched off: no pill", drawn(px + 100, px + 296, empty) < 60, drawn(px + 100, px + 296, empty))
+            ctx.inp.click(*switch)
+            time.sleep(1.5)
+            sc.check("switched on: the pill is back", drawn(px + 100, px + 296, empty) > 1000)
+        find_setting("quick playlists", "quick-playlists")
+    if part == "b":
+        ctx.ipc("settings", "toggle")
+        browser.send("quit")
+        native.send("quit")
+        ctx.wait(lambda: drawn(px + 4, px + 296, empty) < 60, 5.0)
+        ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "1" }))')
+        return
+    if part == "c":                                     # where part b leaves the players
+        browser.send("track Midnight City|M83|Hurry Up, We\u2019re Dreaming|243")
+        native = player("mockplayer", "Mock Player", "--art", str(ctx.W / "cover.png"), "--full")
+        time.sleep(0.8)
+
     ctx.ipc("settings", "pane", "appearance")
     x, y, _, _ = settings("dark")
     ctx.inp.click(x + 525, y + 112)
@@ -3462,6 +3505,23 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
     ctx.move_neutral()
 
 
+# The longest scenarios run in independent parts: (part of a full run, handler). One stack runs the scenario as a whole.
+PARTS = {
+    "S7a": s7_mission_control,
+    "S7b": functools.partial(dock_close_capture_safety, rounds=(1, 2), cycles=range(8)),
+    "S7c": functools.partial(dock_close_capture_safety, rounds=(3,), cycles=range(8, CHURN_CYCLES)),
+    "S17a": functools.partial(s17_media_island, part="a"),
+    "S17b": functools.partial(s17_media_island, part="b"),
+    "S17c": functools.partial(s17_media_island, part="c"),
+}
+LIVE_DOCK = ("S7b", "S7c")      # alone in their stack: its shell starts with the live Dock
+
+
+def s7_all(ctx: Ctx, sc: Scenario):
+    s7_mission_control(ctx, sc)
+    dock_close_capture_safety(ctx, sc)
+
+
 SCENARIOS = [
     ("S1", "Startup & layer health", s1_startup),
     ("S2", "MacBar menus & click-outside", s2_macbar),
@@ -3469,7 +3529,7 @@ SCENARIOS = [
     ("S4", "Spotlight", s4_spotlight),
     ("S5", "Control Center", s5_controlcenter),
     ("S6", "Notifications & OSD", s6_notifications),
-    ("S7", "Mission Control, Exposé & force-quit capture safety", s7_mission_control),
+    ("S7", "Mission Control, Exposé & force-quit capture safety", s7_all),
     ("S8", "Settings, IPC settings changes & hot reload", s8_settings),
     ("S8b", "Locale switch (de_DE)", s8b_locale),
     ("S10", "Settings tabs, persistence & Escape focus return", s10_settings_tabs),
@@ -3484,6 +3544,31 @@ SCENARIOS = [
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
+# Stacks of a full run, balanced by measured duration. S9 needs a used shell older than 30 s and stops it: last in its stack.
+# That age plus its idle window (38 s) is the lower bound of the whole run; the three idle windows of S17a (24 s in one shell)
+# are the lower bound of everything else.
+SHARDS = [
+    ["S1", "S5", "S11", "S12", "S9"],
+    ["S2", "S18", "S19"],
+    ["S3", "S4"],
+    ["S6", "S8"],
+    ["S7a", "S8b"],
+    ["S7b"],
+    ["S7c"],
+    ["S13", "S14", "S15", "S10"],
+    ["S16"],
+    ["S17a"],
+    ["S17b"],
+    ["S17c"],
+]
+FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
+
+
+def units(ids: list[str]) -> list[tuple]:
+    """(unit id, scenario id, name, handler) in run order."""
+    known = {sid: (sid, name, fn) for sid, name, fn in SCENARIOS}
+    known.update({u: (u[:-1], known[u[:-1]][1], fn) for u, fn in PARTS.items()})
+    return [(u, *known[u]) for u in ids]
 
 
 # ───────────────────────────── UI benchmark mode ─────────────────────────────
@@ -3657,6 +3742,9 @@ def inner(work: Path) -> int:
         clip_env = dict(os.environ, HOME=str(work / "home"), XDG_CACHE_HOME=str(work / "home/.cache"))
         probe_text = f'Harmlos <span style="color:#FF00FF"><b>nicht fett</b></span> <img src="http://127.0.0.1:{probe.server_port}/clip-probe.png">'
         subprocess.run(["cliphist", "store"], input=probe_text, text=True, env=clip_env, check=True)
+        if len(args["units"]) == 1 and args["units"][0] in LIVE_DOCK:
+            cfg, live = live_dock_config()
+            cfg.write_text(live)
         ctx.startup = ctx.start_shell()
         time.sleep(4.0)
         subprocess.run(["hyprctl", "dismissnotify"], capture_output=True)
@@ -3673,10 +3761,7 @@ def inner(work: Path) -> int:
             results["bench_ui"] = bench_ui(ctx, int(args["bench_ui"]))
             results["bench_ui_meta"] = getattr(ctx, "bench_idle_meta", [])
         else:
-            only = set(args.get("only") or [])
-            for sid, name, fn in SCENARIOS:
-                if only and sid not in only:
-                    continue
+            for unit, sid, name, fn in units(args["units"]):
                 if sid != "S9" and not ctx.qs_alive():
                     ctx.say(f"shell died before {sid}; restarting it")
                     results["errors"].append(f"shell not alive before {sid} (exit {ctx.qs.returncode}); restarted")
@@ -3696,7 +3781,7 @@ def inner(work: Path) -> int:
                         ctx.inp.key("Escape")
                     except Exception:  # noqa: BLE001
                         pass
-                r = sc.result()
+                r = dict(sc.result(), unit=unit)
                 results["scenarios"].append(r)
                 (work / "results.partial.json").write_text(json.dumps(results, indent=1))
                 if r["status"] != "PASS":
@@ -3824,39 +3909,18 @@ def reap_stale() -> list:
     return removed
 
 
-def outer(a) -> int:
-    stale = reap_stale()
-    pre = safety_snapshot()
-    missing = [t for t in TOOLS if not shutil.which(t)]
-    try:
-        import numpy  # noqa: F401
-        import PIL  # noqa: F401
-    except ImportError:
-        missing.append("python3 numpy/PIL")
-    if missing:
-        print("missing:", ", ".join(missing))
-        return 77
-    src = Path(a.src).resolve()
-    out = Path(a.out).resolve()
+def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path) -> dict:
+    """One private stack in `work` / `rt` runs the units `ids`; every process of it is gone afterwards."""
     cgroup = Path("/proc/self/cgroup").read_text().strip().split("::", 1)[-1]
-    cache = Path.home() / ".cache"
-    cache.mkdir(exist_ok=True)
-    work = Path(tempfile.mkdtemp(prefix=PREFIX, dir=cache))
-    rt = Path(tempfile.mkdtemp(prefix=PREFIX, dir="/tmp"))
-    rt.chmod(0o700)
+    t0 = time.time()
     proc = None
     rc = 2
     results: dict = {}
-    killed: list = []
-    t0 = time.time()
-    load0 = list(os.getloadavg())
-    gj0 = detect_active_gpu_jobs()
     try:
-        prep = prepare(work, src, cgroup, a.wallpaper)
-        build_helpers(work)
+        prep = prepare(work, src, cgroup, a.wallpaper, gradient)
         (work / "inner-args.json").write_text(json.dumps({
             "wall": prep["wall"], "wall_light": prep["wall_light"],
-            "only": [s.strip() for s in a.only.split(",") if s.strip()] if a.only else [],
+            "units": ids,
             "bench_ui": a.bench_ui,
             "idle_seconds": a.idle_seconds,
             "idle_warmup": a.idle_warmup,
@@ -3893,30 +3957,114 @@ def outer(a) -> int:
         killed = kill_private(str(rt))
         time.sleep(0.5)
         leftovers = kill_private(str(rt))
-        # artifacts
+    return {"results": results, "rc": rc, "killed": killed, "leftovers": leftovers, "duration_s": round(time.time() - t0, 1)}
+
+
+def merge_results(parts: list[dict], order: list[str]) -> dict:
+    """One result as if a single stack had run everything: scenario parts joined in order, log counters added up."""
+    if len(parts) == 1:
+        return parts[0]
+    res = {k: next((p[k] for p in parts if p.get(k)), None) for k in ("startup", "env", "final_stop")}
+    for k in ("errors", "stub_calls", "zombies_end"):
+        res[k] = [x for p in parts for x in p.get(k, [])]
+    scenarios: dict[str, dict] = {}
+    for r in sorted((r for p in parts for r in p.get("scenarios", [])), key=lambda r: (order.index(r["id"]), r["unit"])):
+        have = scenarios.setdefault(r["id"], r)
+        if have is r:
+            continue
+        for k, v in r.items():
+            if isinstance(v, list):
+                have[k] = have[k] + v
+            elif isinstance(v, dict):
+                have[k] = {**have[k], **v}
+            elif isinstance(v, (int, float)):
+                have[k] = round(have[k] + v, 1)
+        have["status"] = max(have["status"], r["status"], key=("PASS", "FAIL", "ERROR").index)
+    res["scenarios"] = list(scenarios.values())
+    log: dict = {}
+    for part in (p.get("log", {}) for p in parts):
+        for k, v in part.items():
+            if isinstance(v, dict):
+                log[k] = {c: log.get(k, {}).get(c, 0) + n for c, n in v.items()}
+            else:
+                log[k] = log[k] + v if k in log else v
+    for k in ("unique", "env_noise_unique"):
+        count: dict[str, int] = {}
+        for u in log.get(k, []):
+            count[u["text"]] = count.get(u["text"], 0) + u["count"]
+        log[k] = [{"text": t, "count": n} for t, n in sorted(count.items(), key=lambda kv: -kv[1])]
+    res["log"] = log
+    return res
+
+
+def outer(a) -> int:
+    stale = reap_stale()
+    pre = safety_snapshot()
+    missing = [t for t in TOOLS if not shutil.which(t)]
+    try:
+        import numpy  # noqa: F401
+        import PIL  # noqa: F401
+    except ImportError:
+        missing.append("python3 numpy/PIL")
+    if missing:
+        print("missing:", ", ".join(missing))
+        return 77
+    src = Path(a.src).resolve()
+    out = Path(a.out).resolve()
+    only = {s.strip() for s in a.only.split(",") if s.strip()}
+    order = [sid for sid, _, _ in SCENARIOS if not only or sid in only]
+    shards = [order] if only or a.serial or a.bench_ui else SHARDS
+    cache = Path.home() / ".cache"
+    cache.mkdir(exist_ok=True)
+    t0 = time.time()
+    load0 = list(os.getloadavg())
+    gj0 = detect_active_gpu_jobs()
+    dirs: list[tuple[Path, Path]] = []
+    stacks: list[dict] = []
+    try:
+        for _ in shards:
+            dirs.append((Path(tempfile.mkdtemp(prefix=PREFIX, dir=cache)), Path(tempfile.mkdtemp(prefix=PREFIX, dir="/tmp"))))
+        build_helpers(dirs[0][0])
+        gradient = dirs[0][0] / "gradient.png"
+        make_wallpaper(gradient)
+        for work, _ in dirs[1:]:
+            shutil.copytree(dirs[0][0] / "bin", work / "bin")
+        with concurrent.futures.ThreadPoolExecutor(len(shards)) as pool:
+            jobs = [pool.submit(run_stack, a, src, gradient, ids, *d) for ids, d in zip(shards, dirs)]
+            for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
+                st = job.result()
+                print(f"[{time.time() - t0:5.1f} s] {len([j for j in jobs if j.done()])}/{len(jobs)} stacks: " + ", ".join(
+                    f"{r['unit']} {r['status']}" for r in st["results"].get("scenarios", [])), flush=True)
+            stacks = [job.result() for job in jobs]
         shots_out = out / ("screenshots" if not a.bench_ui else "bench-screens")
         if not a.bench_ui:
             shots_out.mkdir(parents=True, exist_ok=True)
             for f in shots_out.glob("*.png"):
                 f.unlink()
-            for f in sorted((work / "shots").glob("*.png")):
-                shutil.copy2(f, shots_out / f.name)
+            for work, _ in dirs:
+                for f in sorted((work / "shots").glob("*.png")):
+                    shutil.copy2(f, shots_out / f.name)
         if a.keep:
-            keep = Path(a.keep)
-            keep.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(work / "log", keep / "log", dirs_exist_ok=True)
-            shutil.copytree(work / "shots", keep / "shots", dirs_exist_ok=True)
-        shutil.rmtree(work, ignore_errors=True)
-        shutil.rmtree(rt, ignore_errors=True)
+            for i, (work, _) in enumerate(dirs, 1):
+                keep = Path(a.keep) / (f"stack{i}" if len(dirs) > 1 else "")
+                shutil.copytree(work / "log", keep / "log", dirs_exist_ok=True)
+                shutil.copytree(work / "shots", keep / "shots", dirs_exist_ok=True)
+    finally:
+        for d in (d for pair in dirs for d in pair):
+            shutil.rmtree(d, ignore_errors=True)
+    results = merge_results([st["results"] for st in stacks], [sid for sid, _, _ in SCENARIOS])
+    rc = max(st["rc"] for st in stacks)
     post = safety_snapshot()
-    safety = compare_safety(pre, post, (work.name, rt.name))
-    safety["killed_stragglers"] = killed
+    safety = compare_safety(pre, post, tuple(d.name for pair in dirs for d in pair))
+    safety["killed_stragglers"] = [p for st in stacks for p in st["killed"]]
     safety["stale_dirs_reaped_before_run"] = stale
-    safety["stragglers_after_kill"] = leftovers
-    safety["workdirs_removed"] = not work.exists() and not rt.exists()
-    safety["xwayland_in_this_stack"] = (results.get("env") or {}).get("xwayland_in_this_stack")
+    safety["stragglers_after_kill"] = leftovers = [p for st in stacks for p in st["leftovers"]]
+    safety["workdirs_removed"] = not any(d.exists() for pair in dirs for d in pair)
+    xwayland = [(st["results"].get("env") or {}).get("xwayland_in_this_stack") for st in stacks]
+    safety["xwayland_in_this_stack"] = False if all(x is False for x in xwayland) else xwayland
     safety["all_ok"] = bool(safety["all_ok"] and safety["workdirs_removed"] and not leftovers
                             and safety["xwayland_in_this_stack"] is False)
+    results["stacks"] = [{"units": ids, "rc": st["rc"], "duration_s": st["duration_s"]} for ids, st in zip(shards, stacks)]
     results["safety"] = {"pre": pre, "post": post, "verdict": safety}
     results["meta"] = {"script": "tests/e2e_interactive_hyprland.py", "src": str(src), "duration_s": round(time.time() - t0, 1),
                        "git_head": subprocess.run(["git", "-C", str(ROOT), "rev-parse", "HEAD"], capture_output=True,
@@ -3955,6 +4103,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--out", default=str(ROOT / ".opus-hillclimb"))
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
+    ap.add_argument("--serial", action="store_true", help="run all scenarios one after the other in a single stack")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
     ap.add_argument("--wallpaper", nargs="*", default=[], metavar="IMAGE",
                     help="wallpaper instead of the generated gradient; a second one is used for the light shots of S17")
@@ -3989,7 +4138,9 @@ def main() -> int:
             print("skipped: needs gpu-job (GPU guard + own cgroup)")
             return 77
         # timing results need the GPU alone (gpu-job rules); functional runs share it
-        mode = [] if a.gpu_mode == "exclusive" else ["--shared"]
+        mode = [] if a.gpu_mode == "exclusive" else ["--shared", "--class", "light"]
+        if mode and not (a.only or a.serial or a.bench_ui):
+            mode += ["--vram-gib", FULL_RUN_VRAM_GIB]
         os.execv(gj, [gj, *mode, sys.executable, "-I", str(Path(__file__).resolve()), *sys.argv[1:]])
     return outer(a)
 
