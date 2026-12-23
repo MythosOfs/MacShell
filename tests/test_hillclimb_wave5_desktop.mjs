@@ -360,7 +360,13 @@ try {
         const dir = join(td, "ren");
         mkdirSync(dir);
         let argv = null;
-        const c = vm.createContext({ Quickshell: { execDetached: (a) => { argv = a; } }, ov: { app: { dir, rescanSoon() {} } } });
+        // the shipped shell script (it also proves that the source really moved)
+        const scriptSrc = ctxQml.slice(ctxQml.indexOf("readonly property string script:") + "readonly property string script:".length,
+                                       ctxQml.indexOf("function start(src, dst)"));
+        const script = vm.runInNewContext(scriptSrc.split("\n").filter(l => l.trim() && !l.trim().startsWith("//"))
+            .join("").replace(/;\s*$/, ""));
+        const c = vm.createContext({ renameProc: { start: (src, dst) => { argv = ["sh", "-c", script, "sh", src, dst]; } },
+                                     ov: { app: { dir, rescanSoon() {} } } });
         vm.runInContext(`var item = null, open = true, nameIn = { text: "" };` + extract(ctxQml, "isValidFileName", "            ") + extract(ctxQml, "commit", "            "), c);
         const rename = (from, to) => {
             argv = null; c.item = { name: from, path: join(dir, from) }; c.nameIn.text = to; c.commit();
@@ -375,7 +381,8 @@ try {
         assert.ok(existsSync(join(dir, "a.txt")) && statSync(join(dir, "folder")).isDirectory() && !existsSync(join(dir, "folder", "a.txt")), "rename moved the file into a same-named folder");
         rename("a.txt", "c.txt");
         assert.ok(!existsSync(join(dir, "a.txt")) && readFileSync(join(dir, "c.txt"), "utf8") === "A", "a free name was not renamed");
-        assert.ok(argv.includes("-n") && argv.includes("-T"), `rename is not a single no-clobber mv: ${JSON.stringify(argv)}`);
+        assert.match(argv[2], /mv -n -T -- "\$1" "\$2"/, `rename is not a single no-clobber mv: ${JSON.stringify(argv)}`);
+        assert.match(argv[2], /if \[ -e "\$1" \] \|\| \[ -L "\$1" \]; then exit 4/, "a refused rename has to be reported");
     }
 } finally {
     rmSync(td, { recursive: true, force: true });

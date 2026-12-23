@@ -98,6 +98,7 @@ Item {
             Text {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
+                textFormat: Text.PlainText
                 text: I18n.tr("Info")
                 color: pop.pal ? pop.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                 font.family: pop.fw(Font.DemiBold)
@@ -137,6 +138,7 @@ Item {
         Text {
             width: parent.width
             visible: pop.fileName !== ""
+            textFormat: Text.PlainText
             text: pop.fileName
             color: pop.pal ? pop.pal.subFg : Qt.rgba(0.63,0.63,0.65,1)
             font.family: pop.fw(Font.Normal)
@@ -147,6 +149,7 @@ Item {
         Text {
             visible: pop.loading
             width: parent.width
+            textFormat: Text.PlainText
             text: I18n.tr("Reading metadata…")
             color: pop.pal ? pop.pal.subFg : Qt.rgba(0.63,0.63,0.65,1)
             font.family: pop.fw(Font.Normal)
@@ -156,6 +159,7 @@ Item {
         Text {
             visible: !pop.loading && pop.errorText !== ""
             width: parent.width
+            textFormat: Text.PlainText
             text: pop.errorText
             color: pop.pal ? pop.pal.danger : Qt.rgba(1,0.27,0.23,1)
             font.family: pop.fw(Font.Normal)
@@ -173,6 +177,7 @@ Item {
                 Text {
                     anchors.left: parent.left
                     width: 88
+                    textFormat: Text.PlainText
                     text: rowItem.modelData[0]
                     color: pop.pal ? pop.pal.subFg : Qt.rgba(0.63,0.63,0.65,1)
                     font.family: pop.fw(Font.Normal)
@@ -184,6 +189,7 @@ Item {
                     anchors.left: parent.left
                     anchors.leftMargin: 92
                     width: parent.width - 92
+                    textFormat: Text.PlainText
                     text: rowItem.modelData[1]
                     color: pop.pal ? pop.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                     font.family: pop.fw(Font.Normal)

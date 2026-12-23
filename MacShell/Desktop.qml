@@ -660,9 +660,14 @@ Scope {
         if (hub && hub.bar && hub.bar.openPath) { hub.bar.openPath(it.path); return; }
         Quickshell.execDetached(["xdg-open", it.path]);
     }
-    function newFolder() {
-        Quickshell.execDetached(["sh", "-c", "cd \"$1\" && n='untitled folder'; i=2; while [ -e \"$n\" ]; do n=\"untitled folder $i\"; i=$((i+1)); done; mkdir \"$n\"", "sh", root.dir]);
-        rescan.restart();
+    // "New Folder" lands on the desktop already in rename mode (macOS does the same). The name is picked here, not in a
+    // detached shell, so the rename sheet edits the folder that is being created right now.
+    function newFolder(host) {
+        var n = "untitled folder", i = 2;
+        while (root.rawItems.some(function (x) { return x.name === n; })) n = "untitled folder " + (i++);
+        Quickshell.execDetached(["mkdir", "--", root.dir + "/" + n]);
+        root.rescanSoon();
+        if (host && host.ctxOverlay) host.ctxOverlay.beginRename({ name: n, path: root.dir + "/" + n, isDir: true });
     }
     // dropping one icon onto another makes a folder holding both, the way macOS does
     function combine(aPath, bPath) {
@@ -822,6 +827,8 @@ Scope {
             property real widgetScale: root.hub && root.hub.widgets ? root.hub.widgets.widgetScale : 1
             property var layoutMap: {
                 var _revision = widgetRevision, _scale = widgetScale, _items = root.items.length, _places = root.places;
+                // a removed monitor tears the delegate down; the binding re-evaluates with modelData already null
+                if (!modelData) return ({});
                 return root.computeLayout(modelData.name, width, height);
             }
             anchors { top: true; bottom: true; left: true; right: true }
@@ -1349,7 +1356,7 @@ Scope {
                             w.flyToTrash(sel, 0, 0, dctx.clickX, dctx.clickY);      // the same fly-into-the-Trash as a drag and drop
                             a.trashMany(sel.map(function (s) { return s.path; }));
                         }
-                        else if (k === "newfolder") a.newFolder();
+                        else if (k === "newfolder") a.newFolder(w);
                         else if (k === "wallpaper" && a.dock) a.dock.openPrefs("wallpaper");
                         // closed last, so a sheet opened above (Rename, Add Folder) keeps the overlay window mapped
                         dctx.item = undefined;

@@ -5,9 +5,10 @@ import assert from "node:assert/strict";
 import { readdirSync, readFileSync } from "node:fs";
 
 const root = new URL("../", import.meta.url);
-const files = readdirSync(new URL("../MacShell", import.meta.url))
-    .filter(f => f.endsWith(".qml"))
-    .map(f => `MacShell/${f}`);
+const files = ["MacShell", "MacPreview", "MacText"].flatMap(dir =>
+    readdirSync(new URL(`../${dir}`, import.meta.url))
+        .filter(f => f.endsWith(".qml"))
+        .map(f => `${dir}/${f}`));
 files.push("shared/MorphText.qml");
 
 

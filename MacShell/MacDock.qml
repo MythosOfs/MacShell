@@ -449,6 +449,7 @@ Scope {
         var host = root.loaderItem(prefsLoader);
         if (host) host.ensure(root);
         if (!prefsWindow) return;
+        var wasVisible = prefsWindow.visible;
         if (bar) {
             darkMode = bar.darkMode;
             appearanceMode = bar.appearanceMode;
@@ -459,6 +460,9 @@ Scope {
         }
         prefsWindow.visible = true;
         prefsWindow.requestActivate();
+        // already mapped (e.g. reopened from the apple menu with another app in front): the no-op float pass above will
+        // not run again, so focus it right here by its title
+        if (wasVisible) Hyprland.dispatch('hl.dsp.focus({ window = "title:^(' + prefsWindow.title + ')$" })');
     }
 
     function togglePrefs(pane) {

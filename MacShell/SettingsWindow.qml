@@ -277,6 +277,8 @@ Window {
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+            // opened from the apple menu or the Dock over another app: focus it here, after it is mapped
+            Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
             stop();
         }
     }

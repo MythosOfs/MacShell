@@ -1898,6 +1898,27 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     px0, py0, px1, py1 = panel
     sc.info["cc_panel"] = panel
     sc.check("Control Center panel visible", True, sc.info["cc_panel"])
+    # the matte backplate sits 12 px around the controls, so the panel needs that much room to the screen edge
+    # (measured on the rendered pixels, not on the QML source); screenshots in dark and light with a desktop icon
+    # directly under the panel, where R9 saw desktop icons and file names through the tiles
+    (ctx.W / "home/Desktop/Item705 CC Bleed Probe.txt").write_text("x\n")
+    time.sleep(3.5)
+    bar_cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
+    orig_cfg = bar_cfg.read_text() if bar_cfg.exists() else "{}\n"
+    try:
+        for mode in ("dark", "light"):
+            bar_cfg.write_text(json.dumps(dict(json.loads(orig_cfg), darkMode=mode == "dark")) + "\n")
+            time.sleep(1.3)
+            shot_region = ctx.grab(CC_BOX)
+            pnl = measure_cc_panel(ctx, base, shot_region)
+            sc.info[f"cc_panel_{mode}"] = pnl
+            sc.shot(f"controlcenter-{mode}", CC_BOX)
+            sc.shot(f"controlcenter-{mode}-full", (0, 0, SW, SH))
+            sc.check(f"Control Center backplate keeps a margin to the right screen edge ({mode})",
+                     bool(pnl) and pnl[2] <= SW - 8, pnl)
+    finally:
+        bar_cfg.write_text(orig_cfg)
+        time.sleep(0.8)
     # toggle: the Focus tile (row 3, middle; no system tool behind it)
     stub = ctx.W / "log" / "stubs.log"
     pre_stub = stub.read_text() if stub.exists() else ""
@@ -2247,6 +2268,14 @@ def s8_settings(ctx: Ctx, sc: Scenario):
     sc.check("System Settings window opens as a real mapped client with a sensible size",
              c is not None and real_window(c, 300, 200),
              c and {k: c.get(k) for k in ("class", "title", "size", "at", "mapped")})
+    # P1: a window launched from the apple menu has to become the active window, not stay behind the app in front
+    act_samples = []
+    act, actlat = ctx.wait(lambda: (lambda a: (act_samples.append(str(a.get("title"))), a)[1]
+                                    if str(a.get("title")) == "macshell Settings" else None)(ctx.hypr("j/activewindow") or {}),
+                           4.0, 0.05)
+    sc.lat("settings_active_window", actlat)
+    sc.check("System Settings becomes the active window", act is not None,
+             {"active": act and {k: act.get(k) for k in ("title", "class")}, "samples": act_samples[:20]})
     if c:
         settle, _ = ctx.wait_settle((c["at"][0], c["at"][1], c["size"][0], c["size"][1]), 4.0, 0.1)
         sc.lat("open_settled", round(lat + (settle or 0), 1))
@@ -2333,6 +2362,19 @@ def s8_settings(ctx: Ctx, sc: Scenario):
                  real_window(apple_about, 250, 450)
                  and 280 <= apple_about["size"][0] <= 420 and 450 <= apple_about["size"][1] <= 720,
                  sc.info["about_apple_window"])
+        # P1: with another app in front, the apple menu's About has to take focus; Escape then closes About, not the app
+        fw = ctx.wins.get("A")
+        awin, fwlat = ctx.wait(lambda: (lambda a: a if str(a.get("title") or "") == "About This Linux" else None)(
+            ctx.hypr("j/activewindow") or {}), 5.0, 0.05)
+        sc.lat("about_active_after_apple_menu", fwlat)
+        sc.info["about_active_after_apple_menu"] = awin and {k: awin.get(k) for k in ("title", "class", "address")}
+        sc.check("About from the apple menu becomes the active window", awin is not None,
+                 sc.info["about_active_after_apple_menu"])
+        ctx.inp.key("Escape")
+        esc_closed, esclat = ctx.wait(lambda: about_client() is None, 4.0, 0.05)
+        sc.lat("about_escape_after_apple_menu", esclat)
+        sc.check("Escape closes the About window opened from the apple menu", bool(esc_closed))
+        sc.check("the foreign app under it is still running", fw is None or fw.proc.p.poll() is None)
         ctx.ipc("about", "close")
         ctx.wait(lambda: about_client() is None, 4.0, 0.02)
     else:
@@ -2459,7 +2501,9 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     sc.shot("empty-desktop-menu")
     sc.check("right click on the empty desktop opens the menu (level-0 layer present)", bool(ok))
     ctx.inp.key("Escape")
-    ctx.wait(lambda: ctx.layer("macdesktop") is None, 3.0, 0.05)
+    esc_ok, esc_lat = ctx.wait(lambda: ctx.layer("macdesktop") is None, 3.0, 0.05)
+    sc.lat("empty_desktop_menu_escape", esc_lat)
+    sc.check("Escape closes the desktop background menu", bool(esc_ok))
     ctx.inp.click(*NEUTRAL)
     time.sleep(0.5)
     # a normal window: the click must reach the window and the menu must stay closed
@@ -2470,6 +2514,38 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
     got = [e for e in wa.events(mark, "button") if e.split(" ")[2:3] == ["273"]]
     sc.check("right click on a normal window reaches the window (not swallowed)", bool(got), str(got[:2]))
     sc.check("right click on a normal window does not open the desktop menu", ctx.layer("macdesktop") is None)
+    # monitor hotplug: adding and removing outputs must not log runtime errors (dead-monitor TypeError)
+    m0 = ctx.log_mark()
+    for name in ("HDMI-1", "DP-2"):
+        subprocess.run(["hyprctl", "output", "create", "headless", name], capture_output=True, timeout=10)
+        ctx.wait(lambda: any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.1)
+        time.sleep(1.0)
+        subprocess.run(["hyprctl", "output", "remove", name], capture_output=True, timeout=10)
+        ctx.wait(lambda: not any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.1)
+        time.sleep(1.0)
+    faults = [ln for ln in ctx.log_since(m0) if FAULT_RE.search(ln)]
+    sc.info["hotplug_faults"] = faults[:5]
+    sc.check("adding and removing monitors logs no runtime errors", not faults, faults[:3])
+    sc.check("shell alive after monitor hotplug", ctx.qs_alive())
+    # New Folder from the background menu lands directly in rename mode: type a name, Return, the folder exists
+    ctx.move_neutral()
+    ctx.inp.click(*NEUTRAL, "r")
+    opened, _ = ctx.wait(lambda: ctx.layer("macdesktopmenu") is not None, 3.0, 0.05)
+    if not opened:
+        sc.check("New Folder: background menu opens", False)
+        return
+    time.sleep(0.5)
+    ctx.inp.click(NEUTRAL[0] + 110, NEUTRAL[1] + 16)
+    time.sleep(1.2)
+    sc.shot("new-folder-rename-sheet")
+    ctx.inp.type("e2e-new-folder", 8)
+    time.sleep(0.3)
+    ctx.inp.key("Return")
+    target = ctx.W / "home/Desktop/e2e-new-folder"
+    made, _ = ctx.wait(lambda: target.is_dir(), 4.0, 0.05)
+    sc.check("New Folder starts in rename mode and the typed name is applied", bool(made),
+             sorted(x.name for x in (ctx.W / "home/Desktop").iterdir()))
+    sc.check("shell alive after New Folder", ctx.qs_alive())
 
 
 def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
@@ -3452,11 +3528,11 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
     img = docs / "e2e-preview.png"
     Image.effect_mandelbrot((640, 420), (-2.2, -1.2, 1.0, 1.2), 60).convert("RGB").save(img)
     note = docs / "e2e-notes.md"
-    note.write_text("# E2E notes\n\n- alpha\n- beta\n\n```json\n{\"k\": [1, 2, 3]}\n```\n")
+    note.write_bytes(b"# E2E notes\r\n\r\n- alpha\r\n- beta\r\n\r\n```json\r\n{\"k\": [1, 2, 3]}\r\n```\r\n")
     mon = next((m for m in ctx.hypr("j/monitors") or [] if m.get("name") == "DP-1"), {})
     mw, mh = int(mon.get("width", SW)), int(mon.get("height", SH))
     apps = (("MacPreview", "MACPREVIEW_FILE", img, lambda t: t == "Preview", "q", (520, 380)),
-            ("MacText", "MACTEXT_FILE", note, lambda t: t == "e2e-notes.md \u2014 MacText", "ctrl+q", (420, 300)))
+            ("MacText", "MACTEXT_FILE", note, lambda t: t == "e2e-notes.md \u2014 MacText", "ctrl+w", (420, 300)))
     for app, var, path, title_ok, quit_key, (min_w, min_h) in apps:
         log = ctx.L / f"{app.lower()}.log"
         proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell" / app)], stdout=open(log, "ab"),
@@ -3494,7 +3570,42 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
             proc.wait(5)
             gone = False
         sc.check(f"{app} exits with its window ({quit_key})", gone)
+        if app == "MacText":
+            # a CRLF file opened without edits must not be dirty: Ctrl+W above closes the window instead of asking
+            raw = path.read_bytes()
+            sc.check("untouched CRLF note is still CRLF on disk", b"\r\n" in raw and raw.replace(b"\r\n", b"").count(b"\n") == 0)
         sc.check(f"{app} window is gone", ctx.wait(lambda: not any(title_ok(c.get("title", "")) for c in ctx.clients()), 3, 0.05)[0])
+    # P2: editing and saving keeps the file's own line-ending style (CRLF stays CRLF, LF stays LF)
+    for eol, raw, want_crlf in (("CRLF", b"# saved\r\n- line\r\n", True), ("LF", b"# saved\n- line\n", False)):
+        f = docs / f"e2e-eol-{eol}.txt"
+        f.write_bytes(raw)
+        log = ctx.L / f"mactext-eol-{eol.lower()}.log"
+        proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell/MacText")], stdout=open(log, "ab"),
+                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, MACTEXT_FILE=str(f)))
+        ctx.children.append(proc)
+        cl, _ = ctx.wait(lambda: next((c for c in ctx.clients() if real_window(c, 200, 150)
+                                       and str(c.get("title", "")).startswith(f"e2e-eol-{eol}.txt")), None), 20, 0.05)
+        if cl:
+            time.sleep(1.2)
+            (x, y), (w, h) = cl["at"], cl["size"]
+            ctx.inp.click(x + w // 2, y + h // 2)
+            time.sleep(0.4)
+            ctx.inp.type("x", 12)
+            time.sleep(0.5)
+            ctx.inp.key("ctrl+s")
+            time.sleep(1.2)
+            data = f.read_bytes()
+            ok = (b"\r\n" in data and data.replace(b"\r\n", b"").count(b"\n") == 0) if want_crlf \
+                 else (b"\n" in data and b"\r\n" not in data)
+            sc.check(f"MacText saves an edited {eol} file back as {eol}", ok, data[:120])
+            ctx.inp.key("ctrl+w")
+        else:
+            sc.check(f"MacText opens e2e-eol-{eol}.txt", False)
+        try:
+            proc.wait(4)
+        except subprocess.TimeoutExpired:
+            proc.kill()
+            proc.wait(3)
     ctx.move_neutral()
 
 
@@ -4150,3 +4261,4 @@ def main() -> int:
 
 if __name__ == "__main__":
     sys.exit(main())
+

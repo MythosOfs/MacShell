@@ -115,6 +115,7 @@ Item {
         anchors.right: actions.left
         anchors.rightMargin: 12
         anchors.verticalCenter: parent.verticalCenter
+        textFormat: Text.PlainText
         text: bar.title
         color: bar.pal ? bar.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
         font.family: bar.fw(Font.DemiBold)
@@ -149,6 +150,7 @@ Item {
             Text {
                 id: lbl
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: btn.label !== "" ? btn.label : btn.glyph
                 color: bar.pal ? bar.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                 font.family: bar.fw(btn.label !== "" ? Font.DemiBold : Font.Normal)

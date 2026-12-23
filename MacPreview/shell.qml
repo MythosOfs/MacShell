@@ -554,6 +554,7 @@ Scope {
                     spacing: 14
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
+                        textFormat: Text.PlainText
                         text: root.fileName
                         color: root.pal.fg
                         font.family: root.fw(Font.DemiBold)
@@ -589,6 +590,7 @@ Scope {
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         visible: root.loadingSlow
+                        textFormat: Text.PlainText
                         text: root.tr("Loading…")
                         color: root.pal.subFg
                         font.family: root.fw(Font.Normal)
@@ -621,6 +623,7 @@ Scope {
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: root.tr("Drop an image here")
                             color: root.pal.fg
                             font.family: root.fw(Font.DemiBold)
@@ -629,6 +632,7 @@ Scope {
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
+                            textFormat: Text.PlainText
                             text: root.tr("or press Ctrl+O")
                             color: root.pal.subFg
                             font.family: root.fw(Font.Normal)
@@ -663,6 +667,7 @@ Scope {
                         Text {
                             width: parent.width
                             horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
                             text: root.fileName
                             color: root.pal.fg
                             font.family: root.fw(Font.DemiBold)
@@ -673,6 +678,7 @@ Scope {
                         Text {
                             width: parent.width
                             horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText
                             text: root.errorMsg
                             color: root.pal.subFg
                             font.family: root.fw(Font.Normal)
@@ -700,6 +706,7 @@ Scope {
                     spacing: 12
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: root.toast
                         color: root.pal.fg
                         font.family: root.fw(Font.Normal)
@@ -714,6 +721,7 @@ Scope {
                         Text {
                             id: undoText
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: root.tr("Undo")
                             color: root.pal.accent
                             font.family: root.fw(Font.DemiBold)
@@ -745,6 +753,7 @@ Scope {
                 Text {
                     id: pausedText
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: root.tr("Paused")
                     color: root.pal.fg
                     font.family: root.fw(Font.DemiBold)

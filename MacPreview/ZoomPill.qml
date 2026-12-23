@@ -98,6 +98,7 @@ Item {
             Behavior on scale { NumberAnimation { duration: 100; easing.type: Easing.OutCubic } }
             Text {
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: pb.glyph
                 color: pill.pal ? pill.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                 font.family: pill.fw(Font.DemiBold)
@@ -201,6 +202,7 @@ Item {
             Text {
                 id: pctText
                 anchors.centerIn: parent
+                textFormat: Text.PlainText
                 text: pill.zoomPercent + " %"
                 color: pill.pal ? pill.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                 font.family: pill.fw(Font.DemiBold)
@@ -281,6 +283,7 @@ Item {
                         anchors.left: parent.left
                         anchors.leftMargin: 10
                         anchors.verticalCenter: parent.verticalCenter
+                        textFormat: Text.PlainText
                         text: mi.modelData === "Fit" ? I18n.tr("Fit") : mi.modelData
                         color: pill.pal ? pill.pal.fg : Qt.rgba(0.96,0.96,0.97,1)
                         font.family: pill.fw(Font.Normal)

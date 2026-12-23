@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
@@ -25,11 +26,19 @@ PanelWindow {
     color: "transparent"
     WlrLayershell.namespace: "macdesktopmenu"
     WlrLayershell.layer: WlrLayer.Top
-    WlrLayershell.keyboardFocus: sheetOpen ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
+    // the menu needs the keyboard too: Escape has to close it with no icon selected (the desktop window itself has no
+    // keyboard focus on an empty desktop)
+    WlrLayershell.keyboardFocus: (ctx.open || sheetOpen) ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
     Item {
         id: layer
         anchors.fill: parent
+
+        Item {
+            anchors.fill: parent
+            focus: ov.ctx.open
+            Keys.onEscapePressed: ov.ctx.item = undefined
+        }
 
         // A monitor-sized wallpaper copy is the source for the menu's and the sheets' glass. It is never visible on screen:
         // opacity 0 (a ShaderEffectSource ignores its source's own opacity).
@@ -212,15 +221,17 @@ PanelWindow {
             id: renameSheet
             z: 60
             property var item: null
+            property string error: ""
             title: I18n.tr("Rename")
             backdrop: ctxGlassBackdrop
             dark: ov.app.darkMode
             fam: ov.app.fam
             k: ov.app.dock ? ov.app.dock.labelK : 1
-            contentW: 340; contentH: 56
+            contentW: 340; contentH: error !== "" ? 74 : 56
             onCloseRequested: open = false
             function begin(it) {
                 item = it;
+                error = "";
                 ov.host.placeSheet(renameSheet);
                 var c = ov.host.iconCenter(it);
                 ox = c.x - x; oy = c.y - y;
@@ -233,12 +244,32 @@ PanelWindow {
             }
             function commit() {
                 var it = item, t = nameIn.text.trim();
-                open = false;
-                if (!it || !isValidFileName(t) || t === it.name) return;
-                // one no-clobber rename (renameat2 RENAME_NOREPLACE), not a test-then-mv a file appearing in
-                // between could be overwritten by; -T: never move into a same-named folder
-                Quickshell.execDetached(["mv", "-n", "-T", "--", it.path, ov.app.dir + "/" + t]);
-                ov.app.rescanSoon();
+                if (!it || !isValidFileName(t) || t === it.name) { open = false; return; }
+                error = "";
+                renameProc.start(it.path, ov.app.dir + "/" + t);
+            }
+            // One no-clobber rename (mv -n -T: never move into, or over, a same-named folder), then check that the
+            // source really went away: `mv -n` exits 0 even when it refused, and a silent refusal looked like a lost rename.
+            Process {
+                id: renameProc
+                readonly property string script: 'if [ -e "$2" ] || [ -L "$2" ]; then exit 3; fi; '
+                                                 + 'mv -n -T -- "$1" "$2" || exit 4; '
+                                                 + 'if [ -e "$1" ] || [ -L "$1" ]; then exit 4; fi'
+                function start(src, dst) {
+                    command = ["sh", "-c", script, "sh", src, dst];
+                    running = true;
+                }
+                onExited: (code, status) => {
+                    if (code === 0) {
+                        renameSheet.open = false;
+                        ov.app.rescanSoon();
+                        return;
+                    }
+                    renameSheet.error = code === 3
+                        ? I18n.tr("A file with that name already exists.")
+                        : I18n.tr("The item could not be renamed.");
+                    Qt.callLater(function () { nameIn.forceActiveFocus(); nameIn.selectAll(); });
+                }
             }
             Rectangle {
                 x: Math.round(16 * renameSheet.k); y: Math.round(2 * renameSheet.k)
@@ -257,6 +288,16 @@ PanelWindow {
                     onAccepted: renameSheet.commit()
                     Keys.onEscapePressed: renameSheet.open = false
                 }
+            }
+            Text {
+                x: Math.round(16 * renameSheet.k); y: Math.round(42 * renameSheet.k)
+                width: renameSheet.width - 2 * x
+                visible: renameSheet.error !== ""
+                textFormat: Text.PlainText
+                text: renameSheet.error
+                color: "#FF453A"
+                elide: Text.ElideRight
+                font.family: ov.app.fam; font.pixelSize: Math.max(9, Math.round(11 * renameSheet.k))
             }
         }
 

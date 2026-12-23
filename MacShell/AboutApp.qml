@@ -188,6 +188,9 @@ Scope {
                 Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(frame.radius * win.uiS) + '", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.resize({ x = ' + win.width + ', y = ' + win.height + ', "exact", ' + sel + ' })');
                 Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+                // a menu-launched window does not take focus from the app that was in front: ask Hyprland for it
+                // once this window is actually mapped, not before (requestActivate on the Loader's window is too early)
+                Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
                 win.floatTries = 0;
                 stop();
             }

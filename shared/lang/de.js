@@ -79,5 +79,7 @@ var strings = {
     "Preview": "Vorschau",
     "Text": "Text",
     "Writing Tools": "Writing Tools",
-    "Could not read snapshots. Check that Snapper is available and accessible.": "Snapshots konnten nicht gelesen werden. Prüfe, ob Snapper verfügbar und zugänglich ist."
+    "Could not read snapshots. Check that Snapper is available and accessible.": "Snapshots konnten nicht gelesen werden. Prüfe, ob Snapper verfügbar und zugänglich ist.",
+    "A file with that name already exists.": "Eine Datei mit diesem Namen existiert bereits.",
+    "The item could not be renamed.": "Das Objekt konnte nicht umbenannt werden."
 };

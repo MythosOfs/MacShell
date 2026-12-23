@@ -17,8 +17,10 @@ class QaW2CcPolishTest(unittest.TestCase):
         self.assertIn("x: -12; y: -12; width: cc.width + 24; height: cc.height + 24", block)
         self.assertNotIn("border.width", block)
         self.assertIn("ccg.dark", block)
-        self.assertRegex(block, r"Qt\.rgba\(0\.11, 0\.11, 0\.13, [^)]*0\.90\)")
-        self.assertRegex(block, r"Qt\.rgba\(0\.96, 0\.96, 0\.98, [^)]*0\.92\)")
+        # near-opaque in both glass modes: at 0.90 a sharp desktop icon label behind the panel kept 10 %
+        # of its contrast and stayed readable through the gaps and the translucent tiles
+        self.assertRegex(block, r"Qt\.rgba\(0\.11, 0\.11, 0\.13, [^)]*0\.97\)")
+        self.assertRegex(block, r"Qt\.rgba\(0\.96, 0\.96, 0\.98, [^)]*0\.97\)")
         # the backing must sit behind the macOS slab / pages / control grid
         self.assertLess(self.src.index("id: ccBacking"), self.src.index("id: ccWifiPage"))
         self.assertLess(self.src.index("id: ccBacking"), self.src.index("id: ccCol"))

@@ -857,5 +857,7 @@ var strings = {
     "Writing Tools were closed.": "Writing Tools были закрыты.",
     "Diff": "Дифф",
     "Writing Tools": "Writing Tools",
-    "Could not read snapshots. Check that Snapper is available and accessible.": "Не удалось прочитать снимки. Проверьте, доступен ли Snapper."
+    "Could not read snapshots. Check that Snapper is available and accessible.": "Не удалось прочитать снимки. Проверьте, доступен ли Snapper.",
+    "A file with that name already exists.": "Файл с таким именем уже существует.",
+    "The item could not be renamed.": "Не удалось переименовать элемент."
 };

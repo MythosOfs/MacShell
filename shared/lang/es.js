@@ -859,5 +859,7 @@ var strings = {
     "Writing Tools were closed.": "Writing Tools se cerró.",
     "Diff": "Diff",
     "Writing Tools": "Writing Tools",
-    "Could not read snapshots. Check that Snapper is available and accessible.": "No se pudieron leer las instantáneas. Comprueba que Snapper esté disponible y sea accesible."
+    "Could not read snapshots. Check that Snapper is available and accessible.": "No se pudieron leer las instantáneas. Comprueba que Snapper esté disponible y sea accesible.",
+    "A file with that name already exists.": "Ya existe un archivo con ese nombre.",
+    "The item could not be renamed.": "No se pudo renombrar el elemento."
 };

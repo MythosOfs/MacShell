@@ -25,7 +25,9 @@ Item {
                                 : (uiCtx.ccPage === "wifi" ? ccWifiPage.height
                                 : (uiCtx.ccPage === "bt" ? ccBtPage.height
                                 : (uiCtx.ccPage === "focus" ? ccFocusPage.height : ccMirrorPage.height)))
-                        x: Math.max(8, uiCtx.width - width - 10)
+                        // right margin wide enough for the 12 px matte backing around the tiles: at 10 px the backing
+                        // reached the last screen pixel and was cut off at the right edge
+                        x: Math.max(8, uiCtx.width - width - 24)
                         y: barCtx.barH + 8
                         // Viewport fit: at TV scale (2x) the 300 px panel would grow past the bottom edge;
                         // the effective scale shrinks only as much as the screen and the popup layer require.
@@ -76,7 +78,10 @@ Item {
                                                                   capLocal.width * capS, capLocal.height * capS)
                         // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
                         // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
-                        readonly property real ds: ccg.blur * ccg.blurMul >= 8 ? 0.5 : 1.0
+                        // the panel's own backdrop is frosted harder than the global glass blur: at 5 px a 13 px
+                        // desktop icon label behind the panel stayed legible through the slab and the tiles
+                        readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 18)
+                        readonly property real ds: cc.bb >= 8 ? 0.5 : 1.0
                         Timer {
                             id: ccRefresh
                             interval: 40
@@ -117,7 +122,7 @@ Item {
                             width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
                             blurEnabled: true
                             blurMax: 64
-                            blur: Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0)
+                            blur: Math.min(1.0, cc.bb * cc.ds * 1.4 / 64.0)
                             autoPaddingEnabled: false
                             visible: false
                         }
@@ -133,17 +138,17 @@ Item {
                             id: ccBlur2Fx
                             source: ccBlur
                             width: ccSrc.sourceRect.width * cc.ds; height: ccSrc.sourceRect.height * cc.ds
-                            blurEnabled: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
+                            blurEnabled: cc.bb * cc.ds * 1.4 / 64.0 > 1.0
                             blurMax: 64
-                            blur: Math.max(0.0, Math.min(1.0, (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 - 1.0))
+                            blur: Math.max(0.0, Math.min(1.0, cc.bb * cc.ds * 1.4 / 64.0 - 1.0))
                             autoPaddingEnabled: false
                             visible: false
                         }
                         // second Gaussian pass: only active when the slider goes past a single pass's 64 px limit
                         ShaderEffectSource {
                             id: ccBlur2
-                            sourceItem: (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
-                            live: cc.visible && (ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0 > 1.0
+                            sourceItem: cc.bb * cc.ds * 1.4 / 64.0 > 1.0 ? ccBlur2Fx : null
+                            live: cc.visible && cc.bb * cc.ds * 1.4 / 64.0 > 1.0
                             visible: false
                         }
                         GlassCtx {
@@ -659,9 +664,11 @@ Item {
                             id: ccBacking
                             x: -12; y: -12; width: cc.width + 24; height: cc.height + 24
                             radius: 24
+                            // near-opaque in both glass modes: at 0.90 a sharp desktop icon label behind the panel kept 10 %
+                            // of its contrast and stayed readable through the gaps and translucent tiles
                             color: ccg.dark
-                                   ? Qt.rgba(0.11, 0.11, 0.13, barCtx.reduceTransparency ? 0.97 : 0.90)
-                                   : Qt.rgba(0.96, 0.96, 0.98, barCtx.reduceTransparency ? 0.97 : 0.92)
+                                   ? Qt.rgba(0.11, 0.11, 0.13, 0.97)
+                                   : Qt.rgba(0.96, 0.96, 0.98, 0.97)
                         }
 
                         // macOS Control Center: one frosted slab behind everything (the tiles sit on it, instead of each

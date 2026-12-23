@@ -55,6 +55,7 @@ Item {
         property bool accent: false
         signal clicked()
         color: seg.accent ? sb.pal.accent : (segMa.containsMouse && seg.interactive ? sb.pal.text : sb.pal.text2)
+        textFormat: Text.PlainText
         font.family: sb.monoFont
         font.pixelSize: 11
         MouseArea {

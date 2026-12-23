@@ -77,6 +77,7 @@ Item {
             y: modelData.y
             width: g.width - 10
             horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
             text: String(modelData.n)
             color: g.textColor
             font.family: g.fontFamily

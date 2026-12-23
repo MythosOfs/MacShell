@@ -43,6 +43,7 @@ Scope {
         Text {
             id: lbl
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: sb.label
             color: sb.primary ? root.pal.onAccent : root.pal.text
             font.family: root.fam
@@ -338,8 +339,10 @@ Scope {
         root.closeConfirm = false;
         root.pendingPurpose = "";
         ed.suppressEdits = true;
-        root.savedText = o.content || "";
-        ed.text = o.content || "";
+        // The editor's document normalises CRLF to LF; comparing the file's raw bytes with the buffer marked every CRLF
+        // file as changed the moment it was opened. Compare like with like, and restore root.eol's style when saving.
+        ed.text = Doc.normalizeEol(o.content || "", "LF");
+        root.savedText = ed.text;
         ed.suppressEdits = false;
         ed.recomputeLineStarts();
         ed.scrollToTop();
@@ -915,6 +918,7 @@ Scope {
                     x: lights.x + lights.width + 28
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(40, toggleRow.x - x - 12)
+                    textFormat: Text.PlainText
                     text: root.docName
                     color: root.pal.text
                     font.family: root.fw(Font.DemiBold)
@@ -952,6 +956,7 @@ Scope {
                         border.color: tb.active ? Qt.rgba(root.pal.accent.r, root.pal.accent.g, root.pal.accent.b, 0.55) : "transparent"
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: tb.glyph
                             color: tb.active ? root.pal.accent : root.pal.text2
                             font.family: root.monoFam
@@ -987,6 +992,7 @@ Scope {
                 Text {
                     id: tipLbl
                     anchors.centerIn: parent
+                    textFormat: Text.PlainText
                     text: root.tipText
                     color: root.pal.text
                     font.family: root.fam
@@ -1010,6 +1016,7 @@ Scope {
                 Text {
                     x: 14
                     anchors.verticalCenter: parent.verticalCenter
+                    textFormat: Text.PlainText
                     text: I18n.tr("File changed on disk")
                     color: root.pal.text
                     font.family: root.fw(Font.DemiBold)
@@ -1042,6 +1049,7 @@ Scope {
                     x: 14
                     anchors.verticalCenter: parent.verticalCenter
                     width: Math.max(60, parent.width - actions.width - 28)
+                    textFormat: Text.PlainText
                     text: root.fileReason === "large"
                         ? I18n.tr("Large file – opened read-only")
                         : I18n.tr("Read-only – no write permission")
@@ -1162,6 +1170,7 @@ Scope {
                             Text {
                                 x: 8
                                 anchors.verticalCenter: parent.verticalCenter
+                                textFormat: Text.PlainText
                                 text: parent.key
                                 color: root.pal.text
                                 font.family: root.fam
@@ -1199,6 +1208,7 @@ Scope {
                         y: 28
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Can't open file")
                         color: root.pal.text
                         font.family: root.fw(Font.DemiBold)
@@ -1210,6 +1220,7 @@ Scope {
                         width: parent.width - 48
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: root.errorText
                         color: root.pal.text2
                         font.family: root.fam
@@ -1225,6 +1236,7 @@ Scope {
                         color: root.pal.accent
                         Text {
                             anchors.centerIn: parent
+                            textFormat: Text.PlainText
                             text: I18n.tr("Close")
                             color: root.pal.onAccent
                             font.family: root.fw(Font.DemiBold)
@@ -1256,6 +1268,7 @@ Scope {
                         y: 26
                         width: parent.width
                         horizontalAlignment: Text.AlignHCenter
+                        textFormat: Text.PlainText
                         text: I18n.tr("Save changes?")
                         color: root.pal.text
                         font.family: root.fw(Font.DemiBold)
@@ -1267,6 +1280,7 @@ Scope {
                         width: parent.width - 48
                         horizontalAlignment: Text.AlignHCenter
                         wrapMode: Text.WordWrap
+                        textFormat: Text.PlainText
                         text: I18n.tr("“%1” has unsaved changes.").replace("%1", root.docName)
                         color: root.pal.text2
                         font.family: root.fam
@@ -1291,6 +1305,7 @@ Scope {
                             Text {
                                 id: lbl
                                 anchors.centerIn: parent
+                                textFormat: Text.PlainText
                                 text: db.label
                                 color: db.primary ? root.pal.onAccent : root.pal.text
                                 font.family: root.fw(db.primary ? Font.DemiBold : Font.Normal)

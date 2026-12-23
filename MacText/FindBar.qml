@@ -66,6 +66,7 @@ Item {
         border.color: chip.active ? fb.pal.accent : fb.pal.border
         Text {
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: chip.label
             color: chip.active ? fb.pal.onAccent : fb.pal.text2
             font.family: fb.fontFamily
@@ -95,6 +96,7 @@ Item {
         Text {
             id: lbl
             anchors.centerIn: parent
+            textFormat: Text.PlainText
             text: bb.label
             color: bb.primary ? fb.pal.onAccent : fb.pal.text
             font.family: fb.fontFamily
@@ -164,6 +166,7 @@ Item {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: queryInput.text === ""
+                textFormat: Text.PlainText
                 text: I18n.tr("Find")
                 color: fb.pal.text3
                 font.family: fb.fontFamily
@@ -185,6 +188,7 @@ Item {
             anchors.verticalCenter: parent.verticalCenter
             width: 66
             horizontalAlignment: Text.AlignRight
+            textFormat: Text.PlainText
             text: fb.regexError !== "" ? I18n.tr("Invalid") : fb.matchLabel
             color: fb.regexError !== "" ? fb.pal.danger : fb.pal.text2
             font.family: "monospace"
@@ -246,6 +250,7 @@ Item {
                 anchors.leftMargin: 10
                 anchors.verticalCenter: parent.verticalCenter
                 visible: replaceInput.text === ""
+                textFormat: Text.PlainText
                 text: I18n.tr("Replace with")
                 color: fb.pal.text3
                 font.family: fb.fontFamily
