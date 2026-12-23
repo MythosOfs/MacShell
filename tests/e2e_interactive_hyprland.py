@@ -2677,6 +2677,10 @@ def s8_settings(ctx: Ctx, sc: Scenario):
         rc, out, _ = ctx.ipc("about", "open")
         rt_about, rt_lat = ctx.wait(about_client, 5.0, 0.02)
         sc.lat("about_open_reduce_transparency", rt_lat)
+        # diagnosis only (item 725: failed once in a gate run, no cause in the logs): does a second open bring it up?
+        rt_diag = "" if rt_about else " clients=%s second_open=%s" % (
+            [(c.get("title"), c.get("mapped"), c.get("hidden")) for c in ctx.clients()],
+            (ctx.ipc("about", "open")[:2], ctx.wait(about_client, 3.0, 0.02)[1]))
         ctx.wait(about_ready, 5.0, 0.02)
         rt_ready = about_ready()
         time.sleep(1.0)
@@ -2688,10 +2692,11 @@ def s8_settings(ctx: Ctx, sc: Scenario):
             k: rt_ready.get(k) for k in ("class", "title", "at", "size", "floating", "mapped")}
         sc.info["about_reduce_transparency_style"] = {"border_size": rt_border, "rounding": rt_round}
         sc.check("About window floats and sizes with reduceTransparency: true",
-                 rt_reloaded and rc == 0 and rt_ready is not None and rt_ready.get("floating") is True
+                 rt_reloaded and rc == 0 and rt_about and rt_ready is not None and rt_ready.get("floating") is True
                  and rt_border == 0 and rt_round is not None and rt_round > 0
                  and 280 <= rt_ready["size"][0] <= 420 and 450 <= rt_ready["size"][1] <= 720,
-                 f"{sc.info['about_reduce_transparency']} border_size={rt_border_raw!r} rounding={rt_round_raw!r}")
+                 f"{sc.info['about_reduce_transparency']} border_size={rt_border_raw!r} rounding={rt_round_raw!r} "
+                 f"reloaded={rt_reloaded} rc={rc} out={out!r}{rt_diag}")
         faults = [ln for ln in ctx.log_since(rt_mark) if FAULT_RE.search(ln)]
         sc.check("no runtime errors loading reduceTransparency", not faults, f"{len(faults)}: {faults[:3]}")
         ctx.ipc("about", "close")
