@@ -468,6 +468,14 @@ function extractBlockContaining(src, anchor) {
     assert.equal(state.barMap["0x1"].shown, true, "titlebar stays visible when only body is overlapped");
     assert.equal(state.barMap["0x1"].outlineShown, false, "Top-layer outline must hide when body is overlapped");
     assert.equal(state.barMap["0x4"].outlineShown, true, "top floating window keeps its own outline");
+
+    // a tiled window that is maximized (Hyprland fullscreen 1) covers the floating one behind it: only its own titlebar shows
+    const tiled = state.clients[0], floating = state.clients[1];
+    state.clients = [{ ...tiled, at: [10, 60], size: [1900, 1000], fullscreen: 1, focusHistoryID: 0 }, { ...floating, focusHistoryID: 1 }];
+    recompute();
+    assert.equal(state.barMap["0x1"].shown, true, "a maximized window keeps its titlebar over a floating one behind it");
+    assert.equal(state.barMap["0x4"].shown, false, "the titlebar of a window behind a maximized one must not be drawn over it");
+    state.clients = [tiled, floating];
     assert.equal((decorQml.match(/visible:\s*!!m && m\.outlineShown/g) || []).length, 2, "both outline rectangles bind outlineShown");
 
     // BUG-173: window dropping out of candidates restores Hyprland props and leaves applied

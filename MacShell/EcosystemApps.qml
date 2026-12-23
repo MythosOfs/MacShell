@@ -18,6 +18,7 @@ Scope {
     readonly property var bar: hub ? hub.bar : null
     readonly property bool darkMode: dock ? dock.darkMode : true
     readonly property color accent: dock ? dock.accent : "#0A84FF"
+    readonly property color muted: darkMode ? Qt.rgba(1, 1, 1, 0.55) : Qt.rgba(0, 0, 0, 0.55)     // readable on glass too, a fixed grey is not
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
     readonly property string home: Quickshell.env("HOME") || ""
 
@@ -158,7 +159,7 @@ Scope {
                                 Column {
                                     x: 10; anchors.verticalCenter: parent.verticalCenter; spacing: 1
                                     Text { textFormat: Text.PlainText; text: devRow.modelData.name; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13; font.weight: Font.DemiBold }
-                                    Text { textFormat: Text.PlainText; text: devRow.modelData.reachable ? I18n.tr("Connected") : I18n.tr("Offline"); color: devRow.modelData.reachable ? "#30D158" : "#8E8E93"; font.pixelSize: 11 }
+                                    Text { textFormat: Text.PlainText; text: devRow.modelData.reachable ? I18n.tr("Connected") : I18n.tr("Offline"); color: devRow.modelData.reachable ? "#30D158" : root.muted; font.pixelSize: 11 }
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.rightMargin: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 6
@@ -415,7 +416,7 @@ Scope {
                                         Column {
                                             x: 8; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 16
                                             Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: "#" + tmRow.modelData.id + " · " + tmRow.modelData.desc; color: root.tmSelected === tmRow.index ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12; font.weight: Font.DemiBold }
-                                            Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: tmRow.modelData.date; color: root.tmSelected === tmRow.index ? Qt.rgba(1, 1, 1, 0.85) : "#8E8E93"; font.pixelSize: 10 }
+                                            Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: tmRow.modelData.date; color: root.tmSelected === tmRow.index ? Qt.rgba(1, 1, 1, 0.85) : root.muted; font.pixelSize: 10 }
                                         }
                                         MouseArea { anchors.fill: parent; onClicked: { root.tmSelected = tmRow.index; root.tmBrowseCurrent(); } }
                                     }
@@ -426,7 +427,7 @@ Scope {
                                     textFormat: Text.PlainText
                                     text: root.tmStatus !== "" ? root.tmStatus : I18n.tr("No Snapper or Timeshift snapshots found.")
                                     maximumLineCount: 4; elide: Text.ElideRight
-                                    color: "#8E8E93"; font.pixelSize: 12
+                                    color: root.muted; font.pixelSize: 12
                                 }
                             }
                             // Files inside selected snapshot
@@ -453,7 +454,7 @@ Scope {
                                                 }
                                             }
                                         }
-                                        Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "/" + root.tmSubPath; color: "#8E8E93"; font.pixelSize: 12; elide: Text.ElideMiddle; width: parent.width - 70 }
+                                        Text { anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: "/" + root.tmSubPath; color: root.muted; font.pixelSize: 12; elide: Text.ElideMiddle; width: parent.width - 70 }
                                     }
                                     ListView {
                                         width: parent.width; height: parent.height - 32; clip: true
@@ -738,7 +739,7 @@ Scope {
                                     Column {
                                         id: fnSideCol
                                         width: parent.width; spacing: 1
-                                    Text { textFormat: Text.PlainText; text: I18n.tr("Favorites"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Favorites"); color: root.muted; font.pixelSize: 10; font.weight: Font.DemiBold }
                                     Repeater {
                                         model: [
                                             { label: "Home", path: root.home },
@@ -756,7 +757,7 @@ Scope {
                                         }
                                     }
                                     Item { width: 1; height: 4 }
-                                    Text { textFormat: Text.PlainText; text: I18n.tr("Tags"); color: "#8E8E93"; font.pixelSize: 10; font.weight: Font.DemiBold }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Tags"); color: root.muted; font.pixelSize: 10; font.weight: Font.DemiBold }
                                     Repeater {
                                         model: Eco.FINDER_TAGS
                                         delegate: Rectangle {
@@ -833,7 +834,7 @@ Scope {
                                                         color: {
                                                             for (var ti = 0; ti < Eco.FINDER_TAGS.length; ti++)
                                                                 if (Eco.FINDER_TAGS[ti].id === modelData) return Eco.FINDER_TAGS[ti].color;
-                                                            return "#8E8E93";
+                                                            return root.muted;
                                                         }
                                                     }
                                                 }
@@ -883,7 +884,7 @@ Scope {
                                         width: parent.width; elide: Text.ElideMiddle
                                         textFormat: Text.PlainText
                                         text: root.finderSelected ? root.finderSelected.path : ""
-                                        color: "#8E8E93"; font.pixelSize: 10
+                                        color: root.muted; font.pixelSize: 10
                                     }
                                     // Tag picker
                                     Row {
@@ -940,7 +941,7 @@ Scope {
                                     wrapMode: Text.WordWrap
                                     textFormat: Text.PlainText
                                     text: I18n.tr("Select a file to inspect")
-                                    color: "#8E8E93"; font.pixelSize: 12
+                                    color: root.muted; font.pixelSize: 12
                                 }
                             }
                         }
