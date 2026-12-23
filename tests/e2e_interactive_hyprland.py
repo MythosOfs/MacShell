@@ -3732,6 +3732,7 @@ SHARDS = [
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
 FUNCTIONAL_SLOTS = "4"                                # worker-job CPU slots of a run that measures no timing
+FULL_RUN_SLOTS = "6"                                  # all stacks side by side peak at ~9 cores; 4 slots starved them
 
 
 def plan_shards(only: set, serial: bool, bench_ui: int) -> list:
@@ -3806,8 +3807,8 @@ def in_worker_job() -> bool:
 
 
 def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
-    """worker-job flags for this run. A functional run reserves FUNCTIONAL_SLOTS and runs beside other jobs; only a timing
-    run is quiet. worker-job refuses a shared GPU for --kind bench, so a shared measurement takes --quiet instead."""
+    """worker-job flags for this run. A functional run reserves FUNCTIONAL_SLOTS (FULL_RUN_SLOTS for all stacks side by
+    side) and runs beside other jobs; only a timing run is quiet. worker-job refuses a shared GPU for --kind bench, so a shared measurement takes --quiet instead."""
     gpu = []
     if not inside_gpu_job:
         if a.gpu_mode == "exclusive":
@@ -3817,7 +3818,8 @@ def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
             if len(shards) > 1:
                 gpu += ["--vram-gib", f"{vram_gib(shards):g}"]
     if not a.bench_ui:
-        return ["--kind", "test", "--cpu-slots", FUNCTIONAL_SLOTS, *gpu]
+        wide = shards == SHARDS and (a.workers or len(shards)) > 4
+        return ["--kind", "test", "--cpu-slots", FULL_RUN_SLOTS if wide else FUNCTIONAL_SLOTS, *gpu]
     if a.gpu_mode == "exclusive":
         return ["--kind", "bench", *gpu]
     return ["--kind", "build", "--quiet", "--cpu-slots", str(os.cpu_count()), *gpu]
@@ -4524,6 +4526,12 @@ def bench_against_baseline(a) -> int:
     return rc
 
 
+def positive_int(text: str) -> int:
+    if not text.isdigit() or int(text) < 1:
+        raise argparse.ArgumentTypeError(f"must be a whole number of at least 1, not {text!r}")
+    return int(text)
+
+
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", default=str(ROOT / "MacShell"), help="MacShell config dir to test (copied, never modified)")
@@ -4531,7 +4539,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--serial", action="store_true", help="run all scenarios one after the other in a single stack")
-    ap.add_argument("--workers", type=int, default=0, metavar="N",
+    ap.add_argument("--workers", type=positive_int, default=None, metavar="N",
                     help="at most N stacks at once (default: all that fit; 1 to debug one stack after the other)")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
     ap.add_argument("--wallpaper", nargs="*", default=[], metavar="IMAGE",

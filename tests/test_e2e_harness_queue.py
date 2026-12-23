@@ -1,5 +1,6 @@
 """The E2E harness options that decide how long a gate takes: stacks of --only, worker-job registration, baseline drift."""
 import argparse
+import contextlib
 import importlib.util
 import os
 import subprocess
@@ -49,14 +50,26 @@ class WorkerJobOptions(unittest.TestCase):
 
     def test_flags(self):
         test = ["--kind", "test", "--cpu-slots", "4"]
+        full = ["--kind", "test", "--cpu-slots", "6"]
         shared = ["--gpu", "shared", "--class", "light"]
-        self.assertEqual(self.options(), [*test, *shared, "--vram-gib", "5.5"])
+        self.assertEqual(self.options(), [*full, *shared, "--vram-gib", "5.5"])
+        self.assertEqual(self.options("--workers", "1"), [*test, *shared, "--vram-gib", "5.5"])
+        self.assertEqual(self.options("--workers", "8"), [*full, *shared, "--vram-gib", "5.5"])
         self.assertEqual(self.options("--only", "S5"), [*test, *shared])
         self.assertEqual(self.options("--only", "S5", inside=True), test)
         for argv in ([], ["--only", "S5"], ["--serial"], ["--workers", "1"], ["--gpu-mode", "exclusive"]):
             self.assertNotIn("--quiet", self.options(*argv), argv)
         self.assertIn("--quiet", self.options("--bench-ui", "3"))
         self.assertEqual(self.options("--bench-ui", "3", "--gpu-mode", "exclusive"), ["--kind", "bench", "--gpu", "exclusive"])
+
+
+class Workers(unittest.TestCase):
+    def test_workers_must_be_a_positive_number(self):
+        self.assertIsNone(args().workers)
+        self.assertEqual(args("--workers", "3").workers, 3)
+        for bad in ("0", "-1", "two", "1.5"):
+            with self.assertRaises(SystemExit, msg=bad), open(os.devnull, "w") as null, contextlib.redirect_stderr(null):
+                args(f"--workers={bad}")
 
 
 class StackLimit(unittest.TestCase):

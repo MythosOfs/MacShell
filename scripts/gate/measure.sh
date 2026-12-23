@@ -1,0 +1,23 @@
+#!/bin/bash
+# Every timing figure of a gate, run inside ONE quiet worker-job ticket (gate.sh starts it).
+# usage: measure.sh OUT BASEDIR BASEREF
+set -u
+HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
+OUT=$1 BASE=$2 REF=$3
+rc=0 CHILD=""
+trap '[ -z "$CHILD" ] || { kill -TERM "$CHILD" 2> /dev/null; wait "$CHILD"; }; exit 143' TERM INT HUP
+run() { "$@" & CHILD=$!; wait "$CHILD"; local s=$?; CHILD=""; [ "$s" = 0 ] || { echo "FAILED ($s): $*"; rc=1; }; }
+
+mkdir -p "$OUT/bench" "$OUT/measure"
+run python3 -I "$ROOT/tests/e2e_interactive_hyprland.py" --bench-ui 7 --compare-baseline "$REF" \
+    --out "$OUT/bench" --json "$OUT/bench/bench.json"
+for i in 1 2 3; do
+    for rev in new base; do
+        tree=$ROOT; [ "$rev" = new ] || tree=$BASE
+        python3 -I -B "$HERE/backend.py" "$tree" > "$OUT/bench/backend-$rev-$i.json" 2> "$OUT/bench/backend-$rev-$i.log" || rc=1
+    done
+done
+run "$HERE/captures.sh" "$OUT/measure" "$BASE" 1 1 \
+    fbo-new-off:fbo:new:0:false fbo-new-rt:fbo:new:0:true fbo-base-off:fbo:base:0:false fbo-base-rt:fbo:base:0:true \
+    ui-new-dark:ui:new:0:false ui-base-dark:ui:base:0:false
+exit $rc

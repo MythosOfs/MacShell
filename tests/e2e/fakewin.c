@@ -150,6 +150,7 @@ int main(int c, char **v) {
             if (!fgets(line, sizeof line, stdin)) { fds[1].fd = -1; continue; }
             if (!strncmp(line, "fullscreen", 10)) xdg_toplevel_set_fullscreen(top, NULL);
             else if (!strncmp(line, "unfullscreen", 12)) xdg_toplevel_unset_fullscreen(top);
+            else if (!strncmp(line, "color ", 6)) { color = (uint32_t)strtoul(line + 6, NULL, 16); draw(); }
             else if (!strncmp(line, "quit", 4)) running = 0;
             wl_display_flush(dpy);
         }
