@@ -3729,7 +3729,6 @@ SHARDS = [
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
-DESKTOP_RESERVE_GIB = 3.5                             # gpu-job's VRAM reserve for the desktop
 
 
 def plan_shards(only: set, serial: bool, bench_ui: int) -> list:
@@ -3755,18 +3754,26 @@ def vram_gib(shards: list) -> float:
     return min(float(FULL_RUN_VRAM_GIB), max(1.0, STACK_VRAM_GIB * len(shards)))
 
 
-def free_vram_gib(drm: Path = Path("/sys/class/drm")) -> float | None:
-    """Free VRAM of the biggest card, measured now; None if the driver does not report it."""
-    cards = []
-    for total in drm.glob("card*/device/mem_info_vram_total"):
-        try:
-            cards.append((int(total.read_text()), int(total.with_name("mem_info_vram_used").read_text())))
-        except (OSError, ValueError):
-            continue
-    if not cards:
-        return None
-    total, used = max(cards)
-    return (total - used) / 2**30
+def stack_limit(cmdline: list, stacks: int) -> int:
+    """How many stacks may run at once under the gpu-job with this command line: all under an exclusive one, else as many
+    as fit into its admitted VRAM (undeclared counts as 1 GiB, gpu-job's own figure for light). Stacks beyond what it
+    admitted could breach the desktop reserve, and gpu-job then ends every running job."""
+    at = next((i for i, v in enumerate(cmdline) if Path(v).name == "gpu-job"), None)
+    flags, declared = set(), 0.0
+    rest = [] if at is None else list(cmdline[at + 1:])
+    while rest and rest[0].startswith("--"):
+        name, equals, value = rest.pop(0).partition("=")
+        flags.add(name)
+        if name in ("--label", "--class", "--vram-gib", "--wait") and not equals and rest:
+            value = rest.pop(0)
+        if name == "--vram-gib":
+            declared = float(value)
+    if at is not None and "--shared" not in flags:
+        return stacks
+    declared = max(1.0, declared)
+    if declared >= vram_gib([None] * stacks):
+        return stacks
+    return max(1, min(stacks, int(declared / STACK_VRAM_GIB)))
 
 
 def in_worker_job() -> bool:
@@ -4270,7 +4277,16 @@ def outer(a) -> int:
         make_wallpaper(gradient)
         for work, _ in dirs[1:]:
             shutil.copytree(dirs[0][0] / "bin", work / "bin")
-        with concurrent.futures.ThreadPoolExecutor(len(shards)) as pool:
+        owner = os.environ.get("GPU_JOB_SUPERVISOR", "")
+        try:
+            cmdline = Path(f"/proc/{int(owner)}/cmdline").read_bytes().decode(errors="replace").split("\0")
+        except (OSError, ValueError):
+            cmdline = []
+        width = stack_limit(cmdline, len(shards))
+        if width < len(shards):
+            print(f"{width} of {len(shards)} stacks at a time: the gpu-job around this run admitted less than "
+                  f"{vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
+        with concurrent.futures.ThreadPoolExecutor(width) as pool:
             jobs = [pool.submit(run_stack, a, src, gradient, ids, *d) for ids, d in zip(shards, dirs)]
             for job in concurrent.futures.as_completed(jobs):      # a failure shows at once, not after the slowest stack
                 st = job.result()
@@ -4524,8 +4540,6 @@ def main() -> int:
     wj = shutil.which("worker-job")
     if wj and os.environ.get("MACSHELL_NO_WORKER_JOB") != "1" and not in_worker_job():
         options = worker_job_options(a, shards, supervised)
-        if "--vram-gib" in options:
-            os.environ["MSH_E2E_VRAM"] = "declared"
         os.execv(wj, [wj, *options, "--", sys.executable, "-I", me, *sys.argv[1:]])
     if not supervised:
         gj = shutil.which("gpu-job")
@@ -4533,17 +4547,7 @@ def main() -> int:
         mode = [] if a.gpu_mode == "exclusive" else ["--shared", "--class", "light"]
         if mode and len(shards) > 1:
             mode += ["--vram-gib", f"{vram_gib(shards):g}"]
-            os.environ["MSH_E2E_VRAM"] = "declared"
         os.execv(gj, [gj, *mode, sys.executable, "-I", me, *sys.argv[1:]])
-    if os.environ.pop("MSH_E2E_VRAM", "") != "declared" and len(shards) > 1 and a.gpu_mode != "exclusive":
-        # a gpu-job from outside without --vram-gib: measure now whether the stacks fit beside the desktop reserve
-        free, need = free_vram_gib(), vram_gib(shards) + DESKTOP_RESERVE_GIB
-        if free is not None and free >= need:
-            print(f"already inside gpu-job: {free:.1f} GiB VRAM free (need {need:g}), running {len(shards)} stacks")
-        else:
-            print(f"already inside gpu-job: {'unknown' if free is None else f'{free:.1f} GiB'} VRAM free, {need:g} needed; "
-                  "one stack only")
-            a.serial = True
     return bench_against_baseline(a) if a.compare_baseline else outer(a)
 
 

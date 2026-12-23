@@ -55,6 +55,17 @@ class WorkerJobOptions(unittest.TestCase):
         self.assertEqual(self.options("--bench-ui", "3", "--gpu-mode", "exclusive"), ["--kind", "bench", "--gpu", "exclusive"])
 
 
+class StackLimit(unittest.TestCase):
+    def test_stacks_stay_within_what_the_outer_gpu_job_admitted(self):
+        job = ["/usr/bin/python3", "/x/gpu-job"]
+        for flags, want in (([], 12), (["--class", "bench"], 12), (["--shared", "--vram-gib", "5.5"], 12),
+                            (["--shared", "--vram-gib=3"], 6), (["--shared", "--class", "light"], 2),
+                            (["--shared", "--label", "--vram-gib", "--wait", "9"], 2)):
+            self.assertEqual(e2e.stack_limit(job + flags + ["python3", "e2e.py", "--vram-gib", "9"], 12), want, flags)
+        self.assertEqual(e2e.stack_limit([], 12), 2)          # unreadable: assume the least
+        self.assertEqual(e2e.stack_limit(job + ["--shared"], 1), 1)
+
+
 class ReExec(unittest.TestCase):
     """The scripts queue themselves through a stub worker-job that only records its arguments."""
 
