@@ -2150,16 +2150,13 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
             w.proc.send("quit")
 
 
-CHURN_CYCLES = 25
-
-
 def live_dock_config() -> tuple[Path, str]:
     """Settings file of the Dock and its content with live glass behind an always visible Dock."""
     cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macdock/settings.json"
     return cfg, json.dumps(dict(json.loads(cfg.read_text()), hideMode="never", glassLive=True)) + "\n"
 
 
-def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds=(1, 2, 3), cycles=range(CHURN_CYCLES)):
+def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3, churn: bool = True):
     """Windows over a live-glass Dock die together after a quiet moment: the first close event pokes the Dock's captures
     while the other windows are already gone in Hyprland. A frame requested for one of them kills the Wayland connection
     ("wl_display#1: error 0: invalid object"), so the stream must not start in that instant."""
@@ -2178,7 +2175,7 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds=(1, 2, 3), cycles=r
     try:
         restart()
         m = ctx.log_mark()
-        for r in rounds:
+        for r in range(rounds):
             wins = [ctx.window(f"DC{i}", f"fw-close{i}", f"Close {i}", "4a90c0", (500 + 300 * i, 1080), (900, 600))
                     for i in range(4)]
             ctx.move_neutral()
@@ -2188,9 +2185,10 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds=(1, 2, 3), cycles=r
             time.sleep(2.0)
             for i in range(4):
                 ctx.wins.pop(f"DC{i}", None)
-            if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r})", ctx.qs_alive()):
+            if not sc.check(f"shell survives 4 windows closing over the live Dock (round {r + 1})", ctx.qs_alive()):
                 break
-        window_churn(ctx, sc, cycles)
+        if churn:
+            window_churn(ctx, sc)
         bad = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
         sc.check("no wl_display / fatal Wayland error after closing captured windows", not bad, bad[:3])
     finally:
@@ -2198,38 +2196,33 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds=(1, 2, 3), cycles=r
         restart()
 
 
-def window_churn(ctx: Ctx, sc: Scenario, cycles: range):
+def window_churn(ctx: Ctx, sc: Scenario, cycles: int = 25):
     """Tiled windows opened and killed at random moments under live glass (Dock, every fourth time Control Center): a frame request
     crosses the close of its window on the wire, which QML cannot prevent. Quickshell without contrib/quickshell-capture-fix dies
     of it in about every second run of 60 cycles."""
     rnd = random.Random(614)
-    pauses = [{"open": [rnd.uniform(0.01, 0.09) for _ in range(3)], "hold": rnd.uniform(0, 0.9),
-               "kill": [rnd.uniform(0, 0.12) if n % 2 == 0 else 0 for _ in range(3)], "after": rnd.uniform(0, 0.4)}
-              for n in range(CHURN_CYCLES)]      # the same moments in every run, also when stacks share the cycles
     done = 0
-    for n in cycles:
-        if not ctx.qs_alive():
-            break
+    while done < cycles and ctx.qs_alive():
         done += 1
-        pause = pauses[n]
         wins = []
         for i in range(3):
             wins.append(FakeWin(ctx, f"churn{i}", f"Churn {i}", "c0504a", (900, 600)))
-            time.sleep(pause["open"][i])
-        if n % 4 == 0:
+            time.sleep(rnd.uniform(0.01, 0.09))
+        if done % 4 == 1:
             ctx.ipc("controlcenter", "open")
-        time.sleep(pause["hold"])
-        for w, wait in zip(wins, pause["kill"]):
+        time.sleep(rnd.uniform(0, 0.9))
+        for w in wins:
             w.proc.p.kill()
-            time.sleep(wait)
-        time.sleep(pause["after"])
-        if n % 4 == 0:
+            if done % 2:
+                time.sleep(rnd.uniform(0, 0.12))
+        time.sleep(rnd.uniform(0, 0.4))
+        if done % 4 == 1:
             ctx.ipc("controlcenter", "close")
         for w in wins:
             w.proc.p.wait(5)
     time.sleep(1.0)
-    sc.info["churn"] = {"cycles": f"{cycles.start + 1}-{cycles.start + done}", "shell_binary": os.environ["MACSHELL_QS"]}
-    sc.check(f"shell survives {len(cycles)} cycles of windows opening and closing under live glass", ctx.qs_alive(),
+    sc.info["churn"] = {"cycles": done, "shell_binary": os.environ["MACSHELL_QS"]}
+    sc.check(f"shell survives {cycles} cycles of windows opening and closing under live glass", ctx.qs_alive(),
              f"{done} cycles, {os.environ['MACSHELL_QS']}")
 
 
@@ -3508,8 +3501,8 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
 # The longest scenarios run in independent parts: (part of a full run, handler). One stack runs the scenario as a whole.
 PARTS = {
     "S7a": s7_mission_control,
-    "S7b": functools.partial(dock_close_capture_safety, rounds=(1, 2), cycles=range(8)),
-    "S7c": functools.partial(dock_close_capture_safety, rounds=(3,), cycles=range(8, CHURN_CYCLES)),
+    "S7b": functools.partial(dock_close_capture_safety, churn=False),
+    "S7c": functools.partial(dock_close_capture_safety, rounds=0),
     "S17a": functools.partial(s17_media_island, part="a"),
     "S17b": functools.partial(s17_media_island, part="b"),
     "S17c": functools.partial(s17_media_island, part="c"),
@@ -3544,22 +3537,22 @@ SCENARIOS = [
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
-# Stacks of a full run, balanced by measured duration. S9 needs a used shell older than 30 s and stops it: last in its stack.
-# That age plus its idle window (38 s) is the lower bound of the whole run; the three idle windows of S17a (24 s in one shell)
-# are the lower bound of everything else.
+# Stacks of a full run, balanced by measured duration. S9 stops the shell, so it is last in its stack; it follows every scenario
+# that ran between the last shell restart (S8b) and S9 in a single stack, so what those leave behind still shows in its idle check.
+# Start-up plus the longest scenario part plus the 38 s idle window of S9 is the lower bound of the whole run.
 SHARDS = [
     ["S1", "S5", "S11", "S12", "S9"],
-    ["S2", "S18", "S19"],
+    ["S2", "S18", "S19", "S9"],
     ["S3", "S4"],
     ["S6", "S8"],
     ["S7a", "S8b"],
     ["S7b"],
     ["S7c"],
-    ["S13", "S14", "S15", "S10"],
-    ["S16"],
-    ["S17a"],
-    ["S17b"],
-    ["S17c"],
+    ["S13", "S14", "S15", "S10", "S9"],
+    ["S16", "S9"],
+    ["S17a", "S9"],
+    ["S17b", "S9"],
+    ["S17c", "S9"],
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 
@@ -4053,7 +4046,13 @@ def outer(a) -> int:
         for d in (d for pair in dirs for d in pair):
             shutil.rmtree(d, ignore_errors=True)
     results = merge_results([st["results"] for st in stacks], [sid for sid, _, _ in SCENARIOS])
-    rc = max(st["rc"] for st in stacks)
+    rc = max(st["rc"] if st["rc"] >= 0 else 2 for st in stacks)      # negative: killed by a signal
+    if not a.bench_ui:
+        for ids, st in zip(shards, stacks):
+            lost = set(ids) - {r["unit"] for r in st["results"].get("scenarios", [])}
+            if lost:
+                results.setdefault("errors", []).append(f"no result for {sorted(lost)}")
+                rc = 2
     post = safety_snapshot()
     safety = compare_safety(pre, post, tuple(d.name for pair in dirs for d in pair))
     safety["killed_stragglers"] = [p for st in stacks for p in st["killed"]]
@@ -4141,7 +4140,11 @@ def main() -> int:
         mode = [] if a.gpu_mode == "exclusive" else ["--shared", "--class", "light"]
         if mode and not (a.only or a.serial or a.bench_ui):
             mode += ["--vram-gib", FULL_RUN_VRAM_GIB]
+            os.environ["MSH_E2E_VRAM"] = "declared"
         os.execv(gj, [gj, *mode, sys.executable, "-I", str(Path(__file__).resolve()), *sys.argv[1:]])
+    if os.environ.pop("MSH_E2E_VRAM", "") != "declared" and not (a.only or a.serial or a.bench_ui or a.gpu_mode == "exclusive"):
+        print(f"already inside gpu-job: one stack only, the parallel run needs --vram-gib {FULL_RUN_VRAM_GIB} (call the script directly)")
+        a.serial = True
     return outer(a)
 
 
