@@ -27,7 +27,7 @@ Item {
                         readonly property real dstY: barRef.barH + 6
 
                         readonly property bool opening: uiRef.pop === "bat" && batPopLoader.status === Loader.Ready
-                        Spring { id: batPopOpenS; target: batPop.opening ? 1 : 0; response: batPop.opening ? 0.28 : 0.2; animated: !barRef.reduceMotion }
+                        Spring { id: batPopOpenS; target: batPop.opening ? 1 : 0; response: batPop.opening ? 0.28 : 0.2; epsilon: batPop.opening ? 0.001 : 0.02; animated: !barRef.reduceMotion }
                         readonly property real openT: batPopOpenS.value
                         readonly property real t: Math.max(0, Math.min(1, openT))
                         readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))

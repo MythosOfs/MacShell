@@ -67,7 +67,7 @@ Item {
     readonly property real srcY: Math.max(0, (barRef.barH - srcH) / 2)
     readonly property real dstX: Math.max(6, Math.min(uiRef.width - fullW * ps - 8, mx - fullW * ps / 2))
     readonly property real dstY: barRef.barH + 6
-    Spring { id: openS; target: med.latchOn ? 1 : 0; response: med.latchOn ? 0.3 : 0.2; animated: !barRef.reduceMotion }
+    Spring { id: openS; target: med.latchOn ? 1 : 0; response: med.latchOn ? 0.3 : 0.2; epsilon: med.latchOn ? 0.001 : 0.02; animated: !barRef.reduceMotion }
     readonly property real openT: openS.value
     readonly property real t: Math.max(0, Math.min(1, openT))
     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))

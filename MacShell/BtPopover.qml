@@ -28,7 +28,7 @@ Item {
 
     readonly property bool opening: uiRef.pop === "bt" && hostLoader.status === Loader.Ready
     // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-    Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; animated: !barRef.reduceMotion }
+    Spring { id: btPopOpenS; target: btPop.opening ? 1 : 0; response: btPop.opening ? 0.28 : 0.2; epsilon: btPop.opening ? 0.001 : 0.02; animated: !barRef.reduceMotion }
     readonly property real openT: btPopOpenS.value
     readonly property real t: Math.max(0, Math.min(1, openT))
     readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))

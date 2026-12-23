@@ -31,7 +31,7 @@ Item {
 
     readonly property bool opening: uiRef.pop === "wifi" && hostLoader.status === Loader.Ready
     // critically damped spring: macOS popovers settle without overshoot (response 0.28 s open, 0.2 s close)
-    Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; animated: !barRef.reduceMotion }
+    Spring { id: wifiPopOpenS; target: wifiPop.opening ? 1 : 0; response: wifiPop.opening ? 0.28 : 0.2; epsilon: wifiPop.opening ? 0.001 : 0.02; animated: !barRef.reduceMotion }
     readonly property real openT: wifiPopOpenS.value
     // clamped copy for things that must not overshoot
     readonly property real t: Math.max(0, Math.min(1, openT))

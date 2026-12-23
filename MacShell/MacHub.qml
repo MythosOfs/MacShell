@@ -20,7 +20,7 @@ Item {
                         readonly property bool opening: uiCtx.pop === "hub" && hostLoader.status === Loader.Ready
                         property int openSeq: 0
                         // critically damped spring: macOS popovers settle without overshoot (response 0.3 s open, 0.2 s close)
-                        Spring { id: hubPopOpenS; target: hubPop.opening ? 1 : 0; response: hubPop.opening ? 0.3 : 0.2; animated: !barCtx.reduceMotion }
+                        Spring { id: hubPopOpenS; target: hubPop.opening ? 1 : 0; response: hubPop.opening ? 0.3 : 0.2; epsilon: hubPop.opening ? 0.001 : 0.02; animated: !barCtx.reduceMotion }
                         readonly property real openT: hubPopOpenS.value
                         opacity: Math.max(0, Math.min(1, openT * 2.2))
                         visible: opacity > 0

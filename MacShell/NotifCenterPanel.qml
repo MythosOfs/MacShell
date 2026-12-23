@@ -38,7 +38,7 @@ Item {
                         readonly property bool merging: uiCtx.toastsShown
                         readonly property bool opening: uiCtx.pop === "notif" && hostLoader.status === Loader.Ready
                         // critically damped spring: macOS popovers settle without overshoot (response 0.32 s open, 0.22 s close)
-                        Spring { id: notifPopOpenS; target: notifPop.opening ? 1 : 0; response: notifPop.opening ? 0.32 : 0.22; animated: !barCtx.reduceMotion && !notifPop.merging }
+                        Spring { id: notifPopOpenS; target: notifPop.opening ? 1 : 0; response: notifPop.opening ? 0.32 : 0.22; epsilon: notifPop.opening ? 0.001 : 0.02; animated: !barCtx.reduceMotion && !notifPop.merging }
                         readonly property real openT: notifPopOpenS.value
                         readonly property real t: Math.max(0, Math.min(1, openT))
                         readonly property real contentT: Math.max(0, Math.min(1, (openT - 0.28) / 0.55))
