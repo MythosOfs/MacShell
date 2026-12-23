@@ -7,7 +7,7 @@ OUT=$1 BASE=$2 WIDTH=$3 MEASURE=$4; shift 4
 declare -A PIDS=()
 rc=0
 # SIGTERM: every stack cleans up after itself (awww first), wait for that
-trap 'kill -TERM "${!PIDS[@]}" 2> /dev/null; wait; exit 143' TERM INT HUP
+trap 'trap "" TERM INT HUP; kill -TERM "${!PIDS[@]}" 2> /dev/null; wait; exit 143' TERM INT HUP
 reap() {
     local pid status
     wait -n -p pid "${!PIDS[@]}"; status=$?

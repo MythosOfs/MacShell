@@ -26,11 +26,12 @@ mkdir -p "$OUT" && OUT=$(cd "$OUT" && pwd) || exit 2
 BASE=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/msh-gate-base.XXXXXX") || exit 2
 PIDS=()
 cleanup() {
+    trap '' TERM INT HUP      # a second signal must not cut the cleanup short
     if [ "${#PIDS[@]}" -gt 0 ]; then kill -TERM "${PIDS[@]}" 2> /dev/null; wait 2> /dev/null; fi
     rm -rf "$BASE"
 }
 trap cleanup EXIT
-trap 'exit 143' TERM INT HUP
+trap 'trap "" TERM INT HUP; exit 143' TERM INT HUP
 git -C "$ROOT" archive "$REF" -- MacShell shared MacLock MacPreview MacText | tar -x -C "$BASE" || exit 2
 
 T0=$SECONDS rc=0

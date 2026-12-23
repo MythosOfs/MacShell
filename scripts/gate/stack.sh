@@ -121,6 +121,7 @@ python3 -I -c 'import PIL, gi' 2> /dev/null || { echo "missing: python3 PIL / gi
 CG=$(cut -d: -f3- /proc/self/cgroup)
 W=$(mktemp -d "$HOME/.cache/msh-gate.XXXXXX"); R=$(mktemp -d /tmp/msh-gate.XXXXXX); PG=""
 cleanup() {
+    trap '' TERM INT HUP      # a second signal must not cut the cleanup short
     if [ -n "$PG" ]; then
         pkill -KILL -g "$PG" -x awww-daemon 2> /dev/null || true
         kill -KILL -- "-$PG" 2> /dev/null || true
@@ -130,7 +131,7 @@ cleanup() {
     rm -rf "$W" "$R"
 }
 trap cleanup EXIT
-trap 'exit 143' TERM INT HUP
+trap 'trap "" TERM INT HUP; exit 143' TERM INT HUP      # ignore the second signal at once
 chmod 700 "$R"; mkdir -p "$W/stubs" "$W/log" "$W/bus"
 for s in brightnessctl curl dbus-update-activation-environment ddcutil loginctl systemctl systemd-run wireplumber spd-say wtype ydotool xdotool dotool sudo pkexec pacman yay paru wpctl pactl reboot poweroff shutdown hyprlock flatpak git; do
     printf '#!/bin/sh\necho "STUB $0 $*" >&2\nexit 1\n' > "$W/stubs/$s"
