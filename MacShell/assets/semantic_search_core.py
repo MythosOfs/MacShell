@@ -469,6 +469,9 @@ def file_documents(limit: int = 800) -> list[dict]:
                     wd = _inotify_watch(ino_fd, dirpath, _IN_DIR_MASK)
                     if wd >= 0:
                         watch_dirs[wd] = dirpath
+                    else:                       # e.g. max_user_watches: without every watch each search looks for changes itself
+                        os.close(ino_fd)
+                        ino_fd = -1
                 if dirpath not in dir_docs:
                     dir_order.append(dirpath)
                     ddocs = _scan_dir_files(dirpath, old_meta, new_meta, seen, limit, len(docs))
@@ -1743,9 +1746,12 @@ def embedding_url(start_local: bool = True) -> tuple[str, str]:
     """(endpoint, cache key). Empty endpoint disables the embedding fallback.
 
     start_local=False never blocks a search on starting a server (that takes seconds): the caller answers from the
-    lexical index immediately and lets _schedule_background_embed() warm the vectors up.
+    lexical index immediately and lets _schedule_background_embed() warm the vectors up. The start holds the lock
+    for all that time, so a search does not wait for it either.
     """
-    with _EMBED["lock"]:
+    if not _EMBED["lock"].acquire(timeout=-1 if start_local else 0.05):
+        return "", ""
+    try:
         endpoint, disabled = _embed_env_state()
         if disabled:
             return "", ""
@@ -1757,6 +1763,8 @@ def embedding_url(start_local: bool = True) -> tuple[str, str]:
             return "", ""
         url = _h("_start_local_embedding_locked")()
         return (url, _EMBED["key"]) if url else ("", "")
+    finally:
+        _EMBED["lock"].release()
 
 
 _EMBED_HTTP = threading.local()

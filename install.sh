@@ -1822,6 +1822,8 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     # kept the installation in a mixed state after a rollback (BUG-212).
     [ -n "${HYPR_MAC_DIR:-}" ] && { restore_component "$HYPR_MAC_DIR" hypr-macshell || true; }
     restore_file bin "$BIN_DIR" || true
+    # otherwise the version that did not start counts as installed and the next check says "up to date"
+    [ -z "$STATE_BEFORE" ] || printf '%s\n' "$STATE_BEFORE" > "$STATE_DIR/state.env"
     [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
     return 0
 }
@@ -2366,8 +2368,10 @@ setup_python_deps() {
     fi
 }
 
+STATE_BEFORE=""
 write_state() {
     mkdir -p "$STATE_DIR"
+    STATE_BEFORE=$(cat "$STATE_DIR/state.env" 2>/dev/null || true)      # a rollback puts it back
     local iv=""
     iv=$(dir_version "$DEST")
     is_ver "$iv" || iv="$RESOLVED_VER"

@@ -3000,11 +3000,30 @@ class Recorder:
         self.started_at = 0.0
 
     def start(self) -> None:
-        self.proc = _subprocess().Popen(
-            self.cmd,
-            stdout=_subprocess().DEVNULL,
-            stderr=_subprocess().DEVNULL,           # a pipe nobody reads blocks the recorder once 64 KiB queue up
-        )
+        # The recorder must not outlive the daemon: a killed one would leave the microphone open. The kernel sends that
+        # signal when the starting *thread* ends, so a thread of its own starts the recorder and stays until it exits.
+        started = _threading().Event()
+        failed: list[BaseException] = []
+
+        def own() -> None:
+            try:
+                self.proc = _subprocess().Popen(
+                    self.cmd,
+                    stdout=_subprocess().DEVNULL,
+                    stderr=_subprocess().DEVNULL,   # a pipe nobody reads blocks the recorder once 64 KiB queue up
+                    preexec_fn=_load("ai_core").set_pdeathsig,
+                )
+            except Exception as err:  # noqa: BLE001 - raised again in the caller
+                failed.append(err)
+                return
+            finally:
+                started.set()
+            self.proc.wait()
+
+        _threading().Thread(target=own, daemon=True).start()
+        started.wait()
+        if failed:
+            raise failed[0]
         self.started_at = time.monotonic()
 
     def seconds(self) -> int:
@@ -3257,12 +3276,11 @@ class Daemon:
             rec = self.recorder
             streamer = self.streamer
             self.seconds = rec.seconds()
-            code = rec.stop()
             self.recorder = None
             self.streamer = None
             self._transcribing = rec
             self.state = "transcribing"
-            self.error = "" if code == 0 else f"recorder exited with {code}"
+            self.error = ""
         self._notify_event()
         if background:
             _threading().Thread(target=self._transcribe, args=(rec, streamer), daemon=True).start()
@@ -3274,6 +3292,10 @@ class Daemon:
         model = self.final_model or (TRANSCRIBE_NANO_MODEL if self.nano else TRANSCRIBE_MODEL)
         is_nano = self.final_nano if self.final_model else self.nano
         try:
+            code = rec.stop()           # up to 15 s, so not under the lock: status keeps answering
+            if code != 0:
+                with self.lock:
+                    self.error = f"recorder exited with {code}"
             if streamer is not None:
                 result = streamer.finalize()
             elif self.worker_client is not None and self.worker_client.ensure_running():
@@ -3292,10 +3314,10 @@ class Daemon:
                     self.transcript, mode=self.mode, source=self.source, language=self.language
                 ))
                 self._transcribing = None
-                if self.mode == "dictation":
-                    copy_to_clipboard(self.transcript)
-                    if self.auto_paste:
-                        paste_text(self.transcript)
+            if self.mode == "dictation":        # typing takes up to 30 s, so not under the lock either
+                copy_to_clipboard(self.transcript)
+                if self.auto_paste:
+                    paste_text(self.transcript)
         except Exception as err:  # noqa: BLE001 - status reports backend problems, never crashes
             with self.lock:
                 self.error = _text(err)
@@ -3375,7 +3397,7 @@ class Daemon:
         worker_client = None
         with self.lock:
             streamer, self.streamer = self.streamer, None
-            rec, self.recorder = self.recorder, None
+            rec, self.recorder = self.recorder or self._transcribing, None
             if rec:
                 try:
                     rec.stop(3)         # lets it finish the file

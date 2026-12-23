@@ -1661,6 +1661,23 @@ SELECT 1 FROM (
 ) LIMIT 1"""
 
 
+_VISION_FAILED = {}         # (id, stamp) -> (failed attempts, time of the last one)
+
+
+def _vision_pending(db):
+    """Images without a description, newest first. After three failures one rests for an hour, so that a few images
+    the model cannot handle neither keep the others waiting nor the indexer busy."""
+    now = time.monotonic()
+    for row in db.execute("SELECT id, path, stamp FROM shots_meta WHERE vision_done IS NULL ORDER BY modified DESC"):
+        tries, last = _VISION_FAILED.get((row[0], row[2]), (0, 0.0))
+        if tries < 3 or now - last > 3600:
+            yield row
+
+
+def _vision_failed(rowid, stamp):
+    _VISION_FAILED[rowid, stamp] = (_VISION_FAILED.get((rowid, stamp), (0, 0.0))[0] + 1, time.monotonic())
+
+
 def _process_media(db, port, rename_since_ms, languages, state=None):
     sub = _mod("subprocess")
     wrote = 0
@@ -1699,8 +1716,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
     if port:
         import http.client
         vision = "on"
-        pending = db.execute("""SELECT id, path, stamp FROM shots_meta
-            WHERE vision_done IS NULL ORDER BY modified DESC LIMIT 8""").fetchall()
+        pending = [row for _, row in zip(range(8), _vision_pending(db))]
         if pending:
             # One /proc ownership check and one keep-alive HTTP connection per batch.
             owner_ok = _h("_port_owned_by_current_uid")(port)
@@ -1731,8 +1747,10 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
                     described += 1
                     continue  # A permanently rejected image must not block the queue. OCR remains searchable.
                 except (KeyError, IndexError, TypeError, ValueError, sub.SubprocessError):
+                    _vision_failed(rowid, stamp)
                     continue  # Bad/incomplete vision result: leave vision_done NULL so it is retried next pass.
                 except TimeoutError:
+                    _vision_failed(rowid, stamp)
                     break  # Give the local model time to finish before requesting the next image; retry next pass.
                 except (OSError, http.client.HTTPException):
                     vision = "unavailable"
@@ -1755,7 +1773,7 @@ def _process_media(db, port, rename_since_ms, languages, state=None):
     pending = False
     if languages and db.execute(_OCR_PENDING_EXISTS_SQL, (languages, languages)).fetchone():
         pending = True
-    if vision == "on" and db.execute("SELECT 1 FROM shots_meta WHERE vision_done IS NULL LIMIT 1").fetchone():
+    if vision == "on" and next(_vision_pending(db), None):
         pending = True
     return vision, pending, {"wrote": wrote, "described": described}
 
