@@ -157,9 +157,12 @@ Scope {
         // a window built by a Loader would inherit the Loader's window as transient parent and never get mapped
         transientParent: null
 
-        onVisibleChanged: if (visible) { root.refresh(); mapSeen = false; floatTries = 0; floatTimer.restart(); }
+        onVisibleChanged: if (visible) { root.refresh(); mapSeen = false; floatTries = 0; focusPending = true; floatTimer.restart(); }
         property int floatTries: 0
         property bool mapSeen: false
+        // focus is asked for once, when the window opens: a later resize (UI scale, growing content) re-runs the float
+        // pass and must not pull the focus back to this window
+        property bool focusPending: false
         Connections {
             target: root.hub && root.hub.hyprWindowEvent ? root.hub : null
             function onHyprWindowEvent(name, data) {
@@ -190,7 +193,10 @@ Scope {
                 Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
                 // a menu-launched window does not take focus from the app that was in front: ask Hyprland for it
                 // once this window is actually mapped, not before (requestActivate on the Loader's window is too early)
-                Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
+                if (win.focusPending) {
+                    win.focusPending = false;
+                    Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
+                }
                 win.floatTries = 0;
                 stop();
             }

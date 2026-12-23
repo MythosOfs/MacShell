@@ -78,9 +78,12 @@ Item {
                                                                   capLocal.width * capS, capLocal.height * capS)
                         // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
                         // and costs a quarter of the GPU work and VRAM (same rule as the bar/dock backdrops and the widgets)
-                        // the panel's own backdrop is frosted harder than the global glass blur: at 5 px a 13 px
-                        // desktop icon label behind the panel stayed legible through the slab and the tiles
-                        readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 18)
+                        // The panel's own backdrop is frosted far harder than the global glass blur. The capture is the
+                        // screen, i.e. it contains the desktop icons: at the global 5 px, and even at 28 px, a desktop
+                        // icon cell plus its file name stayed legible through the slab and the tiles. Measured with an
+                        // icon cell right behind the Now Playing tile: the panel changed by up to 78 grey levels (blob of
+                        // 2000 pixels > 20) at 18, 30 at 64 and 15 at 96 - below one percent of contrast, i.e. gone.
+                        readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 96)
                         readonly property real ds: cc.bb >= 8 ? 0.5 : 1.0
                         Timer {
                             id: ccRefresh

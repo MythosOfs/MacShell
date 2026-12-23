@@ -192,7 +192,7 @@ Window {
             root.registerSettingsRule(false);
             if (root.bar) { root.bar.updateDialogOpen = root.bar.updateState === "available"; updateCheckDelay.restart(); }
             if (!faceProbe.running) faceProbe.running = true;
-            showNormal(); applyScaledSize(); userMoved = false; floatTries = 0; floatTimer.restart();
+            showNormal(); applyScaledSize(); userMoved = false; floatTries = 0; focusPending = true; floatTimer.restart();
             if (root.glassState === "idle") root.startGlass();
             windowFrame.forceActiveFocus();
         } else {
@@ -202,6 +202,8 @@ Window {
     }
     property int floatTries: 0
     property bool userMoved: false
+    // focus once per open: a UI-scale change restarts the float pass and must not steal focus again
+    property bool focusPending: false
     readonly property int maxScreenW: {
         var fm = Hyprland.focusedMonitor;
         if (fm && fm.width > 0) return Math.round(fm.width / (fm.scale || 1));
@@ -277,8 +279,11 @@ Window {
             Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
             Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
-            // opened from the apple menu or the Dock over another app: focus it here, after it is mapped
-            Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
+            // opened from the apple menu or the Dock over another app: focus it here, after it is mapped (once per open)
+            if (prefsWindow.focusPending) {
+                prefsWindow.focusPending = false;
+                Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
+            }
             stop();
         }
     }

@@ -50,6 +50,17 @@ class FocusAfterMenuActionTest(unittest.TestCase):
     def test_settings_window_focuses_after_it_is_mapped(self):
         self.assert_focus_after_center("SettingsWindow.qml")
 
+    def test_focus_is_asked_for_once_per_open_not_on_resize(self):
+        about = read(SHELL / "AboutApp.qml")
+        self.assertIn("property bool focusPending: false", about)
+        self.assertRegex(about, r"onVisibleChanged: if \(visible\) \{[^}]*focusPending = true")
+        self.assertIn("if (win.focusPending) {", about, "a later resize/UI-scale change must not focus the window again")
+        prefs = read(SHELL / "SettingsWindow.qml")
+        self.assertRegex(prefs, r"property bool userMoved: false\n    //[^\n]*\n    property bool focusPending: false")
+        self.assertRegex(prefs, r"showNormal\(\); applyScaledSize\(\); userMoved = false; floatTries = 0; focusPending = true")
+        self.assertIn("if (prefsWindow.focusPending) {", prefs,
+                      "onUiSChanged restarts the float timer: it must not pull the focus back")
+
     def test_dock_reopening_an_already_visible_settings_window_focuses_it(self):
         src = read(SHELL / "MacDock.qml")
         body = block_after(src, "function openPrefs(pane)", 1400)
@@ -220,8 +231,8 @@ class ControlCenterBackplateTest(unittest.TestCase):
 
     def test_panel_backdrop_is_frosted_hard_enough(self):
         src = read(SHELL / "ControlCenterPanel.qml")
-        self.assertIn("readonly property real bb: Math.max(ccg.blur * ccg.blurMul, 18)", src,
-                      "the panel backdrop needs a blur floor so small desktop labels behind it are broken up")
+        self.assertRegex(src, r"readonly property real bb: Math\.max\(ccg\.blur \* ccg\.blurMul, (?:8[0-9]|9[0-9]|[1-9]\d{2,})\)",
+                         "the panel backdrop needs a blur floor high enough to break a desktop icon cell and its label")
         self.assertIn("cc.bb * cc.ds * 1.4 / 64.0", src)
         self.assertNotIn("(ccg.blur * ccg.blurMul) * cc.ds * 1.4 / 64.0", src)
 

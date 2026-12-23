@@ -1898,27 +1898,85 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     px0, py0, px1, py1 = panel
     sc.info["cc_panel"] = panel
     sc.check("Control Center panel visible", True, sc.info["cc_panel"])
+    # Blocker: a desktop icon behind the panel must not show through the glass. The probe file is added while the
+    # Control Center stays open: only the pixels behind the panel may change, and not in a readable amount.
+    import numpy as np
+    probe = ctx.W / "home/Desktop/Item705 CC Bleed Probe.txt"
+    if probe.exists():
+        probe.unlink()
+    time.sleep(3.2)
+    without_icon = ctx.grab(CC_BOX)
+    probe.write_text("x\n")
+    time.sleep(3.8)
+    with_icon = ctx.grab(CC_BOX)
+    da = np.asarray(without_icon.convert("L"), dtype=np.float32)
+    db = np.asarray(with_icon.convert("L"), dtype=np.float32)
+    d = np.abs(da - db)
+    ix0, iy0, ix1, iy1 = max(0, px0 - CC_BOX[0] + 8), max(0, py0 - CC_BOX[1] + 8), px1 - CC_BOX[0] - 8, py1 - CC_BOX[1] - 8
+    inner = d[iy0:iy1, ix0:ix1]
+    strong = int((inner > 20).sum())
+    sc.info["cc_icon_bleed"] = {"panel_mean_diff": round(float(inner.mean()), 3),
+                                "panel_max_diff": float(inner.max()),
+                                "pixels_gt20": strong,
+                                "frame_mean_diff": round(float(d.mean()), 3)}
+    sc.shot("controlcenter-icon-behind", CC_BOX)
+    sc.check("a desktop icon behind the Control Center does not show through the glass",
+             float(inner.max()) <= 20 and strong == 0, sc.info["cc_icon_bleed"])
     # the matte backplate sits 12 px around the controls, so the panel needs that much room to the screen edge
-    # (measured on the rendered pixels, not on the QML source); screenshots in dark and light with a desktop icon
-    # directly under the panel, where R9 saw desktop icons and file names through the tiles
-    (ctx.W / "home/Desktop/Item705 CC Bleed Probe.txt").write_text("x\n")
-    time.sleep(3.5)
+    # (measured on the rendered pixels, not on the QML source); screenshots in dark and light, with the icon behind it.
+    # The shell only reads settings.json at load and via its own writer, so a theme switch has to reload the config.
     bar_cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
     orig_cfg = bar_cfg.read_text() if bar_cfg.exists() else "{}\n"
+    shell_cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/shell.qml"
+
+    def reload_shell():
+        loads = sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln)
+        with open(shell_cfg, "a") as f:
+            f.write("\n// e2e cc theme probe\n")
+        up = ctx.wait(lambda: sum(1 for ln in ctx.log_since(0) if "Configuration Loaded" in ln) > loads, 25.0, 0.05)[0]
+        back = ctx.wait(lambda: sum(1 for x in ctx.layers() if x["namespace"] in ("macbar", "macdock")) == 2, 25.0, 0.05)[0]
+        time.sleep(1.5)
+        return bool(up and back)
+
+    def measure_mode(tag):
+        if not ctx.menu_open():
+            ctx.inp.click(cc_x, 14)
+            ctx.wait(ctx.menu_open, 3.0)
+            time.sleep(1.2)
+        img = ctx.grab(CC_BOX)
+        pnl = measure_cc_panel(ctx, base, img) or panel
+        sc.info[f"cc_panel_{tag}"] = pnl
+        lum = np.asarray(img.convert("L"), dtype=np.float32)[max(0, py0 - CC_BOX[1]) + 12:py1 - CC_BOX[1] - 12,
+                                                             max(0, px0 - CC_BOX[0]) + 12:px1 - CC_BOX[0] - 12]
+        sc.info[f"cc_luma_{tag}"] = round(float(lum.mean()), 1)
+        sc.shot(f"controlcenter-{tag}", CC_BOX)
+        sc.shot(f"controlcenter-{tag}-full", (0, 0, SW, SH))
+        sc.check(f"Control Center backplate keeps a margin to the right screen edge ({tag})",
+                 bool(pnl) and pnl[2] <= SW - 8, pnl)
+        return img
+
+    shots = {}
     try:
-        for mode in ("dark", "light"):
-            bar_cfg.write_text(json.dumps(dict(json.loads(orig_cfg), darkMode=mode == "dark")) + "\n")
-            time.sleep(1.3)
-            shot_region = ctx.grab(CC_BOX)
-            pnl = measure_cc_panel(ctx, base, shot_region)
-            sc.info[f"cc_panel_{mode}"] = pnl
-            sc.shot(f"controlcenter-{mode}", CC_BOX)
-            sc.shot(f"controlcenter-{mode}-full", (0, 0, SW, SH))
-            sc.check(f"Control Center backplate keeps a margin to the right screen edge ({mode})",
-                     bool(pnl) and pnl[2] <= SW - 8, pnl)
+        shots["dark"] = measure_mode("dark")
+        bar_cfg.write_text(json.dumps(dict(json.loads(orig_cfg), darkMode=False, appearanceMode="light")) + "\n")
+        sc.check("shell reloads for the light Control Center screenshot", reload_shell())
+        shots["light"] = measure_mode("light")
+        sc.info["cc_dark_light_diff"] = ctx.diff(shots["dark"], shots["light"])
+        sc.check("Control Center really turns light: light panel is clearly brighter than dark",
+                 sc.info["cc_luma_light"] >= sc.info["cc_luma_dark"] + 40,
+                 f"dark={sc.info['cc_luma_dark']} light={sc.info['cc_luma_light']}")
+        sc.check("dark and light Control Center screenshots differ clearly",
+                 sc.info["cc_dark_light_diff"] > 5000, sc.info["cc_dark_light_diff"])
     finally:
         bar_cfg.write_text(orig_cfg)
-        time.sleep(0.8)
+        reload_shell()
+        probe.unlink(missing_ok=True)
+        time.sleep(1.5)
+    # the reload closed the panel: open it again for the toggle/slider part below
+    if not ctx.menu_open():
+        ctx.inp.click(cc_x, 14)
+        ctx.wait(ctx.menu_open, 3.0)
+        time.sleep(1.0)
     # toggle: the Focus tile (row 3, middle; no system tool behind it)
     stub = ctx.W / "log" / "stubs.log"
     pre_stub = stub.read_text() if stub.exists() else ""
