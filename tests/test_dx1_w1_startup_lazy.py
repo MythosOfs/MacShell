@@ -61,7 +61,7 @@ def startup_set(files: dict[str, str]) -> set[str]:
     names = "|".join(sorted(files, key=len, reverse=True))
     edge = re.compile(r"(?<![\w.])(%s)\s*\{|\bas\s+(%s)\b" % (names, names))
     code = {stem: strip_code(src) for stem, src in files.items()}
-    seen, todo = set(), ["shell"]
+    seen, todo = set(), ["shell", "ShellMain"]  # shell.qml loads ShellMain.qml by URL
     while todo:
         stem = todo.pop()
         if stem in seen:
@@ -108,7 +108,7 @@ class LazyWiringTests(unittest.TestCase):
         self.assertNotRegex(strip_code(read("WritingTools")), r"\bas\s+WritingToolsWindow\b")
 
     def test_shell_modules_are_url_loaders(self):
-        shell = read("shell")
+        shell = read("ShellMain")
         self.assertRegex(shell, r"component Module: Loader \{\s*active: false\s*\}")
         for lid, file in (("desktopL", "Desktop"), ("mcL", "MissionControl"), ("writingL", "WritingTools"), ("ecoL", "EcosystemApps")):
             self.assertRegex(shell, r'Module \{ id: %s; Component\.onCompleted: %s\.setSource\(Qt\.resolvedUrl\("%s\.qml"\), \{ hub: sharedHub \}\)'
@@ -293,7 +293,7 @@ class PostFirstFrameStagingTests(unittest.TestCase):
             self.assertGreaterEqual(b - a, 70, f"two modules in one step: {log}")
 
     def shell_stage(self, early=""):
-        shell = read("shell")
+        shell = read("ShellMain")
         code = block(shell, "property int moduleStage:", "shell.qml") + block(shell, "property bool clockWanted:", "shell.qml")
         return stage_log(code, "shellRoot", SHELL_MODULES, early)
 
@@ -396,7 +396,7 @@ class MissionControlIdleUnloadTests(unittest.TestCase):
         return run_qml(MC_HARNESS % {"code": code}, "MC")
 
     def test_mission_control_unloads_a_minute_after_it_closes(self):
-        code = block(read("shell"), "Timer {\n        id: mcIdleUnload", "shell.qml")
+        code = block(read("ShellMain"), "Timer {\n        id: mcIdleUnload", "shell.qml")
         self.assertIn("interval: 60000", code)
         # same timer at 200 ms: the reopen at 100 ms cancels the first countdown, the close at 400 ms unloads at 600 ms
         self.assertEqual(self.unload_trace(code.replace("interval: 60000", "interval: 200")), "true false")
@@ -437,14 +437,14 @@ class ClockOnDemandTests(unittest.TestCase):
     }
 
     def test_clock_is_wanted_only_with_something_to_keep(self):
-        m = re.search(r"id: clockState\n.*?onLoaded: (\{.*?^        \})\n", read("shell"), re.S | re.M)
+        m = re.search(r"id: clockState\n.*?onLoaded: (\{.*?^        \})\n", read("ShellMain"), re.S | re.M)
         self.assertIsNotNone(m, "clockState FileView onLoaded not found in shell.qml")
         import json
         out = run_qml(CLOCK_HARNESS % {"body": m.group(1), "cases": json.dumps(list(self.CASES))}, "CLOCK")
         self.assertEqual(out, "".join(str(v) for v in self.CASES.values()))
 
     def test_hub_clock_calls_load_the_module(self):
-        shell = read("shell")
+        shell = read("ShellMain")
         self.assertRegex(shell, r"property var clock: clockL\.item \|\| \(\{")
         for fn in ("open", "startTimer"):
             self.assertIn("%s: (...a) => shellRoot.mod(clockL).%s(...a)" % (fn, fn), shell)

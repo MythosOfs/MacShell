@@ -26,6 +26,7 @@ Item {
         property real ringW: 0              // width (px) of the thin border line along the edge, 0 = none
         property real grain: 0.03
         property real blur: 5               // backdrop blur radius, px (settings slider)
+        property bool halfRes: false        // the backdrop itself only has half the resolution (Backdrop.ts): blurring it any larger gains nothing
         property bool debug: false
         // Menus that are drawn scaled by the bar size (barPopupScale, around their top-left corner) pass that scale here: the glass shaders
         // position everything in the slab's own UNSCALED coordinates, but the backdrop that is captured has to be the region that really
@@ -55,7 +56,7 @@ Item {
                 readonly property real p: LiquidGlass.SHADER_PAD     // shader padding (drop shadow)
                 // a Gaussian blur of 8 px or more doesn't need full resolution: blurring at half size is visually identical
                 // and costs a quarter of the GPU work, every frame
-                readonly property real ds: g.blur >= 8 ? 0.5 : 1.0
+                readonly property real ds: g.blur >= 8 || g.halfRes ? 0.5 : 1.0
                 readonly property real bn: g.blur * 1.4 * ds / 64.0     // blur amount in MultiEffect units (at the reduced size)
                 // Resize refresh (same method as the Control Center): after a menu-bar size change the capture is detached for a moment
                 // (glassFlip), re-attached, and every stage of the glass is told to re-render.

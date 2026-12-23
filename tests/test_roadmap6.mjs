@@ -35,7 +35,7 @@ const up = SP.parseUpdatesCount("linux 7.3.5-1 -> 7.3.5-2\nmesa 25.0 -> 25.1\n")
 assert.equal(up.count, 2);
 
 // Wiring assertions
-const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 for (const t of ["capture", "forcequit", "activity", "polkit"]) {
     assert.ok(shell.includes(`target: "${t}"`), `shell.qml missing IPC target ${t}`);
 }

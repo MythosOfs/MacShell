@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const shell = read("MacShell/shell.qml");
+const shell = read("MacShell/ShellMain.qml");
 const bar = read("MacShell/MacBar.qml");
 const settings = Object.values(loadSources()).join("\n");
 

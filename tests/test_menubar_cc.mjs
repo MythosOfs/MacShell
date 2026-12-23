@@ -214,7 +214,7 @@ assert.ok(settingsWin.includes("live: prefsWindow.visible && root.settingsGlass"
 assert.ok(settingsWin.includes("Focus Profiles"), "SettingsWindow Focus Profiles UI missing");
 assert.ok(settingsWin.includes("Automatically hide and show the menu bar"), "SettingsWindow Auto-hide UI missing");
 
-const shellQml = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shellQml = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 assert.ok(shellQml.includes('target: "focus"') && shellQml.includes('target: "menubar"'), "shell.qml focus/menubar IPC handlers missing");
 
 console.log("ok");

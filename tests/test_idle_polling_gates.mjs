@@ -67,7 +67,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 {
     const { readFileSync: rf } = await import("node:fs");
     const barSrc = readBar();
-    const shellSrc = rf(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+    const shellSrc = rf(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
     const tickAt = barSrc.indexOf("interval: 30000");
     assert.notEqual(tickAt, -1, "30 s accent timer missing");
     const tick = barSrc.slice(tickAt, barSrc.indexOf("\n", tickAt));
@@ -149,14 +149,14 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const calQml = rf("../MacShell/CalendarWidget.qml");
     const clockQml = rf("../MacShell/ClockApp.qml");
     const lockScreenQml = rf("../MacLock/LockScreen.qml");
-    const shellQml = rf("../MacShell/shell.qml");
+    const shellQml = rf("../MacShell/ShellMain.qml");
     const barQml = readBar();
     const dockQml = rf("../MacShell/MacDock.qml") + "\n" + rf("../MacShell/DockGlass.qml");
     const settingsQml = Object.values(loadSources()).join("\n");
 
     // 1a-1 / 1a-2 / 1a-6: MALLOC_CONF THP mitigation on startup paths + env template
-    assert.match(installSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0\}"$/m);
-    assert.match(installSh, /^#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0$/m);
+    assert.match(installSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2,tcache_max:4096\}"$/m);
+    assert.match(installSh, /^#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2,tcache_max:4096$/m);
     assert.match(greeterSh, /^export MALLOC_CONF="\$\{MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled\}"$/m);
     assert.ok(greeterSh.indexOf("export MALLOC_CONF=") < greeterSh.indexOf('[ -r "$STATE/env" ]'), "greeter MALLOC_CONF must be set before sourcing $STATE/env");
 

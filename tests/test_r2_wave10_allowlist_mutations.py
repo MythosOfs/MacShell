@@ -93,7 +93,7 @@ class TestR2Wave10AllowlistMutations(unittest.TestCase):
     # ── Allowlist integrity gate ─────────────────────────────────────────────
     def test_allowlist_reduced_and_strictly_pinned(self) -> None:
         entries = json.loads(tri.ALLOWLIST_PATH.read_text(encoding="utf-8"))
-        self.assertEqual(len(entries), 28, f"allowlist must be exactly 28 entries, got {len(entries)}")
+        self.assertEqual(len(entries), 29, f"allowlist must be exactly 29 entries, got {len(entries)}")
         self.assertEqual(len(entries), tri.EXPECTED_ALLOWLIST_COUNT)
         wrappers = [(e["file"], e["object_type"], e["property"], e["expr_preview"]) for e in entries if ".fileUrl(" in e.get("expr_preview", "")]
         self.assertEqual(wrappers, [], "FileUrl.fromPath conversions must remove every wrapper allowlist entry")

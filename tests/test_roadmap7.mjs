@@ -44,7 +44,7 @@ assert.equal(ECO.parentDir("/home/u/Documents"), "/home/u");
 assert.equal(ECO.parentDir("/"), "/");
 
 // Wiring checks
-const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 for (const t of ["continuity", "timemachine", "finder"]) {
     assert.ok(shell.includes(`target: "${t}"`), `shell.qml missing IPC target ${t}`);
 }

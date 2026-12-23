@@ -14,7 +14,7 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-SHELL_QML = ROOT / "MacShell" / "shell.qml"
+SHELL_QML = ROOT / "MacShell" / "ShellMain.qml"
 
 
 def _extract_command(marker: str) -> str:

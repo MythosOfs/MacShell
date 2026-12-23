@@ -170,7 +170,7 @@ assert.ok(!/var m = root\.trashProbes;\s*m\[/.test(dockQml),
 assert.ok(/Component\.onCompleted:[\s\S]*?root\.trashProbes = m;/.test(dockQml), "a new surface must publish a new map");
 
 // A manual recovery path exists (safe for a running instance once the shell is restarted on this build).
-const shellQml = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shellQml = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 assert.ok(/function unstick\(\): void \{ macDock\.unstickDocks\(\); \}/.test(shellQml),
     "ipc dock unstick must reconcile the real cursor on demand");
 assert.ok(/function reset\(\): void \{ macDock\.resetDockLatches\(\); \}/.test(shellQml),

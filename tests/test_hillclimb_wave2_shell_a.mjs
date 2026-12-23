@@ -5,7 +5,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 
-const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 
 function block(src, from) {
     const open = src.indexOf("{", from);

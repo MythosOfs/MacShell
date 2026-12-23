@@ -14,7 +14,7 @@ const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, 
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
 const bar = ["MacBar.qml", "MacBarScreen.qml", "BarLiveActivities.qml", "SpotlightWindow.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : read(`../MacShell/${f}`)).join("\n");
-const shell = read("../MacShell/shell.qml");
+const shell = read("../MacShell/ShellMain.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
 

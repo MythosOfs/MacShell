@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import vm from "node:vm";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const shellSrc = read("MacShell/shell.qml");
+const shellSrc = read("MacShell/ShellMain.qml");
 const wmSrc = read("MacShell/WindowMgmt.qml");
 const mcSrc = read("MacShell/MissionControl.qml");
 const hubSrc = read("MacShell/MacHub.qml");

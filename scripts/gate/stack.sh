@@ -194,7 +194,9 @@ cat > "$W/bus.conf" << EOF
 <policy context="default"><allow send_destination="*" eavesdrop="true"/><allow eavesdrop="true"/><allow own="*"/></policy></busconfig>
 EOF
 set +e
-setsid -w env -i HOME="$Hm" USER="$USER" LANG=C.UTF-8 PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
+# the allocator settings this revision's own start script gives the shell
+MC=$(sed -n 's/^export MALLOC_CONF="${MALLOC_CONF:-\(.*\)}"$/\1/p' "$SRC/../install.sh" | head -n 1)
+setsid -w env -i HOME="$Hm" USER="$USER" LANG=C.UTF-8 MALLOC_CONF="$MC" PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
   GATE_MODE="$GATE_MODE" GATE_MEASURE="${GATE_MEASURE:-0}" FBO_Y="${FBO_Y:-}" \
   XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$C" XDG_DATA_HOME="$Hm/.local/share" XDG_CACHE_HOME="$Hm/.cache" \
   XDG_STATE_HOME="$Hm/.local/state" XDG_DATA_DIRS=/usr/local/share:/usr/share \

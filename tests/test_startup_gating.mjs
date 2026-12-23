@@ -71,7 +71,7 @@ assert.match(bar, /onVisibleChanged: if \(visible\) \{ barCtx\.refreshKbBrightne
 for (const fn of ["refreshKbBrightness", "refreshAirDrop"]) assert.match(bar, new RegExp(`function ${fn}\\(`));
 
 // ── R4-5: one wallpaper probe in shell.qml; the bar only consumes its live path (awww-first, as before) ──
-const shell = read("shell.qml");
+const shell = read("ShellMain.qml");
 assert.match(shell, /wallpaper\.live/);
 assert.doesNotMatch(bar, /awwwQueryProc/);
 const dom = block(bar, "readonly property string dominantWallpaperPath");

@@ -99,9 +99,9 @@ for (const rel of [
     assert.match(ls, /id:\s*covOldSrc[\s\S]*?sourceItem:\s*\(ls\.isPrimary\s*&&\s*(?:ls\.shown\s*&&\s*)?ls\.coverProg\s*<\s*1\)\s*\?\s*ls\.coverOld\s*:\s*null[\s\S]*?live:\s*ls\.isPrimary\s*&&\s*(?:ls\.shown\s*&&\s*)?ls\.coverProg\s*<\s*1/);
 }
 
-// 4. MacShell/shell.qml ipcBroken re-probing with exponential backoff
+// 4. MacShell/ShellMain.qml ipcBroken re-probing with exponential backoff
 {
-    const sh = read("MacShell/shell.qml");
+    const sh = read("MacShell/ShellMain.qml");
     assert.match(sh, /property int ipcFailCount:\s*0/);
     assert.match(sh, /readonly property int ipcRetryMs:\s*Math\.min\(60000,\s*2000\s*\*\s*Math\.pow\(2,/);
     assert.match(sh, /id:\s*ipcProbeT[\s\S]*?interval:\s*sharedHub\.ipcRetryMs[\s\S]*?onTriggered:\s*sharedHub\.ipcBroken\s*=\s*false/);

@@ -110,7 +110,7 @@ function extractQmlFunction(src, fnName) {
 
     // IPC must only accept fixed action IDs, never a caller-supplied command line
     assert.ok(pk.includes("function promptAction(action, msg)"), "PolkitAuth must expose promptAction for IPC");
-    assert.match(read("MacShell/shell.qml"), /target: "polkit"[\s\S]*?promptAction\(action, msg\)/,
+    assert.match(read("MacShell/ShellMain.qml"), /target: "polkit"[\s\S]*?promptAction\(action, msg\)/,
         "polkit IPC must route through promptAction, not prompt(msg, cmd)");
 
     // classifySudoError must not treat any PAM line as a locked account

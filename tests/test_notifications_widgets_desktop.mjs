@@ -98,7 +98,7 @@ assert.ok(/onCanceled: if \(dragged\) \{ dragged = false; clipGhost\.drop\(false
 assert.ok(/Component\.onDestruction: if \(dragged\) clipGhost\.drop\(false\)/.test(bar),
     "clipboard drag MouseArea missing Component.onDestruction ghost drop");
 
-const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 assert.ok(shell.includes("QuickLook") && shell.includes('target: "quicklook"'), "QuickLook shell wiring missing");
 
 console.log("ok");

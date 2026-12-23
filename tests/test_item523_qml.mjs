@@ -24,7 +24,7 @@ assert.match(fn(sc, "cancelAsk"), /sendClient\(\{ op: "cancel"/, "Escape sends c
 assert.match(fn(sc, "ask"), /if \(asking\) \{[^}]*sendClient\(\{ op: "cancel"/, "a fast-path answer cancels the running question");
 
 // Transcription: only source / mode values the helper accepts reach it or the saved settings.
-const shell = read("MacShell/shell.qml");
+const shell = read("MacShell/ShellMain.qml");
 const ipc = shell.slice(shell.indexOf('target: "transcribe"'), shell.indexOf('target: "about"'));
 assert.match(ipc, /function source\(name: string\)[^\n]*name === "mic" \|\| name === "system"/, "IPC source is validated");
 assert.match(ipc, /function mode\(name: string\)[^\n]*name === "note" \|\| name === "dictation"/, "IPC mode is validated");

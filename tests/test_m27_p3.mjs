@@ -66,7 +66,7 @@ assert.equal((dock.match(/minimizeToAppIcon/g) || []).length >= 8, true);
 assert.match(dock, /"minimizeSpeed", "minimizeToAppIcon"/, "setting is loaded");
 assert.match(dock, /"minimizeToAppIcon"/, "setting is persisted via settingKeys");
 assert.match(dock, /if \(!minimizeToAppIcon && addr\) return p\.winRect\(addr\) \|\| p\.slotRect\(\)/, "genie aims at the window's tile");
-assert.match(read("MacShell/shell.qml"), /dockTargetRect\(m, appId, norm\)[\s\S]*dockTargetRect\(m, appId, norm\)/, "minimize and restore pass the window");
+assert.match(read("MacShell/ShellMain.qml"), /dockTargetRect\(m, appId, norm\)[\s\S]*dockTargetRect\(m, appId, norm\)/, "minimize and restore pass the window");
 assert.match(settings, /Minimize windows into application icon"[\s\S]{0,400}root\.minimizeToAppIcon = v/, "settings toggle");
 
 // ── P3-3 Control Center "Suggested" ──

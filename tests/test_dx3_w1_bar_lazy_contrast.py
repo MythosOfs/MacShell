@@ -12,7 +12,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 BAR = QML / "MacBar.qml"
-SHELL = QML / "shell.qml"
+SHELL = QML / "ShellMain.qml"
 QML_TOOL = Path("/usr/lib/qt6/bin/qml")
 
 BACKENDS = {

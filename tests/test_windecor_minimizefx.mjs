@@ -4,7 +4,7 @@ import { readFileSync } from "node:fs";
 import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
-const shellQml = read("../MacShell/shell.qml");
+const shellQml = read("../MacShell/ShellMain.qml");
 const decorQml = read("../MacShell/WindowDecor.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");
 const safeCapQml = read("../MacShell/SafeCapture.qml");

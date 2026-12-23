@@ -122,7 +122,7 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
     assert.match(wmQml, /property string revealedScreen:\s*""/, "WindowMgmt tracks revealedScreen");
     assert.match(wmQml, /WM\.filterScreensByName\(Quickshell\.screens,\s*root\.revealedScreen\)/, "Desktop-reveal Variants filters to revealedScreen");
 
-    const shellQml = read("MacShell/shell.qml");
+    const shellQml = read("MacShell/ShellMain.qml");
     assert.match(shellQml, /en === "monitoradded"\s*\|\|\s*en === "monitoraddedv2"\s*\|\|\s*en === "monitorremoved"\s*\|\|\s*en === "monitorremovedv2"/, "shell.qml handles monitoradded/removed events");
     assert.match(shellQml, /sharedHub\.kickGeo\(\)/, "shell.qml triggers kickGeo on monitor hotplug");
 

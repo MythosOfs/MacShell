@@ -1111,6 +1111,7 @@ Scope {
                         width: ui.width
                         height: barRef.barH
                         backdrop: ui.glassSrc
+                        halfRes: barRef.glassBlur >= 4 && win.devicePixelRatio <= 1
                         shaderUrl: barRef.glassShaderUrl
                         liquid: barRef.liquidActive
                         dark: !barRef.barTextDark

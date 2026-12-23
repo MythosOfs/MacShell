@@ -32,7 +32,7 @@ cleanup() {
 }
 trap cleanup EXIT
 trap 'trap "" TERM INT HUP; exit 143' TERM INT HUP
-git -C "$ROOT" archive "$REF" -- MacShell shared MacLock MacPreview MacText | tar -x -C "$BASE" || exit 2
+git -C "$ROOT" archive "$REF" -- install.sh MacShell shared MacLock MacPreview MacText | tar -x -C "$BASE" || exit 2
 
 T0=$SECONDS rc=0
 note() { echo "[$(date +%T) +$((SECONDS - T0))s load=$(cut -d' ' -f1 /proc/loadavg)] $*" | tee -a "$OUT/progress.txt"; }

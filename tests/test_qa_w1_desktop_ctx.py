@@ -68,7 +68,7 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertIn("Component.onDestruction", desk)
         self.assertIn('hl.dsp.exec_cmd("qs -c MacShell ipc call desktopmenu menu")', desk)
         # the IPC target must not collide with shell.qml's "desktop" handler (duplicate targets: only one registers)
-        self.assertEqual(read("shell.qml").count('target: "desktopmenu"'), 0)
+        self.assertEqual(read("ShellMain.qml").count('target: "desktopmenu"'), 0)
         self.assertNotIn("mouse:272", desk)
         self.assertIn("readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing", desk)
         self.assertIn('target: "desktopmenu"', desk)

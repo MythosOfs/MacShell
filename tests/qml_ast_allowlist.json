@@ -390,5 +390,19 @@
     "expected_count": 1,
     "expr_preview": "barRef.swIcon(swCell.modelData)",
     "reason": "UI/data Image.source binding in WindowSwitcherPanel.qml (bind:source)"
+  },
+  {
+    "file": "MacShell/shell.qml",
+    "object_type": "Loader",
+    "enclosing_scope": "bind:source",
+    "scope_sha256": "b3d3762d27406fe05d1a2e885d32f0712251dbf3587183c0f9b2bdf1bcac16d7",
+    "target_type": "Loader",
+    "kind": "BIND",
+    "property": "source",
+    "expr_sha256": "875bd0659b57e2b2657d9d86aa423ec20691483e0074b1ad1141a0c1e5a9dd8d",
+    "rhs_deps_sha256": "none",
+    "expected_count": 1,
+    "expr_preview": "FileUrl.fromPath(Quickshell.shellPath(\"\")) + \"ShellMain.qml\"",
+    "reason": "entry stub loads this config's own ShellMain.qml (fixed name, own directory) by file: URL, so Qt's QML disk cache applies"
   }
 ]

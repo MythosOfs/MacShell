@@ -9,7 +9,7 @@ const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const wmJsSrc = read("../MacShell/WindowMgmt.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const wmQml = read("../MacShell/WindowMgmt.qml");
 const mcQml = read("../MacShell/MissionControl.qml");
-const shellQml = read("../MacShell/shell.qml");
+const shellQml = read("../MacShell/ShellMain.qml");
 const decorQml = read("../MacShell/WindowDecor.qml");
 const barQml = qmlSource("MacBar.qml") + "\n" + read("../MacShell/MacBarScreen.qml");
 const dockQml = qmlSource("MacDock.qml") + "\n" + read("../MacShell/DockBackdrop.qml") + "\n" + read("../MacShell/DockGlass.qml");

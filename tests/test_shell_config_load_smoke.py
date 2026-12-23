@@ -29,6 +29,7 @@ LOAD_ERROR_RE = re.compile(
     r"|[Ff]ailed to load component|Unknown component",
 )
 LOAD_TIMEOUT_S = 20.0
+ODD_NAME = "Mac Shell#1%3F"
 # the greeter config is MacLock's folder + MacGreeter on top (install.sh --login-screen); the repo copy is only the delta
 GREETER_FROM_LOCK_REMOVE = ("shell.qml", "lock-via-ipc.sh", "enable-sleep-lock.sh", "build-shaders.sh",
                              "hyprland.lua", "README.md", "spotify-canvas.py", "genius-lyrics.py", ".gitkeep")
@@ -153,8 +154,8 @@ def start_compositor(lab: Path):
         raise
 
 
-def load_config(name: str, lab: Path) -> tuple[bool, str]:
-    """Start the config, wait for "Configuration Loaded", stop it again."""
+def load_config(name: str, lab: Path, until_exit: bool = False) -> tuple[bool, str]:
+    """Start the config, wait for "Configuration Loaded" (or for qs to end by itself), stop it again."""
     lines: list[str] = []
     proc = subprocess.Popen(["qs", "--no-detailed-logs", "-c", name], stdout=subprocess.PIPE,
                             stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=config_env(lab), text=True,
@@ -172,19 +173,23 @@ def load_config(name: str, lab: Path) -> tuple[bool, str]:
         while time.time() - t0 < LOAD_TIMEOUT_S:
             if any("Configuration Loaded" in ln for ln in lines):
                 loaded = True
-                break
+                if not until_exit:
+                    break
             if proc.poll() is not None:
                 break
             time.sleep(0.02)
+        ended = proc.poll()
         time.sleep(0.4)                  # a duplicate property aborts right after the first component is read
     finally:
         _kill_tree(proc, grace=8.0)
     reader.join(2)
     out = "".join(lines)
     errs = [ln.strip() for ln in out.splitlines() if LOAD_ERROR_RE.search(ln)]
+    if ended is not None:
+        errs.append(f"exit code {ended}")
     ok = loaded and not errs
     tail = [ln.strip() for ln in out.splitlines() if ln.strip()][-4:]
-    return ok, ("; ".join(errs[:3]) or "no Configuration Loaded") + (" | " + " | ".join(tail) if not ok else "")
+    return ok, ("; ".join(errs[:3] + errs[3:][-1:]) or "no Configuration Loaded") + (" | " + " | ".join(tail) if not ok else "")
 
 
 def inside(lab: Path) -> int:
@@ -202,9 +207,24 @@ def inside(lab: Path) -> int:
             shutil.copytree(ROOT / "MacGreeter", link, dirs_exist_ok=True)
         else:
             link.symlink_to(ROOT / name)
+    # MacShell/shell.qml loads ShellMain.qml by file: URL: a config path with URL characters has to work, and a broken
+    # ShellMain.qml must not pass as a started shell (error in the log, qs ends).
+    shutil.copytree(ROOT / "MacShell", lab / "cfg/quickshell" / ODD_NAME)
+    broken = lab / "cfg/quickshell/MacShellBroken"
+    shutil.copytree(ROOT / "MacShell", broken)
+    with (broken / "ShellMain.qml").open("a", encoding="utf-8") as f:
+        f.write("\nBroken {\n")
     comp = start_compositor(lab)
     failed = []
     try:
+        ok, why = load_config(ODD_NAME, lab)
+        if not ok:
+            failed.append(ODD_NAME)
+            print(f"FAIL {ODD_NAME} loads  ({why})")
+        ok, why = load_config("MacShellBroken", lab, until_exit=True)
+        if ok or "Failed to load configuration: ShellMain.qml" not in why or "exit code 1" not in why:
+            failed.append("MacShellBroken")
+            print(f"FAIL broken ShellMain.qml is reported  ({why})")
         for name in CONFIGS:
             ok, why = load_config(name, lab)
             print(f"{'ok  ' if ok else 'FAIL'} {name} loads" + ("" if ok else f"  ({why})"), flush=True)
@@ -212,7 +232,7 @@ def inside(lab: Path) -> int:
                 failed.append(name)
     finally:
         _kill_tree(comp, grace=10.0)
-    print(f"load smoke: {len(CONFIGS) - len(failed)}/{len(CONFIGS)} configs load cleanly")
+    print(f"load smoke: {len(CONFIGS) - sum(n in CONFIGS for n in failed)}/{len(CONFIGS)} configs load cleanly")
     return 1 if failed else 0
 
 

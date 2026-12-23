@@ -28,8 +28,8 @@ SINKS_INVENTORY_PATH = ROOT / "tests" / "qml_sinks_inventory.json"
 FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
-EXPECTED_ALLOWLIST_COUNT = 28
-EXPECTED_ALLOWLIST_SHA256 = "4ad21966e7418799c6dde1cb8e4f86f9b69c779f746dd2d02ad7909cb5c3c227"
+EXPECTED_ALLOWLIST_COUNT = 29
+EXPECTED_ALLOWLIST_SHA256 = "729b7f2ee71a5521f32e544d84ce33c15904181656c541c157fe2b066ae98bce"
 
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
@@ -500,7 +500,7 @@ static bool isQtSafeMember(const QString &name) {
         QStringLiteral("binding"), QStringLiteral("BottomEdge"), QStringLiteral("callLater"),
         QStringLiteral("Checked"), QStringLiteral("ClosedHandCursor"), QStringLiteral("color"),
         QStringLiteral("ControlModifier"), QStringLiteral("CrossCursor"), QStringLiteral("darker"),
-        QStringLiteral("fontFamilies"), QStringLiteral("formatDate"), QStringLiteral("formatDateTime"),
+        QStringLiteral("exit"), QStringLiteral("fontFamilies"), QStringLiteral("formatDate"), QStringLiteral("formatDateTime"),
         QStringLiteral("formatTime"), QStringLiteral("FramelessWindowHint"), QStringLiteral("hsla"),
         QStringLiteral("IBeamCursor"), QStringLiteral("LeftButton"), QStringLiteral("LeftEdge"),
         QStringLiteral("locale"), QStringLiteral("MetaModifier"), QStringLiteral("MiddleButton"),
@@ -4314,7 +4314,7 @@ class RepoInvariantsTest(unittest.TestCase):
             + "\n".join(f"  {m}" for m in count_mismatches),
         )
 
-        for entry_rel in ("MacShell/shell.qml", "MacLock/shell.qml"):
+        for entry_rel in ("MacShell/shell.qml", "MacShell/ShellMain.qml", "MacLock/shell.qml"):
             self.assertIn(entry_rel, runtime_statuses, f"runtime audit missing entrypoint {entry_rel}")
             st, created, err = runtime_statuses[entry_rel]
             self.assertEqual((st, created), (1, 1), f"entrypoint {entry_rel} failed runtime instantiation (status={st}, created={created}): {err}")
@@ -4769,7 +4769,7 @@ class RepoInvariantsTest(unittest.TestCase):
     def test_self_fading_overlays_skip_hyprland_layer_fade(self):
         """M27-B4: an overlay that stays mapped until its own QML fade ends gets no_anim (Hyprland's fade would multiply
         with it); an overlay without its own animation keeps Hyprland's fade, its only one."""
-        shell = strip_qml_comments(_read_repo_text(ROOT / "MacShell" / "shell.qml"))
+        shell = strip_qml_comments(_read_repo_text(ROOT / "MacShell" / "ShellMain.qml"))
         m = re.search(r"name = \"macshell-overlay-noanim\", match = \{ namespace = \"([^\"]+)\" \}, no_anim = true", shell)
         self.assertIsNotNone(m, "shell.qml must register the macshell-overlay-noanim layer rule")
         rule = re.compile(m.group(1))
@@ -5196,7 +5196,7 @@ class RepoInvariantsTest(unittest.TestCase):
         expected_consumers = {
             "MacShell/MacBar.qml",
             "MacShell/MissionControl.qml",
-            "MacShell/shell.qml",
+            "MacShell/ShellMain.qml",
         }
         self.assertGreaterEqual(
             consumers,

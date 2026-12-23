@@ -62,7 +62,9 @@ import Quickshell
                 // While recording only the windows behind visible glass stay live (so the glass is real-time exactly where you see it,
                 // e.g. a video behind the Control Center), every other window sits out.
                 // Without real-time glass only windows behind an open popover stream; the glass bar alone uses the 4 Hz snaps below.
-                wantLive: gw.captureActive && !gw.gone && !barRef.captureHeld && !barRef.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass) && (barRef.glassRealtime || (flatRoot.needed && gw.onGlass))
+                // Real-time glass with only the bar on screen streams just the windows the bar shows, and only while they change (bd.stripFlow).
+                wantLive: gw.captureActive && !gw.gone && !barRef.captureHeld && !barRef.backdropDraining && flatRoot.streamOk && (!sv.hush || gw.onGlass)
+                          && (barRef.glassRealtime && flatRoot.needed ? (!flatRoot.stripOnly || (gw.onStrip && bd.stripFlow)) : (flatRoot.needed && gw.onGlass))
                 // a panel / menu just opened: every stream behind it starts afresh (a stream that died while the windows were
                 // re-tiled would otherwise leave the wallpaper behind the glass), and while it stays open the windows behind it
                 // are re-armed now and then, so the glass keeps following them (opening an app next to them, a resize, ...)
@@ -89,8 +91,8 @@ import Quickshell
                 // or 0.7 Hz while idle so menus open on warm frames.
                 readonly property bool busy: bd.hostShown && (flatRoot.needed || (barRef.barGlass && gw.y < barRef.barH + 40))
                 Timer {
-                    interval: sv.hush ? 1500 : (sv.busy ? 250 : 3000); repeat: true
-                    running: gw.captureActive && !barRef.captureHeld && !barRef.backdropDraining && !sv.wantLive && sv.armed
+                    interval: sv.hush ? 1500 : (sv.busy && !barRef.glassRealtime ? 250 : 3000); repeat: true
+                    running: gw.captureActive && !(barRef.glassRealtime && gw.onStrip) && !barRef.captureHeld && !barRef.backdropDraining && !sv.wantLive && sv.armed
                              && (!sv.hush || (bd.hostShown && flatRoot.needed))
                     onTriggered: sv.snap()
                 }
@@ -302,13 +304,21 @@ import Quickshell
                                 // begin 25 ms apart instead of all together (a burst of first-frame requests is what the compositor chokes on)
                                 property bool startOk: false
                                 Timer { id: startT; interval: Math.min(200, 25 * gw.index); onTriggered: gw.startOk = true }
-                                Component.onCompleted: { if (gw.index <= 0) startOk = true; else startT.start(); }
+                                Component.onCompleted: { stripCount.restart(); if (gw.index <= 0) startOk = true; else startT.start(); }
                                 // Hyprland announced this window's close: its capture stops requesting frames at once (the source is kept a moment, see SafeCapture)
                                 readonly property bool closing: !!barRef.hub && barRef.hub.closingWins[String(addr || "").replace(/^0x/i, "").trim().toLowerCase()] === true
                                 // behind the glass that is on screen right now (popover / panel + refraction margin)?
                                 readonly property bool onGlass: bd.region.width > 0 && x < bd.region.x + bd.region.width && x + width > bd.region.x
                                                                 && y < bd.region.y + bd.region.height && y + height > bd.region.y
                                 readonly property bool overBar: barRef.barGlass && gw.y < barRef.barH
+                                // seen through the bar's glass (it reads a little below the bar)
+                                readonly property bool onStrip: barRef.barGlass && !gone && gw.y < barRef.barH + 40
+                                onOnStripChanged: stripCount.restart()
+                                Component.onDestruction: if (stripCount) stripCount.restart()
+                                onXChanged: if (onStrip) bd.flowStrip()
+                                onYChanged: if (onStrip) bd.flowStrip()
+                                onWidthChanged: if (onStrip) bd.flowStrip()
+                                onHeightChanged: if (onStrip) bd.flowStrip()
                                 readonly property bool captureActive: bd.hostShown && !barRef.backdropDraining && (bd.regionOnly ? onGlass : (bd.captureDemand || overBar))
                                 readonly property var tl: { if (!barRef.hub || gone || closing || !startOk || !captureActive) return null; var t = barRef.hub.tlTick; return barRef.hub.tlFor(addr); }
                                 // The capture item is only kept while it is needed (plus a short linger for SafeCapture's grace):
@@ -325,6 +335,53 @@ import Quickshell
                                     sourceComponent: capComp
                                 }
                             }
+                        }
+
+                        // Real-time glass, only the bar on screen: every captured frame redraws the bar, which makes Hyprland render, which
+                        // completes the next capture, so a window that stands still kept the shell at 60 fps. The windows under the bar
+                        // therefore stream while they move or while what the bar shows changes: the strip is measured twice a
+                        // second, two seconds without a difference end the stream. From then on a frame is taken every 700 ms, every
+                        // third one is measured, and the first difference starts the stream again.
+                        property int stripWindows: 0
+                        property bool stripFlow: true
+                        property string stripTone: ""
+                        property int stripTicks: 0          // flowing: equal results in a row; asleep: frames since the last measurement
+                        readonly property bool stripPaced: barRef.glassRealtime && flatRoot.needed && flatRoot.stripOnly && hostShown && stripWindows > 0
+                        Timer {
+                            id: stripCount
+                            interval: 0
+                            onTriggered: {
+                                var n = 0;
+                                for (var q = 0; q < wrep.count; q++) { var it = bd.repItem(wrep, q); if (it && it.onStrip) n++; }
+                                if (n > bd.stripWindows) bd.flowStrip();
+                                bd.stripWindows = n;
+                            }
+                        }
+                        function flowStrip() { stripTicks = 0; stripTone = ""; stripFlow = true; }
+                        onStripPacedChanged: if (stripPaced) flowStrip()
+                        property var stripProbe: null
+                        Loader {
+                            active: bd.stripPaced
+                            sourceComponent: barRef.toneProbeComp
+                            onItemChanged: { bd.stripProbe = item; if (item) { bd.stripProbe.tex = flatSrc; bd.stripProbe.screen = winRef.modelData; } }
+                        }
+                        Timer {
+                            interval: bd.stripFlow ? 500 : 700; repeat: true
+                            running: bd.stripPaced && !barRef.captureHeld
+                            onTriggered: {
+                                if (bd.stripFlow) { bd.measureStrip(); return; }
+                                for (var q = 0; q < wrep.count; q++) { var it = bd.repItem(wrep, q); if (it && it.onStrip && it.cap) it.cap.snap(); }
+                                if (++bd.stripTicks >= 3) { bd.stripTicks = 0; stripSettle.restart(); }
+                            }
+                        }
+                        Timer { id: stripSettle; interval: 100; onTriggered: bd.measureStrip() }     // the frame has landed by then
+                        function measureStrip() {
+                            if (!stripProbe) return;
+                            stripProbe.measure(Qt.rect(0, 0, width, barRef.barH + 40), null, function (res) {
+                                var t = res ? res.v.toFixed(4) + " " + res.sd.toFixed(4) : "";
+                                if (t !== bd.stripTone) { bd.flowStrip(); bd.stripTone = t; }
+                                else if (bd.stripFlow && ++bd.stripTicks >= 4) { bd.stripTicks = 0; bd.stripFlow = false; }
+                            });
                         }
 
                         // The layout changed (a window opened / closed / was re-tiled): Hyprland fails the running captures of the windows that
@@ -348,7 +405,7 @@ import Quickshell
                         }
                         // MACSHELL_CAPLOG=1: while a menu is open, twice a second, one line per window behind the glass (see GlassCapture)
                         Timer {
-                            interval: 500; repeat: true
+                            interval: bd.stripFlow ? 500 : 700; repeat: true
                             running: Quickshell.env("MACSHELL_CAPLOG") === "1" && uiRef.anyVisible
                             onTriggered: {
                                 var out = [];

@@ -1087,7 +1087,7 @@ write_env_template() {
 #export QT_QUICK_BACKEND=software     # last resort: software drawing (no Liquid Glass)
 
 # jemalloc RAM tuning (macshell-start already sets this default to return freed pages and disable THP)
-#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0
+#export MALLOC_CONF=background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2,tcache_max:4096
 ENVF
     ok "environment file -> $ENV_DIR/env"
 }
@@ -2012,8 +2012,9 @@ export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
 export TZ="${TZ:-:/etc/localtime}"
 # Quickshell's allocator (jemalloc) hands freed memory back to the system only while the same arena keeps allocating, so
 # after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds,
-# and disabling THP avoids 2 MiB page-promotion bloat on THP=always kernels
-export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0}"
+# and disabling THP avoids 2 MiB page-promotion bloat on THP=always kernels. Two arenas and small thread caches keep the ~40
+# mostly idle threads (Mesa, Qt, PipeWire) from hoarding pages of their own (-60 MiB)
+export MALLOC_CONF="${MALLOC_CONF:-background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2,tcache_max:4096}"
 # graphics settings this script picked by itself after crashes (lowest priority), then your own settings, which win
 if [ -f "$AUTO" ]; then set -a; . "$AUTO"; set +a; fi
 if [ -f "$CONF/macshell/env" ]; then set -a; . "$CONF/macshell/env"; set +a; fi

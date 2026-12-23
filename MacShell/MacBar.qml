@@ -272,6 +272,7 @@ Scope {
     readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, connectionRefresh: connectionRefresh, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, audioOptTimer: audioOptTimer })
     // Lazy URL-loaded cold-path backends, created on first use with barCtx (their MacBar public API) set before they complete
     Loader { id: spotlightBackendL; active: false; Component.onCompleted: spotlightBackendL.setSource(Qt.resolvedUrl("MacBarSpotlightBackend.qml"), { barCtx: root }) }
+    readonly property bool appsWanted: !!spotlightBackendL.item
     Loader { id: globalMenuBackendL; active: !!root.hub && root.hub.moduleStage >= 4; Component.onCompleted: globalMenuBackendL.setSource(Qt.resolvedUrl("MacBarGlobalMenuBackend.qml"), { barCtx: root }) }
     Loader { id: transcribeBackendL; active: false; Component.onCompleted: transcribeBackendL.setSource(Qt.resolvedUrl("MacBarTranscribeBackend.qml"), { barCtx: root }) }
     Loader { id: updateBackendL; active: false; Component.onCompleted: updateBackendL.setSource(Qt.resolvedUrl("MacBarUpdateBackend.qml"), { barCtx: root }) }
@@ -3138,6 +3139,7 @@ Scope {
     property string emojiSource: "bundled"
     property bool emojiTried: false
     readonly property var emojiIndex: {
+        if (!appsWanted) return ({});       // only Spotlight reads it
         var m = {}, L = root.emojiList;
         for (var i = 0; i < L.length; i++) m[L[i][0]] = L[i];
         return m;
@@ -3179,7 +3181,10 @@ Scope {
         if (_iconSrcCache.size < 512) _iconSrcCache.set(name, p);
         return p;
     }
+    // Empty until Spotlight's backend loads (first use, at the latest once the modules are staged): sorting and grouping
+    // every installed app costs ~18 ms, right before the first frame otherwise.
     readonly property var appList: {
+        if (!appsWanted) return [];
         var vals = DesktopEntries.applications.values, out = [];
         for (var i = 0; i < vals.length; i++) if (!vals[i].noDisplay) out.push(vals[i]);
         out.sort(function (a, b) { return a.name.localeCompare(b.name); });

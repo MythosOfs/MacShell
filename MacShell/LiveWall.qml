@@ -5,9 +5,7 @@
 // 720 px / 30 fps copy of the wallpaper. With `video` empty, `live` false, or the wallpaper a still picture again, the Loader is inactive
 // and no decoder exists at all. `paused` keeps the decoder idle (desktop covered by windows, Game Mode) without tearing it down.
 import QtQuick
-import QtMultimedia
 import "LiveWallRegistry.js" as LiveWallRegistry
-import "shared/FileUrl.js" as FileUrl
 
 Item {
     id: lw
@@ -60,29 +58,7 @@ Item {
         id: wallLoader
         anchors.fill: parent
         active: lw.active && !lw.unloaded && lw.ownsDecoder
-        sourceComponent: Item {
-            id: box
-            readonly property bool run: !lw.paused
-            function resumeFrom() { if (lw.resumePos > 0) mp.position = lw.resumePos; }
-            onRunChanged: {
-                if (run) { resumeFrom(); mp.play(); }
-                else { lw.resumePos = mp.position; mp.pause(); }
-            }
-            MediaPlayer {
-                id: mp
-                source: FileUrl.fromPath(lw.video)
-                loops: MediaPlayer.Infinite
-                videoOutput: vo
-                onErrorOccurred: function (error, errorString) { console.warn("[livewall] cannot play", lw.video, error, errorString); }
-                Component.onCompleted: { if (box.run) { box.resumeFrom(); play(); } }
-            }
-            VideoOutput {
-                id: vo
-                anchors.fill: parent
-                fillMode: VideoOutput.PreserveAspectCrop
-                // nothing is drawn until the first frame has arrived, so the still picture underneath never flashes
-                visible: mp.playbackState !== MediaPlayer.StoppedState && mp.hasVideo
-            }
-        }
+        // by URL: QtMultimedia is only loaded once an animated wallpaper really plays, not at every shell start
+        Component.onCompleted: wallLoader.setSource(Qt.resolvedUrl("LiveWallPlayer.qml"), { wall: lw })
     }
 }

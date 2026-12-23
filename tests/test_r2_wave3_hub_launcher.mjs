@@ -5,7 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { spawnSync } from "node:child_process";
 
-const shell = readFileSync(new URL("../MacShell/shell.qml", import.meta.url), "utf8");
+const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 const install = readFileSync(new URL("../install.sh", import.meta.url), "utf8");
 
 function block(src, from) {
