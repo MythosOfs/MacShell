@@ -134,6 +134,15 @@ class ClearAllTest(NotifCase):
         """)
         self.assertEqual((sorted(out["hist"]), out["unread"], out["refs"]), (["alt1neu", "neu"], 0, 2))
 
+    def test_card_updated_while_clearing_gets_a_new_card(self):
+        out = self.run_js("""
+            send("-a A alt1", id => { for (var i = 0; i < cards.count; i++) cards.objectAt(i).dust = true;
+                bar.notifClearAnimated();
+                send("-r " + id + " -a A alt1neu", () => when(() => !bar.notifClearing, () =>
+                    done({ n: cards.count, dust: cards.objectAt(0).dust }))); });
+        """, items="""Instantiator { id: cards; model: bar.lazyIds.notifHist; delegate: QtObject { property bool dust: false } }""")
+        self.assertEqual(out, {"n": 1, "dust": False})
+
     def test_unread_follows_what_is_left(self):
         out = self.run_js("""
             send("-a A alt1", () => { bar.notifClearAnimated();

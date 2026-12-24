@@ -1209,6 +1209,11 @@ Scope {
         if (prev >= 0) {
             // replace in place: same card in the centre (moved to the top), same popup if it is still up
             countUnread = countUnread && prev >= barCtx.notifUnread;   // an unread card stays one unread card
+            if (barCtx.notifClearing) {                                 // its card is turning to dust: a new one takes over
+                barCtx.lazyIds.notifHist.remove(prev);
+                barCtx.lazyIds.notifHist.insert(0, rec);
+                prev = 0;
+            }
             for (var role in rec) barCtx.lazyIds.notifHist.setProperty(prev, role, rec[role]);
             if (prev > 0) barCtx.lazyIds.notifHist.move(prev, 0, 1);
             var ti = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id);
