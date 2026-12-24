@@ -982,12 +982,15 @@ Scope {
                     // taken while the pointer is on the bar (before a menu opens, so the menu isn't in it). Menus and popovers
                     // refract that real picture of what's behind them. Falls back to the live backdrop when there's no fresh one
                     // (e.g. a popover opened from the keyboard).
+                    // Not before the monitor has stood for a second: while this window is built the backdrop is never up yet, and a capture
+                    // of an output that is already gone again ends the Wayland connection ("invalid output resource", the shell crashes).
+                    Timer { id: screenStandsT; property bool done: false; interval: 1000; running: true; onTriggered: done = true }
                     SafeCapture {
                         id: screenSnap
                         x: 0; y: 0
                         width: win.modelData ? win.modelData.width : 0; height: win.modelData ? win.modelData.height : 0
                         opacity: 0                      // only ever captured by the glass, never drawn itself
-                        want: barRef.liquidActive && !barRef.backdropDraining && !barRef.captureQuiet && !barRef.captureHeld && !glassBackdrop.item ? win.modelData : null     // fallback only
+                        want: screenStandsT.done && barRef.liquidActive && !barRef.backdropDraining && !barRef.captureQuiet && !barRef.captureHeld && !glassBackdrop.item ? win.modelData : null     // fallback only
                         wantLive: false
                         hold: barRef.captureHeld || barRef.captureQuiet || barRef.backdropDraining
                         healOnResize: false

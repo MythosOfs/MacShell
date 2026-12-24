@@ -2841,6 +2841,12 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
             subprocess.run(["hyprctl", "output", "remove", name], capture_output=True, timeout=10)
             ctx.wait(lambda: not any(m.get("name") == name for m in ctx.hypr("j/monitors") or []), 8, 0.05)
             time.sleep(1.0)
+        # a flapping monitor: gone again while the shell still builds its windows (a capture of the dead output kills the connection)
+        for i in range(16):
+            subprocess.run(["hyprctl", "output", "create", "headless", "HDMI-1"], capture_output=True, timeout=10)
+            time.sleep(0.015 + 0.005 * (i % 8))       # 15-50 ms is when the crash hit
+            subprocess.run(["hyprctl", "output", "remove", "HDMI-1"], capture_output=True, timeout=10)
+            time.sleep(0.5)
         faults = [ln for ln in ctx.log_since(m0) if FAULT_RE.search(ln)]
         sc.info["hotplug_faults"] = faults[:5]
         sc.check("adding and removing monitors logs no runtime errors", not faults, faults[:3])
