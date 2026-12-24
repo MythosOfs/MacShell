@@ -499,21 +499,15 @@ Scope {
     onWindowCaptureChanged: scheduleRebuild()
     onShowRecentAppsChanged: scheduleRebuild()
 
-    // An unreadable settings.json is copied to settings.json.corrupt-<time> before anything is saved over it;
-    // without that copy the Dock runs on defaults but writes nothing.
+    // An unreadable settings.json is backed up before anything is saved over it (SettingsBackup.qml)
     property bool settingsBlocked: false
     property bool saveWaiting: false         // a change came in while blocked
-    function protectSettings() { settingsBlocked = true; settingsBackup.running = true; }
-    Process {
-        id: settingsBackup
-        command: ["sh", "-c", "for b in \"$1\".corrupt-*; do cmp -s -- \"$b\" \"$1\" && exit 0; done; cp -p -- \"$1\" \"$1.corrupt-$(date +%Y%m%dT%H%M%S)\"", "sh", settingsStore.path]
-        onExited: code => {
-            console.warn("macdock: settings.json is unreadable, " + (code === 0 ? "kept as settings.json.corrupt-*" : "backup failed, settings are not saved"));
-            if (code !== 0) return;
-            root.settingsBlocked = false;
-            if (root.saveWaiting) saveTimer.restart();
-        }
+    function protectSettings() {
+        settingsBlocked = true;
+        if (settingsBackupL.item) settingsBackupL.item.running = true;
+        else settingsBackupL.setSource(Qt.resolvedUrl("SettingsBackup.qml"), { owner: root, saveTimer: saveTimer, path: settingsStore.path, who: "macdock" });
     }
+    Loader { id: settingsBackupL }
 
     function saveSettings() {
         saveWaiting = settingsBlocked;

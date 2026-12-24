@@ -20,7 +20,7 @@ QML = ROOT / "MacShell"
 
 STARTUP_LINE_BUDGET = 12_200
 LAZY_FILES = (
-    "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
+    "SettingsBackup", "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
     "AppMenuDropdown", "TrayMenuPopup", "MenuBarOverflow", "KeyboardLayoutPopover", "LiveTranscribePopover",
     "SystemMonitorPopover", "CalendarPopover", "BatteryPopover", "WeatherPopover", "VolumePopover",

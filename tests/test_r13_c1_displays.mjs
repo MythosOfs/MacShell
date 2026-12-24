@@ -117,7 +117,7 @@ test("R13c-6: a switched-off monitor keeps its free place next to the others", (
 test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never overwritten without a copy", () => {
     const src = read("MacDock.qml");
     const store = braced(src, src.lastIndexOf("FileView {", src.indexOf("id: settingsStore")));
-    const proc = braced(src, src.lastIndexOf("Process {", src.indexOf("id: settingsBackup")));
+    const proc = read("SettingsBackup.qml");
     const dir = mkdtempSync(join(tmpdir(), "r13-dock-"));
     try {
         const file = join(dir, "settings.json");
@@ -125,7 +125,8 @@ test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never o
             writeFileSync(file, text);
             const writes = [];
             const c = vm.createContext({ console: { warn() {} }, text: () => text, iconSize: 48, settingKeys: ["iconSize"], lastSavedSettings: "", settingsReady: false,
-                settingsBlocked: false, saveWaiting: false, dockStyle: "blur", settingsStore: { path: file, setText: (s) => writes.push(s) }, settingsBackup: { running: false },
+                settingsBlocked: false, saveWaiting: false, dockStyle: "blur", settingsStore: { path: file, setText: (s) => writes.push(s) }, Qt: { resolvedUrl: (u) => u },
+                settingsBackupL: { item: null, setSource(url, props) { assert.equal(url, "SettingsBackup.qml"); this.item = { running: true }; Object.assign(c, props); } },
                 saveTimer: { restart() { c.saveSettings(); } }, applySettings(o) { if (o.iconSize) c.iconSize = o.iconSize; } });
             c.root = c;
             vm.runInContext(fns(src, ["saveSettings", "protectSettings"]) + "\nfunction loaded() {" + braced(store, store.indexOf("onLoaded:")) + "}", c);
@@ -135,7 +136,8 @@ test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never o
         const broken = '{ "iconSize": 64, }\n';
         const { c, writes } = load(broken);
         assert.equal(c.settingsReady, true, "the Dock still starts");
-        assert.equal(c.settingsBackup.running, true);
+        assert.equal(c.settingsBackupL.item?.running, true);
+        assert.equal(c.path, file);
         c.saveSettings();
         assert.deepEqual(writes, [], "no save before the copy exists");
         const argv = vm.runInContext(proc.match(/command: (\[[\s\S]*?\])\n/)[1], c);
@@ -149,7 +151,7 @@ test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never o
         assert.equal(readFileSync(join(dir, copies[0]), "utf8"), broken);
         exited(0);
         assert.equal(writes.length, 1, "saving works again");
-        for (const text of ['{"iconSize": 64}', "", " \n"]) assert.equal(load(text).c.settingsBackup.running, false, JSON.stringify(text));
-        assert.equal(load("null").c.settingsBackup.running, true, "valid JSON that is no settings object");
+        for (const text of ['{"iconSize": 64}', "", " \n"]) assert.equal(load(text).c.settingsBackupL.item, null, JSON.stringify(text));
+        assert.equal(load("null").c.settingsBackupL.item?.running, true, "valid JSON that is no settings object");
     } finally { rmSync(dir, { recursive: true }); }
 });
