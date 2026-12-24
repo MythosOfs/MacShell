@@ -70,18 +70,9 @@ import "shared/Fonts.js" as Fonts
                         rim: barRef.glassRim
                         grain: barRef.glassGrain
                         blur: 41
+                        veil: 1.3 * barRef.glassIntensity
                         debug: barRef.glassDebug
                         onShaderError: barRef.glassState = "failed"
-                    }
-                    // dark mode: Dock-label style dark tint over the glass
-                    Rectangle {
-                        visible: barRef.panelDarkMode
-                        anchors.fill: parent
-                        radius: 14
-                        gradient: Gradient {
-                            GradientStop { position: 0.0; color: Qt.rgba(56 / 255, 56 / 255, 62 / 255, 0.34 * barRef.glassIntensity) }
-                            GradientStop { position: 1.0; color: Qt.rgba(30 / 255, 30 / 255, 34 / 255, 0.38 * barRef.glassIntensity) }
-                        }
                     }
                     MenuBorder {
                         id: menuBorder

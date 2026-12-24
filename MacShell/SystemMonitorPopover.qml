@@ -10,6 +10,9 @@ import Quickshell
                     width: 320
                     height: sysCol.height + 26
                     property real mx: 0
+                    // warning colours of the numbers (the bars keep the system colours): 4.5:1 on light and dark glass
+                    readonly property color warnRed: panelPalRef.dark ? "#FF453A" : "#A8000F"
+                    readonly property color warnOrange: panelPalRef.dark ? "#FF9F0A" : "#7A4100"
                     readonly property bool latchOn: !!uiRef && uiRef.pop === "sys"
                     onLatchOnChanged: if (latchOn) mx = uiRef.menuX
                     function openActivity() {
@@ -43,6 +46,7 @@ import Quickshell
                         rim: barRef.glassRim
                         grain: barRef.glassGrain
                         blur: 42
+                        veil: 1.7 * barRef.glassIntensity      // above the other popovers: coloured numbers need a calmer ground
                         debug: barRef.glassDebug
                         onShaderError: barRef.glassState = "failed"
                         rimTint: 1
@@ -134,13 +138,13 @@ import Quickshell
                                         visible: barRef.hasTemp
                                         textFormat: Text.PlainText
                                         text: barRef.cpuTemp + "°C"
-                                        color: barRef.cpuTemp > 80 ? "#FF453A" : (barRef.cpuTemp > 68 ? "#FF9F0A" : panelPalRef.fg2)
+                                        color: barRef.cpuTemp > 80 ? sysPop.warnRed : (barRef.cpuTemp > 68 ? sysPop.warnOrange : panelPalRef.fg2)
                                         font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         textFormat: Text.PlainText
                                         text: barRef.cpuUsage + "%"
-                                        color: barRef.cpuUsage > 85 ? "#FF453A" : (barRef.cpuUsage > 60 ? "#FF9F0A" : panelPalRef.fg)
+                                        color: barRef.cpuUsage > 85 ? sysPop.warnRed : (barRef.cpuUsage > 60 ? sysPop.warnOrange : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
                                     }
                                 }
@@ -175,7 +179,7 @@ import Quickshell
                                     Text {
                                         textFormat: Text.PlainText
                                         text: barRef.ramUsage + "%"
-                                        color: barRef.ramUsage > 85 ? "#FF453A" : (barRef.ramUsage > 75 ? "#FF9F0A" : panelPalRef.fg)
+                                        color: barRef.ramUsage > 85 ? sysPop.warnRed : (barRef.ramUsage > 75 ? sysPop.warnOrange : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
                                     }
                                 }
@@ -205,7 +209,7 @@ import Quickshell
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                     textFormat: Text.PlainText
                                     text: barRef.gpuUsage + "%"
-                                    color: barRef.gpuUsage > 85 ? "#FF453A" : (barRef.gpuUsage > 60 ? "#FF9F0A" : panelPalRef.fg)
+                                    color: barRef.gpuUsage > 85 ? sysPop.warnRed : (barRef.gpuUsage > 60 ? sysPop.warnOrange : panelPalRef.fg)
                                     font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
                                 }
                             }
@@ -239,7 +243,7 @@ import Quickshell
                                     Text {
                                         textFormat: Text.PlainText
                                         text: barRef.diskUsage + "%"
-                                        color: barRef.diskUsage > 90 ? "#FF453A" : (barRef.diskUsage > 75 ? "#FF9F0A" : panelPalRef.fg)
+                                        color: barRef.diskUsage > 90 ? sysPop.warnRed : (barRef.diskUsage > 75 ? sysPop.warnOrange : panelPalRef.fg)
                                         font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Bold
                                     }
                                 }
@@ -268,7 +272,7 @@ import Quickshell
                                 Text {
                                     textFormat: Text.PlainText
                                     text: "↓ " + barRef.netDownSpeed
-                                    color: barRef.accent; font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
+                                    color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                                 }
                                 Text {
                                     textFormat: Text.PlainText

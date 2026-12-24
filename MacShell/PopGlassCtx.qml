@@ -64,6 +64,8 @@ Item {
             shaderUrl: barCtx.glassShaderUrl
             dark: barCtx.effDark
             intensity: barCtx.glassIntensity
+            veil: barCtx.effDark ? 1.5 : 0      // white text stays readable over a bright wallpaper
+            lightVeil: 1.4                      // and dark text over a dark one
             tint: barCtx.rtTint(barCtx.effDark, barCtx.glassOpacity)
             strength: barCtx.glassLiquid * 1.25      // a bit more liquid than the plain setting
             rim: barCtx.glassRim * 0.25

@@ -36,6 +36,7 @@ import QtQuick
                         rim: barRef.glassRim
                         grain: barRef.glassGrain
                         blur: 42
+                        veil: 1.3 * barRef.glassIntensity
                         debug: barRef.glassDebug
                         onShaderError: barRef.glassState = "failed"
                         rimTint: 1

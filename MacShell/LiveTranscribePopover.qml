@@ -74,6 +74,7 @@ Item {
         rim: barRef ? (barRef.glassRim || 0) : 0
         grain: barRef ? (barRef.glassGrain || 0) : 0
         blur: 42
+        veil: barRef ? 1.3 * (barRef.glassIntensity || 0) : 0
         debug: !!(barRef && barRef.glassDebug)
         onShaderError: if (barRef) barRef.glassState = "failed"
         rimTint: 1

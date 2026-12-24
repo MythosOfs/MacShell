@@ -28,6 +28,7 @@ Item {
         property real blur: 5               // backdrop blur radius, px (settings slider)
         property bool halfRes: false        // the backdrop itself only has half the resolution (Backdrop.ts): blurring it any larger gains nothing
         property bool debug: false
+        property real veil: 0               // >0: GGlass's readability veil over the glass (frosted white in light mode, dark in dark mode)
         // Menus that are drawn scaled by the bar size (barPopupScale, around their top-left corner) pass that scale here: the glass shaders
         // position everything in the slab's own UNSCALED coordinates, but the backdrop that is captured has to be the region that really
         // sits behind the scaled menu (same idea as capLocal / capScreen of the Control Center). 1 = the slab is not scaled.
@@ -166,5 +167,9 @@ Item {
                     property real ringW: g.ringW
                 }
             }
+        }
+        Rectangle {
+            visible: g.veil > 0.001; anchors.fill: parent; radius: g.cornerR
+            color: g.dark ? Qt.rgba(0.08, 0.08, 0.09, Math.min(1, 0.54 * g.veil)) : Qt.rgba(0.98, 0.98, 0.99, Math.min(1, 0.40 * g.veil))
         }
     }

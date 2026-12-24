@@ -22,7 +22,7 @@ Item {
             width: 15; height: 15
             kind: barRef.energyBadge
             level: barRef.energyProfile === "performance" ? 2 : 1
-            color: barRef.energyProfile === "power-saver" ? "#FFD60A" : (barRef.energyProfile === "performance" ? "#FF9F0A" : barBpal.fg)
+            color: barRef.energyProfile === "power-saver" ? (barBpal.dark ? "#FFD60A" : "#7A5600") : (barRef.energyProfile === "performance" ? (barBpal.dark ? "#FF9F0A" : "#8F4B00") : barBpal.fg)
         }
         Text {
             id: batPctText
@@ -52,7 +52,7 @@ Item {
                     width: Math.max(2, (parent.width - 3) * Math.min(1, barRef.batPct / 100))
                     height: parent.height - 3
                     radius: 2
-                    color: barRef.charging ? "#30D158" : (barRef.batPct <= 15 ? "#FF453A" : barBpal.fg)
+                    color: barRef.charging ? (barBpal.dark ? "#30D158" : "#1B7A33") : (barRef.batPct <= 15 ? (barBpal.dark ? "#FF453A" : "#B3001B") : barBpal.fg)
                 }
             }
             Rectangle { x: 23; y: 4; width: 2; height: 4; radius: 1; color: barBpal.fg2 }

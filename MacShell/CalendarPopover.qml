@@ -34,6 +34,7 @@ import "shared/I18n.js" as I18n
                         rim: barRef.glassRim
                         grain: barRef.glassGrain
                         blur: 28
+                        veil: 1.3 * barRef.glassIntensity
                         debug: barRef.glassDebug
                         onShaderError: barRef.glassState = "failed"
                         shadowAmt: 0

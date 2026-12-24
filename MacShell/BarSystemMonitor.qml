@@ -7,6 +7,8 @@ Item {
     property var barRef: null
     property var ui: null
     property var barBpal: null
+    readonly property color warnRed: barBpal.dark ? "#FF453A" : "#B3001B"
+    readonly property color warnOrange: barBpal.dark ? "#FF9F0A" : "#8F4B00"
     width: sysResRow.width + 12
     height: 28
     Rectangle {
@@ -27,7 +29,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14; height: 14
                 kind: "cpu"
-                color: barRef.cpuUsage > 85 ? "#FF453A" : (barRef.cpuUsage > 60 ? "#FF9F0A" : barBpal.fg2)
+                color: barRef.cpuUsage > 85 ? sysResBtn.warnRed : (barRef.cpuUsage > 60 ? sysResBtn.warnOrange : barBpal.fg2)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -46,7 +48,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14; height: 14
                 kind: "ram"
-                color: barRef.ramUsage > 85 ? "#FF453A" : (barRef.ramUsage > 75 ? "#FF9F0A" : barBpal.fg2)
+                color: barRef.ramUsage > 85 ? sysResBtn.warnRed : (barRef.ramUsage > 75 ? sysResBtn.warnOrange : barBpal.fg2)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -65,7 +67,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14; height: 14
                 kind: "gpu"
-                color: barRef.gpuUsage > 85 ? "#FF453A" : (barRef.gpuUsage > 60 ? "#FF9F0A" : barBpal.fg2)
+                color: barRef.gpuUsage > 85 ? sysResBtn.warnRed : (barRef.gpuUsage > 60 ? sysResBtn.warnOrange : barBpal.fg2)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -84,7 +86,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14; height: 14
                 kind: "disk"
-                color: barRef.diskUsage > 90 ? "#FF453A" : (barRef.diskUsage > 75 ? "#FF9F0A" : barBpal.fg2)
+                color: barRef.diskUsage > 90 ? sysResBtn.warnRed : (barRef.diskUsage > 75 ? sysResBtn.warnOrange : barBpal.fg2)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
@@ -103,7 +105,7 @@ Item {
                 anchors.verticalCenter: parent.verticalCenter
                 width: 14; height: 14
                 kind: "temp"
-                color: barRef.cpuTemp > 80 ? "#FF453A" : (barRef.cpuTemp > 68 ? "#FF9F0A" : barBpal.fg2)
+                color: barRef.cpuTemp > 80 ? sysResBtn.warnRed : (barRef.cpuTemp > 68 ? sysResBtn.warnOrange : barBpal.fg2)
             }
             Text {
                 anchors.verticalCenter: parent.verticalCenter
