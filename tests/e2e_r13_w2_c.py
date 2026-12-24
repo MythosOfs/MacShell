@@ -69,6 +69,10 @@ def pick_view(ctx, view):
     ctx.inp.click(*FOLDER, "r")
     ctx.wait_change(MENU, idle, 4.0, 4000)      # the first menu loads its file
     ctx.wait_settle(MENU, 2.0)
+    # The icons grow once the pointer enters the menu, and the menu rises with them: point first, then click.
+    ctx.inp.move(*MENU_VIEW[view])
+    time.sleep(0.2)
+    ctx.wait_settle(MENU, 2.0)
     ctx.inp.click(*MENU_VIEW[view])
     return ctx.wait(lambda: (dock_config().get("dockFolders") or [{}])[0].get("view") == view, 3.0, 0.05)[0]
 
