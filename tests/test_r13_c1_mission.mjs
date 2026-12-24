@@ -26,13 +26,14 @@ function overlay(names, over = {}) {
         Qt: { callLater: (f) => later.add(f) },
         open: true, armed: false, warmHold: false, mode: "mission", targetScreen: "", readyScreens: {}, geo: { mons: [], clients: [] },
         closeTarget: null, goneAddrs: {}, staleWs: {}, dirtyWs: {}, evSeq: 0, progress: 0, capLog: false, refreshes: 0, closed: 0,
+        captureDrain: false, capQuiet: false, drainStartT: 0, drainT: timer(), warmT: timer(),
         armT: timer(), armCap: timer(), refreshDelayed: timer(),
-        endDrain() { c.warmHold = false; }, refreshNow() { c.refreshes++; }, close() { c.closed++; c.open = false; }, wsNameOf: () => "", ...over,
+        endDrain() { c.captureDrain = false; c.warmHold = false; }, refreshNow() { c.refreshes++; }, close() { c.closed++; c.open = false; }, wsNameOf: () => "", ...over,
     });
     c.root = c;
     c.settle = () => { const l = [...later]; later.clear(); l.forEach((f) => f()); };
     vm.runInContext(["screenReady", "tryWarmReopen", "handleWindowEvent"].map(fn).join("\n"), c);
-    for (const n of ["armIfReady", "followScreens"]) if (qml.includes(`function ${n}(`)) vm.runInContext(fn(n), c);
+    for (const n of ["armIfReady", "followScreens", "startDrain", "wakeCaptures"]) if (qml.includes(`function ${n}(`)) vm.runInContext(fn(n), c);
     return c;
 }
 
@@ -87,6 +88,31 @@ test("MC-F: a warm reopen starts over from a fresh read", () => {
     assert.equal(c.armed, false);
     c.screenReady("DP-1", true); c.settle();
     assert.equal(c.armed, true);
+});
+
+test("MC-F: captures stay quiet after a drain until the cards of the fresh read are laid out", () => {
+    // a card destroyed with its first frame in flight takes the Wayland connection down: fewer cards than last time must not wake the old ones
+    const tl = /readonly property var tl: (\{[\s\S]*?\n {32}\})/.exec(qml);
+    const c = overlay(["DP-1"], { armed: true });
+    c.hub = { tlTick: 0, tlFor: () => "toplevel" }; c.wCard = { closing: false }; c.modelData = { addr: "a" };
+    const capturing = () => vm.runInContext(`(() => ${tl[1]})()`, c) !== null;
+    assert.equal(capturing(), true);
+    c.open = false; c.startDrain();
+    assert.equal(capturing(), false);
+    c.wakeCaptures();
+    assert.equal(c.tryWarmReopen(), true);
+    assert.equal(capturing(), false, "the old cards are still there");
+    c.wakeCaptures();
+    assert.equal(capturing(), false, "no read yet");
+    c.geo = { mons: [], clients: [] };
+    assert.equal(capturing(), false, "surplus cards may still be there within the binding pass");
+    c.wakeCaptures();
+    assert.equal(capturing(), true);
+    // without a read the deadline starts the flight with the kept cards: they need their pictures
+    c.open = false; c.startDrain(); c.tryWarmReopen(); c.armed = true; c.wakeCaptures();
+    assert.equal(capturing(), true);
+    assert.match(qml, /onGeoChanged: Qt\.callLater\(wakeCaptures\)/);
+    assert.match(qml, /onArmedChanged: \{ Qt\.callLater\(wakeCaptures\);/);
 });
 
 test("MC-C: frame, Tab and Return share one index that never leaves the cards", () => {

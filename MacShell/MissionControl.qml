@@ -85,8 +85,14 @@ Scope {
     Timer { id: warmT; interval: root.warmMs; onTriggered: root.warmHold = false }
     // when the drain began: the delegates may only be destroyed a capture grace (SafeCapture graceMs) after it
     property real drainStartT: 0
+    // Captures stay off from the drain until the next open has laid out its own cards: the kept cards of a warm hold may be more than the
+    // fresh read needs, and a surplus one destroyed with its first frame in flight takes the Wayland connection down
+    property bool capQuiet: false
+    function wakeCaptures() { if (open && (geo !== null || armed)) capQuiet = false; }
+    onGeoChanged: Qt.callLater(wakeCaptures)     // after the binding pass that lays the cards out
     function startDrain() {
         captureDrain = true;
+        capQuiet = true;
         warmHold = true;
         warmT.restart();
         drainStartT = Date.now();
@@ -117,7 +123,7 @@ Scope {
     property int dragResetSeq: 0
     onOpenChanged: if (!open) dragResetSeq++
     property int pendingCaps: 0                // E2E only: card captures attached without a picture yet (a frame in flight)
-    onArmedChanged: if (armed && capLog) console.log("[mc] armed")     // the E2E syncs its mid-flight toggles on this
+    onArmedChanged: { Qt.callLater(wakeCaptures); if (armed && capLog) console.log("[mc] armed"); }     // the E2E syncs its mid-flight toggles on this
     // E2E preview latency: "[mc] pics" once every screen's cards all show their window's picture, "[mc] landed" when the open morph ends
     property var picScreens: ({})
     property bool picsLogged: false
@@ -1233,7 +1239,7 @@ Scope {
                                 // Mission Control captures only while it is open, so it does not follow the Dock's "Live window capture" switch
                                 readonly property var tl: {
                                     if (!root.hub) return null;
-                                    if (wCard.closing || root.captureDrain || root.warmHold) return null;     // quiet the capture the instant the window closes / the overlay drains
+                                    if (wCard.closing || root.captureDrain || root.warmHold || root.capQuiet) return null;     // quiet the capture the instant the window closes / the overlay drains
                                     var _t = root.hub.tlTick;
                                     return root.hub.tlFor(modelData.addr);
                                 }
