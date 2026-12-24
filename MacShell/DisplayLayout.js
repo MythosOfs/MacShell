@@ -42,6 +42,30 @@ function monitorRect(mon) {
     return { name: mon && mon.name ? String(mon.name) : "", x: num(mon && mon.x, 0), y: num(mon && mon.y, 0), w: size.w, h: size.h }
 }
 
+// The monitor as the draft `entry` describes it: a resolution picked but not applied yet already counts.
+function draftMonitor(mon, entry) {
+    var e = entry || {}, p = parseMode(e.mode), at = /^(-?\d+)x(-?\d+)$/.exec(String(e.position || ""))
+    return {
+        name: mon.name, x: at ? parseInt(at[1], 10) : 0, y: at ? parseInt(at[2], 10) : 0,
+        width: p ? p.w : mon.width, height: p ? p.h : mon.height,
+        scale: e.scale, transform: e.transform, availableModes: mon.availableModes
+    }
+}
+
+// First pair of switched-on displays that lie on top of each other in the draft ([nameA, nameB]), or null.
+// 1 px is rounding of fractional scales; a mirrored output shares its place on purpose.
+function draftOverlap(monitors, layout) {
+    var rects = []
+    for (var i = 0; i < (monitors || []).length; i++) {
+        var m = monitors[i], e = (layout || {})[m.name]
+        if (!e || e.enabled === false || (m.mirrorOf && m.mirrorOf !== "none")) continue
+        var r = monitorRect(draftMonitor(m, e))
+        for (var j = 0; j < rects.length; j++) if (rectsOverlap(r, rects[j], -1)) return [rects[j].name, r.name]
+        rects.push(r)
+    }
+    return null
+}
+
 function rectsOverlap(a, b, gap) {
     var g = num(gap, 0)
     return a.x < b.x + b.w + g && a.x + a.w + g > b.x && a.y < b.y + b.h + g && a.y + a.h + g > b.y
@@ -235,6 +259,24 @@ function bestMode(modes, w, h, hz) {
     return best
 }
 
+// Largest scale that leaves a usable desktop (960x540 logical px); the presets up to 2 stay available everywhere.
+function maxScale(w, h) {
+    var longSide = Math.max(num(w, 0), num(h, 0)), shortSide = Math.min(num(w, 0), num(h, 0))
+    return Math.floor(clamp(Math.min(longSide / 960, shortSide / 540), 2, 8) * 100) / 100
+}
+
+function maxScaleOf(mode) {
+    var p = parseMode(mode)
+    return p ? maxScale(p.w, p.h) : 2
+}
+
+// "on" / "off" as Hyprland reports the output right now, "" when it does not say.
+function hdrState(mon) {
+    var preset = String((mon && mon.colorManagementPreset) || "")
+    if (preset === "") return ""
+    return /^hdr/i.test(preset) ? "on" : "off"
+}
+
 // ── hyprctl command generation ──────────────────────────────────────────────
 
 var SAFE_NAME = /^[A-Za-z0-9._-]+$/
@@ -266,13 +308,13 @@ function luaString(s) {
 
 // One hl.monitor({...}) call for a monitor, or "" when the name/mode is unusable.
 // Accepted fields (Hyprland 0.57 MONITOR_FIELDS): output, mode, position, scale, transform, vrr, disabled, ...
-function monitorLua(name, cfg) {
+function monitorLua(name, cfg, isOff) {
     var n = sanitizeName(name)
     if (!n) return ""
     cfg = cfg || {}
     if (cfg.enabled === false) return "hl.monitor({ output = " + luaString(n) + ", disabled = true })"
     var mode = String(cfg.mode || "")
-    if (!validMode(mode)) return ""
+    if (!validMode(mode) && mode !== "preferred") return ""
     var pos = cfg.position === undefined || cfg.position === null ? "auto" : String(cfg.position)
     if (!validPosition(pos)) pos = "auto"
     var scale = validScale(cfg.scale) ? Number(cfg.scale) : 1
@@ -282,22 +324,52 @@ function monitorLua(name, cfg) {
         "position = " + luaString(pos),
         "scale = " + scale
     ]
+    if (isOff) fields.splice(1, 0, "disabled = false")      // else Hyprland keeps the earlier "disabled = true" and the display stays off
     if (validTransform(cfg.transform)) fields.push("transform = " + parseInt(cfg.transform, 10))
     if (cfg.vrr !== undefined && cfg.vrr !== null && cfg.vrr !== "") fields.push("vrr = " + clamp(parseInt(cfg.vrr, 10), 0, 2))
     return "hl.monitor({ " + fields.join(", ") + " })"
 }
 
 // Lua payload for a whole layout: { NAME: {enabled, mode, position, scale, transform, vrr} } -> newline-separated calls.
-function buildEval(layout, order) {
+// `monitors` (hyprctl monitors all): a display that is not listed as on right now is switched on explicitly.
+function buildEval(layout, order, monitors) {
     var names = order && order.length ? order.slice() : Object.keys(layout || {})
     var calls = []
     for (var i = 0; i < names.length; i++) {
         var name = names[i]
         if (!layout || layout[name] === undefined) continue
-        var call = monitorLua(name, layout[name])
+        var isOn = !monitors || monitors.some(function (m) { return m.name === name && !m.disabled })
+        var call = monitorLua(name, layout[name], !isOn)
         if (call) calls.push(call)
     }
     return calls.join("\n")
+}
+
+// Runs before every apply: a layout that would leave no connected display on gets the primary one (else the first) back.
+// Returns `layout` itself when nothing has to change. FALLBACK is Hyprland's placeholder output, not a display.
+function keepOneActive(layout, monitors, primary) {
+    var first = null, main = null
+    for (var i = 0; i < (monitors || []).length; i++) {
+        var m = monitors[i]
+        if (!sanitizeName(m.name) || m.name === "FALLBACK") continue
+        var e = (layout || {})[m.name]
+        // an entry without a usable mode sends nothing, the display then stays as it is
+        var on = e && e.enabled === false ? false : (e && (validMode(e.mode) || e.mode === "preferred") ? true : !m.disabled)
+        if (on) return layout
+        if (!first) first = m
+        if (m.name === primary) main = m
+    }
+    var keep = main || first
+    if (!keep) return layout
+    var out = {}, entry = (layout || {})[keep.name]
+    for (var k in layout) out[k] = layout[k]
+    out[keep.name] = profileMonitor(keep, {
+        enabled: true,
+        mode: entry && validMode(entry.mode) ? entry.mode : (currentModeOf(keep) || "preferred"),
+        position: entry && entry.position, scale: entry ? entry.scale : undefined,
+        transform: entry ? entry.transform : undefined, vrr: entry ? entry.vrr : undefined
+    })
+    return out
 }
 
 function applyArgv(code) {

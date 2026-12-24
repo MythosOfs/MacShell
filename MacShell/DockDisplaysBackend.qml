@@ -49,12 +49,22 @@ Scope {
         command: monitorsMock !== "" ? ["cat", monitorsMock] : ["hyprctl", "-j", "monitors", "all"]
         stdout: StdioCollector { onStreamFinished: {
             try { monList = JSON.parse(text); } catch (e) {}
-            if (savedModesPending) { savedModesPending = false; applySavedModes(true); }
+            var names = connectedNames(), changed = knownNames !== "" && names !== "" && names !== knownNames;
+            if (names !== "") knownNames = names;
+            if (savedModesPending) { if (names !== "") applySavedModes(); }
+            else if (changed) { if (pendingLayout !== null) applyLayout(pendingLayout); else applySavedModes(); }
             if (monRefreshPending) { monRefreshPending = false; refreshMons(); }
         } }
     }
     function normalizeModeEntry(entry, liveMon) { return dock ? dock.normalizeModeEntry(entry, liveMon) : null; }
     Timer { id: monRefreshSoon; interval: 700; onTriggered: refreshMons() }
+    // A display was plugged in or pulled: Hyprland keeps "disabled" rules, so the saved layout runs again through the guard
+    // in applyLayout. Displays that are merely switched off stay in the list and change nothing here.
+    property string knownNames: ""
+    function connectedNames() {
+        return (monList || []).map(function (m) { return m.name }).filter(function (n) { return n !== "FALLBACK" }).sort().join(" ")
+    }
+    Connections { target: Quickshell; function onScreensChanged() { monRefreshSoon.restart() } }
     // Display changes are staged by stageArrangement() below; if the user does not press "Keep Changes"
     // within 15 s this timer fires and rolls the whole arrangement back on its own.
     Timer {
@@ -62,10 +72,12 @@ Scope {
         onTriggered: { revertLeft--; if (revertLeft <= 0) revertDisplayChanges(); }
     }
     property bool savedModesPending: false
-    function applySavedModes(retried) {
+    function applySavedModes() {
         var mm = displays.modes || {};
-        // live positions/scales are needed for legacy entries: wait for the first monitor list (once)
-        if (!retried && Object.keys(mm).length > 0 && monList.length === 0) { savedModesPending = true; refreshMons(); return; }
+        if (displays.primary) monitorPrimary = displays.primary;
+        // legacy entries need the live positions/scales and applyLayout needs to know what is connected: wait for the monitor list
+        savedModesPending = Object.keys(mm).length > 0 && connectedNames() === "";
+        if (savedModesPending) { refreshMons(); return; }
         var layout = {};
         for (var k in mm) {
             if (!/^[A-Za-z0-9._-]+$/.test(k)) continue;
@@ -74,8 +86,7 @@ Scope {
             var e = normalizeModeEntry(mm[k], lm);
             if (e) layout[k] = e;
         }
-        if (Object.keys(layout).length > 0) applyLayout(layout);
-        if (displays.primary) monitorPrimary = displays.primary;
+        applyLayout(layout);
         refreshMons();
     }
     property string monitorPrimary: ""
@@ -110,11 +121,14 @@ Scope {
         }
         return out;
     }
+    // Returns what was really sent: the last active display is never switched off.
     function applyLayout(layout) {
-        var code = DisplayLayout.buildEval(layout, Object.keys(layout || {}));
-        if (code === "") return;
+        layout = DisplayLayout.keepOneActive(layout, monList, monitorPrimary || (dock ? dock.monitor : ""));
+        var code = DisplayLayout.buildEval(layout, Object.keys(layout || {}), monList || []);
+        if (code === "") return layout;
         Quickshell.execDetached(DisplayLayout.applyArgv(code));
         monRefreshSoon.restart();
+        return layout;
     }
     function applyChrome(barS, dockS) {
         if (barS) {
@@ -137,11 +151,11 @@ Scope {
             pendingPrevBar = barState();
             pendingPrevDock = dockState();
         }
-        pendingLayout = layout;
+        pendingLayout = applyLayout(layout) || layout;
+        pendingProfile = null;
         pendingBar = barS || barState();
         pendingDock = dockS || dockState();
         pendingLabel = label || "";
-        applyLayout(layout);
         applyChrome(pendingBar, pendingDock);
         revertLeft = 15;
         revertTimer.restart();
@@ -150,6 +164,7 @@ Scope {
     property var pendingPrevBar: null
     property var pendingPrevDock: null
     property string pendingLabel: ""
+    property var pendingProfile: null         // id of the staged profile; it becomes activeProfile with "Keep Changes"
     function keepDisplayChanges() {
         revertTimer.stop();
         var d = displays, mm = {}, old = d.modes || {};
@@ -159,7 +174,7 @@ Scope {
                 var e = pendingLayout[n];
                 mm[n] = { mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, enabled: e.enabled, vrr: e.vrr };
             }
-            displays = { primary: d.primary || "", modes: mm, profiles: d.profiles || [], activeProfile: d.activeProfile || "" };
+            displays = { primary: d.primary || "", modes: mm, profiles: d.profiles || [], activeProfile: pendingProfile || "" };
             saveDisplays();
         }
         pendingLayout = null; pendingBar = null; pendingDock = null;
@@ -206,11 +221,10 @@ Scope {
             layout[n] = { enabled: e.enabled, mode: e.mode, position: e.position, scale: e.scale, transform: e.transform, vrr: e.vrr };
         }
         stageArrangement(layout, p.bar, p.dock, p.name);
-        var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: d.profiles || [], activeProfile: id };
-        saveDisplays();
+        pendingProfile = id;
     }
-    function saveCurrentAsProfile(name) {
+    // `layout`: the arrangement on the canvas when it has changes that were not applied yet, else the live state is saved
+    function saveCurrentAsProfile(name, layout) {
         var clean = String(name || "").trim();
         if (!clean) return "";
         var id = "custom-" + clean.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32);
@@ -218,8 +232,9 @@ Scope {
         var existing = findProfile(id);
         if (existing && existing.builtin) id += "-" + Date.now();
         var p = DisplayLayout.profileFromState(id, clean, monList, barState(), dockState());
+        if (layout) p.monitors = layout;
         var d = displays;
-        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.upsertProfile(d.profiles || [], p), activeProfile: id };
+        displays = { primary: d.primary || "", modes: d.modes || {}, profiles: DisplayLayout.upsertProfile(d.profiles || [], p), activeProfile: layout ? (d.activeProfile || "") : id };
         saveDisplays();
         return id;
     }

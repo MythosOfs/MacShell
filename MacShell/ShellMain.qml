@@ -1067,7 +1067,7 @@ ShellRoot {
         interval: shellRoot.moduleStage === 0 ? 150 : 80
         repeat: true
         running: macBar.settingsReady && macDock.settingsReady && shellRoot.moduleStage < 4
-        onTriggered: [desktopL, widgetsL, wmL, decorL][shellRoot.moduleStage++].active = true
+        onTriggered: { [desktopL, widgetsL, wmL, decorL][shellRoot.moduleStage++].active = true; if (shellRoot.moduleStage === 4) macDock.refreshMons(); }   // applies the saved displays
     }
     // clock.json says whether the clock has anything to keep: an enabled alarm, a running timer or stopwatch, a snooze or a ring;
     // then it loads one step after the staged modules

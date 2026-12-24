@@ -83,9 +83,7 @@ Column {
         edited = edited.concat([name]);
     }
     function rectOf(m) {
-        var e = entryOf(m.name), p = posOf(e);
-        var sz = DisplayLayout.logicalSize({ width: m.width, height: m.height, scale: e.scale, transform: e.transform, availableModes: m.availableModes });
-        return { name: m.name, x: p.x, y: p.y, w: Math.max(1, sz.w), h: Math.max(1, sz.h) };
+        return rectOf2(m.name, entryOf(m.name));
     }
     function allRects() {
         var out = [];
@@ -120,7 +118,7 @@ Column {
         for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === name) m = root.monList[i];
         if (!m) return { name: name, x: 0, y: 0, w: 1, h: 1 };
         var p = posOf(e);
-        var sz = DisplayLayout.logicalSize({ width: m.width, height: m.height, scale: e.scale, transform: e.transform, availableModes: m.availableModes });
+        var sz = DisplayLayout.logicalSize(DisplayLayout.draftMonitor(m, e));
         return { name: name, x: p.x, y: p.y, w: Math.max(1, sz.w), h: Math.max(1, sz.h) };
     }
     function draftLayout() {
@@ -318,12 +316,17 @@ Column {
             t: pal
             title: I18n.tr("Save current layout as profile")
             subtitle: I18n.tr("Stores monitor positions, modes, scale, rotation, bar and dock state")
+                      + (dispPane.edited.length > 0 ? "\n" + I18n.tr("Includes the changes above that are not applied yet") : "")
             Row {
                 spacing: 8
-                SettingsControls.SField { id: profileName; t: pal; width: 180; placeholder: I18n.tr("Profile name"); value: "" }
+                SettingsControls.SField { id: profileName; t: pal; width: 180; placeholder: I18n.tr("Profile name"); value: ""; onCommitted: text => value = text }
                 SettingsControls.SButton {
                     t: pal; text: I18n.tr("Save")
-                    onClicked: { if (root.saveCurrentAsProfile(profileName.value) !== "") profileName.value = ""; }
+                    onClicked: {
+                        pal.frame.forceActiveFocus();     // the field hands over its text when it loses the focus
+                        var b = root.displaysBackend;
+                        if (b && b.saveCurrentAsProfile(profileName.value, dispPane.edited.length > 0 ? dispPane.draftLayout() : null) !== "") profileName.value = "";
+                    }
                 }
             }
         }
@@ -334,10 +337,10 @@ Column {
             subtitle: I18n.tr("Rename or delete the active custom profile")
             Row {
                 spacing: 8
-                SettingsControls.SField { id: renameField; t: pal; width: 180; placeholder: I18n.tr("New name"); value: "" }
+                SettingsControls.SField { id: renameField; t: pal; width: 180; placeholder: I18n.tr("New name"); value: ""; onCommitted: text => value = text }
                 SettingsControls.SButton {
                     t: pal; text: I18n.tr("Rename")
-                    onClicked: { var id = root.activeDisplayProfile(); if (id !== "" && renameField.value !== "") { root.renameDisplayProfile(id, renameField.value); renameField.value = ""; } }
+                    onClicked: { pal.frame.forceActiveFocus(); var id = root.activeDisplayProfile(); if (id !== "" && renameField.value !== "") { root.renameDisplayProfile(id, renameField.value); renameField.value = ""; } }
                 }
                 SettingsControls.SButton {
                     t: pal; text: I18n.tr("Delete"); destructive: true
@@ -393,7 +396,7 @@ Column {
                     if (!dispPane.selectedMonitor || !res[i]) return;
                     var p = DisplayLayout.parseMode(dispPane.selectedEntry.mode);
                     var m = DisplayLayout.bestMode(dispPane.selectedMonitor.availableModes || [], res[i].w, res[i].h, p ? p.hz : 60);
-                    if (m) dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(m.w, m.h, m.hz) });
+                    if (m) dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(m.w, m.h, m.hz), scale: Math.min(dispPane.selectedEntry.scale, DisplayLayout.maxScale(m.w, m.h)) });
                 }
             }
         }
@@ -407,12 +410,16 @@ Column {
                 current: { var cur = parsedMode ? Math.round(parsedMode.hz) : 0, i = rates.indexOf(cur); return i < 0 ? 0 : i; }
                 onPicked: i => {
                     if (!dispPane.selectedMonitor || !parsedMode || rates[i] === undefined) return;
-                    dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(parsedMode.w, parsedMode.h, rates[i]) });
+                    var m = DisplayLayout.bestMode(dispPane.selectedMonitor.availableModes || [], parsedMode.w, parsedMode.h, rates[i]);
+                    if (m) dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(m.w, m.h, m.hz) });
                 }
             }
         }
         SettingsControls.SRow {
+            id: scaleRow
+            readonly property real maxScale: DisplayLayout.maxScaleOf(dispPane.selectedEntry.mode)
             t: pal; title: I18n.tr("Scale")
+            subtitle: customScale.visible || dispPane.selectedEntry.scale >= maxScale ? I18n.tr("Largest scale at this resolution:") + " " + maxScale : ""
             Row {
                 spacing: 6
                 SPopUp {
@@ -432,7 +439,7 @@ Column {
                     t: pal; width: 70; visible: false; placeholder: "1.30"
                     onCommitted: text => {
                         var v = parseFloat(text.replace(",", "."));
-                        if (isFinite(v) && v > 0 && v <= 8 && dispPane.selectedMonitor) dispPane.setEntry(dispPane.selectedMonitor.name, { scale: v });
+                        if (isFinite(v) && v > 0 && dispPane.selectedMonitor) dispPane.setEntry(dispPane.selectedMonitor.name, { scale: DisplayLayout.clamp(v, 0.5, scaleRow.maxScale) });
                         visible = false;
                     }
                 }
@@ -457,22 +464,33 @@ Column {
             }
         }
         SettingsControls.SRow {
+            id: hdrRow
             t: pal; title: I18n.tr("HDR")
-            subtitle: dispPane.selectedMonitor && dispPane.selectedMonitor.hdr ? I18n.tr("Supported by this display") : I18n.tr("This display does not report HDR support")
-            SettingsControls.SSwitch {
-                t: pal
-                checked: !!(dispPane.selectedMonitor && dispPane.selectedMonitor.hdr)
-                enabled: false
+            readonly property string hdr: DisplayLayout.hdrState(dispPane.selectedMonitor)
+            subtitle: hdr === "" ? I18n.tr("Hyprland does not report the HDR state of this display") : I18n.tr("Current state; turn HDR on or off in the Hyprland configuration")
+            Text {
+                visible: hdrRow.hdr !== ""
+                textFormat: Text.PlainText
+                text: hdrRow.hdr === "on" ? I18n.tr("On") : I18n.tr("Off")
+                color: pal.text2; font.family: pal.fam; font.pixelSize: 13
             }
         }
     }
 
     // ── arrangement actions ──
+    Text {
+        readonly property var pair: DisplayLayout.draftOverlap(root.monList, dispPane.draft)
+        visible: pair !== null
+        width: parent.width; wrapMode: Text.WordWrap
+        textFormat: Text.PlainText
+        text: pair ? pair[0] + " + " + pair[1] + ": " + I18n.tr("These displays overlap. Move one of them or use “Re-arrange in a row” before you apply.") : ""
+        color: pal.danger; font.family: pal.fam; font.pixelSize: 12
+    }
     Row {
         spacing: 8
         SettingsControls.SButton { t: pal; text: I18n.tr("Apply"); onClicked: dispPane.applyDraft() }
         SettingsControls.SButton { t: pal; text: I18n.tr("Re-arrange in a row"); onClicked: {
-            var row = DisplayLayout.autoArrange(root.monList);
+            var row = DisplayLayout.autoArrange(root.monList.map(function (m) { return DisplayLayout.draftMonitor(m, dispPane.entryOf(m.name)); }));
             for (var k in row) if (dispPane.draft[k]) dispPane.setEntry(k, { position: row[k].x + "x" + row[k].y });
         } }
         SettingsControls.SButton { t: pal; text: I18n.tr("Reset"); onClicked: dispPane.initDraft() }

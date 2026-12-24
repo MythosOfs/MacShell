@@ -14,6 +14,20 @@ Loader {
     sourceComponent: ({ controlcenter: paneCC, notifications: paneNotif, focus: paneFocus })[paneId]
 
     // ── Focus ──
+    // Text field of a Focus profile: what is typed is noted in the pane at once, so nothing can discard it unsaved
+    component ProfileField: TextInput {
+        id: pf
+        required property var col               // the Focus pane
+        required property string key           // field of col.savedText()
+        verticalAlignment: TextInput.AlignVCenter
+        font.pixelSize: 12
+        text: col.savedText(col.curProf, key)
+        onTextEdited: col.typed(key, text)
+        onEditingFinished: {
+            if (col.dropOnEscape()) text = Qt.binding(function () { return pf.col.savedText(pf.col.curProf, pf.key); });
+            else col.commitEdits({});
+        }
+    }
     Component {
         id: paneFocus
         Column {
@@ -22,6 +36,46 @@ Loader {
             property string selectedId: (root.bar && root.bar.focusActiveId !== "") ? root.bar.focusActiveId : "dnd"
             readonly property var profiles: root.bar ? root.bar.focusProfiles : FocusModes.defaultProfiles()
             readonly property var curProf: FocusModes.findProfile(profiles, selectedId) || (profiles.length > 0 ? profiles[0] : null)
+            // Typed but unsaved text and the profile it belongs to. Every change of a profile rebuilds the fields, so it goes
+            // out together with that change, and before the profile or the page is left.
+            property var openEdits: ({})
+            property string openId: ""
+            property bool timeRejected: false
+            readonly property bool neverRuns: !!(curProf && curProf.schedule) && FocusModes.parseHHMM(curProf.schedule.start) === FocusModes.parseHHMM(curProf.schedule.end)
+            function savedText(prof, key) {
+                if (!prof) return "";
+                if (key === "allowApps") return FocusModes.formatAllowApps(prof.allowApps);
+                if (key === "wallpaper") return prof.wallpaper || "";
+                return prof.schedule ? prof.schedule[key] : "";      // start, end
+            }
+            function typed(key, text) {
+                if (!curProf) return;
+                openId = curProf.id;
+                openEdits[key] = text;
+                timeRejected = false;
+            }
+            function dropOnEscape() {
+                if (!prefsWindow || !prefsWindow.escapeCancel) return false;
+                openEdits = {}; openId = ""; timeRejected = false;
+                return true;
+            }
+            function commitEdits(patch) {
+                var id = openId || (curProf ? curProf.id : ""), typedNow = openEdits, out = {}, sched = {};
+                openEdits = {}; openId = "";
+                if (typedNow.allowApps !== undefined) out.allowApps = FocusModes.parseAllowAppsText(typedNow.allowApps);
+                if (typedNow.wallpaper !== undefined) out.wallpaper = typedNow.wallpaper.trim();
+                ["start", "end"].forEach(function (k) {
+                    if (typedNow[k] === undefined) return;
+                    if (FocusModes.parseHHMM(typedNow[k]) >= 0) sched[k] = typedNow[k].trim();
+                    else timeRejected = true;
+                });
+                for (var p in patch) if (p !== "schedule") out[p] = patch[p];
+                for (var q in patch.schedule || {}) sched[q] = patch.schedule[q];
+                if (Object.keys(sched).length > 0) out.schedule = sched;
+                if (root.bar && id !== "" && Object.keys(out).length > 0) root.bar.updateFocusProfile(id, out);
+            }
+            onSelectedIdChanged: { commitEdits({}); timeRejected = false; }
+            Component.onDestruction: commitEdits({})
 
             SettingsControls.SCard {
                 t: pal
@@ -85,17 +139,12 @@ Loader {
                     Rectangle {
                         width: 220; height: 26; radius: 6
                         color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
-                        TextInput {
-                            id: focusAllowInput
+                        ProfileField {
+                            col: focusPaneCol; key: "allowApps"
                             anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                            verticalAlignment: TextInput.AlignVCenter; clip: true; selectByMouse: true
+                            clip: true; selectByMouse: true
                             color: pal.text; selectionColor: pal.accent
-                            font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
-                            text: focusPaneCol.curProf ? FocusModes.formatAllowApps(focusPaneCol.curProf.allowApps) : ""
-                            onEditingFinished: {
-                                if (root.bar && focusPaneCol.curProf)
-                                    root.bar.updateFocusProfile(focusPaneCol.curProf.id, { allowApps: FocusModes.parseAllowAppsText(text) });
-                            }
+                            font.family: root.fontForWeight(Font.Normal, pal.fam)
                         }
                     }
                 }
@@ -106,10 +155,7 @@ Loader {
                     SettingsControls.SSwitch {
                         t: pal
                         checked: focusPaneCol.curProf ? focusPaneCol.curProf.allowCritical !== false : true
-                        onToggled: v => {
-                            if (root.bar && focusPaneCol.curProf)
-                                root.bar.updateFocusProfile(focusPaneCol.curProf.id, { allowCritical: v });
-                        }
+                        onToggled: v => focusPaneCol.commitEdits({ allowCritical: v })
                     }
                 }
                 SettingsControls.SRow {
@@ -119,10 +165,7 @@ Loader {
                     SettingsControls.SSwitch {
                         t: pal
                         checked: !!(focusPaneCol.curProf && focusPaneCol.curProf.schedule && focusPaneCol.curProf.schedule.enabled)
-                        onToggled: v => {
-                            if (root.bar && focusPaneCol.curProf)
-                                root.bar.updateFocusProfile(focusPaneCol.curProf.id, { schedule: { enabled: v } });
-                        }
+                        onToggled: v => focusPaneCol.commitEdits({ schedule: { enabled: v } })
                     }
                 }
                 SettingsControls.SRow {
@@ -130,37 +173,29 @@ Loader {
                     visible: !!(focusPaneCol.curProf && focusPaneCol.curProf.schedule && focusPaneCol.curProf.schedule.enabled)
                     title: I18n.tr("Active hours")
                     subtitle: I18n.tr("24-hour HH:MM (overnight ranges like 22:00 to 07:00 supported)")
+                              + (focusPaneCol.timeRejected ? "\n" + I18n.tr("Not saved: enter the time as HH:MM, for example 22:00")
+                                 : focusPaneCol.neverRuns ? "\n" + I18n.tr("Start and end are the same, so this schedule never runs") : "")
                     Row {
                         spacing: 6
                         Rectangle {
                             width: 68; height: 26; radius: 6
                             color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
-                            TextInput {
-                                id: focusStartIn
-                                anchors.fill: parent; horizontalAlignment: TextInput.AlignHCenter; verticalAlignment: TextInput.AlignVCenter
+                            ProfileField {
+                                col: focusPaneCol; key: "start"
+                                anchors.fill: parent; horizontalAlignment: TextInput.AlignHCenter
                                 color: pal.text; selectionColor: pal.accent
-                                font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
-                                text: focusPaneCol.curProf && focusPaneCol.curProf.schedule ? focusPaneCol.curProf.schedule.start : "22:00"
-                                onEditingFinished: {
-                                    if (root.bar && focusPaneCol.curProf && FocusModes.parseHHMM(text) >= 0)
-                                        root.bar.updateFocusProfile(focusPaneCol.curProf.id, { schedule: { start: text.trim() } });
-                                }
+                                font.family: root.fontForWeight(Font.Normal, pal.fam)
                             }
                         }
                         Text { anchors.verticalCenter: parent.verticalCenter; text: "\u2013"; color: pal.text2; font.pixelSize: 12 }
                         Rectangle {
                             width: 68; height: 26; radius: 6
                             color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
-                            TextInput {
-                                id: focusEndIn
-                                anchors.fill: parent; horizontalAlignment: TextInput.AlignHCenter; verticalAlignment: TextInput.AlignVCenter
+                            ProfileField {
+                                col: focusPaneCol; key: "end"
+                                anchors.fill: parent; horizontalAlignment: TextInput.AlignHCenter
                                 color: pal.text; selectionColor: pal.accent
-                                font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
-                                text: focusPaneCol.curProf && focusPaneCol.curProf.schedule ? focusPaneCol.curProf.schedule.end : "07:00"
-                                onEditingFinished: {
-                                    if (root.bar && focusPaneCol.curProf && FocusModes.parseHHMM(text) >= 0)
-                                        root.bar.updateFocusProfile(focusPaneCol.curProf.id, { schedule: { end: text.trim() } });
-                                }
+                                font.family: root.fontForWeight(Font.Normal, pal.fam)
                             }
                         }
                     }
@@ -196,7 +231,7 @@ Loader {
                                         var ix = ds.indexOf(fDayBtn.index);
                                         if (ix >= 0) ds.splice(ix, 1); else ds.push(fDayBtn.index);
                                         ds.sort();
-                                        root.bar.updateFocusProfile(focusPaneCol.curProf.id, { schedule: { days: ds } });
+                                        focusPaneCol.commitEdits({ schedule: { days: ds } });
                                     }
                                 }
                             }
@@ -212,25 +247,17 @@ Loader {
                         Rectangle {
                             width: 190; height: 26; radius: 6
                             color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
-                            TextInput {
-                                id: focusWallIn
+                            ProfileField {
+                                col: focusPaneCol; key: "wallpaper"
                                 anchors.fill: parent; anchors.leftMargin: 8; anchors.rightMargin: 8
-                                verticalAlignment: TextInput.AlignVCenter; clip: true; selectByMouse: true
+                                clip: true; selectByMouse: true
                                 color: pal.text; selectionColor: pal.accent
-                                font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
-                                text: focusPaneCol.curProf ? (focusPaneCol.curProf.wallpaper || "") : ""
-                                onEditingFinished: {
-                                    if (root.bar && focusPaneCol.curProf)
-                                        root.bar.updateFocusProfile(focusPaneCol.curProf.id, { wallpaper: text.trim() });
-                                }
+                                font.family: root.fontForWeight(Font.Normal, pal.fam)
                             }
                         }
                         SettingsControls.SButton {
                             t: pal; text: I18n.tr("Clear")
-                            onClicked: {
-                                if (root.bar && focusPaneCol.curProf)
-                                    root.bar.updateFocusProfile(focusPaneCol.curProf.id, { wallpaper: "" });
-                            }
+                            onClicked: focusPaneCol.commitEdits({ wallpaper: "" })
                         }
                     }
                 }
@@ -241,10 +268,7 @@ Loader {
                     SettingsControls.SSwitch {
                         t: pal
                         checked: !!(focusPaneCol.curProf && focusPaneCol.curProf.autoGaming)
-                        onToggled: v => {
-                            if (root.bar && focusPaneCol.curProf)
-                                root.bar.updateFocusProfile(focusPaneCol.curProf.id, { autoGaming: v });
-                        }
+                        onToggled: v => focusPaneCol.commitEdits({ autoGaming: v })
                     }
                 }
             }
