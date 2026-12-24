@@ -40,6 +40,7 @@ for ds in 1 2; do
     export HYPRLAND_INSTANCE_SIGNATURE
     WAYLAND_DISPLAY=$(sed -n 2p "$XDG_RUNTIME_DIR/hypr/$HYPRLAND_INSTANCE_SIGNATURE/hyprland.lock")
     export WAYLAND_DISPLAY
+    export KITTY_CACHE_DIRECTORY="$W/kitty-$ds"   # kitty restores the last window state from here: a maximized gm_term cannot be resized
     cp "$SO" "$W/tg-$ds.so"; hyprctl plugin load "$W/tg-$ds.so" >/dev/null
     hyprctl eval "hl.config({ plugin = { termglass = { classes = '^(gm_term)\$', tint = 0, rim = 0, dispersion = 0, downscale = $ds } } })" >/dev/null
     hyprctl eval "hl.config({ plugin = { termglass = { blur = 0 } } })" >/dev/null || true   # frost off (a build without it rejects the key)
