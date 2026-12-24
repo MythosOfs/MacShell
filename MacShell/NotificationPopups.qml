@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import "shared/I18n.js" as I18n
+import "FocusModes.js" as FocusModes
 
                 Item {
     property var barRef: null
@@ -43,12 +44,11 @@ import "shared/I18n.js" as I18n
                             id: summaryBanner
                             readonly property var entry: {
                                 var m = barRef.notifSummaries || {};
-                                if (notifToasts.count > 0) {
-                                    var top = notifToasts.get(0);
-                                    var k = String(top.app || "").trim().toLowerCase();
-                                    if (m[k] && m[k].text) return { text: m[k].text, app: top.app };
+                                for (var i = 0; i < notifToasts.count; i++) {
+                                    var app = notifToasts.get(i).app, s = m[String(app || "").trim().toLowerCase()];
+                                    // a critical popup gets through a Focus, the app's other texts do not
+                                    if (s && s.text && FocusModes.shouldAllowNotification(barRef.activeFocusProfile, app, 1)) return { text: s.text, app: app };
                                 }
-                                for (var mk in m) if (m[mk] && m[mk].text) return { text: m[mk].text, app: m[mk].app || mk };
                                 return null;
                             }
                             readonly property string summaryText: entry ? entry.text : ""

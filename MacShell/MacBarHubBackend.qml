@@ -751,12 +751,15 @@ Scope {
             (function (target, targetKey) {
                 var pending = {};
                 for (var pk in barCtx.notifSummaryPending) pending[pk] = barCtx.notifSummaryPending[pk];
-                pending[target.key] = true;
+                pending[target.key] = targetKey;
                 barCtx.notifSummaryPending = pending;
                 barCtx.notifAi.summarize(target, NotifAiLogic.languageFor(target), function (res) {
+                    if (barCtx.notifSummaryPending[target.key] !== targetKey) return;      // cleared since
                     var pp = {};
                     for (var rk in barCtx.notifSummaryPending) if (rk !== target.key) pp[rk] = barCtx.notifSummaryPending[rk];
                     barCtx.notifSummaryPending = pp;
+                    var now = NotifAiLogic.summaryTargets(barCtx.notifSummaryRows(), NotifAiLogic.SUMMARY_MIN).filter(function (x) { return x.key === target.key; })[0];
+                    if (NotifAiLogic.targetKey(now) !== targetKey) { barCtx.notifRefreshSummaries(); return; }      // the burst went on: ask again
                     var cur = barCtx.notifSummaries, copy = {};
                     for (var k in cur) copy[k] = cur[k];
                     if (res && res.ok && res.text) copy[target.key] = { text: String(res.text), key: targetKey };
@@ -779,6 +782,8 @@ Scope {
     function notifRequestReplies(rec, id) {
         if (!barCtx.notifAi.aiEnabled || !barCtx.notifAi.repliesOn || !rec.hasReply) return;
         barCtx.notifAi.replies(rec, "", function (res) {
+            var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
+            if (i < 0 || barCtx.lazyIds.notifHist.get(i).gen !== rec.gen) return;      // deleted or replaced since
             var chips = (res && res.ok) ? NotifAiLogic.chips(res.replies) : [];
             var next = {};
             for (var k in barCtx.notifSuggestions) next[k] = barCtx.notifSuggestions[k];
