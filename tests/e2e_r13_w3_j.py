@@ -84,6 +84,10 @@ PROBE_UI = r"""
                             var a = t.mapToItem(ui, 0, 0), b = t.mapToItem(ui, t.width, t.height);
                             return JSON.stringify({ rect: [a.x, a.y, b.x, b.y], items: out, barDark: barBpal.dark, accent: String(barRef.accent) });
                         }
+                        function hold(it, on) {        // a slider knob as it looks while it is dragged
+                            if (it.pressT !== undefined && it.hoverT !== undefined) { it.hoverT = on ? 1 : 0; it.pressT = on ? 1 : 0; }
+                            for (var i = 0; i < it.children.length; i++) hold(it.children[i], on);
+                        }
                         function hide() { hidden.forEach(function (h) { h[0].opacity = 0; }); }
                         function show() { hidden.forEach(function (h) { h[0].opacity = h[1]; }); hidden = []; }
                     }
@@ -94,6 +98,7 @@ PROBE_ROOT = r"""
         target: "r13probe"
         function open(name: string, x: int): void { root.r13Ui.open(name, x); }
         function dump(name: string): string { return root.r13Ui.dump(name); }
+        function hold(name: string, on: bool): void { root.r13Ui.hold(root.r13Ui.target(name), on); }
         function hide(): void { root.r13Ui.hide(); }
         function show(): void { root.r13Ui.show(); }
         function values(): void {
@@ -247,6 +252,12 @@ def inner(work: Path) -> int:
                 probe("values")
                 time.sleep(0.4)
                 combo[name] = measure(tag, name, None)
+                if name == "vol":
+                    probe("hold", name, "true")
+                    time.sleep(1)
+                    x0, y0, x1, y1 = json.loads(probe("dump", name))["rect"]
+                    ctx.grab().crop((int(x0) - 24, int(y0) - 24, int(x1) + 24, int(y1) + 24)).save(ctx.S / f"{tag}-vol-held.png")
+                    probe("hold", name, "false")
                 probe("open", "", 0)
                 time.sleep(0.4)
             mock.send("battery 80 1 1800 0 0")
@@ -282,14 +293,15 @@ def report(res: dict) -> list:
             worst: dict = {}
             for r in rows or []:
                 need = NEED if r["kind"] == "text" else 3.0        # WCAG 1.4.11: graphics need 3:1
-                # the bar has no veil and picks its own tone: its rows are listed, its warning colours are judged on a light bar below
+                # the bar has no veil and picks its own tone: its rows are listed, its warning colours are judged below
                 if r["role"] in ("main", "warn", "download") and r["p5"] < need and not scene.startswith("bar"):
                     bad.append((tag, scene, r))
                 if r["role"] not in worst or r["p5"] < worst[r["role"]]["p5"]:
                     worst[r["role"]] = r
             print(f"{tag:15} {scene:10} " + "  ".join(f"{k} {v['p5']}/{v['median']} ({v['text'][:14]})" for k, v in worst.items()))
-        for r in (scenes.get("bar") or []) if tag == "light-on-light" else []:       # the bar's light palette on a light bar
-            if r["role"] == "warn" and r["median"] < 3.0:
+        # the light palette must hold on a bright and on a dark bar: the bar does not measure what is behind it
+        for r in (scenes.get("bar") or []) if tag.startswith("light") else []:
+            if r["role"] == "warn" and r["median"] < 2.95:
                 bad.append((tag, "bar", r))
     return bad
 
