@@ -262,7 +262,8 @@ class MultiSlotSharedGpuTests(unittest.TestCase):
         """llama-server refuses a quantized V cache with -fa off, so the user's flashAttn=off must keep f16."""
         with tempfile.TemporaryDirectory() as td:
             key = pathlib.Path(td) / "k"
-            for fa, quantized in (("on", True), ("auto", True), ("off", False)):
+            for fa, quantized in (("on", True), ("auto", True), ("off", False),
+                                  ("0", False), ("false", False), ("disabled", False)):
                 for slots in (1, 3):
                     with self.subTest(fa=fa, slots=slots), \
                             unittest.mock.patch.dict(os.environ, {"MACSHELL_AI_FLASH_ATTN": fa}):

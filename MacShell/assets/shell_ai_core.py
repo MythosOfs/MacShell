@@ -955,7 +955,8 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         "-ngl", "99",
         *flags,
     ]
-    if flags[flags.index("-fa") + 1] != "off":     # llama-server refuses a quantized V cache without flash attention
+    # llama-server refuses a quantized V cache without flash attention; these are all its spellings of "off"
+    if flags[flags.index("-fa") + 1] not in ("off", "0", "false", "disabled"):
         cmd.extend(["-ctk", GPU_KV_TYPE, "-ctv", GPU_KV_TYPE])
     cmd.extend([
         "--jinja",
