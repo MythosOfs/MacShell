@@ -52,6 +52,18 @@ assert.equal(SP.evalMath("(2)(3)"), 6);
 assert.equal(SP.evalMath("2pi"), Math.PI * 2);
 assert.equal(SP.evalMath("1.000,5*2"), 2001, "EU thousands dot + decimal comma");
 assert.equal(SP.evalMath("1.5*2"), 3, "plain decimals unchanged");
+for (const [expr, decimal, want] of [
+    ["1.000*2", ",", 2000], ["1.000*2", ".", 2], ["1,000*2", ".", 2000], ["1,000*2", ",", 2],
+    ["1,000,000/2", ",", 500000], ["1.000.000/2", ".", 500000], ["1,000.50*2", ",", 2001], ["1.000,5*2", ".", 2001],
+    ["0.125*8", ",", 1], ["0,125*8", ".", 1], ["1.5*2", ",", 3], ["1,5*2", ".", 3], ["12.3456*1", ",", 12.3456], ["1000.250*2", ",", 2000.5],
+    [",5*2", ".", 1], [".5*2", ",", 1], ["1.00.000*2", ",", null], ["1,00,5*2", ".", null],
+]) assert.equal(SP.evalMath(expr, decimal), want, `${expr} with decimal "${decimal}"`);
+assert.equal(SP.parseCalculator("1.000*2", null, ",").detail, "= 1000*2", "the result shows how the number was read");
+assert.equal(SP.parseCalculator("1.000 USD to EUR", null, ",").valueText, "920.00 EUR");
+assert.equal(SP.parseCalculator("1,000.50 USD to EUR", null, ",").valueText, "920.46 EUR");
+assert.ok(SP.parseCalculator("1,000 USD to EUR", null, ".").detail.startsWith("1000 USD"));
+assert.equal(SP.parseCalculator("1.000 km in m", null, ",").valueText, "1000000 m");
+assert.equal(SP.parseCalculator("1.000 + 10%", null, ",").valueText, "1100");
 assert.equal(SP.evalMath("2^99999"), null, "Infinity is not a result");
 assert.equal(SP.evalMath("9^9^9"), null);
 assert.equal(SP.evalMath("(".repeat(500) + "1" + ")".repeat(500)), null, "length/depth capped");

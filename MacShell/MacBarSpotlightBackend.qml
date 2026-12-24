@@ -599,7 +599,7 @@ Scope {
         if(s.length>0) out=barCtx.appItems(q,4);
         // Inline calculator card (currency, units, dimensions, percent, plain math) from the one shared parser.
         // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
-        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null) : null;
+        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null, Qt.locale().decimalPoint) : null;
         if (calc) {
             out.unshift({
                 title: calc.valueText,
