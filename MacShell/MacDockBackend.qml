@@ -148,6 +148,7 @@ Scope {
         dockCtx.stackAnchorX = ax || 0;
         dockCtx.stackAnchorY = ay || 0;
         dockCtx.stackItems = [];
+        dockCtx.stackTotal = 0;
         dockCtx.stackLoading = true;
         dockCtx.stackRequestPath = folder.path;
         dockCtx.lazyIds.stackListProc.running = false;
@@ -163,8 +164,7 @@ Scope {
         // the parsed argv as it is (no join + sh -c: that re-split arguments with spaces and ran shell syntax again)
         var cmd = [];
         if (ent && ent.command) for (var i = 0; i < ent.command.length; i++) cmd.push(String(ent.command[i]));
-        var args = DockLogic.buildOpenFilesArgs(cmd, paths);
-        if (args) Quickshell.execDetached(args);
+        DockLogic.buildOpenFilesInvocations(cmd, paths).forEach(function (args) { Quickshell.execDetached(args); });
     }
     function dropFilesOnApp(appKey, paths) {
         var it = dockCtx.itemMap[appKey];

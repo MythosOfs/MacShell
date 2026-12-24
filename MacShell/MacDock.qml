@@ -367,6 +367,7 @@ Scope {
     // ── Dock Folder Stack listing (runs only when user clicks a Dock folder) ──
     property var stackFolder: null       // { path, name, view }
     property var stackItems: []
+    property int stackTotal: 0           // visible entries in the folder; stackItems holds the newest 36 of them
     property bool stackLoading: false
     property string stackScreen: ""
     property string stackRequestPath: ""     // the folder the current listing belongs to; stale runs are dropped
@@ -375,16 +376,15 @@ Scope {
     Process {
         id: stackListProc
         property string targetPath: ""
-        command: ["sh", "-c", "printf 'P:%s\\n' \"$1\"; cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\0' 2>/dev/null | sort -zrn | head -zn 36", "sh", targetPath]
+        command: ["sh", "-c", "cd \"$1\" 2>/dev/null && n=$(find . -maxdepth 1 -mindepth 1 ! -name '.*' -printf x 2>/dev/null | wc -c); printf 'P:%s:%s\\n' \"${n:-0}\" \"$1\"; [ -n \"$n\" ] || exit 0; find . -maxdepth 1 -mindepth 1 ! -name '.*' -printf '%T@\\t%Y\\t%f\\0' 2>/dev/null | sort -zrn | head -zn 36", "sh", targetPath]
         stdout: StdioCollector {
             onStreamFinished: {
-                // the listing carries its own folder path, so a displaced run's late output can never be parsed
+                // the listing carries its own entry count and folder path, so a displaced run's late output can never be parsed
                 // against the folder that was opened after it
-                var nl = text.indexOf("\n"), p = stackListProc.targetPath, body = text;
-                if (nl >= 0 && text.substring(0, 2) === "P:") { p = text.substring(2, nl); body = text.substring(nl + 1); }
-                if (p !== root.stackRequestPath) return;
-                root.stackItems = DockLogic.parseFolderListing(body, p);
-                root.stackLoading = false;
+                var h = /^P:(\d+):(.*)\n/.exec(text);
+                if (!h || h[2] !== root.stackRequestPath) return;
+                root.stackItems = DockLogic.parseFolderListing(text.substring(h[0].length), h[2]);
+                root.stackTotal = Number(h[1]); root.stackLoading = false;
             }
         }
     }
@@ -1081,7 +1081,7 @@ Scope {
                 it.fresh = !firstBuild && !knownKeys[it.key];
                 nowKeys[it.key] = true;
             }
-            sig.push(it.kind + ":" + (it.key || "") + ":" + it.running + ":" + (it.icon || "") + (it.leaving ? ":L" : ""));
+            sig.push(it.kind + ":" + (it.key || "") + ":" + it.running + ":" + (it.icon || "") + (it.leaving ? ":L" : "") + (it.folderPath ? ":" + it.folderView + ":" + it.name : ""));
         }
         appCount = nA;
         sepCount = nS;

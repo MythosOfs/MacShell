@@ -13,6 +13,13 @@ Item {
                         readonly property string viewMode: folder ? (folder.view || "fan") : "fan"
                         readonly property bool isFan: viewMode === "fan"
                         readonly property bool isGrid: viewMode === "grid"
+                        // a file from a Dock folder can come from anywhere (Downloads): open-path.sh runs a .desktop or AppImage
+                        // only from a trusted location or after the user confirms it, like the Desktop does
+                        readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
+                        function openPath(p) { Quickshell.execDetached(["bash", openPathScript, p]); app.closeFolderStack(); }
+                        // entries of the folder that this view does not show
+                        readonly property int moreCount: Math.max(0, app.stackTotal - Math.min(app.stackItems.length, isFan ? 8 : (isGrid ? 24 : app.stackItems.length)))
+                        readonly property string moreText: I18n.tr("%1 more in Files \u2197").arg(moreCount)
                         width: isFan ? 300 : (isGrid ? 356 : 272)
                         height: isFan ? Math.min(440, Math.max(120, Math.min(8, app.stackItems.length) * 56 + 62))
                                       : (isGrid ? Math.min(360, stackGridCol.implicitHeight + 24)
@@ -78,10 +85,7 @@ Item {
                                     }
                                     MouseArea {
                                         id: fanMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: {
-                                            Quickshell.execDetached(["xdg-open", fanItem.modelData.path]);
-                                            app.closeFolderStack();
-                                        }
+                                        onClicked: stackPop.openPath(fanItem.modelData.path)
                                     }
                                 }
                             }
@@ -94,12 +98,12 @@ Item {
                                 Text {
                                     id: fanOpenTxt; anchors.centerIn: parent
                                     textFormat: Text.PlainText
-                                    text: (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
+                                    text: stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
                                     color: "#FFFFFF"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
                                 }
                                 MouseArea {
                                     id: fanOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); app.closeFolderStack(); }
+                                    onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); }
                                 }
                             }
                         }
@@ -128,9 +132,9 @@ Item {
                                     Item { width: 1; height: 1 }
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: I18n.tr("Open in Files \u2197")
+                                        text: stackPop.moreCount > 0 ? stackPop.moreText : I18n.tr("Open in Files \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); app.closeFolderStack(); } }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); } }
                                     }
                                 }
                                 Flickable {
@@ -159,7 +163,7 @@ Item {
                                                 }
                                                 MouseArea {
                                                     id: sgMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: { Quickshell.execDetached(["xdg-open", sgCell.modelData.path]); app.closeFolderStack(); }
+                                                    onClicked: stackPop.openPath(sgCell.modelData.path)
                                                 }
                                             }
                                         }
@@ -182,9 +186,9 @@ Item {
                                     }
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: I18n.tr("Open \u2197")
+                                        text: stackPop.moreCount > 0 ? stackPop.moreText : I18n.tr("Open \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
-                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) Quickshell.execDetached(["xdg-open", stackPop.folder.path]); app.closeFolderStack(); } }
+                                        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); } }
                                     }
                                 }
                                 Flickable {
@@ -212,7 +216,7 @@ Item {
                                                 }
                                                 MouseArea {
                                                     id: slMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                                    onClicked: { Quickshell.execDetached(["xdg-open", slRow.modelData.path]); app.closeFolderStack(); }
+                                                    onClicked: stackPop.openPath(slRow.modelData.path)
                                                 }
                                             }
                                         }

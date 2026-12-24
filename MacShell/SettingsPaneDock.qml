@@ -4,6 +4,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import "shared/I18n.js" as I18n
+import "DockLogic.js" as DockLogic
 
 Loader {
     property var ctx                        // the SettingsWindow (set by setSource)
@@ -187,7 +188,7 @@ Loader {
                                 font.family: root.fontForWeight(Font.Normal, pal.fam)
                                 font.pixelSize: 12
                                 text: root.iconTintColor
-                                onEditingFinished: { if (/^#[0-9a-fA-F]{6}$/.test(text)) root.iconTintColor = text.toLowerCase(); else text = root.iconTintColor; }
+                                onEditingFinished: { if (/^#[0-9a-fA-F]{6}$/.test(text)) root.iconTintColor = text.toLowerCase(); else text = Qt.binding(() => root.iconTintColor); }
                             }
                         }
                     }
@@ -365,14 +366,14 @@ Loader {
                     t: pal
                     title: I18n.tr("Show Dock on")
                     SettingsControls.SSegmented {
+                        // the pinned monitor while it is disconnected; a plain string, so a pick does not rebuild the model
+                        readonly property string lostPin: root.monitor === "" || Quickshell.screens.some(s => s.name === root.monitor) ? "" : root.monitor
+                        readonly property var choices: DockLogic.dockMonitorChoices(Quickshell.screens, lostPin)
                         t: pal
-                        model: ["All Displays", "Primary Only"]
-                        segWidth: 96
-                        current: root.monitor === "" ? 0 : 1
-                        onPicked: i => {
-                            if (i === 0) root.monitor = "";
-                            else if (Quickshell.screens.length > 0) root.monitor = Quickshell.screens[0].name;
-                        }
+                        model: choices.labels
+                        segWidth: model.length > 2 ? 0 : 96
+                        current: Math.max(0, choices.values.indexOf(root.monitor))
+                        onPicked: i => root.monitor = choices.values[i]
                     }
                 }
             }

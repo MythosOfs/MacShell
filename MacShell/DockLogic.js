@@ -141,8 +141,8 @@ function normalizeLocalPaths(paths) {
 // never through a shell: a file field code (%f %F %u %U) is replaced by the paths, other field codes are dropped, and
 // without a file code the paths are appended.
 // %F/%U take the whole list in one invocation. %f/%u are single-file codes: one invocation per path.
-// buildOpenFilesArgs stays backward compatible (always a flat string[] for one invocation, as MacDock passes it
-// straight to execDetached); buildOpenFilesInvocations returns every invocation for multi-file %f/%u drops.
+// buildOpenFilesInvocations returns every invocation (the Dock runs them all); buildOpenFilesArgs stays backward
+// compatible: a flat string[], the first invocation only.
 function buildOneOpenInvocation(command, paths, singlePath) {
     var out = [], placed = false;
     if (Array.isArray(command)) {
@@ -389,6 +389,15 @@ function resolveDockMonitor(screens, pinnedMonitor, focusedName) {
         if (screens[k] && screens[k].name) return screens[k].name;
     }
     return "";
+}
+
+// The choices of "Show Dock on" with several monitors: all displays (""), then every monitor by name, plus the pinned one
+// while it is disconnected. With a single monitor there is nothing to pick by name: all displays or that monitor.
+function dockMonitorChoices(screens, lostPin) {
+    var names = [];
+    for (var i = 0; screens && i < screens.length; i++) if (screens[i] && screens[i].name) names.push(screens[i].name);
+    if (lostPin) names.push(lostPin);
+    return { values: [""].concat(names), labels: ["All Displays"].concat(names.length === 1 ? ["Primary Only"] : names) };
 }
 
 function dockScreens(screens, pinnedMonitor, focusedName) {
