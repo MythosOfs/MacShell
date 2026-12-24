@@ -161,7 +161,7 @@ def v2_actions(ctx, sc):
     s = open_pane(ctx, "wifi")
     time.sleep(2)
     joins = lambda: log(ctx, "join.log").splitlines()
-    below = (s["x"] + 260, s["y"] + 322, 520, 60)
+    below = (s["x"] + 260, s["y"] + 322, 300, 60)      # left of the pointer
     calm = ctx.grab(below).tobytes()
     click(731, 294)
     sc.check("Join… keeps System Settings open", e2e.settings_surface(ctx) is not None)
