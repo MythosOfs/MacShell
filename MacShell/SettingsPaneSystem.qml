@@ -192,13 +192,14 @@ Loader {
                     SettingsControls.SButton {
                         id: emptyTrashBtn
                         property bool armed: false
+                        property real armedAt: 0
                         t: pal; destructive: armed
                         text: armed ? I18n.tr("Click again to confirm") : I18n.tr("Empty Trash")
                         Timer { id: emptyTrashReset; interval: 4000; onTriggered: emptyTrashBtn.armed = false }
                         onClicked: {
-                            if (emptyTrashProc.running) return;
+                            if (emptyTrashProc.running || (armed && Date.now() - armedAt < 600)) return;     // a double click is no confirmation
                             armed = !armed;
-                            if (armed) { emptyTrashReset.restart(); return; }
+                            if (armed) { armedAt = Date.now(); emptyTrashReset.restart(); return; }
                             emptyTrashReset.stop();
                             emptyTrashProc.running = true;
                             if (root.trashEmptyAnimAll) root.trashEmptyAnimAll();

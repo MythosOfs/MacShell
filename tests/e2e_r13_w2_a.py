@@ -116,11 +116,12 @@ def v2_actions(ctx, sc):
         return bool(ctx.wait(fn, timeout, 0.05)[0])
 
     # Empty Trash: the first click only arms the button, the arming expires
+    click(711, 383, 0)
     click(711, 383)
     shot("trash-armed")
-    sc.check("one click on Empty Trash deletes nothing", log(ctx, "trash.log") == "", log(ctx, "trash.log"))
+    sc.check("a double click on Empty Trash deletes nothing", log(ctx, "trash.log") == "", log(ctx, "trash.log"))
     time.sleep(4.5)
-    click(711, 383)
+    click(711, 383, 1)
     sc.check("the confirmation expires", log(ctx, "trash.log") == "", log(ctx, "trash.log"))
     click(711, 383)
     sc.check("the second click empties the trash", waits(lambda: "ktrash6" in log(ctx, "trash.log")))
