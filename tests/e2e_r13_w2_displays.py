@@ -160,7 +160,7 @@ def d5_draft(ctx, sc):
     ctx.inp.cmd("scrollpx 1500")
     time.sleep(1)
     sc.shot("displays-overlap", box(surf))
-    ctx.inp.click(surf["x"] + 405, surf["y"] + 535)         # Re-arrange in a row
+    ctx.inp.click(surf["x"] + 405, surf["y"] + 457)         # Re-arrange in a row
     time.sleep(1)
     sc.shot("displays-rearranged", box(surf))
     ctx.inp.move(surf["x"] + 400, surf["y"] + 600)
