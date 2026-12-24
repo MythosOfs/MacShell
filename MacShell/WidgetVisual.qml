@@ -2,6 +2,7 @@
 // MacBar.qml to mirror the widgets into the Liquid Glass backdrop, so a menu refracts them together with the live windows.
 import QtQuick
 import "shared/FileUrl.js" as FileUrl
+import "MenuBar.js" as MenuBar
 import Quickshell.Services.Mpris
 
 Item {
@@ -148,7 +149,7 @@ Item {
                       ? (host.player.loopState === MprisLoopState.Track ? 1 : (host.player.loopState === MprisLoopState.Playlist ? 2 : 0)) : 0
                 canLoop: host.player !== null && host.player.loopSupported
                 position: (host.player && host.player.positionSupported) ? host.player.position : 0
-                length: (host.player && host.player.lengthSupported) ? host.player.length : 0
+                length: MenuBar.mediaLength(host.player && host.player.lengthSupported ? host.player.length : 0)
                 canSeek: host.player !== null && host.player.canSeek && host.player.positionSupported && host.player.lengthSupported
                 lyrics: host.lyricsLines
                 lyricsState: host.lyricsState
@@ -172,7 +173,11 @@ Item {
                 tintColor: v.tintColor
                 editing: host.editing
                 onSeek: seconds => { if (host.player && host.player.canSeek) host.player.position = seconds; }
-                onTogglePlaying: { if (host.player && host.player.canTogglePlaying) host.player.togglePlaying(); }
+                onTogglePlaying: {
+                    if (!host.player || !host.player.canTogglePlaying) return;
+                    if (host.hub && host.hub.bar) host.hub.bar.toggleIslandPlayer();      // it keeps the player it paused
+                    else host.player.togglePlaying();
+                }
                 onNextTrack: { if (host.player && host.player.canGoNext) host.player.next(); }
                 onPreviousTrack: { if (host.player && host.player.canGoPrevious) host.player.previous(); }
                 onToggleShuffle: { if (host.player && host.player.shuffleSupported) host.player.shuffle = !host.player.shuffle; }

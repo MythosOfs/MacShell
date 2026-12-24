@@ -428,19 +428,22 @@ Scope {
         hubSyncT.restart();
     }
 
-    // Earbuds & 360 Spatial Audio state (0 ms optimistic updates + async RFCOMM/PipeWire dispatch)
+    // Earbuds & 360 Spatial Audio state (0 ms optimistic updates + queued RFCOMM/PipeWire dispatch)
     function setEarbudsState(o) {
         var old = barCtx.earbudsState.supportedEq;
         if (old && JSON.stringify(o.supportedEq) === JSON.stringify(old)) o.supportedEq = old;
         barCtx.earbudsState = o;
     }
-    function refreshEarbuds() { if (!hubEarbudsProc.running) hubEarbudsProc.running = true; }
+    function refreshEarbuds() { if (!hubEarbudsProc.running && !hubEarbudsCmdProc.running) hubEarbudsProc.running = true; }
     Process {
         id: hubEarbudsProc
+        property double startedMs: 0
         command: ["python3", barCtx.earbudsCtlScript, "status"]
+        onRunningChanged: if (running) startedMs = Date.now()
         stdout: StdioCollector {
             onStreamFinished: {
-                if (Date.now() - barCtx.lastEarbudsActMs < 1500) return;
+                // read before the last command was done: the old state, read again
+                if (hubEarbudsCmdProc.running || hubEarbudsProc.startedMs <= barCtx.lastEarbudsActMs) { hubSyncT.restart(); return; }
                 try {
                     var o = JSON.parse(text.trim());
                     if (o && typeof o === "object" && !o.error) setEarbudsState(o);
@@ -448,45 +451,42 @@ Scope {
             }
         }
     }
+    // One command at a time, in click order (a newer value for the same setting replaces a waiting one). The helper answers
+    // { ok, <setting>: <value that holds now> }; a refused command puts the tile back to that value.
+    readonly property var earbudsSettings: ({ "set-mode": "noiseControl", "set-eq": "eqPreset", "toggle-touch": "touchLock", "toggle-latency": "lowLatency", "toggle-360": "spatial360" })
+    Process {
+        id: hubEarbudsCmdProc
+        property var queue: []
+        property string setting: ""
+        onRunningChanged: {
+            if (running) return;
+            barCtx.lastEarbudsActMs = Date.now();
+            hubSyncT.restart();
+            barCtx.runNext(hubEarbudsCmdProc);
+        }
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var key = hubEarbudsCmdProc.setting, o = null;
+                try { o = JSON.parse(text.trim()); } catch (e) {}
+                if (!o || o.ok !== false || o[key] === undefined || hubEarbudsCmdProc.queue.some(function (j) { return j.key === key; })) return;
+                var now = Object.assign({}, barCtx.earbudsState);
+                now[key] = o[key];
+                barCtx.earbudsState = now;
+            }
+        }
+    }
     function earbudsAction(subcmd, arg) {
-        barCtx.lastEarbudsActMs = Date.now();
-        var next = Object.assign({}, barCtx.earbudsState);
-        if (subcmd === "set-mode") {
-            next.noiseControl = String(arg);
+        var key = earbudsSettings[subcmd];
+        if (key) {
+            var next = Object.assign({}, barCtx.earbudsState);
+            next[key] = subcmd.indexOf("toggle-") === 0 ? !next[key] : String(arg);
             barCtx.earbudsState = next;
-            Quickshell.execDetached(["python3", barCtx.earbudsCtlScript, "set-mode", String(arg)]);
-            hubSyncT.restart();
-            return;
-        }
-        if (subcmd === "set-eq") {
-            next.eqPreset = String(arg);
-            barCtx.earbudsState = next;
-            Quickshell.execDetached(["python3", barCtx.earbudsCtlScript, "set-eq", String(arg)]);
-            hubSyncT.restart();
-            return;
-        }
-        if (subcmd === "toggle-touch") {
-            var nextLock = !next.touchLock;
-            next.touchLock = nextLock;
-            barCtx.earbudsState = next;
-            Quickshell.execDetached(["python3", barCtx.earbudsCtlScript, "toggle-touch", nextLock ? "1" : "0"]);
-            hubSyncT.restart();
-            return;
-        }
-        if (subcmd === "toggle-latency") {
-            var nextLat = !next.lowLatency;
-            next.lowLatency = nextLat;
-            barCtx.earbudsState = next;
-            Quickshell.execDetached(["python3", barCtx.earbudsCtlScript, "toggle-latency", nextLat ? "1" : "0"]);
-            hubSyncT.restart();
-            return;
-        }
-        if (subcmd === "toggle-360") {
-            var next360 = !next.spatial360;
-            next.spatial360 = next360;
-            barCtx.earbudsState = next;
-            Quickshell.execDetached(["python3", barCtx.earbudsCtlScript, "toggle-360", next360 ? "1" : "0"]);
-            hubSyncT.restart();
+            var value = next[key] === true ? "1" : (next[key] === false ? "0" : next[key]);
+            barCtx.runLatest(hubEarbudsCmdProc, key, function () {
+                hubEarbudsCmdProc.setting = key;
+                hubEarbudsCmdProc.command = ["python3", barCtx.earbudsCtlScript, subcmd, value];
+                hubEarbudsCmdProc.running = true;
+            });
             return;
         }
         var cmd = ["python3", barCtx.earbudsCtlScript, subcmd];

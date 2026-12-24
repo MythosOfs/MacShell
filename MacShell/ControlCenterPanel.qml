@@ -399,12 +399,9 @@ Item {
                                 // 4x1 (compact) = one pill row: cover on the left, title, then play / next / AirPlay on the right
                                 readonly property bool compact: wide && height < 100
                                 radius: compact ? 33 : (wide ? 30 : 34)
-                                function fmt(sec) {
-                                    var v = Math.max(0, Math.round(sec)), m = Math.floor(v / 60), r = v % 60;
-                                    return m + ":" + (r < 10 ? "0" : "") + r;
-                                }
-                                readonly property bool hasLen: !!pl && pl.lengthSupported && pl.positionSupported && pl.length > 0
-                                readonly property real frac: hasLen ? Math.max(0, Math.min(1, pl.position / pl.length)) : 0
+                                readonly property real len: MenuBar.mediaLength(pl && pl.lengthSupported && pl.positionSupported ? pl.length : 0)
+                                readonly property bool hasLen: len > 0
+                                readonly property real frac: hasLen ? Math.max(0, Math.min(1, pl.position / len)) : 0
                                 // the position is not pushed by the player: ask for it twice a second while it plays and the wide player is on screen
                                 Timer {
                                     interval: 500; repeat: true
@@ -519,7 +516,7 @@ Item {
                                                 onClicked: {
                                                     if (pbtn.modelData === "prev") np.pl.previous();
                                                     else if (pbtn.modelData === "next") np.pl.next();
-                                                    else np.pl.togglePlaying();
+                                                    else barCtx.toggleIslandPlayer();
                                                 }
                                             }
                                         }
@@ -535,6 +532,7 @@ Item {
                                     height: 34
                                     Rectangle {
                                         id: progTrack
+                                        visible: np.hasLen || !np.pl      // a live stream has no progress
                                         y: 6; width: parent.width; height: 5; radius: 2.5
                                         color: ccPalCtx.dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16)
                                         Rectangle {
@@ -548,18 +546,18 @@ Item {
                                         y: 0; height: 18
                                         enabled: np.hasLen && np.pl.canSeek
                                         cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
-                                        onClicked: mouse => { np.pl.position = Math.max(0, Math.min(1, mouse.x / width)) * np.pl.length; }
+                                        onClicked: mouse => { np.pl.position = Math.max(0, Math.min(1, mouse.x / width)) * np.len; }
                                     }
                                     Text {
                                         y: 16
                                         textFormat: Text.PlainText
-                                        text: np.hasLen ? np.fmt(np.pl.position) : "-:--"
+                                        text: np.hasLen ? MenuBar.mediaTime(np.pl.position) : "-:--"
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         y: 16; anchors.right: parent.right
                                         textFormat: Text.PlainText
-                                        text: np.hasLen ? "-" + np.fmt(Math.max(0, np.pl.length - np.pl.position)) : "--:--"
+                                        text: np.hasLen ? "-" + MenuBar.mediaTime(np.len - Math.floor(np.pl.position)) : "--:--"
                                         color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 10; font.weight: Font.DemiBold
                                     }
                                 }

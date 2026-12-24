@@ -55,8 +55,8 @@ assert.match(bar, /id: store\s*\n\s*path: root\.configDir \+ "\/settings\.json"/
 assert.doesNotMatch(bar, /store\.path\s*=/, "serial store.path hand-off is still there");
 assert.match(bar, /onLoaded: \{ root\.dockLookText = text\(\); root\.dockLookDone = true; root\.mergeSettings\(\); \}/);
 assert.match(bar, /onLoadFailed: \{ root\.dockLookDone = true; root\.mergeSettings\(\); \}/);
-assert.match(bar, /onLoaded: \{ root\.barSettingsText = text\(\); root\.lastSavedSettings = text\(\); root\.barSettingsDone = true; root\.mergeSettings\(\); \}/);
-assert.match(bar, /onLoadFailed: \{ root\.barSettingsFailed = true; root\.barSettingsDone = true; root\.mergeSettings\(\); \}/);
+assert.match(bar, /root\.barSettingsText = text\(\); root\.lastSavedSettings = text\(\); root\.barSettingsDone = true; root\.mergeSettings\(\);\n/);
+assert.match(bar, /root\.barSettingsFailed = true; root\.barSettingsDone = true; root\.mergeSettings\(\); \}/);
 const merge = block(bar, "function mergeSettings()");
 assert.ok(merge.includes("if (settingsMerged || !dockLookDone || !barSettingsDone) return;"), "merge is not race-guarded");
 const dockApply = merge.indexOf("root.applySettings(o, [\"darkMode\"");
