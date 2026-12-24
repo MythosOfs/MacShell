@@ -48,5 +48,41 @@ class ForeignPlayerTest(WallpaperCase):
                 self.assertTrue(out["end"].endswith("mpvpaper mine"), "a player MacShell did not start was killed")
 
 
+class LastPickWinsTest(WallpaperCase):
+    def pick(self, *names, gap=0):
+        steps = "".join(f'after({1 + i * gap}, () => bar.wpApply("{self.path(n)}"));' for i, n in enumerate(names))
+        return self.box.bar(steps + "after(2300, () => done({ path: bar.wallpaperPath, video: bar.wallpaperVideo }));")
+
+    def test_video_then_picture(self):
+        for gap in (0, 300):
+            with self.subTest(gap=gap):
+                self.setUp()
+                out = self.pick("a-slow.mp4", "pic.png", gap=gap)
+                self.assertEqual((out["path"], out["video"]), (self.path("pic.png"), ""))
+                self.assertFalse(self.state.exists(), "the video comes back at the next login")
+                self.assertEqual(self.shown(), self.path("pic.png"))
+
+    def test_video_then_video(self):
+        for gap in (0, 300):
+            with self.subTest(gap=gap):
+                self.setUp()
+                out = self.pick("a-slow.mp4", "b.mp4", gap=gap)
+                self.assertEqual(out["video"], self.path("b.mp4"))
+                self.assertEqual(self.state.read_text().strip(), self.path("b.mp4"))
+                self.assertEqual(self.shown(), out["path"])
+                play = (self.box.home / ".config/macshell/wallpaper-video-play").read_text().strip()
+                self.assertTrue(self.box.calls("mpvpaper")[-1].endswith(play))
+
+    def test_setwall_called_twice(self):
+        for second in ("pic.png", "b.mp4"):
+            with self.subTest(second=second):
+                self.setUp()
+                self.box.sh(f'{self.setwall} "{self.path("a-slow.mp4")}" & sleep 0.3\n'
+                            f'{self.setwall} "{self.path(second)}" > second; wait $!; sleep 1')
+                self.assertEqual(self.shown(), (self.box.dir / "second").read_text().strip())
+                state = self.state.read_text().strip() if self.state.exists() else ""
+                self.assertEqual(state, self.path(second) if second == "b.mp4" else "")
+
+
 if __name__ == "__main__":
     unittest.main()

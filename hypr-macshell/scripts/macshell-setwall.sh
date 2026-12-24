@@ -126,7 +126,7 @@ anim_for() {
 
 awww_ready() {
     awww query >/dev/null 2>&1 && return 0
-    pgrep -x awww-daemon >/dev/null || { setsid awww-daemon >/dev/null 2>&1 & }
+    pgrep -x awww-daemon >/dev/null || { setsid awww-daemon 9>&- >/dev/null 2>&1 & }
     for _ in 1 2 3 4 5 6 7 8 9 10; do awww query >/dev/null 2>&1 && return 0; sleep 0.3; done
     return 1
 }
@@ -231,13 +231,17 @@ f=$(abs_path "$f")
 [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }
 
 if is_video "$f"; then
-    still=$(frame_for "$f")
+    # claim the choice before the slow frame grab: whoever picks something later finds, and overrules, it
     wall_lock
     tmp_state="$state.tmp.$$"
     printf '%s\n' "$f" > "$tmp_state" && mv -f "$tmp_state" "$state" || rm -f "$tmp_state"
     exec 9>&-
+    still=$(frame_for "$f")
+    wall_lock
+    [ "$(cat "$state" 2>/dev/null)" = "$f" ] || exit 0          # another wallpaper was picked meanwhile
     # the frame goes up first, so there is never a black flash and the glass has something to refract right away
     awww_ready && [ -s "$still" ] && awww img "$still" --transition-type grow --transition-duration 0.8 >/dev/null 2>&1
+    exec 9>&-
     printf '%s\n' "$still"
     # build the optimized copy in the background (only the first time), then play it
     (

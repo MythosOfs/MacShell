@@ -4294,8 +4294,7 @@ Scope {
         // animated wallpapers go through macshell-setwall.sh (mpvpaper for videos); pictures are always set with awww below
         if (root.wpIsVideo(path)) {
             root.wallpaperVideo = path;
-            setwallProc.command = [root.setwallScript, path];
-            setwallProc.running = true;
+            root.wpRun([root.setwallScript, path]);
             return;
         }
         root.wallpaperVideo = "";
@@ -4349,8 +4348,7 @@ Scope {
     function wpRestore() {
         if (wpHasPair) return;
         if (wallpaperVideo !== "") {
-            setwallProc.command = ["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo];
-            setwallProc.running = true;
+            wpRun(["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo]);
             return;
         }
         var p = spacesActive ? spaceWallpaper(wallpaperSpaces, focusedWsId, wpRestorePath) : wpRestorePath;
@@ -4365,21 +4363,6 @@ Scope {
         root.wpRun(["sh", "-c", script, "sh", p]);
     }
     Timer { interval: 3500; running: true; onTriggered: root.wpRestore() }
-    Process {
-        id: setwallProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var l = text.trim().split("\n"), still = (l[l.length - 1] || "").trim();
-                if (still === "") return;
-                root.wallpaperPath = still;
-                try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
-                // the video's still frame just changed: re-probe now so the accent does not wait for the 30 s tick
-                root.wallpaperSampleForce = true; wallpaperColorTimer.restart();
-                if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
-            }
-        }
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
-    }
     // One wallpaper apply at a time: a command that arrives while one runs waits in wpApplyPending (the newest wins) and
     // starts when that one exits. Setting command/running on a running Process dropped the new wallpaper (BUG-005).
     property var wpApplyPending: null
@@ -4390,12 +4373,22 @@ Scope {
     }
     Process {
         id: wpApplyProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var out = text.trim(), cmd = wpApplyProc.command;
+                if (cmd.indexOf(root.setwallScript) < 0) { if (out !== "") console.log("[wallpaper]", out); return; }
+                // a video: its last line is the still frame, unless something else was picked while the frame was made
+                var still = out.split("\n").pop().trim();
+                if (still === "" || root.wallpaperVideo !== cmd[cmd.length - 1]) return;
+                root.wallpaperPath = still;
+                try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
+            }
+        }
         onExited: {
             var next = root.wpApplyPending;
             if (next) { root.wpApplyPending = null; Qt.callLater(root.wpRun, next); return; }
             root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
         }
-        stdout: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper]", text.trim()) }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
     }
     Process { id: wpThumbBuild; stdout: StdioCollector { onStreamFinished: root.wpMergeThumbs(text) } }

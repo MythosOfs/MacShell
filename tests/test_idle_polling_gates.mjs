@@ -63,7 +63,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 // it falls back to the full probe so external changes are still noticed (REVIEW-316-R1 B1).
 // sampleWallpaperColor() stays spawn-free for an unchanged path, shell.qml re-probes on
 // workspace/monitor events (wpKick) and on its 15 s timer while no path is known, and the bar/still
-// paths re-probe immediately (startGlass, Component.onCompleted, setwallProc).
+// paths re-probe immediately (startGlass, Component.onCompleted, wpApplyProc).
 {
     const { readFileSync: rf } = await import("node:fs");
     const barSrc = readBar();
@@ -98,7 +98,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(shellSrc, /wallpaperToolCheck\.running = true/, "startup tool check is never started");
     // detection on events/other paths must survive
     assert.match(shellSrc, /wpKick\.restart\(\)/, "shell.qml no longer re-probes on workspace/monitor events");
-    assert.match(barSrc, /id: setwallProc[\s\S]{0,2000}root\.hub\.refreshWallpaper/, "setwallProc no longer re-probes after a still change");
+    assert.match(barSrc, /id: wpApplyProc[\s\S]{0,2000}root\.hub\.refreshWallpaper/, "wpApplyProc no longer re-probes after a still change");
     assert.match(barSrc, /function startGlass\(\) \{[^}]*hub\.refreshWallpaper\(\)/, "startGlass no longer probes at glass start");
 }
 
