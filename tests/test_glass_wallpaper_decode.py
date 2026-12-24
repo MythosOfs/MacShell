@@ -67,8 +67,11 @@ Window {
 """
 
 
-@unittest.skipUnless(QML.exists(), "Qt qml runtime not installed")
 class GlassWallpaperDecode(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        assert QML.exists(), "Qt qml runtime not installed"
+
     def probe(self, dpr, ui_scale):
         with tempfile.TemporaryDirectory() as d:
             wall, photo = Path(d) / "wall.png", Path(d) / "photo.png"

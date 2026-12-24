@@ -1,6 +1,7 @@
 // Golden + benchmark tests for the cached Spotlight/help/clipboard search helpers (SearchCore.js).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 function loadPragmaLib(relPath, exportsList) {
     const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
@@ -134,7 +135,7 @@ assert.deepEqual(MB.flattenMenuItems(pool, "h", 14), helpHits, "flattenMenuItems
 assert.ok(helpHits.some(h => String(h.item && h.item.label).toLowerCase().includes("h")));
 
 // ── wiring: helpSearchHits uses the cached pool property, not a rebuild per keystroke ──
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
 assert.ok(/readonly property var helpPool: \{[^}]*pop !== "help"[^}]*dbusMenuTick[^}]*allMenuSearchPool\(\)/s.test(bar),
     "helpPool must be gated on the open Help menu and pin the dbus menu revision");
 assert.ok(bar.includes("MenuBar.flattenMenuItems(helpPool, helpQuery, 14)"),

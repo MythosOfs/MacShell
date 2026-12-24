@@ -216,10 +216,10 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // no socket answer (poll false): the helper again
     s.sockOk = false; txRefresh();
     assert.equal(forks, 1);
-    has(body("id: txProcess"), /onExited: if \(root\.txPendingArgs\) \{ var a = root\.txPendingArgs; root\.txPendingArgs = null; Qt\.callLater\(function \(\) \{ root\.txRun\(a\); \}\); \}/);
-    has(body("id: txProcess"), /if \(txProcess\.isStatus && root\.txPendingArgs\) return;/);
+    has(body("id: txProcess"), /onExited: if \(txPendingArgs\) \{ var a = txPendingArgs; txPendingArgs = null; Qt\.callLater\(function \(\) \{ txRun\(a\); \}\); \}/);
+    has(body("id: txProcess"), /if \(txProcess\.isStatus && txPendingArgs\) return;/);
     has(bar, /TxStatusClient \{\s*id: txStatusSock\s*path: root\.txSockPath/);
-    has(bar, /onFailed: if \(!txProcess\.running && !root\.txPendingArgs\) root\.txRun\(\["status"\]\)/);
+    has(bar, /onFailed: if \(!txProcess\.running && !txPendingArgs\) txRun\(\["status"\]\)/);
     // the daemon answers {"cmd":"status"} on this socket and the CLI adds running: true (what the client sets too)
     const lt = read("../MacShell/assets/live-transcribe.py");
     has(lt, /SOCKET_NAME = "live-transcribe\.sock"/);
@@ -325,7 +325,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     ensure(); assert.equal(s.starts, 2, "7 h old rates are fetched again");
     proc.running = false;              // that fetch failed (offline): the stale rates stay, the next query retries
     ensure(); assert.equal(s.starts, 3);
-    has(bar, /if \(o && o\.rates && o\.rates\.EUR\) \{ root\.fxRates = o\.rates; root\.fxFetchedMs = Date\.now\(\); \}/);
+    has(bar, /if \(o && o\.rates && o\.rates\.EUR\) \{ fxRates = o\.rates; fxFetchedMs = Date\.now\(\); \}/);
 }
 
 // ── AI-PERF-011 / AI-BUG-006: the banner is inserted before the triage answers ──

@@ -1,6 +1,7 @@
 // Clipboard/quicklink URLs handed to xdg-open must stay on a small scheme allowlist (#379).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 function loadPragmaLib(relPath, exportsList) {
     const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
@@ -39,7 +40,7 @@ for (const bad of [
 }
 
 // The desktop clipboard drop path must use the guard, not pass en.text straight to xdg-open.
-const bar = readFileSync(new URL("../MacShell/MacBar.qml", import.meta.url), "utf8");
+const bar = qmlSource("MacBar.qml");
 assert.ok(bar.includes("FileUrl.safeOpenUrl(en.text)"), "clipOpen must route clipboard URLs through the scheme guard");
 assert.ok(!/clipOpen[\s\S]{0,600}xdg-open\"\,\s*\/\^www/.test(bar), "clipOpen must not inline the old www-only check");
 

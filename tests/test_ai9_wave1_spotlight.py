@@ -881,11 +881,11 @@ class QmlWiringSecurityTests(unittest.TestCase):
         self.assertIn('op: "search"', backend)
         self.assertIn('op: "preview"', backend)
         self.assertRegex(bar, r"id:\s*spPreviewWatchdog[\s\S]*?interval:\s*4000[\s\S]*?running:\s*fileSearchProc\.running\s*&&\s*root\.spPreviewInFlight")
-        lookup = _qml_function(bar, "lookupWord")
+        lookup = _qml_function(backend, "lookupWord")
         self.assertIn(r"if (/[\/\\?#]/.test(clean)) return;", lookup)
         self.assertIn('if (clean === "." || clean === "..") return;', lookup)
         self.assertIn("encodeURIComponent(clean)", lookup)
-        dict_block = bar[bar.index("id: dictProc"):bar.index("Timer {\n        id: dictDebounce")]
+        dict_block = backend[backend.index("id: dictProc"):backend.index("Timer {\n        id: dictDebounce")]
         self.assertIn("curl -g -fsS", dict_block)
         self.assertIn("encodedWord", dict_block)
 

@@ -98,7 +98,7 @@ has(body("function lookupWord("), /if \(clean === dictQuery && \(dictPending \|\
 const dictExit = body("id: dictProc");
 has(dictExit, /onExited[\s\S]*dictDebounce\.restart\(\)/, "dictProc restarts the newest lookup when it exits");
 // BUG-025: a failed rate fetch may be retried
-has(body("id: fxProc"), /onExited[^\n]*if \(!root\.fxRates\) root\.fxRequested = false/);
+has(body("id: fxProc"), /onExited[^\n]*if \(!fxRates\) fxRequested = false/);
 
 // ── BUG-002/005: one screenshot save / one wallpaper apply at a time, later ones queue ──
 has(body("id: shotSaveProc"), /onExited: [^\n]*Qt\.callLater\(root\.shotRunNext\)/);

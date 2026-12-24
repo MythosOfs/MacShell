@@ -1,7 +1,9 @@
 import QtQuick
 import Quickshell
+import Quickshell.Io
 
 Scope {
+    id: root
     property var barCtx: null
     function txParseJson(raw) {
         var lines = String(raw || "").trim().split("\n");
@@ -74,7 +76,7 @@ Scope {
             else if (req.cmd === "start") barCtx.txIgnoreRecordingUntilMs = 0;
         }
         barCtx.lazyIds.txClientIdleTimer.stop();
-        barCtx.lazyIds.txClientRestartTimer.stop();
+        txClientRestartTimer.stop();
         if (!barCtx.lazyIds.txClientProc.running) {
             barCtx.txClientStopping = false;
             barCtx.txClientReady = false;
@@ -94,8 +96,8 @@ Scope {
     }
     // LT-I: a lost connection says nothing about the microphone. The shown state stays until a status answer replaces it.
     function txAskState() {
-        barCtx.lazyIds.txClientRestartTimer.interval = 500;
-        barCtx.lazyIds.txClientRestartTimer.restart();
+        txClientRestartTimer.interval = 500;
+        txClientRestartTimer.restart();
     }
     function txClientEnsureSubscribed() {
         if (barCtx.txSubscribed || barCtx.txClientFallback) return;
@@ -126,7 +128,7 @@ Scope {
     function txOnPopOpenChanged() {
         if (barCtx.txPopOpen) {
             barCtx.lazyIds.txClientIdleTimer.stop();
-            barCtx.lazyIds.txClientRestartTimer.stop();
+            txClientRestartTimer.stop();
             if (barCtx.txClientFallback) { txRefresh(); return; }
             barCtx.txClientFailCount = 0;
             txClientSend({ cmd: "status" });
@@ -286,31 +288,31 @@ Scope {
                 return;
             }
             if (barCtx.txClientQueue.length > 0 || barCtx.txRecording || barCtx.txBusy || barCtx.txPopOpen) {
-                barCtx.lazyIds.txClientRestartTimer.interval = Math.min(10000, 500 * Math.pow(2, barCtx.txClientFailCount - 1));
-                barCtx.lazyIds.txClientRestartTimer.restart();
+                txClientRestartTimer.interval = Math.min(10000, 500 * Math.pow(2, barCtx.txClientFailCount - 1));
+                txClientRestartTimer.restart();
             }
             return;
         }
         if (barCtx.txClientQueue.length > 0 || barCtx.txRecording || barCtx.txBusy) {
-            barCtx.lazyIds.txClientRestartTimer.interval = 500;
-            barCtx.lazyIds.txClientRestartTimer.restart();
+            txClientRestartTimer.interval = 500;
+            txClientRestartTimer.restart();
         }
     }
     function txRun(args) {
-        if (barCtx.lazyIds.txProcess.running) {
+        if (txProcess.running) {
             if (args[0] !== "status") barCtx.txPendingArgs = args;
             return false;
         }
-        barCtx.lazyIds.txProcess.isStatus = args[0] === "status";
-        barCtx.lazyIds.txProcess.command = ["python3", "-S", "-B", barCtx.transcribeScript].concat(args);
-        barCtx.lazyIds.txProcess.running = true;
+        txProcess.isStatus = args[0] === "status";
+        txProcess.command = ["python3", "-S", "-B", barCtx.transcribeScript].concat(args);
+        txProcess.running = true;
         return true;
     }
     // PERF-103: the status is read straight from the daemon socket (no python3 per second while recording); only when no
     // daemon answers (idle, not started yet) does the helper run, which also reports the idle status.
     function txRefresh() {
-        if (barCtx.lazyIds.txProcess.running || barCtx.txPendingArgs) return;
-        if ((barCtx.txDaemonRunning || barCtx.txRecording || barCtx.txBusy) && barCtx.lazyIds.txStatusSock.poll()) return;
+        if (txProcess.running || barCtx.txPendingArgs) return;
+        if ((barCtx.txDaemonRunning || barCtx.txRecording || barCtx.txBusy) && txStatusSock.poll()) return;
         txRun(["status"]);
     }
     function txStartArgs() {
@@ -350,4 +352,108 @@ Scope {
         if (barCtx.txTranscript === "") return;
         Quickshell.execDetached(["wl-copy", "--", barCtx.txTranscript]);
     }
+
+    Timer {
+        id: txClientRestartTimer
+        interval: 500
+        repeat: false
+        onTriggered: {
+            if (barCtx.txClientFallback || (barCtx.lazyIds.txClientProc.running && barCtx.txClientQueue.length > 0)) return;
+            if (barCtx.txClientQueue.length === 0 && !barCtx.txRecording && !barCtx.txBusy && !barCtx.txPopOpen) return;
+            if (barCtx.txClientQueue.length === 0) barCtx.txClientSend({ cmd: "status" });
+            else {
+                barCtx.txClientStopping = false;
+                barCtx.txClientReady = false;
+                barCtx.txClientGotLine = false;
+                barCtx.lazyIds.txClientProc.running = true;
+            }
+        }
+    }
+    // One status request per poll on the daemon socket (it answers one JSON line, then closes). Self-contained so
+    // tests/test_hillclimb_wave8_9_22_macbar.py can run it against a fake daemon. poll() is false when there is no socket path.
+    component TxStatusClient: Socket {
+        id: txc
+        property bool busy: false
+        property real since: 0
+        signal status(var o)
+        signal failed()
+        function poll() {
+            if (path === "") return false;
+            if (busy) {
+                if (Date.now() - since < 3000) return true;
+                finish(false);                                          // a stuck connection: drop it, the caller falls back
+                return false;
+            }
+            busy = true; since = Date.now();
+            connected = true;
+            return true;
+        }
+        function finish(ok) {
+            if (!busy) return;
+            busy = false;
+            connected = false;
+            if (!ok) failed();
+        }
+        parser: SplitParser {
+            onRead: line => {
+                var o = null;
+                try { o = JSON.parse(line); } catch (e) { o = null; }
+                if (!o || typeof o !== "object") { txc.finish(false); return; }
+                o.running = true;                                       // what the CLI `status` adds when the daemon answered
+                txc.status(o);
+                txc.finish(true);
+            }
+        }
+        onConnectionStateChanged: {
+            if (connected) { write('{"cmd":"status"}\n'); flush(); }
+            else finish(false);
+        }
+        onError: finish(false)
+    }
+    readonly property string txSockPath: {
+        var o = Quickshell.env("MACSHELL_TRANSCRIBE_SOCKET"), d = Quickshell.env("XDG_RUNTIME_DIR");
+        return o ? String(o) : (d ? String(d) + "/macshell/live-transcribe.sock" : "");
+    }
+    TxStatusClient {
+        id: txStatusSock
+        path: root.txSockPath
+        onStatus: o => { if (!txProcess.running && !barCtx.txPendingArgs) barCtx.txApplyStatus(o); }
+        onFailed: if (!txProcess.running && !barCtx.txPendingArgs) barCtx.txRun(["status"])
+    }
+    Timer {
+        id: txFallbackRecoverTimer
+        interval: 150
+        repeat: false
+        onTriggered: {
+            if (txProcess.running || barCtx.txPendingArgs) return;
+            if (!txProcess.isStatus) barCtx.txRefresh();
+            else if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing") {
+                barCtx.txState = "idle";
+                if (barCtx.txError === "") barCtx.txError = "Transcription helper exited without status";
+            }
+        }
+    }
+    Process {
+        id: txProcess
+        property bool isStatus: false
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var o = barCtx.txParseJson(text);
+                if (!o) return;
+                txFallbackRecoverTimer.stop();
+                if (txProcess.isStatus && barCtx.txPendingArgs) return;       // older than the queued command's optimistic state
+                if (o.ok === false && o.error) barCtx.txError = String(o.error);
+                barCtx.txApplyStatus(o);
+            }
+        }
+        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macshell-tx]", text.trim()) }
+        onExited: if (barCtx.txPendingArgs) { var a = barCtx.txPendingArgs; barCtx.txPendingArgs = null; Qt.callLater(function () { barCtx.txRun(a); }); } else if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing") { txFallbackRecoverTimer.restart(); }
+    }
+    Timer {
+        interval: 1000
+        repeat: true
+        running: barCtx.txClientFallback && (barCtx.txRecording || barCtx.txBusy)
+        onTriggered: barCtx.txRefresh()
+    }
+    Timer { interval: 1400; running: barCtx.txClientFallback && (barCtx.txRecording || barCtx.txBusy || barCtx.txPopOpen); onTriggered: barCtx.txRefresh() }
 }

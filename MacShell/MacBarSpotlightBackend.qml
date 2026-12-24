@@ -9,6 +9,7 @@ import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
 import "MenuBar.js" as MenuBar
+import "WindowMgmt.js" as WM
 
 Scope {
     property var barCtx: null
@@ -154,7 +155,7 @@ Scope {
     }
     Process {
         id: clipListProc
-        command: ["sh", "-c", barCtx.clipListCmd]
+        command: ["sh", "-c", clipListCmd]
         stdout: StdioCollector {
             onStreamFinished: {
                 barCtx.clipLoading = false;
@@ -998,5 +999,260 @@ Scope {
             return;
         }
         sendSpotPreview(clean);
+    }
+
+    function fileSearchExited(exitCode, exitStatus) {
+        var wasReady = barCtx.fileSearchClientReady || barCtx.spPreviewClientReady;
+        var gotLine = barCtx.fileSearchGotLine || barCtx.spPreviewGotLine;
+        var stopping = barCtx.fileSearchStopping || barCtx.spPreviewStopping;
+        var prevPath = barCtx.spPreviewForPath || barCtx.spPreviewPath;
+        barCtx.fileSearchClientReady = false;
+        barCtx.spPreviewClientReady = false;
+        barCtx.fileSearchPendingQuery = "";
+        barCtx.spPreviewPendingPath = "";
+        barCtx.fileSearchGotLine = false;
+        barCtx.spPreviewGotLine = false;
+        barCtx.fileSearchStopping = false;
+        barCtx.spPreviewStopping = false;
+        barCtx.spPreviewInFlight = false;
+        if (stopping) { barCtx.fileSearchPending = false; return; }
+        if (barCtx.fileSearchUseClient && !wasReady && !gotLine && exitCode === 2) {
+            barCtx.fileSearchUseClient = false;
+            barCtx.spPreviewUseClient = false;
+            barCtx.fileSearchFailCount = 0;
+            barCtx.spPreviewFailCount = 0;
+            if (barCtx.fileQuery.length > 0) barCtx.lazyIds.fileSearchRetryTimer.restart();
+            if (barCtx.spPreviewPath) barCtx.lazyIds.spPreviewRetryTimer.restart();
+            return;
+        }
+        var crashed = exitCode !== 0 || exitStatus !== 0;
+        if (crashed) {
+            barCtx.fileSearchFailCount = Math.min(5, barCtx.fileSearchFailCount + 1);
+            barCtx.fileSearchFailedFor = barCtx.fileQuery;
+            barCtx.fileSearchPending = false;
+            barCtx.spPreviewFailCount = Math.min(5, barCtx.spPreviewFailCount + 1);
+            barCtx.spPreviewFailedPath = prevPath;
+            if (prevPath === barCtx.spPreviewPath && !gotLine) barCtx.spPreviewData = { ok: false, text: "" };
+            if (barCtx.fileQuery.length > 0 && barCtx.fileSearchFailCount < 3) {
+                barCtx.lazyIds.fileSearchRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, barCtx.fileSearchFailCount - 1));
+                barCtx.lazyIds.fileSearchRetryTimer.restart();
+            }
+            if (barCtx.spPreviewPath && barCtx.spPreviewPath !== prevPath && barCtx.spPreviewFailCount < 3) {
+                barCtx.lazyIds.spPreviewRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, barCtx.spPreviewFailCount - 1));
+                barCtx.lazyIds.spPreviewRetryTimer.restart();
+            }
+            return;
+        }
+        if (barCtx.fileQuery.length > 0 && barCtx.fileSearchFor !== barCtx.fileQuery) {
+            barCtx.lazyIds.fileSearchRetryTimer.interval = 60;
+            barCtx.lazyIds.fileSearchRetryTimer.restart();
+        } else if (!gotLine) {
+            barCtx.fileSearchPending = false;
+        }
+        if (barCtx.spPreviewPath && barCtx.spPreviewPath !== prevPath) {
+            barCtx.lazyIds.spPreviewRetryTimer.interval = 60;
+            barCtx.lazyIds.spPreviewRetryTimer.restart();
+        }
+    }
+    function fileSearchFallbackExited(exitCode, exitStatus) {
+        if (barCtx.fileQuery.length > 0 && barCtx.fileSearchFor !== barCtx.fileQuery) {
+            barCtx.lazyIds.fileSearchRetryTimer.interval = 60;
+            barCtx.lazyIds.fileSearchRetryTimer.restart();
+        } else if (exitCode !== 0 || exitStatus !== 0) {
+            barCtx.fileSearchPending = false;
+        }
+    }
+    Process {
+        id: fxProc
+        command: ["sh", "-c", "curl -fsS --max-time 4 'https://open.er-api.com/v6/latest/USD' 2>/dev/null || true"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                try {
+                    var o = JSON.parse(text);
+                    if (o && o.rates && o.rates.EUR) { barCtx.fxRates = o.rates; barCtx.fxFetchedMs = Date.now(); }
+                } catch (e) {}
+            }
+        }
+        // a failed fetch (offline, timeout, bad answer) may be retried by the next currency query (BUG-025)
+        onExited: if (!barCtx.fxRates) barCtx.fxRequested = false
+    }
+    function ensureFxRates() {
+        // rates older than the TTL are fetched again; they stay in use meanwhile (and while offline, retried per query)
+        if (barCtx.fxRates && barCtx.fxRequested && !fxProc.running && Date.now() - barCtx.fxFetchedMs >= barCtx.fxTtlMs) barCtx.fxRequested = false;
+        if ((barCtx.fxRates && Date.now() - barCtx.fxFetchedMs < barCtx.fxTtlMs) || barCtx.fxRequested || fxProc.running) return;
+        barCtx.fxRequested = true;
+        fxProc.running = true;
+    }
+    Process {
+        id: dictProc
+        property string word: ""
+        property string encodedWord: ""
+        command: ["sh", "-c", "curl -g -fsS --max-time 4 \"https://api.dictionaryapi.dev/api/v2/entries/en/$1\" 2>/dev/null || true", "sh", encodedWord]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (dictProc.word !== barCtx.dictQuery) return;
+                barCtx.dictResult = Spotlight.parseDictionaryJson(text, dictProc.word);
+                barCtx.dictDoneWord = dictProc.word;
+                barCtx.dictPending = false;
+            }
+        }
+        // the query changed while curl ran (the debounce found the process busy): look up the current word now (BUG-006)
+        onExited: {
+            if (dictProc.word === barCtx.dictQuery) { barCtx.dictDoneWord = dictProc.word; barCtx.dictPending = false; }
+            else if (barCtx.dictQuery !== "") dictDebounce.restart();
+        }
+    }
+    Timer {
+        id: dictDebounce
+        interval: 320
+        onTriggered: {
+            if (barCtx.dictQuery === "" || dictProc.running) return;
+            dictProc.word = barCtx.dictQuery;
+            dictProc.encodedWord = barCtx.dictUrlWord || encodeURIComponent(barCtx.dictQuery);
+            barCtx.dictPending = true;
+            dictProc.running = true;
+        }
+    }
+    function lookupWord(w) {
+        var clean = String(w || "").trim().toLowerCase();
+        if (/[\/\\?#]/.test(clean)) return;
+        if (clean === "." || clean === "..") return;
+        if (clean === barCtx.dictQuery && (barCtx.dictPending || clean === barCtx.dictDoneWord)) return;
+        barCtx.dictQuery = clean;
+        barCtx.dictUrlWord = encodeURIComponent(clean);
+        barCtx.dictResult = null;
+        if (!clean) { barCtx.dictPending = false; return; }
+        barCtx.dictPending = true;
+        dictDebounce.restart();
+    }
+    // The focused monitor's usable area in Hyprland layout (logical) coordinates: Hyprland reports the monitor
+    // in physical pixels at its layout origin, so divide by scale and keep x/y (multi-monitor hosts otherwise
+    // snap windows onto the monitor at 0,0). WindowMgmt.usableArea applies the scale and the reserved insets.
+    function monitorSize() {
+        var fm = Hyprland.focusedMonitor;
+        if (fm && fm.width > 0 && fm.height > 0)
+            return WM.usableArea({ x: fm.x, y: fm.y, width: fm.width, height: fm.height, scale: fm.scale, reserved: fm.reserved }, {});
+        var sc = Quickshell.screens && Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+        if (sc) return WM.usableArea({ x: sc.x, y: sc.y, width: sc.width, height: sc.height, scale: sc.devicePixelRatio || 1 }, {});
+        return WM.usableArea(null, {});
+    }
+    // Snap the focused window: left/right half, maximise (respects reserved areas) or centre.
+    function snapWindow(mode) {
+        if (mode === "max") { barCtx.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'); return; }
+        var a = barCtx.monitorSize(), w = Math.round(a.width), h = Math.round(a.height), x = Math.round(a.x), y = Math.round(a.y);
+        barCtx.hlx('hl.dsp.window.float({ action = "enable" })');
+        barCtx.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })');
+        // Centre keeps the current window size: only centre it, never grow it to the full monitor first.
+        if (mode === "center") { barCtx.hlx('hl.dsp.window.center()'); return; }
+        if (mode === "left") w = Math.round(a.width / 2);
+        else if (mode === "right") { w = Math.round(a.width / 2); x = Math.round(a.x + a.width - w); }
+        barCtx.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
+        barCtx.hlx('hl.dsp.window.move({ x = ' + x + ', y = ' + y + ', "exact" })');
+    }
+    function keys(mods, k) {
+        return function () {
+            var c = barCtx.buildKeyCommand(mods, k, barCtx.activeWin ? barCtx.activeWin.address : "");
+            if (!c) return;
+            // Lua dispatch first, legacy sendshortcut next, then focus + wtype; arguments are positional so nothing is interpolated into the shell.
+            Quickshell.execDetached(["sh", "-c", '[ "$(hyprctl dispatch "$1" 2>/dev/null)" = "ok" ] || [ "$(hyprctl dispatch sendshortcut "$2" 2>/dev/null)" = "ok" ] || { [ -n "$3" ] && hyprctl dispatch "$3" >/dev/null 2>&1; sleep 0.04; shift 3; command -v wtype >/dev/null 2>&1 && exec wtype "$@"; }', "sh", c.luaExpr, c.legacyArg, c.focusLua].concat(c.wtypeArgs));
+        };
+    }
+    function forceQuitActive(aw) {
+        if (!aw || !(aw.pid > 0)) return;
+        var sendKill = function () { Quickshell.execDetached(["kill", "-9", String(Math.floor(aw.pid))]); };
+        // Pause every glass / preview capture first (closeQuietly: hold now, kill after 150 ms) so no capture frame is
+        // still in flight when the target toplevel vanishes (Force Quit Crash, Item 543). Beim Wegbrechen des Toplevels
+        // hielt SafeCapture sonst eine aktive Hyprland-Screencopy, worauf die Wayland-Verbindung mit "invalid object" starb.
+        if (barCtx.hub && barCtx.hub.closeQuietly) barCtx.hub.closeQuietly(sendKill); else sendKill();
+    }
+    function helpFor(id, n) {    // man page if there is one, otherwise a web search
+        var c = (id || "").toLowerCase().replace(/[^a-z0-9._+-]/g, "");
+        if (c === "") return;
+        var q = encodeURIComponent(n + " linux help").replace(/'/g, "%27");
+        // the Terminal setting is an argument, split into words but never run as shell code (BUG-028)
+        Quickshell.execDetached(["sh", "-c", "set -f; if man -w \"$2\" >/dev/null 2>&1; then exec $1 -e man \"$2\"; else exec xdg-open \"https://duckduckgo.com/?q=$3\"; fi",
+                                 "sh", barCtx.terminal || "kitty", c, q]);
+    }
+    function ensureEmojiFont() {
+        if (barCtx.emojiFontTried) return;
+        barCtx.emojiFontTried = true;
+        emojiFontProc.running = true;
+    }
+    Process {
+        id: emojiFontProc
+        command: ["sh", "-c", "fc-match -f '%{family[0]}|%{color}' emoji 2>/dev/null"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var p = text.trim().split("|");
+                if (p.length === 2 && p[0] !== "" && p[1].toLowerCase() === "true") barCtx.emojiFont = p[0];
+            }
+        }
+    }
+    readonly property string clipListCmd: [
+        "if ! command -v cliphist >/dev/null 2>&1; then echo '@@MISSING@@'; exit 0; fi",
+        "d=\"$HOME/.cache/macbar\"; mkdir -p \"$d/clip\"; t=\"$d/clip-times\"; touch \"$t\"",
+        // the temp list goes away however the script ends; the clip-times update holds the lock the store command takes (BUG-026)
+        "l=$(mktemp) || exit 1; trap 'rm -f \"$l\" \"$t.tmp.$$\"' EXIT; trap 'exit 1' INT TERM HUP",
+        "cliphist list 2>/dev/null | head -n 300 > \"$l\"",
+        "exec 9>>\"$t.lock\"; command -v flock >/dev/null 2>&1 && flock -w 2 9",
+        "awk -F'\\t' -v now=\"$(date +%s)\" 'FILENAME==ARGV[1]{s[$1]=1;next} !($1 in s){print $1\"\\t\"now}' \"$t\" \"$l\" >> \"$t\"",
+        "tail -n 3000 \"$t\" > \"$t.tmp.$$\" && mv \"$t.tmp.$$\" \"$t\"",
+        "exec 9>&-",
+        "awk -F'\\t' '$2 ~ /^\\[\\[ binary data/ {print $1}' \"$l\" | head -n 30 | while read -r id; do [ -s \"$d/clip/$id.img\" ] || cliphist decode \"$id\" > \"$d/clip/$id.img\" 2>/dev/null; done",
+        "find \"$d/clip\" -type f -mtime +3 -delete 2>/dev/null",
+        "cat \"$l\"; echo '@@TIMES@@'; cat \"$t\""
+    ].join("\n")
+    function clipRunner(en) { return function () { barCtx.clipPick(en, undefined); }; }
+    function clipFiltered(q) {
+        var out = SearchCore.filterClip(barCtx.clipEntries, q, 150, clipRunner);
+        for (var i = 0; i < out.length; i++) out[i].clip = true;      // the action panel treats them as clipboard entries
+        return out;
+    }
+    function clipOpen(en) {
+        var id = parseInt(en.id);
+        if (isNaN(id)) return;
+        if (en.kind === "url") {
+            // A copied string is not trusted: xdg-open only gets http(s)/mailto, never file:/data:/javascript:
+            // or an app-registered URI handler (#379).
+            var u = FileUrl.safeOpenUrl(en.text);
+            if (u !== "") Quickshell.execDetached(["xdg-open", u]);
+            return;
+        }
+        var ext = en.kind === "image" ? (/(png|jpe?g|webp|gif|bmp)/i.exec(en.label) || ["png"])[0].toLowerCase() : "txt";
+        Quickshell.execDetached(["sh", "-c", 'd="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-clip"; mkdir -p -m 700 "$d"; f="$d/clip-$1.$2"; cliphist decode "$1" > "$f" && exec xdg-open "$f"',
+                                 "sh", String(id), ext]);
+    }
+    function emojiEnsure() {
+        ensureEmojiFont();
+        if (barCtx.emojiTried) return;
+        barCtx.emojiTried = true;
+        emojiLoadProc.running = true;
+    }
+    // Strictly lazy: system emoji catalog is only scanned when the user actually opens the Emoji panel (spSetMode("emoji")),
+    // saving both idle RAM and Spotlight first-open CPU; EmojiData.js provides instant initial entries meanwhile.
+    readonly property string emojiLoadCmd: [
+        "t=''; for f in /usr/share/unicode/emoji/emoji-test.txt /usr/share/unicode/ucd/emoji/emoji-test.txt /usr/share/unicode-emoji/emoji-test.txt /usr/local/share/unicode/emoji/emoji-test.txt \"$HOME/.local/share/unicode/emoji-test.txt\"; do [ -r \"$f\" ] && { t=\"$f\"; break; }; done",
+        "[ -z \"$t\" ] && t=$(find /usr/share /usr/local/share -maxdepth 6 -name emoji-test.txt 2>/dev/null | head -n1)",
+        "[ -z \"$t\" ] && { echo '@@NONE@@'; exit 0; }",
+        "echo '@@TEST@@'; grep -E '^(# (sub)?group:|[0-9A-F])' \"$t\"",
+        "echo '@@CLDR@@'",
+        "for d in annotations annotationsDerived; do f=''; for b in /usr/share/unicode/cldr/common /usr/share/unicode-cldr/common /usr/share/cldr/common /usr/share/unicode/cldr; do [ -r \"$b/$d/en.xml\" ] && { f=\"$b/$d/en.xml\"; break; }; done",
+        "  [ -z \"$f\" ] && f=$(find /usr/share /usr/local/share -maxdepth 7 -path \"*/$d/en.xml\" 2>/dev/null | head -n1)",
+        "  [ -n \"$f\" ] && grep -h '<annotation ' \"$f\"; done; true"
+    ].join("\n")
+    Process {
+        id: emojiLoadProc
+        command: ["sh", "-c", emojiLoadCmd]
+        stdout: StdioCollector { onStreamFinished: barCtx.emojiLoad(text) }
+    }
+    function clipWhen(ts) {
+        if (!ts) return "";
+        var d = new Date(ts * 1000), n = new Date();
+        var tm = Qt.formatDateTime(d, barCtx.use24h ? "HH:mm" : "h:mm ap");
+        var today = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
+        var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        if (day === today) return I18n.tr("Copied %1").arg(tm);
+        if (day === today - 86400000) return I18n.tr("Copied Yesterday, %1").arg(tm);
+        return I18n.tr("Copied %1").arg(I18n.locale().toString(d, "d MMM") + ", " + tm);
     }
 }

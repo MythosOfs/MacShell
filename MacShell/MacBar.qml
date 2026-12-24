@@ -91,7 +91,6 @@ import "DesktopWidgets.js" as DesktopWidgets
 import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
 import "TvMode.js" as TvMode
-import "WindowMgmt.js" as WM
 
 Scope {
     id: root
@@ -270,7 +269,7 @@ Scope {
     function wsOccupied(id) { var b = root.switcherBackend(); return b ? b.wsOccupied(id) : undefined; }
 
     // Objects the lazy backends drive (ids are not visible across files)
-    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, txClientRestartTimer: txClientRestartTimer, txProcess: txProcess, txStatusSock: txStatusSock, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, recordProc: recordProc, audioOptTimer: audioOptTimer })
+    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, recordProc: recordProc, audioOptTimer: audioOptTimer })
     // Lazy URL-loaded cold-path backends, created on first use with barCtx (their MacBar public API) set before they complete
     Loader { id: spotlightBackendL; active: false; Component.onCompleted: spotlightBackendL.setSource(Qt.resolvedUrl("MacBarSpotlightBackend.qml"), { barCtx: root }) }
     readonly property bool appsWanted: !!spotlightBackendL.item
@@ -2478,22 +2477,6 @@ Scope {
         onExited: (exitCode, exitStatus) => root.txHandleClientExit(exitCode, exitStatus)
     }
     Timer {
-        id: txClientRestartTimer
-        interval: 500
-        repeat: false
-        onTriggered: {
-            if (root.txClientFallback || (txClientProc.running && root.txClientQueue.length > 0)) return;
-            if (root.txClientQueue.length === 0 && !root.txRecording && !root.txBusy && !root.txPopOpen) return;
-            if (root.txClientQueue.length === 0) root.txClientSend({ cmd: "status" });
-            else {
-                root.txClientStopping = false;
-                root.txClientReady = false;
-                root.txClientGotLine = false;
-                txClientProc.running = true;
-            }
-        }
-    }
-    Timer {
         id: txClientIdleTimer
         interval: 15000
         repeat: false
@@ -2504,57 +2487,6 @@ Scope {
     property var txPendingArgs: null
     function txRun(args) { var b = root.transcribeBackend(); return b ? b.txRun(args) : undefined; }
     function txRefresh() { var b = root.transcribeBackend(); return b ? b.txRefresh() : undefined; }
-    // One status request per poll on the daemon socket (it answers one JSON line, then closes). Self-contained so
-    // tests/test_hillclimb_wave8_9_22_macbar.py can run it against a fake daemon. poll() is false when there is no socket path.
-    component TxStatusClient: Socket {
-        id: txc
-        property bool busy: false
-        property real since: 0
-        signal status(var o)
-        signal failed()
-        function poll() {
-            if (path === "") return false;
-            if (busy) {
-                if (Date.now() - since < 3000) return true;
-                finish(false);                                          // a stuck connection: drop it, the caller falls back
-                return false;
-            }
-            busy = true; since = Date.now();
-            connected = true;
-            return true;
-        }
-        function finish(ok) {
-            if (!busy) return;
-            busy = false;
-            connected = false;
-            if (!ok) failed();
-        }
-        parser: SplitParser {
-            onRead: line => {
-                var o = null;
-                try { o = JSON.parse(line); } catch (e) { o = null; }
-                if (!o || typeof o !== "object") { txc.finish(false); return; }
-                o.running = true;                                       // what the CLI `status` adds when the daemon answered
-                txc.status(o);
-                txc.finish(true);
-            }
-        }
-        onConnectionStateChanged: {
-            if (connected) { write('{"cmd":"status"}\n'); flush(); }
-            else finish(false);
-        }
-        onError: finish(false)
-    }
-    readonly property string txSockPath: {
-        var o = Quickshell.env("MACSHELL_TRANSCRIBE_SOCKET"), d = Quickshell.env("XDG_RUNTIME_DIR");
-        return o ? String(o) : (d ? String(d) + "/macshell/live-transcribe.sock" : "");
-    }
-    TxStatusClient {
-        id: txStatusSock
-        path: root.txSockPath
-        onStatus: o => { if (!txProcess.running && !root.txPendingArgs) root.txApplyStatus(o); }
-        onFailed: if (!txProcess.running && !root.txPendingArgs) root.txRun(["status"])
-    }
     function txStartArgs() { var b = root.transcribeBackend(); return b ? b.txStartArgs() : undefined; }
     function txStart() { var b = root.transcribeBackend(); return b ? b.txStart() : undefined; }
     function txStop() { var b = root.transcribeBackend(); return b ? b.txStop() : undefined; }
@@ -2562,42 +2494,6 @@ Scope {
     function txCopy() { var b = root.transcribeBackend(); return b ? b.txCopy() : undefined; }
     // the transcription popover is owned by the per-screen bar UI (id: ui); the IPC / shell scope asks for it here
     signal txRequest()
-    Timer {
-        id: txFallbackRecoverTimer
-        interval: 150
-        repeat: false
-        onTriggered: {
-            if (txProcess.running || root.txPendingArgs) return;
-            if (!txProcess.isStatus) root.txRefresh();
-            else if (root.txState === "transcribing" || root.txState === "summarizing") {
-                root.txState = "idle";
-                if (root.txError === "") root.txError = "Transcription helper exited without status";
-            }
-        }
-    }
-    Process {
-        id: txProcess
-        property bool isStatus: false
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var o = root.txParseJson(text);
-                if (!o) return;
-                txFallbackRecoverTimer.stop();
-                if (txProcess.isStatus && root.txPendingArgs) return;       // older than the queued command's optimistic state
-                if (o.ok === false && o.error) root.txError = String(o.error);
-                root.txApplyStatus(o);
-            }
-        }
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[macshell-tx]", text.trim()) }
-        onExited: if (root.txPendingArgs) { var a = root.txPendingArgs; root.txPendingArgs = null; Qt.callLater(function () { root.txRun(a); }); } else if (root.txState === "transcribing" || root.txState === "summarizing") { txFallbackRecoverTimer.restart(); }
-    }
-    Timer {
-        interval: 1000
-        repeat: true
-        running: root.txClientFallback && (root.txRecording || root.txBusy)
-        onTriggered: root.txRefresh()
-    }
-    Timer { interval: 1400; running: root.txClientFallback && (root.txRecording || root.txBusy || root.txPopOpen); onTriggered: root.txRefresh() }
     readonly property string spotlightSearchScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
     property bool fileSearchUseClient: true
     property bool fileSearchClientReady: false
@@ -2616,77 +2512,20 @@ Scope {
     function applyFileSearchHits(a) { var b = root.spotlightBackend(); return b ? b.applyFileSearchHits(a) : undefined; }
     function handleFileSearchLine(line) { var b = root.spotlightBackend(); return b ? b.handleFileSearchLine(line) : undefined; }
     function handleSpotlightClientLine(line) { var b = root.spotlightBackend(); return b ? b.handleSpotlightClientLine(line) : undefined; }
+    function fileSearchExited(exitCode, exitStatus) { var b = root.spotlightBackend(); return b ? b.fileSearchExited(exitCode, exitStatus) : undefined; }
+    function fileSearchFallbackExited(exitCode, exitStatus) { var b = root.spotlightBackend(); return b ? b.fileSearchFallbackExited(exitCode, exitStatus) : undefined; }
     Process {
         id: fileSearchProc
         command: ["python3", "-S", "-I", "-B", root.spotlightSearchScript, "client"]
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleSpotlightClientLine(line) }
-        onExited: (exitCode, exitStatus) => {
-            var wasReady = root.fileSearchClientReady || root.spPreviewClientReady;
-            var gotLine = root.fileSearchGotLine || root.spPreviewGotLine;
-            var stopping = root.fileSearchStopping || root.spPreviewStopping;
-            var prevPath = root.spPreviewForPath || root.spPreviewPath;
-            root.fileSearchClientReady = false;
-            root.spPreviewClientReady = false;
-            root.fileSearchPendingQuery = "";
-            root.spPreviewPendingPath = "";
-            root.fileSearchGotLine = false;
-            root.spPreviewGotLine = false;
-            root.fileSearchStopping = false;
-            root.spPreviewStopping = false;
-            root.spPreviewInFlight = false;
-            if (stopping) { root.fileSearchPending = false; return; }
-            if (root.fileSearchUseClient && !wasReady && !gotLine && exitCode === 2) {
-                root.fileSearchUseClient = false;
-                root.spPreviewUseClient = false;
-                root.fileSearchFailCount = 0;
-                root.spPreviewFailCount = 0;
-                if (root.fileQuery.length > 0) fileSearchRetryTimer.restart();
-                if (root.spPreviewPath) spPreviewRetryTimer.restart();
-                return;
-            }
-            var crashed = exitCode !== 0 || exitStatus !== 0;
-            if (crashed) {
-                root.fileSearchFailCount = Math.min(5, root.fileSearchFailCount + 1);
-                root.fileSearchFailedFor = root.fileQuery;
-                root.fileSearchPending = false;
-                root.spPreviewFailCount = Math.min(5, root.spPreviewFailCount + 1);
-                root.spPreviewFailedPath = prevPath;
-                if (prevPath === root.spPreviewPath && !gotLine) root.spPreviewData = { ok: false, text: "" };
-                if (root.fileQuery.length > 0 && root.fileSearchFailCount < 3) {
-                    fileSearchRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.fileSearchFailCount - 1));
-                    fileSearchRetryTimer.restart();
-                }
-                if (root.spPreviewPath && root.spPreviewPath !== prevPath && root.spPreviewFailCount < 3) {
-                    spPreviewRetryTimer.interval = Math.min(4000, 300 * Math.pow(2, root.spPreviewFailCount - 1));
-                    spPreviewRetryTimer.restart();
-                }
-                return;
-            }
-            if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) {
-                fileSearchRetryTimer.interval = 60;
-                fileSearchRetryTimer.restart();
-            } else if (!gotLine) {
-                root.fileSearchPending = false;
-            }
-            if (root.spPreviewPath && root.spPreviewPath !== prevPath) {
-                spPreviewRetryTimer.interval = 60;
-                spPreviewRetryTimer.restart();
-            }
-        }
+        onExited: (exitCode, exitStatus) => root.fileSearchExited(exitCode, exitStatus)
     }
     Process {
         id: fileSearchFallbackProc
         command: ["python3", "-S", "-B", root.spotlightSearchScript, "search", root.fileSearchFor]
         stdout: StdioCollector { onStreamFinished: root.applyFileSearchHits(Spotlight.parseSearchJson(text)) }
-        onExited: (exitCode, exitStatus) => {
-            if (root.fileQuery.length > 0 && root.fileSearchFor !== root.fileQuery) {
-                fileSearchRetryTimer.interval = 60;
-                fileSearchRetryTimer.restart();
-            } else if (exitCode !== 0 || exitStatus !== 0) {
-                root.fileSearchPending = false;
-            }
-        }
+        onExited: (exitCode, exitStatus) => root.fileSearchFallbackExited(exitCode, exitStatus)
     }
     Timer { id: fileDebounce; interval: 25; onTriggered: root.dispatchFileSearch() }
     Timer { id: fileSearchRetryTimer; interval: 300; repeat: false; onTriggered: root.dispatchFileSearch() }
@@ -2750,75 +2589,14 @@ Scope {
     property bool fxRequested: false
     property real fxFetchedMs: 0
     readonly property int fxTtlMs: 6 * 60 * 60 * 1000        // successful rates are refreshed after 6 h (BUG-025 addendum)
-    Process {
-        id: fxProc
-        command: ["sh", "-c", "curl -fsS --max-time 4 'https://open.er-api.com/v6/latest/USD' 2>/dev/null || true"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try {
-                    var o = JSON.parse(text);
-                    if (o && o.rates && o.rates.EUR) { root.fxRates = o.rates; root.fxFetchedMs = Date.now(); }
-                } catch (e) {}
-            }
-        }
-        // a failed fetch (offline, timeout, bad answer) may be retried by the next currency query (BUG-025)
-        onExited: if (!root.fxRates) root.fxRequested = false
-    }
-    function ensureFxRates() {
-        // rates older than the TTL are fetched again; they stay in use meanwhile (and while offline, retried per query)
-        if (fxRates && fxRequested && !fxProc.running && Date.now() - fxFetchedMs >= fxTtlMs) fxRequested = false;
-        if ((fxRates && Date.now() - fxFetchedMs < fxTtlMs) || fxRequested || fxProc.running) return;
-        fxRequested = true;
-        fxProc.running = true;
-    }
+    function ensureFxRates() { var b = root.spotlightBackend(); return b ? b.ensureFxRates() : undefined; }
 
     property string dictQuery: ""
     property string dictUrlWord: ""
     property var dictResult: null
     property bool dictPending: false
     property string dictDoneWord: ""          // the word whose lookup finished (found or not): it is not fetched again
-    Process {
-        id: dictProc
-        property string word: ""
-        property string encodedWord: ""
-        command: ["sh", "-c", "curl -g -fsS --max-time 4 \"https://api.dictionaryapi.dev/api/v2/entries/en/$1\" 2>/dev/null || true", "sh", encodedWord]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (dictProc.word !== root.dictQuery) return;
-                root.dictResult = Spotlight.parseDictionaryJson(text, dictProc.word);
-                root.dictDoneWord = dictProc.word;
-                root.dictPending = false;
-            }
-        }
-        // the query changed while curl ran (the debounce found the process busy): look up the current word now (BUG-006)
-        onExited: {
-            if (dictProc.word === root.dictQuery) { root.dictDoneWord = dictProc.word; root.dictPending = false; }
-            else if (root.dictQuery !== "") dictDebounce.restart();
-        }
-    }
-    Timer {
-        id: dictDebounce
-        interval: 320
-        onTriggered: {
-            if (root.dictQuery === "" || dictProc.running) return;
-            dictProc.word = root.dictQuery;
-            dictProc.encodedWord = root.dictUrlWord || encodeURIComponent(root.dictQuery);
-            root.dictPending = true;
-            dictProc.running = true;
-        }
-    }
-    function lookupWord(w) {
-        var clean = String(w || "").trim().toLowerCase();
-        if (/[\/\\?#]/.test(clean)) return;
-        if (clean === "." || clean === "..") return;
-        if (clean === dictQuery && (dictPending || clean === dictDoneWord)) return;
-        dictQuery = clean;
-        dictUrlWord = encodeURIComponent(clean);
-        dictResult = null;
-        if (!clean) { dictPending = false; return; }
-        dictPending = true;
-        dictDebounce.restart();
-    }
+    function lookupWord(w) { var b = root.spotlightBackend(); return b ? b.lookupWord(w) : undefined; }
     // Spotlight app content (Helium, windows, media, notes) + opt-in Shell AI: SpotlightContent.qml
     // It, the screenshot search and the notification AI load after the first frame (serviceStage below); opening Spotlight
     // loads the two Spotlight services at once (loadSpotlight)
@@ -2963,59 +2741,16 @@ Scope {
     // Hyprland 0.55+ is configured and driven in Lua: `hyprctl dispatch` takes a Lua expression (the old "killactive" style strings fail).
     function hlx(expr) { Quickshell.execDetached(["hyprctl", "dispatch", expr]); }
     function disp(expr) { return function () { root.hlx(expr); }; }
-    // The focused monitor's usable area in Hyprland layout (logical) coordinates: Hyprland reports the monitor
-    // in physical pixels at its layout origin, so divide by scale and keep x/y (multi-monitor hosts otherwise
-    // snap windows onto the monitor at 0,0). WindowMgmt.usableArea applies the scale and the reserved insets.
-    function monitorSize() {
-        var fm = Hyprland.focusedMonitor;
-        if (fm && fm.width > 0 && fm.height > 0)
-            return WM.usableArea({ x: fm.x, y: fm.y, width: fm.width, height: fm.height, scale: fm.scale, reserved: fm.reserved }, {});
-        var sc = Quickshell.screens && Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
-        if (sc) return WM.usableArea({ x: sc.x, y: sc.y, width: sc.width, height: sc.height, scale: sc.devicePixelRatio || 1 }, {});
-        return WM.usableArea(null, {});
-    }
-    // Snap the focused window: left/right half, maximise (respects reserved areas) or centre.
-    function snapWindow(mode) {
-        if (mode === "max") { root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "toggle" })'); return; }
-        var a = root.monitorSize(), w = Math.round(a.width), h = Math.round(a.height), x = Math.round(a.x), y = Math.round(a.y);
-        root.hlx('hl.dsp.window.float({ action = "enable" })');
-        root.hlx('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset" })');
-        // Centre keeps the current window size: only centre it, never grow it to the full monitor first.
-        if (mode === "center") { root.hlx('hl.dsp.window.center()'); return; }
-        if (mode === "left") w = Math.round(a.width / 2);
-        else if (mode === "right") { w = Math.round(a.width / 2); x = Math.round(a.x + a.width - w); }
-        root.hlx('hl.dsp.window.resize({ x = ' + w + ', y = ' + h + ', "exact" })');
-        root.hlx('hl.dsp.window.move({ x = ' + x + ', y = ' + y + ', "exact" })');
-    }
+    function monitorSize() { var b = root.spotlightBackend(); return b ? b.monitorSize() : undefined; }
+    function snapWindow(mode) { var b = root.spotlightBackend(); return b ? b.snapWindow(mode) : undefined; }
     function buildKeyCommand(mods, k, rawAddr) { var b = root.hubBackend(); return b ? b.buildKeyCommand(mods, k, rawAddr) : ""; }
-    function keys(mods, k) {
-        return function () {
-            var c = root.buildKeyCommand(mods, k, root.activeWin ? root.activeWin.address : "");
-            if (!c) return;
-            // Lua dispatch first, legacy sendshortcut next, then focus + wtype; arguments are positional so nothing is interpolated into the shell.
-            Quickshell.execDetached(["sh", "-c", '[ "$(hyprctl dispatch "$1" 2>/dev/null)" = "ok" ] || [ "$(hyprctl dispatch sendshortcut "$2" 2>/dev/null)" = "ok" ] || { [ -n "$3" ] && hyprctl dispatch "$3" >/dev/null 2>&1; sleep 0.04; shift 3; command -v wtype >/dev/null 2>&1 && exec wtype "$@"; }', "sh", c.luaExpr, c.legacyArg, c.focusLua].concat(c.wtypeArgs));
-        };
-    }
+    function keys(mods, k) { var b = root.spotlightBackend(); return b ? b.keys(mods, k) : undefined; }
     function shot(region) {      // "" = whole screen, "sel" = pick an area (frozen-screen picker), otherwise "x,y WxH"
         if (region === "sel") shotStart();
         else shotFinish(region, "");
     }
-    function forceQuitActive(aw) {
-        if (!aw || !(aw.pid > 0)) return;
-        var sendKill = function () { Quickshell.execDetached(["kill", "-9", String(Math.floor(aw.pid))]); };
-        // Pause every glass / preview capture first (closeQuietly: hold now, kill after 150 ms) so no capture frame is
-        // still in flight when the target toplevel vanishes (Force Quit Crash, Item 543). Beim Wegbrechen des Toplevels
-        // hielt SafeCapture sonst eine aktive Hyprland-Screencopy, worauf die Wayland-Verbindung mit "invalid object" starb.
-        if (hub && hub.closeQuietly) hub.closeQuietly(sendKill); else sendKill();
-    }
-    function helpFor(id, n) {    // man page if there is one, otherwise a web search
-        var c = (id || "").toLowerCase().replace(/[^a-z0-9._+-]/g, "");
-        if (c === "") return;
-        var q = encodeURIComponent(n + " linux help").replace(/'/g, "%27");
-        // the Terminal setting is an argument, split into words but never run as shell code (BUG-028)
-        Quickshell.execDetached(["sh", "-c", "set -f; if man -w \"$2\" >/dev/null 2>&1; then exec $1 -e man \"$2\"; else exec xdg-open \"https://duckduckgo.com/?q=$3\"; fi",
-                                 "sh", terminal || "kitty", c, q]);
-    }
+    function forceQuitActive(aw) { var b = root.spotlightBackend(); return b ? b.forceQuitActive(aw) : undefined; }
+    function helpFor(id, n) { var b = root.spotlightBackend(); return b ? b.helpFor(id, n) : undefined; }
     function emoji() {
         sh("for c in emote bemoji smile rofimoji wofi-emoji; do command -v $c >/dev/null 2>&1 && exec $c; done");
     }
@@ -3076,41 +2811,12 @@ Scope {
     // the system's default colour emoji font (asked from fontconfig); Noto Color Emoji until that answers
     property string emojiFont: "Noto Color Emoji"
     property bool emojiFontTried: false
-    function ensureEmojiFont() {
-        if (emojiFontTried) return;
-        emojiFontTried = true;
-        emojiFontProc.running = true;
-    }
-    Process {
-        id: emojiFontProc
-        command: ["sh", "-c", "fc-match -f '%{family[0]}|%{color}' emoji 2>/dev/null"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var p = text.trim().split("|");
-                if (p.length === 2 && p[0] !== "" && p[1].toLowerCase() === "true") root.emojiFont = p[0];
-            }
-        }
-    }
 
     // Per copy: the newest id is read by the shell itself (no head/cut forks, PERF-015); the append holds the clip-times lock
     // the list refresh takes for its trim, so neither loses the other's line (BUG-026).
     readonly property string clipStoreCmd: "cliphist store; id=$(cliphist list | { IFS= read -r l; printf '%s' \"${l%%\t*}\"; }); t=\"$HOME/.cache/macbar/clip-times\"; "
         + "[ -n \"$id\" ] || exit 0; { command -v flock >/dev/null 2>&1 && flock -w 2 9; l=$(tail -n1 \"$t\" 2>/dev/null); "
         + "[ \"$id\" != \"${l%%\t*}\" ] && printf '%s\\t%s\\n' \"$id\" \"$(date +%s)\" >> \"$t\"; } 9>>\"$t.lock\""
-    readonly property string clipListCmd: [
-        "if ! command -v cliphist >/dev/null 2>&1; then echo '@@MISSING@@'; exit 0; fi",
-        "d=\"$HOME/.cache/macbar\"; mkdir -p \"$d/clip\"; t=\"$d/clip-times\"; touch \"$t\"",
-        // the temp list goes away however the script ends; the clip-times update holds the lock the store command takes (BUG-026)
-        "l=$(mktemp) || exit 1; trap 'rm -f \"$l\" \"$t.tmp.$$\"' EXIT; trap 'exit 1' INT TERM HUP",
-        "cliphist list 2>/dev/null | head -n 300 > \"$l\"",
-        "exec 9>>\"$t.lock\"; command -v flock >/dev/null 2>&1 && flock -w 2 9",
-        "awk -F'\\t' -v now=\"$(date +%s)\" 'FILENAME==ARGV[1]{s[$1]=1;next} !($1 in s){print $1\"\\t\"now}' \"$t\" \"$l\" >> \"$t\"",
-        "tail -n 3000 \"$t\" > \"$t.tmp.$$\" && mv \"$t.tmp.$$\" \"$t\"",
-        "exec 9>&-",
-        "awk -F'\\t' '$2 ~ /^\\[\\[ binary data/ {print $1}' \"$l\" | head -n 30 | while read -r id; do [ -s \"$d/clip/$id.img\" ] || cliphist decode \"$id\" > \"$d/clip/$id.img\" 2>/dev/null; done",
-        "find \"$d/clip\" -type f -mtime +3 -delete 2>/dev/null",
-        "cat \"$l\"; echo '@@TIMES@@'; cat \"$t\""
-    ].join("\n")
 
     function clipStart() {
         if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
@@ -3180,26 +2886,8 @@ Scope {
         }
     }
 
-    function clipRunner(en) { return function () { root.clipPick(en, undefined); }; }
-    function clipFiltered(q) {
-        var out = SearchCore.filterClip(clipEntries, q, 150, clipRunner);
-        for (var i = 0; i < out.length; i++) out[i].clip = true;      // the action panel treats them as clipboard entries
-        return out;
-    }
-    function clipOpen(en) {
-        var id = parseInt(en.id);
-        if (isNaN(id)) return;
-        if (en.kind === "url") {
-            // A copied string is not trusted: xdg-open only gets http(s)/mailto, never file:/data:/javascript:
-            // or an app-registered URI handler (#379).
-            var u = FileUrl.safeOpenUrl(en.text);
-            if (u !== "") Quickshell.execDetached(["xdg-open", u]);
-            return;
-        }
-        var ext = en.kind === "image" ? (/(png|jpe?g|webp|gif|bmp)/i.exec(en.label) || ["png"])[0].toLowerCase() : "txt";
-        Quickshell.execDetached(["sh", "-c", 'd="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}/macshell-clip"; mkdir -p -m 700 "$d"; f="$d/clip-$1.$2"; cliphist decode "$1" > "$f" && exec xdg-open "$f"',
-                                 "sh", String(id), ext]);
-    }
+    function clipFiltered(q) { var b = root.spotlightBackend(); return b ? b.clipFiltered(q) : undefined; }
+    function clipOpen(en) { var b = root.spotlightBackend(); return b ? b.clipOpen(en) : undefined; }
     property var pasteFn: null
     property var emojiList: EmojiData.list
     property string emojiSource: "bundled"
@@ -3210,29 +2898,7 @@ Scope {
         for (var i = 0; i < L.length; i++) m[L[i][0]] = L[i];
         return m;
     }
-    function emojiEnsure() {
-        root.ensureEmojiFont();
-        if (emojiTried) return;
-        emojiTried = true;
-        emojiLoadProc.running = true;
-    }
-    // Strictly lazy: system emoji catalog is only scanned when the user actually opens the Emoji panel (spSetMode("emoji")),
-    // saving both idle RAM and Spotlight first-open CPU; EmojiData.js provides instant initial entries meanwhile.
-    readonly property string emojiLoadCmd: [
-        "t=''; for f in /usr/share/unicode/emoji/emoji-test.txt /usr/share/unicode/ucd/emoji/emoji-test.txt /usr/share/unicode-emoji/emoji-test.txt /usr/local/share/unicode/emoji/emoji-test.txt \"$HOME/.local/share/unicode/emoji-test.txt\"; do [ -r \"$f\" ] && { t=\"$f\"; break; }; done",
-        "[ -z \"$t\" ] && t=$(find /usr/share /usr/local/share -maxdepth 6 -name emoji-test.txt 2>/dev/null | head -n1)",
-        "[ -z \"$t\" ] && { echo '@@NONE@@'; exit 0; }",
-        "echo '@@TEST@@'; grep -E '^(# (sub)?group:|[0-9A-F])' \"$t\"",
-        "echo '@@CLDR@@'",
-        "for d in annotations annotationsDerived; do f=''; for b in /usr/share/unicode/cldr/common /usr/share/unicode-cldr/common /usr/share/cldr/common /usr/share/unicode/cldr; do [ -r \"$b/$d/en.xml\" ] && { f=\"$b/$d/en.xml\"; break; }; done",
-        "  [ -z \"$f\" ] && f=$(find /usr/share /usr/local/share -maxdepth 7 -path \"*/$d/en.xml\" 2>/dev/null | head -n1)",
-        "  [ -n \"$f\" ] && grep -h '<annotation ' \"$f\"; done; true"
-    ].join("\n")
-    Process {
-        id: emojiLoadProc
-        command: ["sh", "-c", root.emojiLoadCmd]
-        stdout: StdioCollector { onStreamFinished: root.emojiLoad(text) }
-    }
+    function emojiEnsure() { var b = root.spotlightBackend(); return b ? b.emojiEnsure() : undefined; }
     readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("shared/assets/macshell-logo.png")).replace(/^file:\/\//, ""))
     // ── applications for Spotlight ──
     property var _iconSrcCache: new Map()
@@ -4605,14 +4271,5 @@ Scope {
     // ═════════════ KEYBOARD LAYOUT ═════════════
     // Hyprland's event gives an immediate update; a small reconciliation poll handles dropped events and
     // keyboards whose active keymap changes without a usable activelayout payload.
-    function clipWhen(ts) {
-        if (!ts) return "";
-        var d = new Date(ts * 1000), n = new Date();
-        var tm = Qt.formatDateTime(d, root.use24h ? "HH:mm" : "h:mm ap");
-        var today = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
-        var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
-        if (day === today) return I18n.tr("Copied %1").arg(tm);
-        if (day === today - 86400000) return I18n.tr("Copied Yesterday, %1").arg(tm);
-        return I18n.tr("Copied %1").arg(I18n.locale().toString(d, "d MMM") + ", " + tm);
-    }
+    function clipWhen(ts) { var b = root.spotlightBackend(); return b ? b.clipWhen(ts) : undefined; }
 }

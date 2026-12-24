@@ -1,6 +1,7 @@
 // Regression tests for known window-capture crash (wl_display invalid object) and wrong/stale frame bugs.
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const gateJs = read("../MacShell/CaptureGate.js");
@@ -9,7 +10,7 @@ const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/ShellMain.qml");
 const dockQml = ["MacDock", "DockBackdrop"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
 const thumbQml = read("../MacShell/DockThumb.qml");
-const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow", "SpotlightWindow"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
+const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow", "SpotlightWindow"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml") : read(`../MacShell/${f}.qml`)).join("\n");
 const backdropQml = read("../MacShell/Backdrop.qml");
 const backdropPoolQml = read("../MacShell/BackdropPool.qml");
 const minFxQml = read("../MacShell/MinimizeFx.qml");

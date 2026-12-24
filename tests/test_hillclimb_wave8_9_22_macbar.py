@@ -508,13 +508,13 @@ class TxStatusSocketTest(unittest.TestCase):
         qs = shutil.which("qs") or shutil.which("quickshell")
         if not qs:
             self.skipTest("quickshell missing")
-        bar = BAR.read_text(encoding="utf-8")
+        backend = (BAR.parent / "MacBarTranscribeBackend.qml").read_text(encoding="utf-8")
         td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8tx-", dir="/tmp"))
         self.addCleanup(shutil.rmtree, td, True)
         run = td / "r"
         run.mkdir(mode=0o700)
         (td / "TxStatusClient.qml").write_text(
-            "import QtQuick\nimport Quickshell\nimport Quickshell.Io\nSocket " + _block(bar, "component TxStatusClient: Socket"),
+            "import QtQuick\nimport Quickshell\nimport Quickshell.Io\nSocket " + _block(backend, "component TxStatusClient: Socket"),
             encoding="utf-8")
         case_json = json.dumps([{"path": p, "polls": n} for p, n in cases])
         (td / "shell.qml").write_text(f"""import QtQuick

@@ -126,7 +126,7 @@
     "reason": "UI/data Image.source binding in DesktopIcon.qml (bind:source)"
   },
   {
-    "file": "MacShell/MacBar.qml",
+    "file": "MacShell/MacBarTranscribeBackend.qml",
     "object_type": "Socket",
     "enclosing_scope": "bind:path",
     "scope_sha256": "dc15882b6d98a9002cb61ce49be918c0fc9c5ca64637c26465bfa5cfe60a9285",
