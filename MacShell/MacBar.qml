@@ -223,6 +223,7 @@ Scope {
     function setTrayAllowed(id, on) { var b = root.hubBackend(); return b ? b.setTrayAllowed(id, on) : undefined; }
     function setVolume(v) { var b = root.hubBackend(); return b ? b.setVolume(v) : undefined; }
     function shotClose() { var b = root.screenshotBackend(); return b ? b.shotClose() : undefined; }
+    function shotFailed() { var b = root.screenshotBackend(); return b ? b.shotFailed() : undefined; }
     function shotFinish(geom, tmpPath, meta) { var b = root.screenshotBackend(); return b ? b.shotFinish(geom, tmpPath, meta) : undefined; }
     function shotStart() { var b = root.screenshotBackend(); return b ? b.shotStart() : undefined; }
     function shotWindow(aw) { var b = root.spotlightBackend(); return b ? b.shotWindow(aw) : undefined; }
@@ -910,9 +911,12 @@ Scope {
     property var spotlightSnippets: []        // text snippets for "snip <name>": [{ name, text }]
     property string focusActiveId: ""        // "" = off, or profile id from focusProfiles
     property var focusProfiles: FocusModes.defaultProfiles()
-    property string focusPrevWallpaper: ""
-    property bool focusAutoActive: false
-    property string focusManualOverride: ""
+    // saved too, so a restart during a Focus still knows what to go back to
+    property string focusPrevWallpaper: ""       // picture or video from before the Focus wallpaper
+    property bool focusAutoActive: false         // the schedule switched the active Focus on
+    property string focusBeforeAuto: ""          // the Focus set by hand that the schedule replaced
+    property string focusManualOverride: ""      // chosen by hand during a schedule: a profile id or "off:<scheduled id>"
+    property real focusOverrideAt: 0             // when (epoch ms)
     property var otherConnections: []
     property string keyboardLayout: "EN"      // two-letter label shown in the bar
     property var kbLayouts: []                // configured layouts of the main keyboard: [{ code, name }]
@@ -943,7 +947,7 @@ Scope {
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "txEnabled", "txSource", "txMode", "txLanguage", "txAutoPaste", "txNano",
-        "barAutoHide", "globalMenuEnabled", "liveActivities", "mediaIsland", "quickPlaylists", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
+        "barAutoHide", "globalMenuEnabled", "liveActivities", "mediaIsland", "quickPlaylists", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "focusPrevWallpaper", "focusAutoActive", "focusBeforeAuto", "focusManualOverride", "focusOverrideAt", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -2268,6 +2272,8 @@ Scope {
     }
     property string airdropTool: ""
     property bool airdropActive: false
+    // the app itself, started directly or through its interpreter, not every command line with the word in it (R13d-12)
+    readonly property string warpinatorRe: "^([^ ]*/)?((python[0-9.]*|sh|bash) (-[^ ]+ )*([^ ]*/)?)?warpinator(-launch)?(\\.py)?( |$)"
     function refreshAirDrop() { if (!airdropProbe.running) airdropProbe.running = true; }
     Process {
         id: airdropProbe
@@ -2275,8 +2281,8 @@ Scope {
             "t=''; for c in localsend localsend_app kdeconnect-cli warpinator; do command -v \"$c\" >/dev/null 2>&1 && { t=\"$c\"; break; }; done; " +
             "on=0; if [ \"$t\" = localsend ] || [ \"$t\" = localsend_app ]; then { pgrep -x localsend || pgrep -x localsend_app; } >/dev/null 2>&1 && on=1; " +
             "elif [ \"$t\" = kdeconnect-cli ]; then pgrep -x kdeconnectd >/dev/null 2>&1 && on=1; " +
-            "elif [ \"$t\" = warpinator ]; then pgrep -f warpinator >/dev/null 2>&1 && on=1; fi; " +
-            "printf '%s\\t%s\\n' \"$t\" \"$on\""]
+            "elif [ \"$t\" = warpinator ]; then pgrep -f \"$1\" >/dev/null 2>&1 && on=1; fi; " +
+            "printf '%s\\t%s\\n' \"$t\" \"$on\"", "sh", root.warpinatorRe]
         stdout: StdioCollector {
             onStreamFinished: {
                 var p = text.trim().split("\t");
@@ -2475,7 +2481,7 @@ Scope {
         interval: 500
         repeat: false
         onTriggered: {
-            if (root.txClientFallback || txClientProc.running) return;
+            if (root.txClientFallback || (txClientProc.running && root.txClientQueue.length > 0)) return;
             if (root.txClientQueue.length === 0 && !root.txRecording && !root.txBusy && !root.txPopOpen) return;
             if (root.txClientQueue.length === 0) root.txClientSend({ cmd: "status" });
             else {
@@ -2560,7 +2566,9 @@ Scope {
         interval: 150
         repeat: false
         onTriggered: {
-            if (!txProcess.running && !root.txPendingArgs && (root.txState === "transcribing" || root.txState === "summarizing")) {
+            if (txProcess.running || root.txPendingArgs) return;
+            if (!txProcess.isStatus) root.txRefresh();
+            else if (root.txState === "transcribing" || root.txState === "summarizing") {
                 root.txState = "idle";
                 if (root.txError === "") root.txError = "Transcription helper exited without status";
             }
@@ -2914,10 +2922,30 @@ Scope {
     function setFocusMode(id, isAuto) { var b = root.hubBackend(); return b ? b.setFocusMode(id, isAuto) : undefined; }
     property bool nightOn: false
     property bool nightRestart: false
+    // The process behind a switch (R13d-10): an unplanned end restarts it once, after that the switch goes off and says so.
+    // A command that cannot start only reports runningChanged, never exited.
+    component SwitchProcess: Process {
+        id: sp
+        property bool wanted: false
+        property bool paused: false
+        property bool retried: false
+        property string label: ""
+        signal gaveUp()
+        property var retry: Timer { interval: 1000 }
+        running: wanted && !paused && !retry.running
+        onWantedChanged: retried = false
+        onRunningChanged: {
+            if (running || !wanted || paused || retry.running) return;
+            if (!retried) { retried = true; retry.restart(); return; }
+            Quickshell.execDetached(["notify-send", "-a", "macbar", label, I18n.tr("%1 is not running").arg(command[0])]);
+            Qt.callLater(sp.gaveUp);
+        }
+    }
     // nightRestart stops hyprsunset; it starts again with the new temperature once the old one has exited (BUG-017: dropped
     // and set again in one go, the start came while the old process was still stopping and was lost)
-    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn && !root.nightRestart
-              onExited: root.nightRestart = false }
+    SwitchProcess { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; wanted: root.nightOn; paused: root.nightRestart
+              onExited: root.nightRestart = false
+              label: I18n.tr("Night Shift"); onGaveUp: root.nightOn = false }
     // a new command only applies to the next start: restart hyprsunset once the Colour Temperature slider settles
     onNightTempChanged: nightTempApply.restart()
     Timer {
@@ -2926,6 +2954,8 @@ Scope {
         onTriggered: if (nightProc.running) root.nightRestart = true
     }
     property bool keepAwake: false
+    SwitchProcess { command: ["systemd-inhibit", "--what=idle:sleep", "--who=macbar", "--why=Keep Awake", "sleep", "infinity"]; wanted: root.keepAwake
+              label: I18n.tr("Keep Awake"); onGaveUp: root.keepAwake = false }
     function mi(label, shortcut, run) { return { kind: "item", label: label, shortcut: shortcut || "", run: run }; }
     function mc(label, run) { return { kind: "item", label: label, shortcut: "", run: run, confirm: true }; }
     function ico(item, g) { item.glyph = g; return item; }
@@ -3324,7 +3354,7 @@ Scope {
                 if (m && m[1] && root.hub && root.hub.capture) root.hub.capture.showThumbnail(m[1].trim());
             }
         }
-        onExited: Qt.callLater(root.shotRunNext)
+        onExited: code => { if (code !== 0) root.shotFailed(); Qt.callLater(root.shotRunNext); }
     }
     // geom: "" = whole screen, "x,y WxH" = that area, "@" = `tmpPath` already holds the finished PNG (from the picker)
     IpcHandler {
@@ -3358,7 +3388,8 @@ Scope {
         for (var q2 in root.screenCovered) if (root.screenCovered[q2] === true && next[q2] !== true) same = false;
         if (!same) root.screenCovered = next;
         if (!root.videoWall) return;
-        for (var k in next) if (next[k] !== (root.wallPaused[k] === true))
+        // an output without an entry is told either way: the player may still hold the state of the last shell
+        for (var k in next) if (next[k] !== root.wallPaused[k])
             Quickshell.execDetached([root.wallPauseScript, k, next[k] ? "pause" : "resume"]);
         root.wallPaused = next;
     }
@@ -3492,13 +3523,29 @@ Scope {
         interval: 150
         onTriggered: {
             if (!root.settingsReady || root.gaming === root.gamingApplied) return;
+            if (gamingProc.running) return;                                // its onExited looks again
             root.gamingApplied = root.gaming;
-            Quickshell.execDetached([root.gamingScript, root.gaming ? "on" : "off"]);
+            root.gamingRetries = 5;
+            root.runGaming();
             if (root.uiSounds) Quickshell.execDetached(["pw-play", "--volume=0.6", root.soundDir + "/tink.wav"]);
         }
     }
-    // a crash while Game Mode was on leaves Hyprland without blur/animations: put them back at start
-    Timer { interval: 1500; running: true; onTriggered: { if (!root.gaming) Quickshell.execDetached([root.gamingScript, "off"]); else gamingApply.restart(); } }
+    property int gamingRetries: 5
+    function runGaming() {
+        gamingProc.command = ["sh", "-c", '[ -x "$1" ] || exit 0; exec "$1" "$2"', "sh", gamingScript, gaming ? "on" : "off"];
+        gamingProc.running = true;
+    }
+    Process {
+        id: gamingProc
+        onExited: code => {
+            if (root.gaming !== (command[5] === "on")) gamingApply.restart();
+            else if (!root.gaming && code !== 0 && root.gamingRetries-- > 0) gamingRetry.restart();      // Hyprland did not take the settings back
+        }
+    }
+    Timer { id: gamingRetry; interval: 2000; onTriggered: if (!root.gaming && !gamingProc.running) root.runGaming() }
+    // a crash while Game Mode was on leaves Hyprland without blur/animations: put them back at start, unless a game is in front
+    property bool gamingStartCheck: false
+    Timer { interval: 1500; running: true; onTriggered: { root.gamingStartCheck = true; root.probeGame(); } }
     // Automatic: on while the focused window is a fullscreen game
     readonly property var gameClassRe: /^(steam_app_\d+|gamescope|org\.vinegarhq\.sober|sober|robloxplayer.*|minecraft.*|com\.mojang.*|lutris|heroic|.*\.exe|osu!?|cs2|dota2|hl2_linux|factorio|terraria.*|stardew.*)$/i
     // The focused window comes from Quickshell's Hyprland IPC (the address of the last activewindowv2 event, its fresh
@@ -3509,7 +3556,14 @@ Scope {
         var w = null;
         try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, gameActiveAddr); } catch (err) { w = null; }
         if (w === null) { if (!gameProbe.running) gameProbe.running = true; return; }
+        applyGameWindow(w);
+    }
+    function applyGameWindow(w) {
         root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
+        if (!gamingStartCheck) return;
+        gamingStartCheck = false;
+        if (!gaming && !gamingProc.running) runGaming();
+        else gamingApply.restart();
     }
     Process {
         id: gameProbe
@@ -3518,7 +3572,7 @@ Scope {
             onStreamFinished: {
                 var w = {};
                 try { w = JSON.parse(text || "{}"); } catch (e) { w = {}; }
-                root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
+                root.applyGameWindow(w);
             }
         }
     }
@@ -3762,7 +3816,10 @@ Scope {
             case "txLanguage": root.txLanguage = v; break; case "txAutoPaste": root.txAutoPaste = v; break; case "txNano": root.txNano = v; break; case "barAutoHide": root.barAutoHide = v; break;
             case "globalMenuEnabled": root.globalMenuEnabled = v; break; case "liveActivities": root.liveActivities = v; break; case "mediaIsland": root.mediaIsland = v; break; case "quickPlaylists": root.quickPlaylists = v; break; case "barRightOrder": root.barRightOrder = v; break; case "barItemModes": root.barItemModes = v; break;
             case "clockStyle": root.clockStyle = v; break; case "clockFlashSep": root.clockFlashSep = v; break; case "clockAnnounce": root.clockAnnounce = v; break; case "trayBlocked": root.trayBlocked = v; break;
-            case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break; case "spotlightActions": root.spotlightActions = v; break;
+            case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break;
+            case "focusPrevWallpaper": root.focusPrevWallpaper = v; break; case "focusAutoActive": root.focusAutoActive = v; break; case "focusBeforeAuto": root.focusBeforeAuto = v; break;
+            case "focusManualOverride": root.focusManualOverride = v; break; case "focusOverrideAt": root.focusOverrideAt = v; break;
+            case "spotlightActions": root.spotlightActions = v; break;
             case "spotlightQuicklinks": root.spotlightQuicklinks = v; break; case "spotlightSnippets": root.spotlightSnippets = v; break; case "kbRepeatRate": root.kbRepeatRate = v; break; case "kbRepeatDelay": root.kbRepeatDelay = v; break;
             case "mouseSens": root.mouseSens = v; break; case "mouseNatural": root.mouseNatural = v; break; case "tpNatural": root.tpNatural = v; break; case "tpTap": root.tpTap = v; break;
             case "tpDwt": root.tpDwt = v; break; case "tpScroll": root.tpScroll = v; break;
@@ -3833,6 +3890,8 @@ Scope {
         if (!Array.isArray(root.trayBlocked)) root.trayBlocked = [];
         root.quickPlaylists = MenuBar.normalizeQuickPlaylists(root.quickPlaylists);
         if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
+        // settings from before focusAutoActive was saved: a Focus with a schedule was most likely started by it
+        if (barObj && barObj.focusAutoActive === undefined && root.activeFocusProfile) root.focusAutoActive = root.activeFocusProfile.schedule.enabled;
         root.settingsReady = true;
         inputApplyT.restart();
         if (root.tvMode) root.ensureTvModeDock();
@@ -3944,7 +4003,7 @@ Scope {
     // shared wpProc parse (tr/sed/head/hyprctl pipes) when awww/swww is installed: shell.qml's probeLiveWallpaper()
     // then only asks awww/swww for the live path and updates the map only when it really changed. Without awww/swww
     // (hyprpaper/Noctalia) it falls back to the full probe, so an external hyprpaper change is still picked up within
-    // 30 s even in the non-liquid idle bar. Workspace/monitor events still refresh the full probe, setwallProc
+    // 30 s even in the non-liquid idle bar. Workspace/monitor events still refresh the full probe, wpApplyProc
     // re-probes right away for a video still, and sampleWallpaperColor() is spawn-free when the path is unchanged.
     Timer { interval: 30000; repeat: true; running: root.barEnabled && !root.gaming; onTriggered: { if (root.hub && root.hub.probeLiveWallpaper) root.hub.probeLiveWallpaper(); root.sampleWallpaperColor(); } }
     Process {
@@ -4120,7 +4179,7 @@ Scope {
     }
     function notifWindowFor(tls, hint, app) { var b = root.hubBackend(); return b ? b.notifWindowFor(tls, hint, app) : ""; }
     function notifFocusApp(id) { var b = root.hubBackend(); return b ? b.notifFocusApp(id) : ""; }
-    function notifReceive(n) { var b = root.hubBackend(); return b ? b.notifReceive(n) : undefined; }
+    function notifReceive(n, updId) { var b = root.hubBackend(); return b ? b.notifReceive(n, updId) : undefined; }
     // ── lock screen: the unread notifications, privacy-safe (app name, app icon, time — never the text) ──
     // written to ~/.cache/macshell/lock-notifs.json, which MacLock watches
     onNotifUnreadChanged: lockNotifSave.restart()
@@ -4169,13 +4228,17 @@ Scope {
     }
     function notifClearAnimated() {
         if (notifHist.count === 0) return;
+        if (notifClearing) return;
+        var seen = {};
+        for (var i = 0; i < notifHist.count; i++) seen[notifHist.get(i).nid] = notifHist.get(i).gen;
+        notifClearLater.seen = seen;
         notifClearing = true;
         notifDustAll();
         notifClearLater.interval = 950 + Math.min(notifHist.count, 12) * 55;
         notifClearLater.restart();
     }
-    Timer { id: notifClearLater; onTriggered: { root.notifClear(); root.notifClearing = false; } }
-    function notifClear() { var b = root.hubBackend(); return b ? b.notifClear() : undefined; }
+    Timer { id: notifClearLater; property var seen; onTriggered: { root.notifClear(seen); root.notifClearing = false; } }
+    function notifClear(seen) { var b = root.hubBackend(); return b ? b.notifClear(seen) : undefined; }
     function notifActivate(id) { var b = root.hubBackend(); return b ? b.notifActivate(id) : undefined; }
     function notifInvokeAction(id, actionId, removeToast) { var b = root.hubBackend(); return b ? b.notifInvokeAction(id, actionId, removeToast) : undefined; }
     function notifSendReply(id, text, removeToast) { var b = root.hubBackend(); return b ? b.notifSendReply(id, text, removeToast) : undefined; }
@@ -4254,16 +4317,7 @@ Scope {
     property string wpPairDark: ""
     readonly property bool wpHasPair: wpPairLight !== "" && wpPairDark !== ""
     // "<name>-Light.ext" ↔ "<name>-Dark.ext" in the same folder (from the folder scan)
-    readonly property string stopVideoScript: [
-        'state="$HOME/.config/macshell/wallpaper-video"',
-        'rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"',
-        'supfile="$HOME/.cache/macshell/wallsup.pid"',
-        'if [ -f "$supfile" ]; then g=$(cat "$supfile" 2>/dev/null); case "$g" in ""|*[!0-9]*) ;; *) kill -TERM -- "-$g" 2>/dev/null ;; esac; rm -f "$supfile"; fi',
-        'pkill -CONT -x mpvpaper >/dev/null 2>&1',
-        'pkill -TERM -x mpvpaper >/dev/null 2>&1',
-        'for i in 1 2 3 4 5; do pgrep -x mpvpaper >/dev/null || break; sleep 0.1; done',
-        'pkill -KILL -x mpvpaper >/dev/null 2>&1'
-    ].join("\n")
+    readonly property string stopVideoScript: '"$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" --stop'
     readonly property string awwwScript: [
         'p="$1"',
         root.stopVideoScript,
@@ -4303,8 +4357,7 @@ Scope {
         // animated wallpapers go through macshell-setwall.sh (mpvpaper for videos); pictures are always set with awww below
         if (root.wpIsVideo(path)) {
             root.wallpaperVideo = path;
-            setwallProc.command = [root.setwallScript, path];
-            setwallProc.running = true;
+            root.wpRun([root.setwallScript, path]);
             return;
         }
         root.wallpaperVideo = "";
@@ -4357,9 +4410,9 @@ Scope {
     // A picture is skipped when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
     function wpRestore() {
         if (wpHasPair) return;
+        if (focusPrevWallpaper !== "" && activeFocusProfile && activeFocusProfile.wallpaper) { applyFocusWallpaper(activeFocusProfile.wallpaper); return; }
         if (wallpaperVideo !== "") {
-            setwallProc.command = ["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo];
-            setwallProc.running = true;
+            wpRun(["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo]);
             return;
         }
         var p = spacesActive ? spaceWallpaper(wallpaperSpaces, focusedWsId, wpRestorePath) : wpRestorePath;
@@ -4374,21 +4427,6 @@ Scope {
         root.wpRun(["sh", "-c", script, "sh", p]);
     }
     Timer { interval: 3500; running: true; onTriggered: root.wpRestore() }
-    Process {
-        id: setwallProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var l = text.trim().split("\n"), still = (l[l.length - 1] || "").trim();
-                if (still === "") return;
-                root.wallpaperPath = still;
-                try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
-                // the video's still frame just changed: re-probe now so the accent does not wait for the 30 s tick
-                root.wallpaperSampleForce = true; wallpaperColorTimer.restart();
-                if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
-            }
-        }
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
-    }
     // One wallpaper apply at a time: a command that arrives while one runs waits in wpApplyPending (the newest wins) and
     // starts when that one exits. Setting command/running on a running Process dropped the new wallpaper (BUG-005).
     property var wpApplyPending: null
@@ -4399,12 +4437,22 @@ Scope {
     }
     Process {
         id: wpApplyProc
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var out = text.trim(), cmd = wpApplyProc.command;
+                if (cmd.indexOf(root.setwallScript) < 0) { if (out !== "") console.log("[wallpaper]", out); return; }
+                // a video: its last line is the still frame, unless something else was picked while the frame was made
+                var still = out.split("\n").pop().trim();
+                if (still === "" || root.wallpaperVideo !== cmd[cmd.length - 1]) return;
+                root.wallpaperPath = still;
+                try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
+            }
+        }
         onExited: {
             var next = root.wpApplyPending;
             if (next) { root.wpApplyPending = null; Qt.callLater(root.wpRun, next); return; }
             root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
         }
-        stdout: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper]", text.trim()) }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
     }
     Process { id: wpThumbBuild; stdout: StdioCollector { onStreamFinished: root.wpMergeThumbs(text) } }

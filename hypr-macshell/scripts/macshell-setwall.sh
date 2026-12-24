@@ -2,6 +2,7 @@
 # Set the MacShell wallpaper: a picture (awww) or an animated one (video → mpvpaper on every monitor).
 #   macshell-setwall.sh <file>        apply it
 #   macshell-setwall.sh --restore     re-apply the saved animated wallpaper at login (no-op if none)
+#   macshell-setwall.sh --stop        end the animated wallpaper and forget it
 #   macshell-setwall.sh --prepare <video>   only build the cached files (thumbnail frame + optimized copy)
 # Prints the still image the Liquid Glass should refract (the picture itself, or a frame grabbed from the video).
 # The current animated wallpaper is remembered in ~/.config/macshell/wallpaper-video (MacLock reads it too).
@@ -125,7 +126,7 @@ anim_for() {
 
 awww_ready() {
     awww query >/dev/null 2>&1 && return 0
-    pgrep -x awww-daemon >/dev/null || { setsid awww-daemon >/dev/null 2>&1 & }
+    pgrep -x awww-daemon >/dev/null || { setsid awww-daemon 9>&- >/dev/null 2>&1 & }
     for _ in 1 2 3 4 5 6 7 8 9 10; do awww query >/dev/null 2>&1 && return 0; sleep 0.3; done
     return 1
 }
@@ -186,8 +187,13 @@ start_video() {
         mkdir -p "$run" && chmod 700 "$run" || return 1
     fi
     log="$cache/wallsup.log"
-    # a new wallpaper starts unpaused and retries every monitor: clear crash-session state from the previous one
-    rm -f "$run"/macshell-mpv-*.paused "$run"/macshell-mpv-*.gaveup
+    # a new wallpaper retries every monitor. A monitor that is covered right now stays paused; MacShell only reports
+    # changes, so its marker must survive. Markers of unplugged monitors go.
+    rm -f "$run"/macshell-mpv-*.gaveup
+    for pf in "$run"/macshell-mpv-*.paused; do
+        o=${pf##*/macshell-mpv-}; o=${o%.paused}
+        case " $(printf %s "$outs" | tr '\n' ' ') " in *" $o "*|" ALL ") ;; *) rm -f "$pf" ;; esac
+    done
     # shellcheck disable=SC2086 # $outs is an intentional list of monitor names
     setsid sh "$here/macshell-wallsupervisor.sh" "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" "$log" $outs \
         9>&- >/dev/null 2>&1 </dev/null &
@@ -210,7 +216,15 @@ wall_lock() {
     exec 9>"$_lr/macshell-setwall.lock" && flock 9
 }
 
+# end the video for good: no login restore, and only the players of our own supervisor
+forget_video() (
+    wall_lock
+    rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
+    stop_video
+)
+
 case "$1" in
+    --stop) forget_video; exit 0 ;;
     --prepare) f="$2"; [ -f "$f" ] && is_video "$f" && { f=$(abs_path "$f"); preview_for "$f"; frame_for "$f" >/dev/null; a=$(anim_for "$f"); glass_for "$a" >/dev/null; }; exit 0 ;;
     --restore)
         [ -f "$state" ] || exit 0
@@ -222,13 +236,17 @@ f=$(abs_path "$f")
 [ -f "$f" ] || { echo "no such file: $f" >&2; exit 1; }
 
 if is_video "$f"; then
-    still=$(frame_for "$f")
+    # claim the choice before the slow frame grab: whoever picks something later finds, and overrules, it
     wall_lock
     tmp_state="$state.tmp.$$"
     printf '%s\n' "$f" > "$tmp_state" && mv -f "$tmp_state" "$state" || rm -f "$tmp_state"
     exec 9>&-
+    still=$(frame_for "$f")
+    wall_lock
+    [ "$(cat "$state" 2>/dev/null)" = "$f" ] || exit 0          # another wallpaper was picked meanwhile
     # the frame goes up first, so there is never a black flash and the glass has something to refract right away
     awww_ready && [ -s "$still" ] && awww img "$still" --transition-type grow --transition-duration 0.8 >/dev/null 2>&1
+    exec 9>&-
     printf '%s\n' "$still"
     # build the optimized copy in the background (only the first time), then play it
     (
@@ -241,11 +259,7 @@ if is_video "$f"; then
         [ "$(cat "$state" 2>/dev/null)" = "$f" ] && [ -s "$g" ] && printf '%s\n' "$g" > "$HOME/.config/macshell/wallpaper-video-glass"
     ) >/dev/null 2>&1 </dev/null &
 else
-    (
-        wall_lock
-        rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
-        stop_video
-    )
+    forget_video
     awww_ready && awww img "$f" --transition-type grow --transition-duration 0.9 >/dev/null 2>&1
     printf '%s\n' "$f"
 fi

@@ -91,8 +91,8 @@ assert.equal(makeWallpaperFor("", { "wallpaper.default": "~/Pictures/wall.jpg" }
 assert.equal(makeWallpaperFor("", { "wallpaper.monitors.DP-1": "/m.png", "wallpaper.default": "/d.png" }, fakeQs)("DP-1"), "/m.png");
 
 // B2: a chosen video wallpaper re-probes the wallpaper at once instead of waiting for the 30 s tick
-const setwall = block(bar, "id: setwallProc");
-assert.ok(setwall.includes("root.hub.refreshWallpaper"), "setwallProc does not refresh the wallpaper");
+const setwall = bar.slice(bar.indexOf("id: wpApplyProc"), bar.indexOf("id: wpThumbBuild"));
+assert.ok(setwall.includes("root.hub.refreshWallpaper"), "wpApplyProc does not refresh the wallpaper");
 assert.ok(setwall.indexOf("root.wallpaperPath = still") < setwall.indexOf("root.hub.refreshWallpaper"), "refresh must follow the new path");
 
 console.log("ok");

@@ -10,6 +10,9 @@ import "shared/I18n.js" as I18n
                         property var pp: palRef                // palette: the panel palette in the popover, ccPal in the Control Center
                         property bool showBack: false       // Control Center page: show the back arrow
                         signal back()
+                        // a scan that ends while a password is typed must not rebuild the rows: its result waits for the prompt to close
+                        property var nets: []
+                        Binding { target: wifiCol; property: "nets"; value: barRef.wifiNets; when: uiRef.wifiPrompt === ""; restoreMode: Binding.RestoreNone }
                         width: parent ? parent.width : 296
                         spacing: 6
 
@@ -82,7 +85,7 @@ import "shared/I18n.js" as I18n
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
                         Text {
-                            visible: barRef.wifiOn && barRef.wifiNets.length === 0
+                            visible: barRef.wifiOn && wifiCol.nets.length === 0
                             width: parent.width; height: 56
                             horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
                             textFormat: Text.PlainText
@@ -91,7 +94,7 @@ import "shared/I18n.js" as I18n
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
                         Text {
-                            visible: barRef.wifiOn && barRef.wifiNets.length > 0
+                            visible: barRef.wifiOn && wifiCol.nets.length > 0
                             leftPadding: 6
                             textFormat: Text.PlainText
                             text: I18n.tr("Networks")
@@ -102,7 +105,7 @@ import "shared/I18n.js" as I18n
                         // the list
                         Flickable {
                             id: wifiFlick
-                            visible: barRef.wifiOn && barRef.wifiNets.length > 0
+                            visible: barRef.wifiOn && wifiCol.nets.length > 0
                             width: parent.width
                             height: Math.min(wifiList.height, 300)
                             contentWidth: width
@@ -114,7 +117,7 @@ import "shared/I18n.js" as I18n
                                 id: wifiList
                                 width: wifiFlick.width
                                 Repeater {
-                                    model: barRef.wifiNets
+                                    model: wifiCol.nets
                                     delegate: Column {
                                         id: nr
                                         required property var modelData

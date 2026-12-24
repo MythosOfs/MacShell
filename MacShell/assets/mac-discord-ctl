@@ -406,7 +406,7 @@ def toggle_mute(explicit=None):
         return {"ok": True, "muted": target_bool}
 
 
-def toggle_deaf(explicit=None):
+def toggle_deaf(explicit=None, mic_before=None):
     with _state_lock():
         saved = load_saved_state()
         if explicit is not None:
@@ -420,10 +420,12 @@ def toggle_deaf(explicit=None):
             if "muteBeforeDeafen" not in saved:
                 mic_muted, _ = get_default_mic()
                 source_before = bool(mic_muted)
-                if explicit is not None and mic_muted:
+                if mic_before is not None:
+                    source_before = mic_before == "1"
+                elif explicit is not None and mic_muted:
                     # The MacShell UI pre-mutes the default source before spawning toggle-deaf 1, so a
-                    # live "muted" here can be the optimistic UI write. The saved last applied state
-                    # still holds the state before the click.
+                    # live "muted" here can be the optimistic UI write. Without mic_before the saved last
+                    # applied state is the best record of the state before the click.
                     source_before = bool(saved.get("muted", mic_muted))
                 saved["muteBeforeDeafen"] = {
                     "source": source_before,
@@ -573,7 +575,7 @@ def main():
     elif cmd == "toggle-mute":
         print(json.dumps(toggle_mute(sys.argv[2] if len(sys.argv) > 2 else None)))
     elif cmd == "toggle-deaf":
-        print(json.dumps(toggle_deaf(sys.argv[2] if len(sys.argv) > 2 else None)))
+        print(json.dumps(toggle_deaf(*sys.argv[2:4])))
     elif cmd == "set-voice-vol" and len(sys.argv) > 2:
         print(json.dumps(set_voice_vol(sys.argv[2])))
     elif cmd == "set-mic-vol" and len(sys.argv) > 2:

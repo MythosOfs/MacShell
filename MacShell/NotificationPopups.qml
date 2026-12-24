@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Effects
 import "shared/I18n.js" as I18n
+import "FocusModes.js" as FocusModes
 
                 Item {
     property var barRef: null
@@ -43,12 +44,11 @@ import "shared/I18n.js" as I18n
                             id: summaryBanner
                             readonly property var entry: {
                                 var m = barRef.notifSummaries || {};
-                                if (notifToasts.count > 0) {
-                                    var top = notifToasts.get(0);
-                                    var k = String(top.app || "").trim().toLowerCase();
-                                    if (m[k] && m[k].text) return { text: m[k].text, app: top.app };
+                                for (var i = 0; i < notifToasts.count; i++) {
+                                    var app = notifToasts.get(i).app, s = m[String(app || "").trim().toLowerCase()];
+                                    // a critical popup gets through a Focus, the app's other texts do not
+                                    if (s && s.text && FocusModes.shouldAllowNotification(barRef.activeFocusProfile, app, 1)) return { text: s.text, app: app };
                                 }
-                                for (var mk in m) if (m[mk] && m[mk].text) return { text: m[mk].text, app: m[mk].app || mk };
                                 return null;
                             }
                             readonly property string summaryText: entry ? entry.text : ""
@@ -124,7 +124,7 @@ import "shared/I18n.js" as I18n
                                 required property int gen
                                 property bool shown: false
                                 property bool leaving: false
-                                readonly property int life: timeout > 0 ? timeout : (urgency === 2 ? 10000 : 6000)
+                                readonly property int life: urgency === 2 || timeout < 0 ? 0 : (timeout > 0 ? timeout : 6000)      // 0 = stays until closed
                                 // the clockRef runs only while the popup is on screen, not hovered (HoverHandler stays hovered
                                 // over the action buttons) and not being replied to; pausing keeps the time left
                                 readonly property bool lifeRunning: toastArea.visible && toast.shown && !toast.leaving && !thov.hovered && barRef.notifReplyNid !== toast.nid
@@ -168,7 +168,7 @@ import "shared/I18n.js" as I18n
                                 Timer {
                                     id: lifeTimer
                                     interval: Math.max(Math.min(toast.life, 1500), toast.lifeState.left)
-                                    running: toast.lifeRunning
+                                    running: toast.lifeRunning && toast.life > 0
                                     onTriggered: toast.dismiss()
                                 }
                                 HoverHandler { id: thov }

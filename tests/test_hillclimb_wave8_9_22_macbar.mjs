@@ -266,7 +266,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     assert.deepEqual([s.gaming, s.gamingMode, s.gamingAutoSuppressed], [true, true, false], "on again by hand lifts the suppression");
     toggle();
     assert.deepEqual([s.gaming, s.gamingAutoSuppressed], [false, false], "a manual-only Game Mode does not suppress detection");
-    assert.equal((bar.match(/root\.gamingAutoActive = root\.gamingAuto && !root\.gamingAutoSuppressed && MenuBar\.isFullscreenGame/g) || []).length, 2);
+    assert.equal((bar.match(/root\.gamingAutoActive = root\.gamingAuto && !root\.gamingAutoSuppressed && MenuBar\.isFullscreenGame/g) || []).length, 1);
     has(bar, /onGamingAutoChanged: \{ gamingAutoSuppressed = false;/);
     has(bar, /case "gaming": barRef\.toggleGaming\(\); return;/);
 }

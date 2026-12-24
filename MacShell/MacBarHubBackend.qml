@@ -358,15 +358,35 @@ Scope {
     // the hub opening, the call's streams or the client window appearing / going, after an action.
     Process {
         id: hubDiscordProc
+        property double startedMs: 0
         command: ["python3", barCtx.discordCtlScript, "status"]
+        onRunningChanged: if (running) startedMs = Date.now()
         stdout: StdioCollector {
             onStreamFinished: {
+                // read before the last action was done: the old state, read again
+                if (hubDiscordProc.startedMs <= barCtx.lastDiscordActMs || discordToggleProc.running) { hubSyncT.restart(); return; }
                 try {
                     var o = JSON.parse(text.trim());
                     if (o && typeof o === "object" && !o.error) { barCtx.discordCtlState = o; barCtx.applyDiscord(); }
                 } catch (e) {}
             }
         }
+    }
+    // One helper at a time, in click order: started side by side, a slow deafen could finish after the undeafen.
+    Process {
+        id: discordToggleProc
+        property var queue: []
+        onRunningChanged: {
+            if (running) return;
+            if (queue.length > 0) { command = queue[0]; queue = queue.slice(1); running = true; return; }
+            barCtx.lastDiscordActMs = Date.now();
+            hubSyncT.restart();
+        }
+    }
+    function discordToggle(args) {
+        var cmd = ["python3", barCtx.discordCtlScript].concat(args);
+        if (discordToggleProc.running) discordToggleProc.queue = discordToggleProc.queue.concat([cmd]);
+        else { discordToggleProc.command = cmd; discordToggleProc.running = true; }
     }
     function discordAction(subcmd, arg) {
         barCtx.lastDiscordActMs = Date.now();
@@ -379,7 +399,7 @@ Scope {
             if (barCtx.micSource && barCtx.micSource.audio) barCtx.micSource.audio.muted = targetMute;
             var ins = barCtx.discordInNodes;
             for (var i = 0; i < ins.length; i++) if (ins[i] && ins[i].audio) ins[i].audio.muted = targetMute;
-            Quickshell.execDetached(["python3", barCtx.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
+            discordToggle(["toggle-mute", targetMute ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -388,10 +408,17 @@ Scope {
             next.deafened = targetDeaf;
             if (targetDeaf) next.muted = true;
             barCtx.discordState = next;
+            // outside a call only the helper knows "deafened": its last answer must not bring the old state back
+            barCtx.discordCtlState = Object.assign({}, barCtx.discordCtlState, { deafened: targetDeaf });
             var outs = barCtx.discordOutNodes;
             for (var j = 0; j < outs.length; j++) if (outs[j] && outs[j].audio) outs[j].audio.muted = targetDeaf;
-            if (targetDeaf && barCtx.micSource && barCtx.micSource.audio) barCtx.micSource.audio.muted = true;
-            Quickshell.execDetached(["python3", barCtx.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
+            var args = ["toggle-deaf", targetDeaf ? "1" : "0"];
+            if (targetDeaf && barCtx.micSource && barCtx.micSource.audio) {
+                // while an earlier click is still being applied the node is not settled: the helper then uses what it applied last
+                if (!discordToggleProc.running) args.push(barCtx.micSource.audio.muted ? "1" : "0");
+                barCtx.micSource.audio.muted = true;
+            }
+            discordToggle(args);
             hubSyncT.restart();
             return;
         }
@@ -735,12 +762,15 @@ Scope {
             (function (target, targetKey) {
                 var pending = {};
                 for (var pk in barCtx.notifSummaryPending) pending[pk] = barCtx.notifSummaryPending[pk];
-                pending[target.key] = true;
+                pending[target.key] = targetKey;
                 barCtx.notifSummaryPending = pending;
                 barCtx.notifAi.summarize(target, NotifAiLogic.languageFor(target), function (res) {
+                    if (barCtx.notifSummaryPending[target.key] !== targetKey) return;      // cleared since
                     var pp = {};
                     for (var rk in barCtx.notifSummaryPending) if (rk !== target.key) pp[rk] = barCtx.notifSummaryPending[rk];
                     barCtx.notifSummaryPending = pp;
+                    var now = NotifAiLogic.summaryTargets(barCtx.notifSummaryRows(), NotifAiLogic.SUMMARY_MIN).filter(function (x) { return x.key === target.key; })[0];
+                    if (NotifAiLogic.targetKey(now) !== targetKey) { barCtx.notifRefreshSummaries(); return; }      // the burst went on: ask again
                     var cur = barCtx.notifSummaries, copy = {};
                     for (var k in cur) copy[k] = cur[k];
                     if (res && res.ok && res.text) copy[target.key] = { text: String(res.text), key: targetKey };
@@ -763,6 +793,8 @@ Scope {
     function notifRequestReplies(rec, id) {
         if (!barCtx.notifAi.aiEnabled || !barCtx.notifAi.repliesOn || !rec.hasReply) return;
         barCtx.notifAi.replies(rec, "", function (res) {
+            var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
+            if (i < 0 || barCtx.lazyIds.notifHist.get(i).gen !== rec.gen) return;      // deleted or replaced since
             var chips = (res && res.ok) ? NotifAiLogic.chips(res.replies) : [];
             var next = {};
             for (var k in barCtx.notifSuggestions) next[k] = barCtx.notifSuggestions[k];
@@ -870,21 +902,26 @@ Scope {
             barCtx.airdropActive = !barCtx.airdropActive;
             airdropRecheck.restart();
         } else if (barCtx.airdropTool === "warpinator") {
-            if (barCtx.airdropActive) { Quickshell.execDetached(["pkill", "-f", "warpinator"]); barCtx.airdropActive = false; }
+            if (barCtx.airdropActive) { Quickshell.execDetached(["pkill", "-f", barCtx.warpinatorRe]); barCtx.airdropActive = false; }
             else { Quickshell.execDetached(["warpinator"]); barCtx.airdropActive = true; }
+            airdropRecheck.restart();
         }
     }
     function setFocusMode(id, isAuto) {
-        var nextId = String(id || "");
+        var nextId = String(id || ""), back = !!isAuto && nextId === "";
+        if (back) nextId = barCtx.focusBeforeAuto;              // the schedule is over: the Focus set by hand before it, or none
         var prevProf = barCtx.activeFocusProfile;
         var nextProf = nextId !== "" ? FocusModes.findProfile(barCtx.focusProfiles, nextId) : null;
         if (nextId !== "" && !nextProf) nextProf = FocusModes.findProfile(barCtx.focusProfiles, "dnd");
         var resolvedId = nextProf ? nextProf.id : "";
         if (!isAuto) {
             var schedNow = FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date());
-            barCtx.focusManualOverride = (resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
+            barCtx.focusManualOverride = (schedNow === "" || resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
+            barCtx.focusOverrideAt = Date.now();
         }
-        barCtx.focusAutoActive = !!isAuto && resolvedId !== "";
+        if (!isAuto || back) barCtx.focusBeforeAuto = "";
+        else if (!barCtx.focusAutoActive) barCtx.focusBeforeAuto = barCtx.focusActiveId;
+        barCtx.focusAutoActive = !!isAuto && !back;
         if (barCtx.focusActiveId !== resolvedId) barCtx.focusActiveId = resolvedId;
         var on = resolvedId !== "";
         if (barCtx.dnd !== on) barCtx.dnd = on;
@@ -895,9 +932,9 @@ Scope {
         else if (prevProf && prevProf.autoGaming && (!nextProf || !nextProf.autoGaming) && barCtx.gamingMode) barCtx.gamingMode = false;
         // Per-Focus wallpaper: apply when profile defines one, restore previous wallpaper on exit
         if (nextProf && nextProf.wallpaper) {
-            if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
+            if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperVideo || barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
             barCtx.applyFocusWallpaper(nextProf.wallpaper);
-        } else if (prevProf && prevProf.wallpaper && barCtx.focusPrevWallpaper !== "") {
+        } else if (barCtx.focusPrevWallpaper !== "") {      // not asking prevProf: its picture may have been cleared meanwhile
             var restore = barCtx.focusPrevWallpaper;
             barCtx.focusPrevWallpaper = "";
             barCtx.applyFocusWallpaper(restore);
@@ -944,7 +981,7 @@ Scope {
         barCtx.lockClockMaterial = "glass"; barCtx.lockClockIntensity = 0.6; barCtx.lockClockTint = "#FFFFFF"; barCtx.lockClockDate = "long"; barCtx.lockClockScope = "both";
         barCtx.autoContrast = true; barCtx.recordMicSource = ""; barCtx.recordSystemAudio = false;
         barCtx.notifDnd = false; barCtx.dnd = false; barCtx.nightOn = false; barCtx.keepAwake = false;
-        barCtx.focusActiveId = ""; barCtx.focusProfiles = FocusModes.defaultProfiles(); barCtx.spotlightActions = []; barCtx.spotlightQuicklinks = []; barCtx.spotlightSnippets = [];
+        barCtx.focusActiveId = ""; barCtx.focusProfiles = FocusModes.defaultProfiles(); barCtx.focusPrevWallpaper = ""; barCtx.focusAutoActive = false; barCtx.focusBeforeAuto = ""; barCtx.focusManualOverride = ""; barCtx.focusOverrideAt = 0; barCtx.spotlightActions = []; barCtx.spotlightQuicklinks = []; barCtx.spotlightSnippets = [];
         barCtx.kbRepeatRate = 35; barCtx.kbRepeatDelay = 250; barCtx.mouseSens = 0; barCtx.mouseNatural = false; barCtx.tpNatural = true; barCtx.tpTap = true; barCtx.tpDwt = true; barCtx.tpScroll = 0.7;
     }
     function notifReplyChip(id, text) {
@@ -982,21 +1019,29 @@ Scope {
         if (removeToast !== false && (!n || n.resident !== true)) barCtx.notifToastRemove(id);
         return invoked;
     }
-    function notifClear() {
-        barCtx.lazyIds.notifToasts.clear();
-        for (var i = 0; i < barCtx.lazyIds.notifHist.count; i++) {
-            var n = barCtx.notifRefs[barCtx.lazyIds.notifHist.get(i).nid];
-            if (n) { try { n.dismiss(); } catch (e) {} }
-        }
-        barCtx.lazyIds.notifHist.clear();
-        barCtx.notifClearReply();
-        barCtx.notifRefs = ({});
-        barCtx.notifUnread = 0;
-        barCtx.notifAppCounts = ({});
+    // seen: nid → gen of the cards to clear (Clear All: the ones shown when it was clicked); without it everything goes
+    function notifClear(seen) {
+        var unread = 0;
+        [barCtx.lazyIds.notifToasts, barCtx.lazyIds.notifHist].forEach(function (m) {
+            for (var i = m.count - 1; i >= 0; i--) {
+                var r = m.get(i), id = r.nid;
+                if (seen && seen[id] !== r.gen) {
+                    if (m === barCtx.lazyIds.notifHist && i < barCtx.notifUnread) unread++;
+                    continue;
+                }
+                m.remove(i);
+                barCtx.notifClearReply(id);
+                barCtx.notifForget(id);
+                var n = barCtx.notifRefs[id];
+                delete barCtx.notifRefs[id];
+                if (n) { try { n.dismiss(); } catch (e) {} }
+            }
+        });
+        barCtx.notifUnread = unread;
+        if (unread > 0) barCtx.recomputeNotifAppCounts(); else barCtx.notifAppCounts = ({});
         barCtx.notifSummaries = ({});
         barCtx.notifSummaryPending = ({});
-        barCtx.notifSuggestions = ({});
-        barCtx.notifTriageLevels = ({});
+        barCtx.notifRefreshSummaries();
     }
     function notifFocusApp(id) {
         var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id), r = i >= 0 ? barCtx.lazyIds.notifHist.get(i) : null;
@@ -1132,10 +1177,13 @@ Scope {
         for (var i = 0; i < app.length; i++) add(app[i]);
         return { icon: out[0] || "", alt: out[1] || "" };
     }
-    function notifReceive(n) {
+    // updId: set when the app changed this notification in place (replaces_id), which Quickshell reports only as property changes
+    function notifReceive(n, updId) {
         n.tracked = true;
-        var stack = barCtx.notifStackKey(n), prev = -1;
-        if (stack !== "") for (var si = 0; si < barCtx.lazyIds.notifHist.count; si++) if (barCtx.lazyIds.notifHist.get(si).stack === stack) { prev = si; break; }
+        var update = updId !== undefined;
+        var stack = barCtx.notifStackKey(n), prev = update ? barCtx.notifIndex(barCtx.lazyIds.notifHist, updId) : -1;
+        if (update && prev < 0) return;
+        if (!update && stack !== "") for (var si = 0; si < barCtx.lazyIds.notifHist.count; si++) if (barCtx.lazyIds.notifHist.get(si).stack === stack) { prev = si; break; }
         var id = prev >= 0 ? barCtx.lazyIds.notifHist.get(prev).nid : ++barCtx.notifSeq;
         var oldN = prev >= 0 ? barCtx.notifRefs[id] : null;
         var nextRefs = Object.assign({}, barCtx.notifRefs);
@@ -1152,7 +1200,8 @@ Scope {
             nid: id, app: n.appName || "", summary: n.summary || "", body: n.body || "",
             icon: ic.icon, iconAlt: ic.alt, urgency: urg, time: Date.now(),
             // Quickshell 0.3.2 documents seconds but passes the D-Bus milliseconds through; accept both
-            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : 0,
+            // here 0 = the app leaves it to us, -1 = never (on D-Bus it is the other way round)
+            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : (n.expireTimeout === 0 ? -1 : 0),
             actionsJson: JSON.stringify(barCtx.notifExtractActions(n)),
             hasReply: Boolean(n.hasInlineReply),
             replyPlaceholder: String(n.inlineReplyPlaceholder || ""),
@@ -1163,13 +1212,24 @@ Scope {
             ? FocusModes.shouldAllowNotification(barCtx.activeFocusProfile, rec.app, urg)
             : (!barCtx.notifDnd || urg === 2);
         var countUnread = !barCtx.notifOpen;
+        if (update && urg <= barCtx.lazyIds.notifHist.get(prev).urgency && n.hints && n.hints.value !== undefined) {
+            // a progress step: new text and value only, no banner, no unread
+            rec.gen--;
+            for (var r0 in rec) upd(r0, rec[r0]);
+            return;
+        }
         if (prev >= 0) {
             // replace in place: same card in the centre (moved to the top), same popup if it is still up
             countUnread = countUnread && prev >= barCtx.notifUnread;   // an unread card stays one unread card
+            if (barCtx.notifClearing) {                                 // its card is turning to dust: a new one takes over
+                barCtx.lazyIds.notifHist.remove(prev);
+                barCtx.lazyIds.notifHist.insert(0, rec);
+                prev = 0;
+            }
             for (var role in rec) barCtx.lazyIds.notifHist.setProperty(prev, role, rec[role]);
             if (prev > 0) barCtx.lazyIds.notifHist.move(prev, 0, 1);
             var ti = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id);
-            if (ti >= 0) { for (var r2 in rec) barCtx.lazyIds.notifToasts.setProperty(ti, r2, rec[r2]); }
+            if (ti >= 0) { for (var r2 in rec) barCtx.lazyIds.notifToasts.setProperty(ti, r2, rec[r2]); barCtx.notifRequestReplies(rec, id); }
             else if (typeof barCtx.notifPostToast === "function") barCtx.notifPostToast(rec, n, id, focusAllows);
             else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
             if (!rec.hasReply) barCtx.notifClearReply(id);
@@ -1188,8 +1248,12 @@ Scope {
             else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
         }
         while (barCtx.lazyIds.notifToasts.count > 4) {
-            var oldT = barCtx.lazyIds.notifToasts.get(barCtx.lazyIds.notifToasts.count - 1).nid;
-            barCtx.lazyIds.notifToasts.remove(barCtx.lazyIds.notifToasts.count - 1);
+            // the oldest one goes, but a critical one or one being answered only when there is nothing else
+            var last = barCtx.lazyIds.notifToasts.count - 1, drop = last;
+            while (drop >= 0 && (barCtx.lazyIds.notifToasts.get(drop).urgency === 2 || barCtx.lazyIds.notifToasts.get(drop).nid === barCtx.notifReplyNid)) drop--;
+            if (drop < 0) drop = last;
+            var oldT = barCtx.lazyIds.notifToasts.get(drop).nid;
+            barCtx.lazyIds.notifToasts.remove(drop);
             barCtx.notifClearReply(oldT);
         }
         if (countUnread) {
@@ -1202,23 +1266,18 @@ Scope {
                 barCtx.notifAppCounts = nc;
             }
         }
-        try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
-        // apps that update a notification in place (progress, now playing…): push the new text into the popup and
-        // the history, the popup then blur-morphs to it
+        if (!update) {
+            try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
+            // one update changes several properties one after the other: deliver it once, when all of them are set
+            var changed = function () { Qt.callLater(redeliver); };
+            var redeliver = function () { if (barCtx.notifRefs[id] === n) barCtx.notifReceive(n, id); };
+            [n.summaryChanged, n.bodyChanged, n.urgencyChanged, n.appIconChanged, n.imageChanged, n.expireTimeoutChanged, n.hintsChanged,
+             n.actionsChanged, n.hasInlineReplyChanged, n.inlineReplyPlaceholderChanged].forEach(function (sig) { if (sig) sig.connect(changed); });
+        }
         function upd(role, val) {
-            if (barCtx.notifRefs[id] !== n) return;                   // replaced by a newer notification with the same stack tag
             var i = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id); if (i >= 0) barCtx.lazyIds.notifToasts.setProperty(i, role, val);
             var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id); if (j >= 0) barCtx.lazyIds.notifHist.setProperty(j, role, val);
         }
-        try { n.summaryChanged.connect(function () { upd("summary", n.summary || ""); }); } catch (e) {}
-        try { n.bodyChanged.connect(function () { upd("body", n.body || ""); }); } catch (e) {}
-        try { n.actionsChanged.connect(function () { upd("actionsJson", JSON.stringify(barCtx.notifExtractActions(n))); }); } catch (e) {}
-        try { n.hasInlineReplyChanged.connect(function () {
-            var hr = Boolean(n.hasInlineReply);
-            upd("hasReply", hr);
-            if (!hr) barCtx.notifClearReply(id);
-        }); } catch (e) {}
-        try { n.inlineReplyPlaceholderChanged.connect(function () { upd("replyPlaceholder", String(n.inlineReplyPlaceholder || "")); }); } catch (e) {}
         if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
     }
     // stack tag (dunst / notify-osd): a new notification with the same app + tag replaces the old card instead of adding one

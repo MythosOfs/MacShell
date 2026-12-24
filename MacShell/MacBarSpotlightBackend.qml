@@ -64,6 +64,11 @@ Scope {
         var p = String(path || "").trim();
         if (!p) return;
         if (p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1);
+        if (barCtx.wpIsVideo(p)) {
+            barCtx.wallpaperVideo = p;
+            barCtx.wpRun([barCtx.setwallScript, p]);
+            return;
+        }
         barCtx.wallpaperVideo = "";
         barCtx.wallpaperPath = p;
         try { if (barCtx.hub && barCtx.hub.dock) barCtx.hub.dock.wallpaperPath = p; } catch (e) {}
@@ -78,6 +83,9 @@ Scope {
     }
     function evaluateFocusSchedules() {
         var want = FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date());
+        // the choice made by hand counts until its schedule has ended once, also while the shell was off or asleep
+        for (var t = Date.now(), n = 0; barCtx.focusManualOverride !== "" && t > barCtx.focusOverrideAt; t -= 60000)
+            if (++n > 1440 || FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date(t)) === "") barCtx.focusManualOverride = "";
         if (want === "") {
             barCtx.focusManualOverride = "";
             if (barCtx.focusAutoActive && barCtx.focusActiveId !== "") barCtx.setFocusMode("", true);
@@ -90,13 +98,8 @@ Scope {
     Timer {
         id: focusSchedTimer
         interval: 60000; repeat: true; triggeredOnStart: true
-        running: barCtx.settingsReady && FocusModes.hasAnySchedule(barCtx.focusProfiles)
+        running: barCtx.settingsReady && (barCtx.focusAutoActive || FocusModes.hasAnySchedule(barCtx.focusProfiles))
         onTriggered: evaluateFocusSchedules()
-    }
-    Process {
-        id: awakeProc
-        command: ["systemd-inhibit", "--what=idle:sleep", "--who=macbar", "--why=Keep Awake", "sleep", "infinity"]
-        running: barCtx.keepAwake
     }
 
     // ═════════════ MENUS ═════════════
