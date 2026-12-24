@@ -353,12 +353,41 @@ class DaemonSignalAndLockHygiene(unittest.TestCase):
         self.assertIn("sig_guard.teardown()", src)
         self.assertNotIn("def on_signal", src)
 
+    def test_a_silent_open_connection_does_not_keep_an_idle_daemon_alive(self):
+        with tempfile.TemporaryDirectory(prefix="ai9w2-idle-") as td:
+            env = dict(os.environ)
+            env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="1"))
+            proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(SEM), "serve"], env=env,
+                                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                    stderr=subprocess.DEVNULL)
+            self.addCleanup(lambda: proc.poll() is None and proc.kill())
+            sock_path = _socket_path_for(env)
+            deadline = time.monotonic() + 10.0
+            conn = None
+            while conn is None and time.monotonic() < deadline:
+                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+                try:
+                    probe.connect(sock_path)
+                    conn = probe
+                except OSError:
+                    probe.close()
+                    time.sleep(0.02)
+            self.assertIsNotNone(conn, "daemon never accepted a connection")
+            self.addCleanup(conn.close)
+            conn.sendall(b'{"op":"ping"}\n')
+            conn.settimeout(5.0)
+            self.assertIn(b'"ok":true', conn.recv(4096))
+            try:
+                self.assertEqual(proc.wait(timeout=5.0), 0)
+            except subprocess.TimeoutExpired:
+                self.fail("a silent connection kept the idle daemon running")
+
     def test_sigterm_shuts_a_live_daemon_down_without_deadlock(self):
         with tempfile.TemporaryDirectory(prefix="ai9w2-daemon-") as td:
             # a deep cache path, as under a long Orca TMPDIR: the socket must still bind (sun_path reserve)
             long_cache = pathlib.Path(td) / ("cache_" + "c" * 70) / ("nested_" + "n" * 30)
             env = dict(os.environ)
-            env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="5",
+            env.update(_base_env(pathlib.Path(td), MACSHELL_SEMANTIC_DAEMON_IDLE="20",
                                  XDG_CACHE_HOME=str(long_cache)))
             proc = subprocess.Popen([sys.executable, "-S", "-I", "-B", str(SEM), "serve"], env=env,
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
