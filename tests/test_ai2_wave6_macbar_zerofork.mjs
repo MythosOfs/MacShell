@@ -133,7 +133,7 @@ function bindFns(names, ctx) {
 
     bindFns([
         "txApplyStatus", "txClientQueuePush", "txClientWriteObj", "txClientSend",
-        "txClientEnsureSubscribed", "txClientStopIdle", "txOnPopOpenChanged",
+        "txAskState", "txClientEnsureSubscribed", "txClientStopIdle", "txOnPopOpenChanged",
         "txHandleClientLine", "txHandleClientExit", "txStart", "txStop", "txSummarize",
     ], ctx);
 
@@ -201,18 +201,17 @@ function bindFns(names, ctx) {
     assert.equal(ctx.txState, "transcribing");
     assert.equal(JSON.parse(txClientProc.writes.at(-1)).cmd, "stop");
 
-    // 1d. Crash / non-zero exit while transcribing recovers out of stuck spinner + backoff (no 0 ms loop!)
+    // 1d. Crash / non-zero exit while transcribing keeps the state until a status answers + backoff (no 0 ms loop!)
     ctx.txHandleClientExit(1, 0);
-    assert.equal(ctx.txState, "idle", "onExited must recover from stuck transcribing");
-    assert.ok(ctx.txError.includes("1"), `txError set on crash: ${ctx.txError}`);
+    assert.equal(ctx.txState, "transcribing");
     assert.equal(txClientRestartTimer.interval, 500, "first backoff is 500 ms (never 0 ms)");
     assert.equal(txClientRestartTimer.running, true);
 
-    // 1e. Crash while summarizing also recovers out of stuck spinner, backoff doubles and caps
+    // 1e. Same while summarizing, backoff doubles and caps
     ctx.txState = "summarizing";
     ctx.txError = "";
     ctx.txHandleClientExit(137, 1);
-    assert.equal(ctx.txState, "idle", "onExited must recover from stuck summarizing");
+    assert.equal(ctx.txState, "summarizing");
     assert.equal(txClientRestartTimer.interval, 1000, "second backoff doubles to 1000 ms");
 
     // Repeated crashes stop retrying at failCount >= 5 (no infinite restart loop)
@@ -220,7 +219,10 @@ function bindFns(names, ctx) {
     ctx.txClientFailCount = 4;
     ctx.txState = "recording";
     ctx.txHandleClientExit(1, 0);
-    assert.equal(ctx.txState, "idle", "gives up cleanly after 5 failures");
+    assert.equal(ctx.txState, "recording", "a lost client does not claim the recording ended");
+    assert.deepEqual([ctx.txClientFallback, ctx.txRefreshes], [true, 1], "the one-shot helper takes over and asks for the state");
+    ctx.txClientFallback = false;
+    ctx.txRefreshes = 0;
     assert.equal(txClientRestartTimer.running, false, "no infinite restart loop after cap");
 
     // 1f. Subscribe stream failure while summarizing recovers cleanly even if client stays alive
@@ -230,7 +232,10 @@ function bindFns(names, ctx) {
     ctx.txSubscribed = true;
     ctx.txSubReqId = 99;
     ctx.txHandleClientLine(JSON.stringify({ type: "done", id: 99, ok: false, error: "no-daemon", subscribe: true }));
-    assert.equal(ctx.txState, "idle", "daemon crash on subscribe recovers summarizing");
+    assert.equal(ctx.txState, "summarizing");
+    assert.equal(txClientRestartTimer.running, true, "a lost stream asks for the state");
+    ctx.txHandleClientLine(JSON.stringify({ type: "done", id: 100, ok: false, error: "no-daemon" }));
+    assert.equal(ctx.txState, "idle", "no daemon: nothing is running");
     assert.equal(ctx.txDaemonRunning, false);
 
     // 1g. Clean idle stop on popover close does NOT error or restart

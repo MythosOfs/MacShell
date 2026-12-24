@@ -96,7 +96,7 @@ function makeHarness(initialNow = 100000) {
 
     const names = [
         "txApplyStatus", "txClientQueuePush", "txClientWriteObj", "txClientSend",
-        "txClientEnsureSubscribed", "txClientStopIdle", "txHandleClientLine",
+        "txAskState", "txClientEnsureSubscribed", "txClientStopIdle", "txHandleClientLine",
         "txHandleClientExit", "txStart", "txStop", "txSummarize",
     ];
     const code = names.map((n) => extractFnSrc(bar, n)).join("\n") + "\n({ " + names.join(", ") + " })";

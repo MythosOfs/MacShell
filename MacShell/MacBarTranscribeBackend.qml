@@ -92,6 +92,11 @@ Scope {
         txClientWriteObj(req);
         return id;
     }
+    // LT-I: a lost connection says nothing about the microphone. The shown state stays until a status answer replaces it.
+    function txAskState() {
+        barCtx.lazyIds.txClientRestartTimer.interval = 500;
+        barCtx.lazyIds.txClientRestartTimer.restart();
+    }
     function txClientEnsureSubscribed() {
         if (barCtx.txSubscribed || barCtx.txClientFallback) return;
         for (var i = 0; i < barCtx.txClientQueue.length; i++) {
@@ -191,10 +196,7 @@ Scope {
                 barCtx.txSubReqId = 0;
                 if (msg.ok === false) {
                     barCtx.txDaemonRunning = false;
-                    if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing" || barCtx.txState === "recording") {
-                        barCtx.txState = "idle";
-                        if (barCtx.txError === "") barCtx.txError = String(msg.error || "Transcription daemon stopped");
-                    }
+                    if (barCtx.txRecording || barCtx.txBusy) txAskState();
                 }
                 return;
             }
@@ -238,15 +240,14 @@ Scope {
                 if (errStr === "no-daemon") {
                     barCtx.txDaemonRunning = false;
                     if (finishedCmd === "start" || finishedCmd === "stop" || finishedCmd === "summary") {
-                        barCtx.txState = "idle";
+                        txAskState();
                         if (barCtx.txError === "") barCtx.txError = errStr;
-                    } else if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing") {
-                        barCtx.txState = "idle";
-                    }
+                    } else barCtx.txState = "idle";
                 } else {
                     if (errStr !== "") barCtx.txError = errStr;
                     if (msg.state !== undefined) txApplyStatus(msg);
-                    else if (finishedCmd !== "" || barCtx.txState === "transcribing" || barCtx.txState === "summarizing") barCtx.txState = "idle";
+                    else if (finishedCmd !== "") txAskState();
+                    else if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing") barCtx.txState = "idle";
                 }
             } else {
                 if (msg.running === false) barCtx.txDaemonRunning = false;
@@ -275,19 +276,16 @@ Scope {
             return;
         }
         var crashed = exitCode !== 0 || exitStatus !== 0;
-        if (barCtx.txState === "transcribing" || barCtx.txState === "summarizing") {
-            barCtx.txState = "idle";
-            if (crashed && barCtx.txError === "") barCtx.txError = "Transcription process exited (" + exitCode + ")";
-        }
         if (crashed || !wasReady) {
             barCtx.txClientFailCount = Math.min(6, barCtx.txClientFailCount + 1);
             if (barCtx.txClientFailCount >= 5) {
-                if (barCtx.txRecording || barCtx.txBusy) barCtx.txState = "idle";
                 if (barCtx.txError === "") barCtx.txError = "Transcription client failed repeatedly";
                 barCtx.txClientQueue = [];
+                barCtx.txClientFallback = true;
+                txRefresh();
                 return;
             }
-            if (barCtx.txClientQueue.length > 0 || barCtx.txRecording || barCtx.txPopOpen) {
+            if (barCtx.txClientQueue.length > 0 || barCtx.txRecording || barCtx.txBusy || barCtx.txPopOpen) {
                 barCtx.lazyIds.txClientRestartTimer.interval = Math.min(10000, 500 * Math.pow(2, barCtx.txClientFailCount - 1));
                 barCtx.lazyIds.txClientRestartTimer.restart();
             }

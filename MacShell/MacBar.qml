@@ -2479,7 +2479,7 @@ Scope {
         interval: 500
         repeat: false
         onTriggered: {
-            if (root.txClientFallback || txClientProc.running) return;
+            if (root.txClientFallback || (txClientProc.running && root.txClientQueue.length > 0)) return;
             if (root.txClientQueue.length === 0 && !root.txRecording && !root.txBusy && !root.txPopOpen) return;
             if (root.txClientQueue.length === 0) root.txClientSend({ cmd: "status" });
             else {
@@ -2564,7 +2564,9 @@ Scope {
         interval: 150
         repeat: false
         onTriggered: {
-            if (!txProcess.running && !root.txPendingArgs && (root.txState === "transcribing" || root.txState === "summarizing")) {
+            if (txProcess.running || root.txPendingArgs) return;
+            if (!txProcess.isStatus) root.txRefresh();
+            else if (root.txState === "transcribing" || root.txState === "summarizing") {
                 root.txState = "idle";
                 if (root.txError === "") root.txError = "Transcription helper exited without status";
             }
