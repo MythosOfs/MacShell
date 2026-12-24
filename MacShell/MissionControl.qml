@@ -157,9 +157,30 @@ Scope {
         var m = Object.assign({}, readyScreens);
         m[name] = r;
         readyScreens = m;
-        var n = 0;
-        for (var k in m) if (m[k]) n++;
-        if (n >= Quickshell.screens.length) armed = true;
+        // after the binding pass: `ready` can turn true on the new read before the cards are laid out from it, and arming freezes them
+        Qt.callLater(armIfReady);
+    }
+    function armIfReady() {
+        if (armed || !open) return;
+        for (var i = 0; i < Quickshell.screens.length; i++) if (!readyScreens[Quickshell.screens[i].name]) return;
+        armed = true;
+    }
+    // the screen holding the keyboard was unplugged: without a new one Esc would reach nobody
+    function followScreens() {
+        if (!open) return;
+        var focused = Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "", next = "";
+        for (var i = 0; i < Quickshell.screens.length; i++) {
+            var name = Quickshell.screens[i].name;
+            if (name === targetScreen) { next = name; break; }
+            if (next === "" || name === focused) next = name;
+        }
+        if (next === "") { close(); return; }
+        if (targetScreen !== "") targetScreen = next;
+        Qt.callLater(armIfReady);     // the one it waited for may be the one that left
+    }
+    Connections {
+        target: Quickshell
+        function onScreensChanged() { root.followScreens(); }
     }
     // the flight lands on closeTarget until it is back in the overview, also when SUPER+Up turns it round mid-way
     onProgressChanged: if (progress >= 1) { if (capLog && !landLogged) { landLogged = true; console.log("[mc] landed t=" + Date.now()); } if (closeTarget) closeTarget = null; if (Object.keys(staleWs).length) staleWs = ({}); }
@@ -340,9 +361,17 @@ Scope {
     function tryWarmReopen() {
         if (open || !warmHold) return false;
         open = true;
+        // start from the fresh read like a cold open: the kept cards and landing place are those of the last close
+        armed = false;
+        readyScreens = ({});
+        closeTarget = null;
         goneAddrs = ({});
+        staleWs = ({});
+        dirtyWs = ({});
+        geo = null;
         endDrain();
-        if (!armed) { armT.restart(); armCap.restart(); }
+        armT.running = false;
+        armCap.restart();
         refreshNow();
         return true;
     }
@@ -380,7 +409,12 @@ Scope {
         if (openWithDrainGrace(function () { openExpose(appIdOrClass, screenName); })) return;
         if (mode === "expose" && tryWarmReopen()) {
             var keyw = String(appIdOrClass || "").trim().toLowerCase();
-            if (keyw !== "") { exposeAppKey = keyw; exposeAppLabel = wm ? wm.appNameForClass(keyw) : keyw; selectedIdx = 0; return; }
+            if (keyw !== "") {
+                exposeAppKey = keyw; exposeAppLabel = wm ? wm.appNameForClass(keyw) : keyw; selectedIdx = 0;
+                var mone = resolveMonitor(screenName);     // may be another screen than last time, or that one is gone
+                targetScreen = mone ? mone.name : String(screenName || "");
+                return;
+            }
         }
         endDrain();
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
@@ -584,7 +618,8 @@ Scope {
     // Mission Control is not woken by our own `screencast` / `screencastv2` previews (the hub drops them).
     function handleWindowEvent(name, data) {
         var en = String(name === undefined || name === null ? "" : name);
-        if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode"].indexOf(en) < 0) return;
+        if (["openwindow", "closewindow", "movewindow", "movewindowv2", "workspace", "workspacev2", "fullscreen", "changefloatingmode",
+             "moveworkspace", "moveworkspacev2", "monitoradded", "monitoraddedv2", "monitorremoved", "monitorremovedv2"].indexOf(en) < 0) return;
         var sc = WM.mcEventScopes(en, data, root.wsNameOf);
         root.evSeq++;
         if (sc.length) root.dirtyWs = WM.mcMark(root.dirtyWs, sc, root.evSeq);
@@ -698,6 +733,7 @@ Scope {
                 readonly property real barHole: (root.bar && root.bar.barShownOn(modelData.name) ? root.bar.barH : 0) * (1 - Math.max(0, Math.min(1, root.progress)))
                 readonly property real bottomBandH: (root.mode === "expose" && exposeMinimized.length > 0) ? 116 : 36
                 property var cards: []
+                readonly property int selIdx: Math.max(0, Math.min(root.selectedIdx, cards.length - 1))     // the selected card may have closed
                 // frozen while flying either way: a late read or the workspace switch of a picked window must not swap what is on screen.
                 // Before the start only from the fresh read (or the deadline passed without one)
                 Binding on cards {
@@ -827,14 +863,14 @@ Scope {
                             if (count > 0) root.selectedIdx = root.spatialNext(mcWin.cards, root.selectedIdx, 0, -1);
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Tab) {
-                            if (count > 0) root.selectedIdx = (root.selectedIdx + 1) % count;
+                            if (count > 0) root.selectedIdx = (mcWin.selIdx + 1) % count;
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Backtab) {
-                            if (count > 0) root.selectedIdx = (root.selectedIdx - 1 + count) % count;
+                            if (count > 0) root.selectedIdx = (mcWin.selIdx - 1 + count) % count;
                             event.accepted = true;
                         } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                             if (count > 0) {
-                                var pick = mcWin.cards[Math.max(0, Math.min(root.selectedIdx, count - 1))];
+                                var pick = mcWin.cards[mcWin.selIdx];
                                 root.focusWindowAndClose(pick.addr, pick.wsId, false);
                             } else {
                                 root.close();
@@ -1183,7 +1219,7 @@ Scope {
                                 id: wCard
                                 required property int index
                                 readonly property var modelData: mcWin.cards[index] || ({})
-                                readonly property bool isSel: index === root.selectedIdx
+                                readonly property bool isSel: index === mcWin.selIdx
                                 // selection frame and close button go the moment Mission Control closes, not with the flight home
                                 readonly property bool hot: root.open && (cardHover.hovered || isSel)
                                 readonly property bool isBeingDragged: mcWin.draggingCard && mcWin.draggingCard.addr === modelData.addr

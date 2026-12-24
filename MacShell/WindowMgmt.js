@@ -320,6 +320,7 @@ function mcEventScopes(name, data, wsNameOf) {
     if (name === "openwindow") return [d[1] || "*"];
     if (name === "closewindow" || name === "changefloatingmode") return [wsNameOf(d[0]) || "*"];
     if (name === "fullscreen" || name === "movewindow" || name === "movewindowv2") return ["*"];
+    if (name.indexOf("moveworkspace") === 0 || name.indexOf("monitoradded") === 0 || name.indexOf("monitorremoved") === 0) return ["*"];     // + v2
     return [];
 }
 
