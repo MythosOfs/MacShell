@@ -10,12 +10,14 @@ CLICKS = """
     function mic() { return bar.micSource && bar.micSource.audio; }
     function clicks(n, gap, fn) {
         if (n === 0) return after(200, () => when(() => idle(), () => after(100, fn)));
+        issued++;
         bar.discordAction("toggle-deaf");
         if (gap > 0) after(gap, () => clicks(n - 1, gap, fn)); else clicks(n - 1, gap, fn);
     }
-    var busy = 1;
-    function poll() { sh("pgrep -fc '[m]ac-discord-ctl toggle'", n => { busy = Number(n); after(30, poll); }); }
-    function idle() { return busy === 0; }
+    // finished helper runs, not running ones: between two queued helpers none is running for a moment
+    var issued = 0, finished = 0;
+    function poll() { sh("wc -l < DONE", n => { finished = Number(n); after(30, poll); }); }
+    function idle() { return finished === issued; }
     poll();
     var out = [];
     function round(i, cases) {
@@ -36,11 +38,13 @@ CLICKS = """
 class Microphone(unittest.TestCase):
     def wrong(self, cases, slow_first=False):
         box = macbar_rt.Sandbox(self)
-        if slow_first:
-            # every other helper call starts late: started side by side, the second one would overtake the first
-            box.stub("python3", f'case "$*" in *toggle-*) if mkdir "{box.dir}/late" 2>/dev/null; then sleep 0.4; '
-                                f'else rmdir "{box.dir}/late"; fi;; esac\nexec /usr/bin/python3 "$@"')
-        return box.bar(CLICKS.replace("CASES", str(cases).replace("True", "true").replace("False", "false")),
+        done = box.dir / "helpers-done"
+        done.touch()
+        # slow_first: every other helper call starts late; started side by side, the second would overtake the first
+        late = f'if mkdir "{box.dir}/late" 2>/dev/null; then sleep 0.4; else rmdir "{box.dir}/late"; fi' if slow_first else ":"
+        box.stub("python3", f'case "$*" in *toggle-*) {late}; /usr/bin/python3 "$@"; echo >> "{done}";; '
+                            f'*) exec /usr/bin/python3 "$@";; esac')
+        return box.bar(CLICKS.replace("DONE", str(done)).replace("CASES", str(cases).replace("True", "true").replace("False", "false")),
                        pipewire=True)["wrong"]
 
     def test_deafen_and_undeafen_restore_the_microphone(self):

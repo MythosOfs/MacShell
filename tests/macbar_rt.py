@@ -54,8 +54,8 @@ BUS = """<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration
 
 PIPEWIRE = """
 pipewire >/dev/null 2>&1 &
-wireplumber >/dev/null 2>&1 &
 i=0; until [ -S "$XDG_RUNTIME_DIR/pipewire-0" ] || [ $i -gt 100 ]; do sleep 0.05; i=$((i+1)); done
+wireplumber >/dev/null 2>&1 &
 pw-cli create-node adapter '{ factory.name=support.null-audio-sink node.name=testmic node.description=testmic media.class=Audio/Source object.linger=true audio.position=[MONO] }' >/dev/null
 i=0; until pw-metadata 0 default.audio.source 2>/dev/null | grep -q testmic || [ $i -gt 60 ]; do
     pw-metadata 0 default.audio.source '{"name":"testmic"}' Spa:String:JSON >/dev/null 2>&1; sleep 0.05; i=$((i+1)); done
