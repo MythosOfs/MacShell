@@ -4152,7 +4152,7 @@ Scope {
     }
     function notifWindowFor(tls, hint, app) { var b = root.hubBackend(); return b ? b.notifWindowFor(tls, hint, app) : ""; }
     function notifFocusApp(id) { var b = root.hubBackend(); return b ? b.notifFocusApp(id) : ""; }
-    function notifReceive(n) { var b = root.hubBackend(); return b ? b.notifReceive(n) : undefined; }
+    function notifReceive(n, updId) { var b = root.hubBackend(); return b ? b.notifReceive(n, updId) : undefined; }
     // ── lock screen: the unread notifications, privacy-safe (app name, app icon, time — never the text) ──
     // written to ~/.cache/macshell/lock-notifs.json, which MacLock watches
     onNotifUnreadChanged: lockNotifSave.restart()

@@ -1165,10 +1165,13 @@ Scope {
         for (var i = 0; i < app.length; i++) add(app[i]);
         return { icon: out[0] || "", alt: out[1] || "" };
     }
-    function notifReceive(n) {
+    // updId: set when the app changed this notification in place (replaces_id), which Quickshell reports only as property changes
+    function notifReceive(n, updId) {
         n.tracked = true;
-        var stack = barCtx.notifStackKey(n), prev = -1;
-        if (stack !== "") for (var si = 0; si < barCtx.lazyIds.notifHist.count; si++) if (barCtx.lazyIds.notifHist.get(si).stack === stack) { prev = si; break; }
+        var update = updId !== undefined;
+        var stack = barCtx.notifStackKey(n), prev = update ? barCtx.notifIndex(barCtx.lazyIds.notifHist, updId) : -1;
+        if (update && prev < 0) return;
+        if (!update && stack !== "") for (var si = 0; si < barCtx.lazyIds.notifHist.count; si++) if (barCtx.lazyIds.notifHist.get(si).stack === stack) { prev = si; break; }
         var id = prev >= 0 ? barCtx.lazyIds.notifHist.get(prev).nid : ++barCtx.notifSeq;
         var oldN = prev >= 0 ? barCtx.notifRefs[id] : null;
         var nextRefs = Object.assign({}, barCtx.notifRefs);
@@ -1197,13 +1200,19 @@ Scope {
             ? FocusModes.shouldAllowNotification(barCtx.activeFocusProfile, rec.app, urg)
             : (!barCtx.notifDnd || urg === 2);
         var countUnread = !barCtx.notifOpen;
+        if (update && urg <= barCtx.lazyIds.notifHist.get(prev).urgency && n.hints && n.hints.value !== undefined) {
+            // a progress step: new text and value only, no banner, no unread
+            rec.gen--;
+            for (var r0 in rec) upd(r0, rec[r0]);
+            return;
+        }
         if (prev >= 0) {
             // replace in place: same card in the centre (moved to the top), same popup if it is still up
             countUnread = countUnread && prev >= barCtx.notifUnread;   // an unread card stays one unread card
             for (var role in rec) barCtx.lazyIds.notifHist.setProperty(prev, role, rec[role]);
             if (prev > 0) barCtx.lazyIds.notifHist.move(prev, 0, 1);
             var ti = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id);
-            if (ti >= 0) { for (var r2 in rec) barCtx.lazyIds.notifToasts.setProperty(ti, r2, rec[r2]); }
+            if (ti >= 0) { for (var r2 in rec) barCtx.lazyIds.notifToasts.setProperty(ti, r2, rec[r2]); barCtx.notifRequestReplies(rec, id); }
             else if (typeof barCtx.notifPostToast === "function") barCtx.notifPostToast(rec, n, id, focusAllows);
             else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
             if (!rec.hasReply) barCtx.notifClearReply(id);
@@ -1240,23 +1249,18 @@ Scope {
                 barCtx.notifAppCounts = nc;
             }
         }
-        try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
-        // apps that update a notification in place (progress, now playing…): push the new text into the popup and
-        // the history, the popup then blur-morphs to it
+        if (!update) {
+            try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
+            // one update changes several properties one after the other: deliver it once, when all of them are set
+            var changed = function () { Qt.callLater(redeliver); };
+            var redeliver = function () { if (barCtx.notifRefs[id] === n) barCtx.notifReceive(n, id); };
+            [n.summaryChanged, n.bodyChanged, n.urgencyChanged, n.appIconChanged, n.imageChanged, n.expireTimeoutChanged, n.hintsChanged,
+             n.actionsChanged, n.hasInlineReplyChanged, n.inlineReplyPlaceholderChanged].forEach(function (sig) { if (sig) sig.connect(changed); });
+        }
         function upd(role, val) {
-            if (barCtx.notifRefs[id] !== n) return;                   // replaced by a newer notification with the same stack tag
             var i = barCtx.notifIndex(barCtx.lazyIds.notifToasts, id); if (i >= 0) barCtx.lazyIds.notifToasts.setProperty(i, role, val);
             var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id); if (j >= 0) barCtx.lazyIds.notifHist.setProperty(j, role, val);
         }
-        try { n.summaryChanged.connect(function () { upd("summary", n.summary || ""); }); } catch (e) {}
-        try { n.bodyChanged.connect(function () { upd("body", n.body || ""); }); } catch (e) {}
-        try { n.actionsChanged.connect(function () { upd("actionsJson", JSON.stringify(barCtx.notifExtractActions(n))); }); } catch (e) {}
-        try { n.hasInlineReplyChanged.connect(function () {
-            var hr = Boolean(n.hasInlineReply);
-            upd("hasReply", hr);
-            if (!hr) barCtx.notifClearReply(id);
-        }); } catch (e) {}
-        try { n.inlineReplyPlaceholderChanged.connect(function () { upd("replyPlaceholder", String(n.inlineReplyPlaceholder || "")); }); } catch (e) {}
         if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
     }
     // stack tag (dunst / notify-osd): a new notification with the same app + tag replaces the old card instead of adding one

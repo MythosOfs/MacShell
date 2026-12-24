@@ -36,7 +36,7 @@ const notifHandleClosedFn = hostFunction([...closedSpec.params, "root", "notifTo
 const notifInvokeActionFn = hostFunction([...invokeSpec.params, "root", "notifToastRemove"], invokeSpec.body);
 const notifSendReplyFn = hostFunction([...replySpec.params, "root", "notifToastRemove"], replySpec.body);
 const notifReceiveFn = hostFunction(
-    [...receiveSpec.params, "root", "Quickshell", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex"],
+    [...receiveSpec.params, "Qt", "root", "Quickshell", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex"],
     receiveSpec.body,
 );
 
@@ -159,6 +159,8 @@ function makeSignal() {
         notifUnread: 0,
         notifReplyNid: -1,
         notifExtractActions,
+        notifReceive: (n, updId) => receive(n, updId),
+        notifRequestReplies: () => {},
         notifIconChoices: () => ({ icon: "", alt: "" }),
         notifStackKey: () => "",
         notifClearReply(id) { notifClearReplyFn(id, root); },
@@ -187,7 +189,8 @@ function makeSignal() {
         hasInlineReplyChanged: replyChangedSig,
         inlineReplyPlaceholderChanged: makeSignal(),
     };
-    notifReceiveFn(n, root, { iconPath: () => "" }, { Low: 0, Critical: 2 }, hist, toasts, idxOf);
+    receive(n, undefined);
+    function receive(n, updId) { notifReceiveFn(n, updId, { callLater: (f) => f() }, root, { iconPath: () => "" }, { Low: 0, Critical: 2 }, hist, toasts, idxOf); }
     assert.equal(hist.count, 1);
     assert.equal(hist.get(0).hasReply, true);
     assert.equal(hist.get(0).actionsJson, JSON.stringify([{ id: "mark_read", text: "Mark Read" }]));
@@ -229,6 +232,8 @@ function makeSignal() {
         notifAppCounts: {},
         notifReplyNid: -1,
         notifExtractActions,
+        notifReceive: (n, updId) => receive(n, updId),
+        notifRequestReplies: () => {},
         notifIconChoices: () => ({ icon: "", alt: "" }),
         notifStackKey: () => "",
         notifClearReply() {},
@@ -254,7 +259,8 @@ function makeSignal() {
         hasInlineReplyChanged: makeSignal(),
         inlineReplyPlaceholderChanged: makeSignal(),
     };
-    notifReceiveFn(n, root, { iconPath: () => "" }, { Low: 0, Critical: 2 }, hist, toasts, idxOf);
+    receive(n, undefined);
+    function receive(n, updId) { notifReceiveFn(n, updId, { callLater: (f) => f() }, root, { iconPath: () => "" }, { Low: 0, Critical: 2 }, hist, toasts, idxOf); }
     assert.equal(toasts.count, 1);
     assert.deepEqual(played, []);
 }

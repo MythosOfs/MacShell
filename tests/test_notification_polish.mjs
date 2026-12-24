@@ -36,7 +36,7 @@ const choicesFn = fn("notifIconChoices", "root", "DesktopEntries");
 const stackKey = fn("notifStackKey");
 const lifeTick = fn("notifLifeTick");
 const windowForFn = fn("notifWindowFor", "root");
-const receiveFn = fn("notifReceive", "root", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex");
+const receiveFn = fn("notifReceive", "root", "NotificationUrgency", "notifHist", "notifToasts", "notifIndex", "Qt");
 const closedFn = fn("notifHandleClosed", "root", "notifToastRemove", "notifIndex", "notifHist");
 
 // ── icon resolution ──
@@ -184,13 +184,15 @@ function makeStackEnv() {
         notifSeq: 0, notifRefs: {}, notifDnd: false, notifOpen: false, notifUnread: 0, notifAppCounts: {}, notifReplyNid: -1,
         activeFocusProfile: null,
         notifExtractActions: () => [],
+        notifRequestReplies: () => {},
         notifIconChoices: () => ({ icon: "", alt: "" }),
         notifStackKey: (n) => stackKey(n),
         notifClearReply(id) { if (id === undefined || root.notifReplyNid === id) root.notifReplyNid = -1; },
         notifToastRemove(id) { const i = idxOf(toasts, id); if (i >= 0) toasts.remove(i); },
         notifHandleClosed(id) { closedFn(id, root, root.notifToastRemove, idxOf, hist); },
     };
-    const receive = (n) => receiveFn(n, root, { Low: 0, Critical: 2 }, hist, toasts, idxOf);
+    const receive = (n, updId) => receiveFn(n, updId, root, { Low: 0, Critical: 2 }, hist, toasts, idxOf, { callLater: (f) => f() });
+    root.notifReceive = receive;
     return { hist, toasts, root, receive };
 }
 

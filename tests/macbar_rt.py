@@ -24,6 +24,7 @@ import Quickshell.Io
 ShellRoot {
     id: t
     MacBar { id: bar }
+    %s
     function done(o) { console.log("RESULT:" + JSON.stringify(o === undefined ? {} : o)); Qt.quit(); }
     function after(ms, fn) { timer.createObject(t, { interval: ms, fn: fn }); }
     // calls fn as soon as cond() holds; a condition that never holds ends the run as stuck
@@ -114,10 +115,11 @@ class Sandbox:
         return subprocess.run([*box, "sh", "-c", script], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
 
-    def bar(self, js, pipewire=False, before="", timeout=60):
-        """Start the bar, run `js` in it until done({...}) and return that object. `before` runs in the same sandbox."""
+    def bar(self, js, pipewire=False, before="", timeout=60, items=""):
+        """Start the bar, run `js` in it until done({...}) and return that object. `before` runs in the same sandbox,
+        `items` are QML objects next to the bar."""
         shell = self.dir / "cfg/MacShell/rt.qml"
-        shell.write_text(SHELL % js, encoding="utf-8")
+        shell.write_text(SHELL % (items, js), encoding="utf-8")
         (self.runtime / "bus").unlink(missing_ok=True)
         run = self.sh(f'dbus-daemon --config-file="{self.dir}/bus.conf" --fork --nopidfile\n'
                       + (PIPEWIRE if pipewire else "") + before
