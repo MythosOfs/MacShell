@@ -4201,13 +4201,17 @@ Scope {
     }
     function notifClearAnimated() {
         if (notifHist.count === 0) return;
+        if (notifClearing) return;
+        var seen = {};
+        for (var i = 0; i < notifHist.count; i++) seen[notifHist.get(i).nid] = notifHist.get(i).gen;
+        notifClearLater.seen = seen;
         notifClearing = true;
         notifDustAll();
         notifClearLater.interval = 950 + Math.min(notifHist.count, 12) * 55;
         notifClearLater.restart();
     }
-    Timer { id: notifClearLater; onTriggered: { root.notifClear(); root.notifClearing = false; } }
-    function notifClear() { var b = root.hubBackend(); return b ? b.notifClear() : undefined; }
+    Timer { id: notifClearLater; property var seen; onTriggered: { root.notifClear(seen); root.notifClearing = false; } }
+    function notifClear(seen) { var b = root.hubBackend(); return b ? b.notifClear(seen) : undefined; }
     function notifActivate(id) { var b = root.hubBackend(); return b ? b.notifActivate(id) : undefined; }
     function notifInvokeAction(id, actionId, removeToast) { var b = root.hubBackend(); return b ? b.notifInvokeAction(id, actionId, removeToast) : undefined; }
     function notifSendReply(id, text, removeToast) { var b = root.hubBackend(); return b ? b.notifSendReply(id, text, removeToast) : undefined; }

@@ -1002,21 +1002,29 @@ Scope {
         if (removeToast !== false && (!n || n.resident !== true)) barCtx.notifToastRemove(id);
         return invoked;
     }
-    function notifClear() {
-        barCtx.lazyIds.notifToasts.clear();
-        for (var i = 0; i < barCtx.lazyIds.notifHist.count; i++) {
-            var n = barCtx.notifRefs[barCtx.lazyIds.notifHist.get(i).nid];
-            if (n) { try { n.dismiss(); } catch (e) {} }
-        }
-        barCtx.lazyIds.notifHist.clear();
-        barCtx.notifClearReply();
-        barCtx.notifRefs = ({});
-        barCtx.notifUnread = 0;
-        barCtx.notifAppCounts = ({});
+    // seen: nid → gen of the cards to clear (Clear All: the ones shown when it was clicked); without it everything goes
+    function notifClear(seen) {
+        var unread = 0;
+        [barCtx.lazyIds.notifToasts, barCtx.lazyIds.notifHist].forEach(function (m) {
+            for (var i = m.count - 1; i >= 0; i--) {
+                var r = m.get(i), id = r.nid;
+                if (seen && seen[id] !== r.gen) {
+                    if (m === barCtx.lazyIds.notifHist && i < barCtx.notifUnread) unread++;
+                    continue;
+                }
+                m.remove(i);
+                barCtx.notifClearReply(id);
+                barCtx.notifForget(id);
+                var n = barCtx.notifRefs[id];
+                delete barCtx.notifRefs[id];
+                if (n) { try { n.dismiss(); } catch (e) {} }
+            }
+        });
+        barCtx.notifUnread = unread;
+        if (unread > 0) barCtx.recomputeNotifAppCounts(); else barCtx.notifAppCounts = ({});
         barCtx.notifSummaries = ({});
         barCtx.notifSummaryPending = ({});
-        barCtx.notifSuggestions = ({});
-        barCtx.notifTriageLevels = ({});
+        barCtx.notifRefreshSummaries();
     }
     function notifFocusApp(id) {
         var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id), r = i >= 0 ? barCtx.lazyIds.notifHist.get(i) : null;
