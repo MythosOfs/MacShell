@@ -3532,13 +3532,13 @@ Scope {
     }
     property int gamingRetries: 5
     function runGaming() {
-        gamingProc.command = [gamingScript, gaming ? "on" : "off"];
+        gamingProc.command = ["sh", "-c", '[ -x "$1" ] || exit 0; exec "$1" "$2"', "sh", gamingScript, gaming ? "on" : "off"];
         gamingProc.running = true;
     }
     Process {
         id: gamingProc
         onExited: code => {
-            if (root.gaming !== (command[1] === "on")) gamingApply.restart();
+            if (root.gaming !== (command[5] === "on")) gamingApply.restart();
             else if (!root.gaming && code !== 0 && root.gamingRetries-- > 0) gamingRetry.restart();      // Hyprland did not take the settings back
         }
     }

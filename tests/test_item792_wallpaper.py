@@ -159,6 +159,13 @@ class GameModeTest(Desktop):
                 self.assertEqual(out["gaming"], active is not None)
                 self.assertEqual(len(self.restored()), 0 if active else 1)
 
+    def test_missing_script_is_no_warning(self):
+        self.desktop()
+        (self.box.scripts / "macshell-gaming.sh").unlink()
+        self.box.bar("""after(2500, () => { bar.gamingMode = true; after(1000, () => { bar.gamingMode = false;
+            after(1000, () => done()); }); });""")
+        self.assertNotIn("Process failed to start", "\n".join(l for l in self.box.log.splitlines() if "macshell-gaming" in l))
+
 
 if __name__ == "__main__":
     unittest.main()
