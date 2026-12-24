@@ -36,12 +36,12 @@ CLICKS = """
 
 
 class Microphone(unittest.TestCase):
-    def wrong(self, cases, slow_first=False):
+    def wrong(self, cases, slow_first=False, delay=0):
         box = macbar_rt.Sandbox(self)
         done = box.dir / "helpers-done"
         done.touch()
         # slow_first: every other helper call starts late; started side by side, the second would overtake the first
-        late = f'if mkdir "{box.dir}/late" 2>/dev/null; then sleep 0.4; else rmdir "{box.dir}/late"; fi' if slow_first else ":"
+        late = f'if mkdir "{box.dir}/late" 2>/dev/null; then sleep 0.4; else rmdir "{box.dir}/late"; fi' if slow_first else f"sleep {delay}"
         box.stub("python3", f'case "$*" in *toggle-*) {late}; /usr/bin/python3 "$@"; echo >> "{done}";; '
                             f'*) exec /usr/bin/python3 "$@";; esac')
         return box.bar(CLICKS.replace("DONE", str(done)).replace("CASES", str(cases).replace("True", "true").replace("False", "false")),
@@ -53,6 +53,10 @@ class Microphone(unittest.TestCase):
     def test_fast_clicks_end_in_the_right_state(self):
         cases = [{"muted": m, "clicks": n, "gap": g} for n in (2, 3, 4) for m in (True, False) for g in (0, 60)]
         self.assertEqual(self.wrong(cases, slow_first=True), [])
+
+    def test_a_status_read_while_the_helper_runs_does_not_turn_the_next_click_around(self):
+        # the status sync 1.6 s after a click meets a helper that is not done yet and still reads the old state
+        self.assertEqual(self.wrong([{"muted": False, "clicks": 2, "gap": 2000}], delay=2.3), [])
 
 
 if __name__ == "__main__":

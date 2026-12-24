@@ -358,9 +358,13 @@ Scope {
     // the hub opening, the call's streams or the client window appearing / going, after an action.
     Process {
         id: hubDiscordProc
+        property double startedMs: 0
         command: ["python3", barCtx.discordCtlScript, "status"]
+        onRunningChanged: if (running) startedMs = Date.now()
         stdout: StdioCollector {
             onStreamFinished: {
+                // read before the last action was done: the old state. The action's own sync reads again
+                if (hubDiscordProc.startedMs <= barCtx.lastDiscordActMs || discordToggleProc.running) return;
                 try {
                     var o = JSON.parse(text.trim());
                     if (o && typeof o === "object" && !o.error) { barCtx.discordCtlState = o; barCtx.applyDiscord(); }
@@ -372,7 +376,12 @@ Scope {
     Process {
         id: discordToggleProc
         property var queue: []
-        onRunningChanged: if (!running && queue.length > 0) { command = queue[0]; queue = queue.slice(1); running = true; }
+        onRunningChanged: {
+            if (running) return;
+            if (queue.length > 0) { command = queue[0]; queue = queue.slice(1); running = true; return; }
+            barCtx.lastDiscordActMs = Date.now();
+            hubSyncT.restart();
+        }
     }
     function discordToggle(args) {
         var cmd = ["python3", barCtx.discordCtlScript].concat(args);
@@ -399,6 +408,8 @@ Scope {
             next.deafened = targetDeaf;
             if (targetDeaf) next.muted = true;
             barCtx.discordState = next;
+            // outside a call only the helper knows "deafened": its last answer must not bring the old state back
+            barCtx.discordCtlState = Object.assign({}, barCtx.discordCtlState, { deafened: targetDeaf });
             var outs = barCtx.discordOutNodes;
             for (var j = 0; j < outs.length; j++) if (outs[j] && outs[j].audio) outs[j].audio.muted = targetDeaf;
             var args = ["toggle-deaf", targetDeaf ? "1" : "0"];
