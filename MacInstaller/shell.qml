@@ -122,6 +122,8 @@ Scope {
 
     // ───────────── state ─────────────
     property bool busy: false
+    property bool closeRefused: false          // closing was tried while something runs: say why nothing happened
+    onBusyChanged: closeRefused = false
     property string runKind: ""
     property string raw: ""
     property string notice: ""                 // a short result line under the Install button
@@ -235,6 +237,11 @@ Scope {
         runKind = kind; busy = true;
         runner.command = cmd;
         runner.running = true;
+    }
+    // Quitting kills the running install.sh without its EXIT trap, so an interrupted update is never rolled back.
+    function requestQuit() {
+        if (busy) { closeRefused = true; return; }
+        Qt.quit();
     }
     function installArgs() {
         var a = ["-y", "--no-start", "--no-services", "--no-deps", "--no-verify"];
@@ -591,7 +598,7 @@ Scope {
         visible: true
         color: "transparent"
         flags: Qt.Window | Qt.FramelessWindowHint
-        onClosing: Qt.quit()
+        onClosing: close => { close.accepted = false; root.requestQuit(); }
 
         // sidebar sections: a gap is drawn between them
         readonly property var panes: [
@@ -634,7 +641,7 @@ Scope {
         }
         onCurChanged: { flick.contentY = 0; win.pokePill(); }
 
-        Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: { if (root.confirmUninstall) root.confirmUninstall = false; else Qt.quit(); } }
+        Shortcut { sequences: ["Escape", "Ctrl+W"]; onActivated: { if (root.confirmUninstall) root.confirmUninstall = false; else root.requestQuit(); } }
 
         // floats and centres itself, with no Hyprland border (the window draws its own edge)
         property int floatTries: 0
@@ -744,6 +751,18 @@ Scope {
                 }
             }
 
+            // why the window did not close
+            Rectangle {
+                z: 950
+                visible: root.closeRefused
+                anchors.horizontalCenter: parent.horizontalCenter
+                anchors.bottom: parent.bottom; anchors.bottomMargin: 16
+                width: refusedT.implicitWidth + 32; height: 34; radius: 10
+                color: root.pal.contentSolid
+                border.width: 1; border.color: root.pal.buttonBorder
+                T { id: refusedT; anchors.centerIn: parent; text: "Still working: the window can be closed once this has finished." }
+            }
+
             // opaque page area: from the sidebar's right edge to the window edge
             Rectangle {
                 x: sidebar.x + sidebar.width; y: 1
@@ -807,7 +826,7 @@ Scope {
                         anchors.fill: parent
                         hoverEnabled: true
                         onClicked: mouse => {
-                            if (mouse.x < 22) Qt.quit();
+                            if (mouse.x < 22) root.requestQuit();
                             else if (mouse.x < 44) root.shellDetached("[ \"$(hyprctl dispatch 'hl.dsp.window.move({ workspace = \"special:installer\", follow = false })' 2>/dev/null)\" = ok ] || hyprctl dispatch movetoworkspacesilent special:installer >/dev/null 2>&1");
                             // full screen is greyed out: the window has a fixed size
                         }

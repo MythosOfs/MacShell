@@ -168,7 +168,25 @@ Scope {
         if (authProc.running) authProc.running = false;
     }
 
+    // sudo runs with a command (password phase or command phase) that nobody has given up on yet.
+    function commandLive() { return authProc.running && authProc.hasCommand && authProc.runSeq === authSeq; }
+    // Shows why a request is turned down. A command that is still running goes on behind the message.
+    function refuse(msg, action, why) {
+        if (commandLive()) authProc.detached = true;
+        else { authSeq++; abortAuth(); }
+        maybeDecay();
+        pendingArgv = [];
+        commandBlocked = true;
+        message = String(msg || I18n.tr("Authentication is required to perform this action."));
+        actionId = String(action || "");
+        errorText = why;
+        busy = false;
+        open = true;
+    }
+    function notify(title, body) { Quickshell.execDetached(["notify-send", "-a", "MacShell", title, body]); }
+
     function prompt(msg, cmd, action) {
+        if (commandLive()) { refuse(msg, action, I18n.tr("Another administrator task is still running.")); return; }
         authSeq++;
         abortAuth();
         // Re-prompting inside an active cooldown must not clear the brake; otherwise a caller could retry
@@ -209,9 +227,13 @@ Scope {
         }
     }
     Timer { id: backoffT; interval: 1000; repeat: false; onTriggered: { root.backoff = false; } }
+    // Closing gives up on the password check, never on a command that sudo has already started (a killed pacman leaves
+    // a half-finished transaction): phaseProbe finds out which it is, the window is gone either way.
+    // Returns true when a command may still be running.
     function close() {
-        authSeq++;
-        abortAuth();
+        var live = commandLive();
+        if (live) { authProc.detached = true; probePhase(); }
+        else { authSeq++; abortAuth(); }
         // Deliberately do NOT reset the brute-force brake here: Esc, Cancel and the idle timeout all close the
         // prompt, and resetting would let anyone bypass the backoff by closing and reopening. resetAttempts()
         // is only called after a successful auth or by maybeDecay() after a long quiet period.
@@ -220,6 +242,7 @@ Scope {
         commandBlocked = false;
         errorText = "";
         pendingArgv = [];
+        return live;
     }
 
     // Password check and command run in one sudo call, so the 30 s limit may only end the password phase. Once sudo
@@ -229,11 +252,14 @@ Scope {
         interval: 30000
         onTriggered: {
             if (!authProc.running || authProc.runSeq !== root.authSeq) return;
-            var pid = String(authProc.processId);
-            phaseProbe.runSeq = authProc.runSeq;
-            phaseProbe.command = ["ps", "-o", "comm=", "-p", pid, "--ppid", pid];
-            phaseProbe.running = true;
+            root.probePhase();
         }
+    }
+    function probePhase() {
+        var pid = String(authProc.processId);
+        phaseProbe.runSeq = authProc.runSeq;
+        phaseProbe.command = ["ps", "-o", "comm=", "-p", pid, "--ppid", pid];
+        phaseProbe.running = true;
     }
     Process {
         id: phaseProbe
@@ -242,10 +268,17 @@ Scope {
         onExited: (code, status) => {
             if (!authProc.running || authProc.runSeq !== runSeq || runSeq !== root.authSeq) return;
             var procs = probeOut.text.trim().split("\n");
-            if (procs.length !== 1 || procs[0] !== "sudo") return;   // the command runs (or ps failed): never kill it
+            if (procs.length !== 1 || procs[0] !== "sudo") {   // the command runs (or ps failed): never kill it
+                if (authProc.detached && !root.open) {
+                    authTimeout.stop();
+                    root.notify(I18n.tr("Still running in the background"), authProc.commandText);
+                }
+                return;
+            }
             authProc.runSeq = -1;              // a late onExited must not be mistaken for a new attempt
             authProc.pw = "";
             authProc.running = false;
+            if (authProc.detached) return;     // given up on by the user: no window to report to
             root.busy = false;
             root.errorText = I18n.tr("Authentication timed out.");
         }
@@ -262,6 +295,8 @@ Scope {
         property int failedSeq: -1
         property int failedCode: 0
         property bool hasCommand: false
+        property bool detached: false          // the dialog no longer belongs to this run: its result goes to a notification
+        property string commandText: ""
         property bool failedExec: false        // the last failure came from the command, not from sudo's password check
         stdinEnabled: true
         // Absolute path: sudo must never be resolved through PATH.
@@ -296,7 +331,13 @@ Scope {
             root.busy = false;
             if (code === 0) {
                 root.resetAttempts();
-                root.close();
+                if (authProc.detached) root.notify(I18n.tr("Finished"), authProc.commandText);
+                else root.close();
+                return;
+            }
+            if (authProc.detached) {
+                if (root.authRejected(authErr.text)) root.noteAuthFailure();
+                else root.notify(I18n.tr("Command failed") + " (exit " + code + ")", authProc.commandText);
                 return;
             }
             failedSeq = runSeq;
@@ -321,6 +362,8 @@ Scope {
         authProc.runSeq = root.authSeq;
         authProc.failedSeq = -1;
         authProc.hasCommand = pendingArgv.length > 0;
+        authProc.detached = false;
+        authProc.commandText = pendingArgv.join(" ");
         // One call: -k ignores any cached ticket, -S reads the password from stdin (never argv), and the command
         // runs inside the same sudo. A separate `sudo -k -S -v` caches no ticket, so a later `sudo -n` always failed.
         authProc.command = authProc.hasCommand
@@ -335,24 +378,34 @@ Scope {
     function promptAction(action, msg) {
         var act = allowedActions[String(action || "")];
         if (act && act.reload) {
-            close();
+            // a reload ends every child process, a running command included
+            if (close()) { refuse(msg || act.message, action, I18n.tr("Another administrator task is still running.")); return; }
             Quickshell.reload(true);
             return;
         }
-        if (!act) {
-            authSeq++;
-            abortAuth();
-            maybeDecay();
-            pendingArgv = [];
-            commandBlocked = true;
-            message = String(msg || I18n.tr("Authentication is required to perform this action."));
-            actionId = String(action || "");
-            errorText = I18n.tr("This action is not allowed.");
-            busy = false;
-            open = true;
-            return;
-        }
+        if (!act) { refuse(msg, action, I18n.tr("This action is not allowed.")); return; }
         prompt(String(msg || act.message), act.argv, String(action));
+    }
+
+    component PkButton: Rectangle {
+        id: pkb
+        property string text: ""
+        property bool main: false
+        signal clicked()
+        width: 120; height: 30; radius: 8
+        activeFocusOnTab: true
+        opacity: enabled ? 1 : 0.55
+        color: main ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08))
+        Keys.onReturnPressed: clicked()
+        Keys.onEnterPressed: clicked()
+        Keys.onSpacePressed: clicked()
+        Rectangle {
+            anchors.fill: parent; anchors.margins: -3; radius: 11
+            visible: pkb.activeFocus
+            color: "transparent"; border.width: 2; border.color: root.accent
+        }
+        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: pkb.text; color: pkb.main || root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12; font.weight: pkb.main ? Font.DemiBold : Font.Normal }
+        MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: pkb.clicked() }
     }
 
     Loader {
@@ -432,7 +485,9 @@ Scope {
                             focus: true
                             color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 13
                             Keys.onEscapePressed: root.close()
-                            Keys.onReturnPressed: {
+                            Keys.onReturnPressed: submit()
+                            Keys.onEnterPressed: submit()
+                            function submit() {
                                 // never clear the field for an attempt that will not be sent
                                 if (root.busy || root.backoff || root.commandBlocked) return;
                                 var p = text; text = ""; root.submitPassword(p);
@@ -464,23 +519,12 @@ Scope {
                     Row {
                         anchors.horizontalCenter: parent.horizontalCenter
                         spacing: 10
-                        Rectangle {
-                            width: 120; height: 30; radius: 8
-                            color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.close() }
-                        }
-                        Rectangle {
-                            width: 120; height: 30; radius: 8; color: root.accent
-                            opacity: (root.busy || root.backoff || root.commandBlocked) ? 0.55 : 1
-                            Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
-                            MouseArea {
-                                anchors.fill: parent; enabled: !root.busy && !root.backoff && !root.commandBlocked; cursorShape: Qt.PointingHandCursor
-                                onClicked: {
-                                    if (root.busy || root.backoff || root.commandBlocked) return;
-                                    var p = pkPw.text; pkPw.text = ""; root.submitPassword(p);
-                                }
-                            }
+                        PkButton { text: I18n.tr("Cancel"); onClicked: root.close() }
+                        PkButton {
+                            main: true
+                            enabled: !root.busy && !root.backoff && !root.commandBlocked
+                            text: root.busy ? I18n.tr("Checking\u2026") : I18n.tr("Unlock")
+                            onClicked: pkPw.submit()
                         }
                     }
                 }

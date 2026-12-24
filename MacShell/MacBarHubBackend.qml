@@ -6,6 +6,7 @@ import Quickshell.Networking
 import Quickshell.Services.Pipewire
 import Quickshell.Services.Notifications
 import "shared/FileUrl.js" as FileUrl
+import "shared/I18n.js" as I18n
 import "MenuBar.js" as MenuBar
 import "FocusModes.js" as FocusModes
 import "TvMode.js" as TvMode

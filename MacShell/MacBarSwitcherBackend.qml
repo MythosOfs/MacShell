@@ -2,6 +2,7 @@ import QtQuick
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Wayland
+import "shared/I18n.js" as I18n
 
 Scope {
     property var barCtx: null
@@ -66,6 +67,20 @@ Scope {
         }
         return windows;
     }
+    // A window that closes while the switcher is open leaves the list; the selection stays on its window or moves to the next one.
+    function swPrune() {
+        if (!barCtx.swOpen) return;
+        var live = ToplevelManager.toplevels.values, left = [], before = 0;
+        for (var i = 0; i < barCtx.swWindows.length; i++) {
+            if (live.indexOf(barCtx.swWindows[i].win) >= 0) left.push(barCtx.swWindows[i]);
+            else if (i < barCtx.swIndex) before++;
+        }
+        if (left.length === barCtx.swWindows.length) return;
+        if (left.length === 0) { swCancel(); return; }
+        barCtx.swIndex = Math.min(barCtx.swIndex - before, left.length - 1);
+        barCtx.swWindows = left;
+    }
+    Connections { target: ToplevelManager.toplevels; function onValuesChanged() { swPrune(); } }
     function swCommit() {
         if (!barCtx.swOpen) return;
         var target = barCtx.swWindows[barCtx.swIndex];

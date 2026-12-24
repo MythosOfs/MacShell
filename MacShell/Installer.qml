@@ -61,11 +61,11 @@ Scope {
     }
     readonly property int toInstall: plan && plan.pacman ? plan.repo.length : 0
     readonly property bool needsUpdate: plan && plan.pacman ? plan.upgrades.length > 0 : false
+    readonly property bool complete: !!plan && plan.pacman === true && !needsUpdate && toInstall === 0
 
     function open() {
-        step = 0; result = ""; log = "";
+        if (!running) { step = 0; result = ""; log = ""; refresh(); }
         win.visible = true; win.raise(); win.requestActivate();
-        refresh();
     }
     function refresh() {
         if (planning) return;
@@ -79,8 +79,8 @@ Scope {
             onStreamFinished: {
                 root.planning = false;
                 try { root.plan = JSON.parse(text.trim().split("\n").pop()); } catch (e) { root.plan = null; }
-                // Decide "done vs. still updating" only now that the refreshed plan is known (needsUpdate).
-                if (root.result === "ok" && !root.needsUpdate) root.step = 3;
+                // Only the refreshed plan knows whether anything is left: a system update alone installs no missing package.
+                if (root.result === "ok") { if (root.complete) root.step = 3; else root.result = ""; }
             }
         }
     }
@@ -319,7 +319,8 @@ Scope {
                     Text {
                         width: parent.width; wrapMode: Text.WordWrap
                         textFormat: Text.PlainText
-                        text: !root.plan ? "" :
+                        text: root.planning ? I18n.tr("Checking what is installed…")
+                            : !root.plan ? I18n.tr("Couldn't read the installer (") + root.installer + ")." :
                               (!root.plan.pacman ? "This isn't an Arch-based system: install the parts marked in Components with your package manager."
                               : root.needsUpdate ? "Installing would also update " + root.plan.upgrades.join(", ") + " without the rest of your system, which can break it. Update your system first, then install."
                               : root.toInstall === 0 ? (root.plan.aur.length > 0 ? "Everything from the official repositories is installed. These come from the AUR: " + root.plan.aur.join(", ") + " (install them with paru or yay)." : "Everything MacShell needs is already installed.")
@@ -396,17 +397,18 @@ Scope {
                 Btn { visible: root.step > 0 && root.step < 3; text: I18n.tr("Go Back"); enabled: !root.running; onClicked: root.step-- }
                 Btn {
                     main: true
-                    enabled: !root.running && (root.step !== 1 || root.plan !== null)
+                    enabled: !root.running && (root.step !== 1 || root.plan !== null) && (root.step !== 2 || !root.planning)
                     text: root.step === 0 || root.step === 1 ? I18n.tr("Continue")
                         : root.step === 3 ? "Close"
                         : root.running ? "Installing…"
-                        : (root.needsUpdate ? "Update System" : (root.toInstall > 0 ? "Install" : "Done"))
+                        : (root.needsUpdate ? "Update System" : (root.toInstall > 0 ? "Install" : (root.complete ? "Done" : "Close")))
                     onClicked: {
                         if (root.step < 2) { root.step++; return; }
                         if (root.step === 3) { root.requestClose(win); return; }
                         if (root.needsUpdate) root.updateSystem();
                         else if (root.toInstall > 0) root.install();
-                        else root.step = 3;
+                        else if (root.complete) root.step = 3;
+                        else root.requestClose(win);
                     }
                 }
             }
