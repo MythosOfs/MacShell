@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True        # no __pycache__ in tests/ (repo invariant)
 _spec = importlib.util.spec_from_file_location("e2e_interactive_hyprland", Path(__file__).resolve().parent / "e2e_interactive_hyprland.py")
 H = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = H

@@ -51,7 +51,9 @@ Loader {
             function typed(key, text) {
                 if (!curProf) return;
                 openId = curProf.id;
-                openEdits[key] = text;
+                var edits = Object.assign({}, openEdits);
+                edits[key] = text;
+                openEdits = edits;
                 timeRejected = false;
             }
             function dropOnEscape() {
