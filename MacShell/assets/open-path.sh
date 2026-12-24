@@ -1,5 +1,6 @@
 #!/bin/bash
 # open-path.sh <path>: opens a file or folder from Spotlight.
+#   http(s)://  -> the default browser
 #   folder      -> the file manager
 #   *.AppImage  -> made executable if needed, then started (extract-and-run when FUSE is missing)
 #   *.desktop   -> launched as an application
@@ -7,14 +8,45 @@
 p="$1"
 note() { command -v notify-send >/dev/null 2>&1 && notify-send -a macshell -- "$1" "$2"; }
 [ -n "$p" ] || exit 1
-if [ ! -e "$p" ]; then note "Can't open" "$p no longer exists"; exit 1; fi
-lower=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')
 
-open_default() {
-    if command -v xdg-open >/dev/null 2>&1 && xdg-open -- "$1" >/dev/null 2>&1; then return 0; fi
-    if command -v gio >/dev/null 2>&1 && gio open -- "$1" >/dev/null 2>&1; then return 0; fi
+# Outside the big desktops (Hyprland too) xdg-open starts the handler itself: without a terminal for Terminal=true, with
+# quotes in Exec= taken literally, and with some browser if there is no handler. gio does these right, so they go there.
+xdg_open_fits() {
+    local type app dir dirs
+    type=$(xdg-mime query filetype "$1" 2>/dev/null)
+    app=$(xdg-mime query default "${type%%;*}" 2>/dev/null)
+    [ -n "$app" ] || return 1
+    IFS=: read -ra dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
+    for dir in "${dirs[@]}"; do
+        [ -r "$dir/applications/$app" ] || continue
+        awk '/^\[/ { main = ($0 == "[Desktop Entry]") }
+             main && (/^Terminal=true/ || /^Exec=.*["\\]/) { bad = 1 }
+             END { exit bad }' "$dir/applications/$app"
+        return
+    done
     return 1
 }
+# xdg-open has no "--" (1.2.1 rejects it), so it only ever gets an absolute path or an http(s) URL: neither starts with "-"
+open_default() {
+    local t="$1" web=0
+    case "$t" in
+        /*) ;;
+        [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*) web=1 ;;
+        *) t="$PWD/$t" ;;
+    esac
+    if command -v xdg-open >/dev/null 2>&1 && { [ "$web" = 1 ] || xdg_open_fits "$t"; } && xdg-open "$t" >/dev/null 2>&1; then return 0; fi
+    if command -v gio >/dev/null 2>&1 && gio open -- "$t" >/dev/null 2>&1; then return 0; fi
+    return 1
+}
+
+case "$p" in
+    [Hh][Tt][Tt][Pp]://* | [Hh][Tt][Tt][Pp][Ss]://*)
+        open_default "$p" && exit 0
+        note "Can't open" "$p"; exit 1
+        ;;
+esac
+if [ ! -e "$p" ]; then note "Can't open" "$p no longer exists"; exit 1; fi
+lower=$(printf '%s' "$p" | tr '[:upper:]' '[:lower:]')
 
 # Executables from Downloads/Desktop/tmp are not trusted: only auto-run AppImages/.desktop launchers
 # from known application folders, otherwise ask first. Falls back to refusing when no prompt is available.

@@ -2932,7 +2932,18 @@ def write_result_entry(cache_path: Path, entry: dict, *, max_slots: int = MAX_RE
 
     Stores the latest snapshot at the top level with older slots under `history`;
     log blobs live in the sibling `logs/` directory so preflight reads metadata only.
+    Parallel runs take turns per entry (a few ms): otherwise one drops the slot the other just wrote and prunes its log.
     """
+    import fcntl
+
+    lock_path = cache_path.parent / "locks" / f"{cache_path.stem[:2]}.lock"
+    lock_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(lock_path, "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        _write_result_entry_locked(cache_path, entry, max_slots)
+
+
+def _write_result_entry_locked(cache_path: Path, entry: dict, max_slots: int) -> None:
     clean = _externalize_log(cache_path, entry)
     new_key = _entry_snapshot_key(clean)
     ver = clean.get("version")
@@ -3038,7 +3049,6 @@ def cmd_preflight(args: argparse.Namespace) -> int:
     rdir = results_cache_dir()
     rdir_str = str(rdir)
     jobs_dir_str = str(jobs_dir)
-    log_real_dir = ""
     file_memo: dict[str, str | None] = {}
     stat_memo: dict[str, dict | None] = {}
     dir_memo: dict[str, list[str] | None] = {}
@@ -3097,23 +3107,19 @@ def cmd_preflight(args: argparse.Namespace) -> int:
                 dst_log = os.path.join(jobs_dir_str, f"{job_id}.log")
                 linked = False
                 if src_log is not None:
-                    if not log_real_dir:
-                        log_real_dir = os.path.realpath(str(logs_dir))
+                    # Own directory entry, not a symlink: a parallel run may prune the blob while this one still needs the log.
                     try:
                         if os.path.lexists(dst_log):
                             os.unlink(dst_log)
-                        os.symlink(os.path.join(log_real_dir, os.path.basename(src_log)), dst_log)
-                        linked = True
-                    except OSError:
-                        linked = False
-                    if not linked:
                         try:
-                            if os.path.lexists(dst_log):
-                                os.unlink(dst_log)
+                            os.link(src_log, dst_log)
+                        except FileNotFoundError:
+                            raise
+                        except OSError:  # e.g. EXDEV: jobs dir in /tmp, cache in $HOME
                             shutil.copyfile(src_log, dst_log)
-                            linked = True
-                        except OSError:
-                            linked = False
+                        linked = True
+                    except OSError:  # pruned since the scan: a plain miss, the job runs
+                        linked = False
                     if not linked:
                         misses.append(job_id)
                         continue

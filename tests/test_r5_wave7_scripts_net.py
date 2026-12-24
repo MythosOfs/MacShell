@@ -3,7 +3,7 @@
 Black-box and source-level regressions for:
 1. brightness.sh DDC cache kept on success, invalidated on setvcp failure, atomic write
 2. recent-files.sh single find pass, XML entity decode + literal backslash handling
-3. open-path.sh ``--`` before paths and ``--no-markup`` for zenity
+3. open-path.sh ``--`` before paths for gio (xdg-open knows no ``--``) and ``--no-markup`` for zenity
 4. record.sh empty path guard, ``dirname --`` and numeric pid validation
 5. check-update.sh semver comparison (1.0.0-rc1 < 1.0.0) and JSON escaping
 6. macshell-update token via pipe fd (not disk), single-quoted trap with global _UPDATE_TMP
@@ -180,9 +180,13 @@ exec /usr/bin/find "$@"
 
 
 class OpenPathTests(Base):
-    def test_xdg_open_and_gio_open_receive_double_dash(self):
+    def test_xdg_open_gets_the_bare_path_and_gio_open_a_double_dash(self):
         target = self.tmp / "file.txt"
         target.write_text("x", encoding="utf-8")
+        write_exe(self.bin / "xdg-mime", "#!/bin/sh\n[ \"$2\" = default ] && echo viewer.desktop || echo text/plain\n")
+        apps = self.tmp / "data" / "applications"
+        apps.mkdir(parents=True)
+        (apps / "viewer.desktop").write_text("[Desktop Entry]\nExec=viewer %f\n", encoding="utf-8")
         write_exe(self.bin / "xdg-open", """#!/bin/sh
 printf 'xdg-open %s\\n' "$*" >> "$LOG/open.log"
 exit 0
@@ -195,7 +199,7 @@ exit 1
                            capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.logs / "open.log").read_text(encoding="utf-8").strip(),
-                         f"xdg-open -- {target}")
+                         f"xdg-open {target}")
 
         # xdg-open fails -> gio open -- <path>
         write_exe(self.bin / "xdg-open", "#!/bin/sh\nexit 1\n")

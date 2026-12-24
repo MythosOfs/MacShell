@@ -18,7 +18,7 @@ are merged into one report. SIGTERM or Ctrl-C kills the running stacks and remov
 
 Usage (re-execs itself through `worker-job` if installed and not already inside one, MACSHELL_NO_WORKER_JOB=1 skips that;
 without it through `gpu-job --shared` when not already under gpu-job):
-  python3 -I tests/e2e_interactive_hyprland.py [--out .opus-hillclimb] [--only S2,S4] [--serial] [--workers N] [--keep DIR]
+  python3 -I tests/e2e_interactive_hyprland.py [--out DIR] [--only S2,S4] [--serial] [--workers N] [--keep DIR]
   python3 -I tests/e2e_interactive_hyprland.py --bench-ui 7 --json out.json     (UI latency benchmark, used by
                                                                                  tests/bench_macshell.py, exclusive gpu-job)
   --reclaim-runs N            idle windows of --bench-ui (default: 1, all if the load is high)
@@ -4783,7 +4783,9 @@ def positive_int(text: str) -> int:
 def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--src", default=str(ROOT / "MacShell"), help="MacShell config dir to test (copied, never modified)")
-    ap.add_argument("--out", default=str(ROOT / ".opus-hillclimb"))
+    # outside the worktree: a new entry in the repo root fails KillZeroGateTest of a check.sh running next to this
+    ap.add_argument("--out", default=str(Path.home() / ".cache" / "macshell-e2e" / ROOT.name),
+                    help="results dir (default %(default)s)")
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--serial", action="store_true", help="run all scenarios one after the other in a single stack")
