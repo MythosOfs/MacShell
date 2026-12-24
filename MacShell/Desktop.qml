@@ -676,21 +676,25 @@ Scope {
     }
     // a renamed icon keeps its place on every monitor, its colour, symbol and emoji; what an earlier file of the new name left is dropped
     function itemRenamed(src, dst) {
-        var from = src.split("/").pop(), to = dst.split("/").pop(), m = {};
+        var from = src.split("/").pop(), to = dst.split("/").pop(), m = {}, hit = false;
         for (var k in places) {
             var cut = k.indexOf("::"), prefix = cut < 0 ? "" : k.substring(0, cut + 2), name = k.substring(prefix.length);
+            if (name === from || name === to) hit = true;
             if (name === from) m[prefix + to] = places[k];
             else if (name !== to) m[k] = places[k];
         }
-        places = m; savePlaces();
-        function moved(map) {
+        if (hit) { places = m; savePlaces(); }
+        // a map without the item is not written: the file of one that could not be read stays as it is
+        function moved(map, file) {
+            if (!(src in map) && !(dst in map)) return map;
             var o = {};
             for (var p in map) if (p === src) o[dst] = map[p]; else if (p !== dst) o[p] = map[p];
+            file.setText(JSON.stringify(o));
             return o;
         }
-        folderColors = moved(folderColors); colorFile.setText(JSON.stringify(folderColors));
-        folderGlyphs = moved(folderGlyphs); glyphFile.setText(JSON.stringify(folderGlyphs));
-        folderEmoji = moved(folderEmoji); emojiFile.setText(JSON.stringify(folderEmoji));
+        folderColors = moved(folderColors, colorFile);
+        folderGlyphs = moved(folderGlyphs, glyphFile);
+        folderEmoji = moved(folderEmoji, emojiFile);
         // the icon takes its new name now, not at the rescan: under the old one it would jump to a free cell first
         rawItems = rawItems.map(function (it) { return it.path === src ? Object.assign({}, it, { name: to, path: dst }) : it; });
     }

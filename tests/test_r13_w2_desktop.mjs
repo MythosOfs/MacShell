@@ -172,6 +172,10 @@ try {
     assert.deepEqual(files.emoji, { "/d/New": "🎄", "/d/Other": "x" });
     assert.deepEqual(plain(c.rawItems), [{ name: "New", path: "/d/New", isDir: true }, { name: "Other", path: "/d/Other", isDir: true }]);
     assert.equal(proc.renameSheet.open, false);
+    // an item without saved data: no file is rewritten (one of them may just have been unreadable)
+    for (const n in files) delete files[n];
+    c.itemRenamed("/d/Plain", "/d/Plainer");
+    assert.deepEqual(files, {}, "a rename wrote maps that do not contain the item");
 }
 
 // ── the Dock's footprint is on the monitor it is on, not on the unplugged one it is pinned to ──

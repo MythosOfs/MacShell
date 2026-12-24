@@ -87,8 +87,13 @@ class Desk:
         time.sleep(1.2)
 
     def add_monitor(self):
+        rule = 'hl.monitor({ output = "HDMI-1", mode = "%dx%d@60", position = "%dx0", scale = 1 })' % (H.SW, H.SH, H.SW)
+        subprocess.run(["hyprctl", "eval", rule], capture_output=True, timeout=10)
         subprocess.run(["hyprctl", "output", "create", "headless", "HDMI-1"], capture_output=True, timeout=10)
         self.ctx.wait(lambda: any(x["monitor"] == "HDMI-1" and x["namespace"] == "macbar" for x in self.ctx.layers()), 10, 0.05)
+        size = [self.monitors().get("HDMI-1", {}).get(k) for k in ("x", "width", "height", "scale")]
+        if size != [H.SW, H.SW, H.SH, 1]:
+            raise RuntimeError(f"second monitor has the wrong geometry: {size}")
         subprocess.run(["awww", "img", "--transition-type", "none", self.ctx.args["wall"]], capture_output=True, timeout=20)
         time.sleep(1.2)
 
