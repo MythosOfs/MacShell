@@ -14,7 +14,7 @@ function entries(devices, iconFor) {
         var name = String(d.name || d.deviceName || mac).trim() || mac;
         out.push({ mac: mac, name: name, icon: iconFor(name), connected: !!d.connected,
                    paired: !!(d.paired || d.bonded),
-                   bat: d.batteryAvailable ? String(Math.round(d.battery)) : "" });
+                   bat: d.batteryAvailable && typeof d.battery === "number" ? String(Math.round(d.battery * 100)) : "" });
     }
     out.sort(compare);
     return out;
