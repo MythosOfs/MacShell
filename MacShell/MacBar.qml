@@ -549,15 +549,15 @@ Scope {
         function start(req) {
             var gw = Math.max(1, Math.round(req.rect.width * 0.1)), gh = Math.max(1, Math.round(req.rect.height * 0.1));
             var k = gw * gh * 16 <= 160000 ? 4 : gw * gh * 4 <= 160000 ? 2 : 1;
-            var j = { rect: req.rect, inner: req.inner, cb: req.cb, gw: gw, gh: gh, k: k, img: "", res: null };
+            var j = { rect: req.rect, inner: req.inner, cb: req.cb, gw: gw, gh: gh, img: "", res: null };
             job = j;
             grabSrc.sourceRect = req.rect;
-            grabSrc.width = gw * k; grabSrc.height = gh * k;
+            grabSrc.width = gw; grabSrc.height = gh;           // k x k samples per cell, averaged by the texture's mipmaps
             grabSrc.textureSize = Qt.size(gw * k, gh * k);
-            readCv.width = gw * k; readCv.height = gh * k;
+            readCv.width = gw; readCv.height = gh;
             grabSrc.scheduleUpdate();
             watchdog.restart();
-            var gtw = Math.max(1, Math.min(4096, Math.round(gw * k))), gth = Math.max(1, Math.min(4096, Math.round(gh * k)));
+            var gtw = Math.max(1, Math.min(4096, gw)), gth = Math.max(1, Math.min(4096, gh));
             var ok = grabSrc.grabToImage(function (r) {     // targetSize: the grab is decoded at the canvas size it is drawn into
                 if (tp.job !== j) return;
                 j.res = r;                          // the url is only valid while the grab result is referenced
@@ -578,12 +578,22 @@ Scope {
             if (n) { if (res && ready) start(n); else n.cb(null); }
             if (j) j.cb(res);
         }
+        // the poll of an open panel mostly finds the pixels of the measurement before: that result still holds
+        property var last: null
+        function* toneOnce(d, j) {
+            var area = [j.gw, j.gh, j.rect, j.inner].join(), old = last && last.area === area ? last.d : [], i = 0;
+            while (i < d.length && d[i] === old[i]) i++;
+            if (i === d.length) return last.res;
+            var res = yield* toneStats(d, j.gw, j.gh, 1, j.rect, j.inner);
+            last = { area: area, d: d, res: res };
+            return res;
+        }
         // tone.sh's numbers from RGBA pixels d (gw*k x gh*k): the luma-weighted stddev of the raw grid and the luma mean
         // after a per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted
         // unless less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4
         // for Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread.
         function* toneStats(d, gw, gh, k, rect, inner) {
-            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = [], G = [], B = [], x, y;
+            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = [], G = [], B = [], MR = [], MG = [], MB = [], x, y;
             for (y = 0; y < gh; y++)
                 for (x = 0; x < gw; x++) {
                     var sr = 0, sg = 0, sb = 0;
@@ -601,11 +611,13 @@ Scope {
                 return Math.sqrt(Math.max(0, q / n - m * m));
             }
             // 3x3 median with a 19-exchange sorting network (Paeth) over locals; sort() with a comparator per cell was 3x slower
-            function* median(c, x0, y0, w, h) {
-                var sum = 0;
+            // the first pass (whole area) keeps its medians in M: the crop's cells off its edge have the same neighbours there
+            function* median(c, M, x0, y0, w, h) {
+                var sum = 0, crop = M.length > 0;
                 for (var py = 0; py < h; py++) {
                     var r0 = (y0 + Math.max(0, py - 1)) * gw + x0, r1 = (y0 + py) * gw + x0, r2 = (y0 + Math.min(h - 1, py + 1)) * gw + x0;
                     for (var px = 0; px < w; px++) {
+                        if (crop && px > 0 && px < w - 1 && py > 0 && py < h - 1) { sum += M[r1 + px]; continue; }
                         var a = px > 0 ? px - 1 : 0, b = px < w - 1 ? px + 1 : w - 1;
                         var p0 = c[r0 + a], p1 = c[r0 + px], p2 = c[r0 + b], p3 = c[r1 + a], p4 = c[r1 + px], p5 = c[r1 + b];
                         var p6 = c[r2 + a], p7 = c[r2 + px], p8 = c[r2 + b], s;
@@ -615,13 +627,14 @@ Scope {
                         if (p3 > p6) { s = p3; p3 = p6; p6 = s; } if (p1 > p4) { s = p1; p1 = p4; p4 = s; } if (p2 > p5) { s = p2; p2 = p5; p5 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
                         if (p4 > p2) { s = p4; p4 = p2; p2 = s; } if (p6 > p4) { s = p6; p6 = p4; p4 = s; } if (p4 > p2) { s = p4; p4 = p2; p2 = s; }
                         sum += p4;
+                        if (!crop) M.push(p4);
                     }
                     yield;
                 }
                 return sum / (w * h);
             }
             function* luma(x0, y0, w, h) {
-                var r = yield* median(R, x0, y0, w, h), g = yield* median(G, x0, y0, w, h), b = yield* median(B, x0, y0, w, h);
+                var r = yield* median(R, MR, x0, y0, w, h), g = yield* median(G, MG, x0, y0, w, h), b = yield* median(B, MB, x0, y0, w, h);
                 return 0.299 * r + 0.587 * g + 0.114 * b;
             }
             var sd = 0.299 * dev(R) + 0.587 * dev(G) + 0.114 * dev(B);
@@ -644,6 +657,7 @@ Scope {
             sourceItem: tp.tex
             live: false
             hideSource: false
+            mipmap: true
             width: 1; height: 1
         }
         Canvas {
@@ -656,8 +670,7 @@ Scope {
                 var c = getContext("2d");
                 c.clearRect(0, 0, width, height);
                 c.drawImage(grabImg, 0, 0, width, height);   // the grab is width x height x dpr: scale it back to the canvas
-                var w = j.gw * j.k, h = j.gh * j.k;
-                tp.stats = tp.toneStats(c.getImageData(0, 0, w, h).data, j.gw, j.gh, j.k, j.rect, j.inner);
+                tp.stats = tp.toneOnce(c.getImageData(0, 0, j.gw, j.gh).data, j);
             }
         }
         // the documented ItemGrabResult route: an Image shows result.url, the canvas draws that Image

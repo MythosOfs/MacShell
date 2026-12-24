@@ -442,7 +442,19 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
         assert.ok(Math.abs(r.value.v - ref.v) < 1e-12 && Math.abs(r.value.sd - ref.sd) < 1e-12, `${gw}x${gh}: ${JSON.stringify(r.value)} vs ${JSON.stringify(ref)}`);
     }
     has(bar, /function step\(\) \{[\s\S]{0,200}stats\.next\(\)[\s\S]{0,120}Date\.now\(\) - t0 >= 4/, "step() runs the generator in <= 4 ms slices");
-    has(bar, /tp\.stats = tp\.toneStats\(c\.getImageData\(/);
+    has(bar, /tp\.stats = tp\.toneOnce\(c\.getImageData\(/);
+    // Item 746: the poll of an open panel computes only when the pixels or the area changed, and then gives toneStats' result
+    let runs = 0;
+    const counted = function* (...a) { runs++; return yield* toneStats(...a); };
+    const once = new Function("toneStats", `let last = null; return function* toneOnce(d, j) ${body("function* toneOnce(")};`)(counted);
+    const run = (it) => { let r; while (!(r = it.next()).done); return r.value; };
+    const px = (v) => { const d = new Uint8ClampedArray(22 * 37 * 4).fill(90); d[1500] = v; return d; };
+    const qrect = (...a) => Object.assign(Qt.rect(...a), { toString: () => `QRectF(${a.join(", ")})` });      // as QML prints it
+    const area = (x) => ({ gw: 22, gh: 37, rect: qrect(x, 0, 220, 370), inner: qrect(x + 55, 90, 110, 180) });
+    for (const [v, x, want] of [[10, 0, 1], [10, 0, 1], [250, 0, 2], [250, 0, 2], [250, 40, 3], [10, 40, 4]]) {
+        assert.deepEqual(run(once(px(v), area(x))), run(toneStats(px(v), 22, 37, 1, area(x).rect, area(x).inner)));
+        assert.equal(runs, want, `pixel ${v}, area ${x}: ${runs} computations`);
+    }
 }
 
 console.log("test_hillclimb_wave8_9_22_macbar.mjs: ok");
