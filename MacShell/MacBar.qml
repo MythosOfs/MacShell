@@ -1913,9 +1913,10 @@ Scope {
         }
     }
     // a Bluetooth audio device (dis)connecting is a BlueZ signal: read the earbuds once instead of polling for it
+    // (also while playing: the status read is what takes Gaming Mode's PipeWire quantum back after a disconnect)
     function earbudsEvent() {
         var popOpen = root.hubOpenCount > 0;
-        if (root.barEnabled && root.showAudioHub && !root.gaming
+        if (root.barEnabled && root.showAudioHub
             && root.shouldPollEarbuds(popOpen, root.btOn, root.btConnectedAudio, !!root.earbudsState.connected)) earbudsEvT.restart();
     }
     onBtConnectedAudioChanged: earbudsEvent()
@@ -3716,7 +3717,25 @@ Scope {
     }
     Timer { id: storeWriteGuardT; interval: 2000; onTriggered: root.finishSettingsWrite() }
 
+    // An unreadable settings.json is copied to settings.json.corrupt-<time> before anything is saved over it;
+    // without that copy the bar runs on defaults but writes nothing (same as the Dock's).
+    property bool settingsBlocked: false
+    property bool saveWaiting: false         // a change came in while blocked
+    function protectSettings() { settingsBlocked = true; settingsBackup.running = true; }
+    Process {
+        id: settingsBackup
+        command: ["sh", "-c", "for b in \"$1\".corrupt-*; do cmp -s -- \"$b\" \"$1\" && exit 0; done; cp -p -- \"$1\" \"$1.corrupt-$(date +%Y%m%dT%H%M%S)\"", "sh", store.path]
+        onExited: code => {
+            console.warn("macbar: settings.json is unreadable, " + (code === 0 ? "kept as settings.json.corrupt-*" : "backup failed, settings are not saved"));
+            if (code !== 0) return;
+            root.settingsBlocked = false;
+            if (root.saveWaiting) saveTimer.restart();
+        }
+    }
+
     function saveSettings() {
+        saveWaiting = settingsBlocked;
+        if (settingsBlocked) return;
         var o = {};
         for (var i = 0; i < settingKeys.length; i++) {
             var k = settingKeys[i];
@@ -3843,8 +3862,13 @@ Scope {
         path: root.configDir + "/settings.json"
         atomicWrites: true
         printErrors: false
-        onLoaded: { root.barSettingsText = text(); root.lastSavedSettings = text(); root.barSettingsDone = true; root.mergeSettings(); }
-        onLoadFailed: { root.barSettingsFailed = true; root.barSettingsDone = true; root.mergeSettings(); }
+        onLoaded: {
+            var o = null;
+            try { o = JSON.parse(text()); } catch (err) { }
+            if ((!o || typeof o !== "object") && text().trim() !== "") root.protectSettings();
+            root.barSettingsText = text(); root.lastSavedSettings = text(); root.barSettingsDone = true; root.mergeSettings();
+        }
+        onLoadFailed: error => { if (error !== FileViewError.FileNotFound) root.protectSettings(); root.barSettingsFailed = true; root.barSettingsDone = true; root.mergeSettings(); }
         onSaved: root.finishSettingsWrite()
         onSaveFailed: root.finishSettingsWrite()
     }

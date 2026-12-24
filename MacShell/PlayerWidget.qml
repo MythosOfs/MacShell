@@ -16,6 +16,7 @@ import QtQuick.Effects
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
+import "MenuBar.js" as MenuBar
 import "shared"
 
 Item {
@@ -276,10 +277,7 @@ Item {
     }
 
     // ───────────────────────── content ─────────────────────────
-    function fmt(sec) {
-        var s = Math.max(0, Math.floor(sec)), m = Math.floor(s / 60);
-        return m + ":" + ("0" + (s % 60)).slice(-2);
-    }
+    readonly property bool noLength: hasPlayer && length <= 0      // live stream: no bar, no remaining time
     readonly property real progress: length > 0 ? Math.max(0, Math.min(1, position / length)) : 0
     // lyrics view is only for the wide cards (the small one has no room)
     readonly property bool lyricsView: lyricsOn && !isSmall
@@ -599,7 +597,7 @@ Item {
         // ── progress bar: click or drag to seek ──
         Rectangle {
             id: bar
-            visible: !w.isSmall && opacity > 0
+            visible: !w.isSmall && !w.noLength && opacity > 0
             opacity: w.lyricsView ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
             layer.enabled: opacity > 0 && opacity < 0.999
@@ -653,7 +651,7 @@ Item {
             height: 18 * w.k
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
-            text: w.hasPlayer ? w.fmt(w.shownPos) : ""
+            text: w.hasPlayer ? MenuBar.mediaTime(w.shownPos) : ""
             color: w.fg2
             font.family: w.fam
             font.pixelSize: 13 * w.k
@@ -661,7 +659,7 @@ Item {
         }
         Text {
             id: timeR
-            visible: !w.isSmall && w.length > 0 && opacity > 0
+            visible: !w.isSmall && (w.length > 0 || w.noLength) && opacity > 0
             opacity: w.lyricsView ? 0 : 1
             Behavior on opacity { NumberAnimation { duration: 380; easing.type: Easing.OutCubic } }
             layer.enabled: opacity > 0 && opacity < 0.999
@@ -672,7 +670,7 @@ Item {
             height: 18 * w.k
             verticalAlignment: Text.AlignVCenter
             textFormat: Text.PlainText
-            text: "\u2212" + w.fmt(Math.max(0, w.length - w.shownPos))
+            text: w.noLength ? "--:--" : "\u2212" + MenuBar.mediaTime(w.length - Math.floor(w.shownPos))
             color: w.fg2
             font.family: w.fam
             font.pixelSize: 13 * w.k
