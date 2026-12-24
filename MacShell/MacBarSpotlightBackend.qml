@@ -202,8 +202,9 @@ Scope {
     function clipPick(en, paste) {
         var id = parseInt(en.id);
         if (isNaN(id)) return;
-        barCtx.sh("cliphist decode " + id + " | wl-copy");
-        if (paste === undefined ? barCtx.clipAutoPaste : paste) pasteSoon();
+        // decode to a file first: a failed decode must not empty the clipboard
+        copyThenPaste(["sh", "-c", "f=$(mktemp -p \"${XDG_RUNTIME_DIR:?}\") || exit 1; timeout 10 cliphist decode \"$1\" > \"$f\" && [ -s \"$f\" ] && wl-copy < \"$f\"; r=$?; rm -f \"$f\"; exit $r", "sh", String(id)],
+                      paste === undefined ? barCtx.clipAutoPaste : paste);
     }
     // a clipboard entry dropped on the desktop: open it (image → viewer, URL → browser, text → editor)
     function clipDelete(en) {
@@ -222,7 +223,37 @@ Scope {
         barCtx.pasteFn = appKind(barCtx.activeAppId) === "terminal" ? barCtx.keys(["ctrl", "shift"], "v") : barCtx.keys(["ctrl"], "v");
         pasteTimer.restart();
     }
-    Timer { id: pasteTimer; interval: 230; onTriggered: if (barCtx.pasteFn) barCtx.pasteFn() }
+    Timer { id: pasteTimer; interval: 230; onTriggered: pasteIfReady() }
+    // The paste waits for the copy, so a slow decode cannot paste the previous clipboard; a newer copy replaces a waiting one.
+    property var copyNext: null
+    property bool copyBusy: false
+    function copyThenPaste(argv, paste) {
+        barCtx.pasteFn = null;
+        pasteTimer.stop();
+        copyNext = argv;
+        if (!copyBusy) copyStart();
+        if (paste) pasteSoon();
+    }
+    function copyStart() {
+        copyBusy = true;
+        copyProc.command = copyNext;
+        copyNext = null;
+        copyProc.running = true;
+    }
+    function copyDone(ok) {
+        if (copyNext) { Qt.callLater(copyStart); return; }
+        copyBusy = false;
+        if (ok) { pasteIfReady(); return; }
+        barCtx.pasteFn = null;
+        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("Copy failed"), I18n.tr("The clipboard was not changed.")]);
+    }
+    function pasteIfReady() {
+        if (copyBusy || pasteTimer.running || !barCtx.pasteFn) return;
+        var fn = barCtx.pasteFn;
+        barCtx.pasteFn = null;
+        fn();
+    }
+    Process { id: copyProc; onExited: (exitCode, exitStatus) => copyDone(exitCode === 0 && exitStatus === 0) }
 
     // emoji: search by name / keyword, categories, recents
     // Data comes from the system's own Unicode files when they exist (emoji-test.txt = every emoji with its official name and
@@ -289,8 +320,7 @@ Scope {
         var r = [en[0]];
         for (var i = 0; i < barCtx.emojiRecent.length && r.length < 24; i++) if (barCtx.emojiRecent[i] !== en[0]) r.push(barCtx.emojiRecent[i]);
         barCtx.emojiRecent = r;
-        Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", en[0]]);
-        if (paste === undefined ? barCtx.clipAutoPaste : paste) pasteSoon();
+        copyThenPaste(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", en[0]], paste === undefined ? barCtx.clipAutoPaste : paste);
     }
 
     // the MacShell logo: the icon of MacShell's own windows in the Alt+Tab switcher

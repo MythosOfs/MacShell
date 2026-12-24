@@ -457,6 +457,9 @@ Scope {
     }
     function semanticRun(h) {
         if (h && h.path && String(h.path).charAt(0) === "/") return function () { if (sc.bar) sc.bar.openPath(String(h.path)); };
+        // a clipboard hit's title is a shortened single line: copy the full entry by its id
+        var clip = h && h.kind === "clipboard" ? /^clip:(\d+)$/.exec(String(h.id)) : null;
+        if (clip) return function () { if (sc.bar) sc.bar.clipPick({ id: clip[1] }, false); };
         return function () { if (h && h.title) Quickshell.execDetached(["wl-copy", "--", String(h.title)]); };
     }
     function semanticItems(q, taken) {

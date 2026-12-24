@@ -1,0 +1,143 @@
+// Item 791: Spotlight copy/paste order, clipboard hits, search states and calculator numbers, run on the shipped code.
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { chmodSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const DIR = process.env.MACSHELL_DIR || fileURLToPath(new URL("../MacShell/", import.meta.url));
+const read = (f) => readFileSync(join(DIR, f), "utf8");
+const backend = read("MacBarSpotlightBackend.qml");
+const content = read("SpotlightContent.qml");
+
+function block(src, start) {
+    let i = src.indexOf("{", src.indexOf(")", start) > 0 && src.startsWith("function", start) ? src.indexOf(")", start) : start), depth = 0;
+    for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) break;
+    }
+    return src.slice(start, i + 1);
+}
+const fnText = (src, name) => {
+    const at = src.indexOf(`function ${name}(`);
+    return at < 0 ? "" : block(src, at);
+};
+function handler(src, id, name) {
+    const obj = src.slice(src.indexOf(`id: ${id}`));
+    const at = obj.indexOf(`${name}:`) + name.length + 1;
+    const line = obj.slice(at, obj.indexOf("\n", at)).trim();
+    return line.endsWith("{") ? block(obj, at) : line.replace(/\s*\}$/, "");
+}
+const tests = [];
+const test = (name, run) => tests.push([name, run]);
+
+// ── copy then paste ──
+function clipboardWorld() {
+    const w = { pasted: [], notes: [], runs: [], later: [], pasteFn: null };
+    const names = ["clipPick", "emojiPick", "pasteSoon", "copyThenPaste", "copyStart", "copyDone", "pasteIfReady"];
+    const bar = {
+        clipAutoPaste: true, activeAppId: "kate", emojiRecent: [], pasteFn: null,
+        keys: () => () => w.pasted.push(w.runs.filter((r) => r.done).map((r) => r.tag).at(-1)),
+        sh: (c) => w.runs.push({ argv: ["sh", "-c", c] }),
+    };
+    const timer = { running: false, restart() { this.running = true; }, stop() { this.running = false; } };
+    const proc = { command: [], set running(v) { if (v) w.runs.push({ argv: this.command.slice() }); } };
+    const qs = { execDetached: (a) => (a[0] === "notify-send" ? w.notes : w.runs).push(a[0] === "notify-send" ? a : { argv: a }) };
+    const api = new Function("barCtx", "pasteTimer", "copyProc", "Quickshell", "Qt", "I18n", "appKind",
+        `var copyNext = null, copyBusy = false;
+         ${names.map((n) => fnText(backend, n)).join("\n")}
+         return { clipPick, emojiPick, tick: function () { ${handler(backend, "pasteTimer", "onTriggered")} },
+                  exit: typeof copyDone === "function" ? copyDone : function () {} };`)(
+        bar, timer, proc, qs, { callLater: (f) => w.later.push(f) }, { tr: (s) => s }, () => "");
+    return Object.assign(w, api, {
+        fire() { timer.running = false; api.tick(); },
+        finish(tag, ok = true) { Object.assign(w.runs.find((r) => !r.done), { done: true, tag }); api.exit(ok); w.later.splice(0).forEach((f) => f()); },
+    });
+}
+test("a slow copy is pasted only once it is on the clipboard", () => {
+    const w = clipboardWorld();
+    w.clipPick({ id: "7" }, true);
+    w.fire();
+    assert.deepEqual(w.pasted, [], "pasted while the copy was still running");
+    w.finish("7");
+    assert.deepEqual(w.pasted, ["7"]);
+});
+test("a fast copy still waits for the focus delay", () => {
+    const w = clipboardWorld();
+    w.emojiPick(["😀"], true);
+    w.finish("emoji");
+    assert.deepEqual(w.pasted, []);
+    w.fire();
+    assert.deepEqual(w.pasted, ["emoji"]);
+});
+test("the last pick wins and is pasted once", () => {
+    const w = clipboardWorld();
+    w.clipPick({ id: "1" }, true);
+    w.clipPick({ id: "2" }, true);
+    w.clipPick({ id: "3" }, true);
+    w.fire();
+    w.finish("1");
+    assert.deepEqual(w.pasted, []);
+    w.finish("3");
+    assert.deepEqual(w.pasted, ["3"]);
+    assert.equal(w.runs.length, 2);
+    assert.equal(w.runs[1].argv.at(-1), "3");
+});
+test("a failed copy is reported and pastes nothing", () => {
+    const w = clipboardWorld();
+    w.clipPick({ id: "9" }, true);
+    w.finish("9", false);
+    w.fire();
+    assert.deepEqual(w.pasted, []);
+    assert.equal(w.notes.length, 1);
+});
+
+// ── the clipboard command itself, with stub programs ──
+function runClip(id) {
+    const w = clipboardWorld();
+    w.clipPick({ id }, false);
+    const dir = mkdtempSync(join(tmpdir(), "r13a-"));
+    try {
+        const entry = "Zeile eins ä\n" + "x".repeat(480) + "\nEnde\n";
+        writeFileSync(join(dir, "entry"), entry);
+        writeFileSync(join(dir, "clipboard"), "vorher");
+        const stub = (name, body) => { writeFileSync(join(dir, name), `#!/bin/sh\n${body}\n`); chmodSync(join(dir, name), 0o755); };
+        stub("cliphist", `[ "$2" = 42 ] && exec cat "${dir}/entry"; echo "not found" >&2; exit 1`);
+        stub("wl-copy", `cat > "${dir}/clipboard"`);
+        const [cmd, ...args] = w.runs[0].argv;
+        const r = spawnSync(cmd, args, { env: { PATH: `${dir}:${process.env.PATH}`, XDG_RUNTIME_DIR: dir } });
+        return { status: r.status, clipboard: readFileSync(join(dir, "clipboard"), "utf8"), entry,
+                 left: readdirSync(dir).filter((f) => f.startsWith("tmp.")) };
+    } finally { rmSync(dir, { recursive: true, force: true }); }
+}
+test("a picked clipboard entry arrives byte for byte", () => {
+    const r = runClip("42");
+    assert.equal(r.status, 0);
+    assert.equal(r.clipboard, r.entry);
+    assert.deepEqual(r.left, []);
+});
+test("a deleted clipboard entry leaves the clipboard alone", () => {
+    const r = runClip("999999999");
+    assert.notEqual(r.status, 0);
+    assert.equal(r.clipboard, "vorher");
+    assert.deepEqual(r.left, []);
+});
+test("a semantic clipboard hit copies the whole entry", () => {
+    const picks = [], exec = [];
+    const run = new Function("sc", "Quickshell", `return (${fnText(content, "semanticRun")});`)(
+        { bar: { clipPick: (en, paste) => picks.push([String(en.id), paste]) } }, { execDetached: (a) => exec.push(a) });
+    run({ id: "clip:42", kind: "clipboard", title: "gekürzt…" })();
+    assert.deepEqual([picks, exec], [[["42", false]], []]);
+    run({ id: "note:1", kind: "note", title: "Titel" })();
+    assert.deepEqual(exec, [["wl-copy", "--", "Titel"]]);
+});
+
+//@@MORE@@
+
+let failed = 0;
+for (const [name, run] of tests) {
+    try { run(); console.log(`ok   ${name}`); }
+    catch (e) { failed++; console.log(`FAIL ${name}: ${String(e.message).split("\n")[0]}`); }
+}
+process.exit(failed ? 1 : 0);

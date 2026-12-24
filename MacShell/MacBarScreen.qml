@@ -610,7 +610,7 @@ Scope {
                         if (!it) return [];
                         return Spotlight.actionsFor(it, {
                             copy: function (t) { barRef.copyWithFeedback(String(t)); },
-                            paste: function (t) { Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(t)]); barRef.pasteSoon(); },
+                            paste: function (t) { var b = barRef.spotlightBackend(); if (b) b.copyThenPaste(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(t)], true); },
                             openPath: function (p) { barRef.openPath(p); },
                             revealPath: function (p) { barRef.revealPath(p); },
                             openWith: function (p) { barRef.openWithPath(p); },
