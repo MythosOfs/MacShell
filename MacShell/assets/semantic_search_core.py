@@ -1786,10 +1786,24 @@ def _embed_http_close() -> None:
     del key
 
 
+def _embed_failed(reason: str, fatal: bool = False) -> None:
+    """Remember why the last _embed_post of this thread returned None; fatal: the endpoint failed, not the texts."""
+    _EMBED_HTTP.error = (reason, fatal)
+
+
+def _embed_log(message: str) -> None:
+    try:
+        sys.stderr.write(f"semantic-embed: {message}\n")
+        sys.stderr.flush()
+    except (AttributeError, OSError, ValueError):
+        pass
+
+
 def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[float]] | None:
+    _embed_failed("invalid embedding response")
     safe_url = _loopback_endpoint(url)
     if not safe_url:
-        return None
+        return _embed_failed("endpoint is not a loopback URL", fatal=True)
     rest = safe_url.split("://", 1)[-1]
     hostport, _, path = rest.partition("/")
     path = "/" + path
@@ -1818,12 +1832,14 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
                         conn.close()
                     except Exception:
                         pass
-                    return None
+                    detail = _clean(raw[:300].decode("utf-8", "replace"), 200).replace("\n", " ").strip()
+                    return _embed_failed(f"HTTP {response.status} {detail}".strip(),
+                                         fatal=response.status not in (400, 413, 422, 500))
                 data = _json().loads(raw)
                 _EMBED_HTTP.conn = conn
                 _EMBED_HTTP.key = key
                 break
-            except (OSError, ValueError, http.HTTPException):
+            except (OSError, ValueError, http.HTTPException) as exc:
                 try:
                     conn.close()
                 except Exception:
@@ -1832,10 +1848,12 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
                     _EMBED_HTTP.conn = None
                     _EMBED_HTTP.key = None
                 conn = None
-                if fresh or attempt == 1:
-                    return None
-    except (OSError, ValueError, _lazy("http.client").HTTPException):
-        return None
+                # the second attempt is for a stale keep-alive connection; a timeout would only wait twice
+                if fresh or attempt == 1 or isinstance(exc, TimeoutError):
+                    return _embed_failed(f"{exc.__class__.__name__}: {exc}",
+                                         fatal=isinstance(exc, (OSError, http.HTTPException)))
+    except (OSError, ValueError, _lazy("http.client").HTTPException) as exc:
+        return _embed_failed(f"{exc.__class__.__name__}: {exc}", fatal=True)
     rows = data.get("data") if isinstance(data, dict) else None
     if not isinstance(rows, list) or len(rows) != len(texts):
         return None
@@ -3626,23 +3644,47 @@ def _background_embed_loop() -> None:
                     pending.append((s_id, doc))
             batch_size = _embed_batch_size()
             index = 0
+            single_until = 0        # documents of a failed batch are retried once, one by one, up to this offset
+            skipped = 0
+            outage = 0              # endpoint failures in a row on single documents: 3 mean the server is gone
             while index < len(pending) and time.monotonic() < deadline and not stopping():
-                batch = pending[index:index + batch_size]
+                batch = pending[index:index + (1 if index < single_until else batch_size)]
+                started = time.monotonic()
                 got = _embed_post(endpoint, [_doc_input(doc) for _s_id, doc in batch], timeout=60.0)
-                if not got:
-                    return
-                rows = [(s_id, doc.get("digest") or _digest(_doc_content(doc)),
-                         _lazy("array").array("f", vec).tobytes())
-                        for (s_id, doc), vec in zip(batch, got)]
-                _store_vectors(key, rows, conn=writer)
                 _STATE["bg_last"] = time.monotonic()
-                index += len(batch)
+                if got:
+                    rows = [(s_id, doc.get("digest") or _digest(_doc_content(doc)),
+                             _lazy("array").array("f", vec).tobytes())
+                            for (s_id, doc), vec in zip(batch, got)]
+                    _store_vectors(key, rows, conn=writer)
+                    index += len(batch)
+                    outage = 0
+                else:
+                    reason, fatal = getattr(_EMBED_HTTP, "error", None) or ("no vectors", False)
+                    where = (f"batch of {len(batch)} at offset {index}/{len(pending)} failed after "
+                             f"{time.monotonic() - started:.1f} s ({reason})")
+                    if len(batch) > 1:
+                        _embed_log(f"{where}; retrying its documents one by one")
+                        single_until = index + len(batch)
+                    else:
+                        doc = batch[0][1]
+                        _embed_log(f"{where}; skipping document {str(doc.get('digest') or '')[:12]} "
+                                   f"({doc.get('kind', '?')}, {len(_doc_input(doc))} chars)")
+                        skipped += 1
+                        index += 1
+                        outage = outage + 1 if fatal else 0
+                        if outage >= 3:
+                            _embed_log("the embedding server does not answer any more; giving up")
+                            break
                 while time.monotonic() < deadline and not stopping():
                     with _QUERIES["lock"]:
                         busy = _QUERIES["active"] > 0
                     if not busy:
                         break
                     time.sleep(0.01)
+            if skipped or index < len(pending):
+                _embed_log(f"{index - skipped} of {len(pending)} missing documents embedded, {skipped} skipped, "
+                           f"{len(pending) - index} not reached")
         finally:
             try:
                 writer.close()
@@ -3795,6 +3837,10 @@ def _embed_search(query: str, limit: int, endpoint: str, key: str) -> list[dict]
                         batch = missing[:batch_size]
                         got = _embed_post(endpoint, [_doc_input(doc) for doc in batch], timeout=60.0)
                         if not got:
+                            # the request path does not retry: the background embedder below takes the rest
+                            reason = (getattr(_EMBED_HTTP, "error", None) or ("no vectors",))[0]
+                            _embed_log(f"batch of {len(batch)} during a search failed ({reason}), "
+                                       f"{len(missing)} documents left to the background embedder")
                             break
                         _store_vectors(key, [(str(doc.get("id") or ""),
                                               doc.get("digest") or _digest(_doc_content(doc)),

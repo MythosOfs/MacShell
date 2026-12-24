@@ -2,9 +2,9 @@
 """Reproducible MacShell performance baseline (Item 546, Phase 1B).
 
 One call measures every hot path and writes median / p95 / min / max per metric:
-    python3 -I tests/bench_macshell.py --json .opus-hillclimb/baseline-metrics.json
+    python3 -I tests/bench_macshell.py          (results: ~/.cache/macshell-bench/<worktree>/baseline-metrics.json)
 Later hill-climb waves re-run the same line with another --json and compare:
-    python3 -I tests/bench_macshell.py --json /tmp/new.json --compare .opus-hillclimb/baseline-metrics.json
+    python3 -I tests/bench_macshell.py --json /tmp/new.json --compare ~/.cache/macshell-bench/<worktree>/baseline-metrics.json
 (speedup = baseline median / new median, > 1 is faster).
 
 Sections (--only a,b,...; all by default):
@@ -324,7 +324,9 @@ def build_parser() -> argparse.ArgumentParser:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--runs", type=int, default=7, help="repetitions per metric (median/p95 over these)")
     ap.add_argument("--ui-runs", type=int, default=7)
-    ap.add_argument("--json", default=str(ROOT / ".opus-hillclimb/baseline-metrics.json"))
+    # outside the worktree: a new entry in the repo root fails KillZeroGateTest of a check.sh running next to this
+    ap.add_argument("--json", default=str(Path.home() / ".cache" / "macshell-bench" / ROOT.name / "baseline-metrics.json"),
+                    help="results file (default %(default)s)")
     ap.add_argument("--md", default="", help="also write the Markdown table here")
     ap.add_argument("--only", default="", help="comma-separated sections: " + ",".join(SECTIONS))
     ap.add_argument("--no-ui", action="store_true", help="skip the headless Hyprland section")
