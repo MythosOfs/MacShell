@@ -343,6 +343,15 @@ function bindFns(names, ctx) {
     assert.deepEqual(ctx.fileHits, [], "stale search reply with older request id must be ignored");
     assert.equal(ctx.fileSearchPending, true);
 
+    // Partial answers: an empty one keeps the search open, hits show at once, the complete answer replaces them
+    ctx.fileHits = [{ path: "/previous.md" }];
+    ctx.handleFileSearchLine(JSON.stringify({ id: req2.id, ok: true, partial: true, result: [] }));
+    assert.deepEqual(ctx.fileHits, [{ path: "/previous.md" }]);
+    assert.equal(ctx.fileSearchPending, true);
+    ctx.handleFileSearchLine(JSON.stringify({ id: req2.id, ok: true, partial: true, result: [{ path: "/early.md" }] }));
+    assert.deepEqual(ctx.fileHits, [{ path: "/early.md" }]);
+    assert.equal(ctx.fileSearchPending, true);
+
     // Current reply for req2 is applied
     ctx.handleFileSearchLine(JSON.stringify({ id: req2.id, ok: true, result: [{ path: "/roadmap.md" }] }));
     assert.deepEqual(ctx.fileHits, [{ path: "/roadmap.md" }]);

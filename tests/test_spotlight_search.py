@@ -1,8 +1,14 @@
 import importlib.util
+import json
 import os
 import pathlib
+import queue
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
+import time
 import unittest
 from unittest import mock
 
@@ -111,10 +117,6 @@ class SpotlightSearchTests(unittest.TestCase):
             self.assertLess((after - before) * 1024, 200 * 1024 * 1024)
 
     def test_persistent_client_search_preview_batch_and_eof(self):
-        import json
-        import subprocess
-        import sys
-
         script = str(ROOT / "MacShell" / "assets" / "spotlight-search.py")
         with tempfile.TemporaryDirectory() as d:
             docs = pathlib.Path(d) / "Documents"
@@ -173,10 +175,6 @@ class SpotlightSearchTests(unittest.TestCase):
                         proc.wait(timeout=5)
 
     def test_persistent_client_idle_exit_and_cli_compat(self):
-        import json
-        import subprocess
-        import sys
-
         script = str(ROOT / "MacShell" / "assets" / "spotlight-search.py")
         with tempfile.TemporaryDirectory() as d:
             docs = pathlib.Path(d) / "Documents"
@@ -210,6 +208,164 @@ class SpotlightSearchTests(unittest.TestCase):
                     if proc.poll() is None:
                         proc.kill()
                         proc.wait(timeout=5)
+
+
+class _Client:
+    """The real client on a temporary HOME; replies are read line by line with their arrival time."""
+
+    def __init__(self, home, **env):
+        self.proc = subprocess.Popen(
+            [sys.executable, "-S", "-I", "-B", str(ROOT / "MacShell" / "assets" / "spotlight-search.py"), "client"],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True,
+            env=dict(os.environ, HOME=str(home), XDG_CACHE_HOME=str(home / ".cache"), **env))
+        self.replies = queue.Queue()
+        threading.Thread(target=self._read, daemon=True).start()
+        assert self.replies.get(timeout=5)[1] == {"type": "ready"}
+
+    def _read(self):
+        for line in self.proc.stdout:
+            self.replies.put((time.monotonic(), json.loads(line)))
+
+    def send(self, req_id, op="search", **req):
+        self.proc.stdin.write(json.dumps({"id": req_id, "op": op, **req}) + "\n")
+        self.proc.stdin.flush()
+        return time.monotonic()
+
+    def until(self, wanted, timeout=5.0):
+        """All replies up to the first one that fits."""
+        got, end = [], time.monotonic() + timeout
+        while not got or not wanted(got[-1][1]):
+            got.append(self.replies.get(timeout=max(0.01, end - time.monotonic())))
+        return got
+
+    def close(self):
+        self.proc.stdin.close()
+        self.proc.wait(timeout=5)
+        self.proc.stdout.close()
+
+
+def _names(reply):
+    return [os.path.basename(h["path"]) for h in reply["result"]]
+
+
+class IndexRebuildTests(unittest.TestCase):
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.home = pathlib.Path(tmp.name)
+        self.docs = self.home / "Documents"
+        for d in range(25):
+            (self.docs / f"d{d:02}").mkdir(parents=True)
+            for f in range(100):
+                (self.docs / f"d{d:02}" / f"file{f:03}.bin").touch()
+        (self.docs / "d20" / "needle.bin").touch()
+
+    def client(self, **env):
+        c = _Client(self.home, **env)
+        self.addCleanup(c.close)
+        return c
+
+    def warm(self, c):
+        """Wait until the index answers completely."""
+        for _ in range(50):
+            c.send(1, query="needle")
+            if _names(c.until(lambda m: not m.get("partial"))[-1][1]):
+                return
+            time.sleep(0.1)
+        self.fail("the index never became ready")
+
+    def test_search_right_after_the_start_gets_its_hit_without_another_key(self):
+        c = self.client()
+        c.send(1, query="needle")
+        got = c.until(lambda m: not m.get("partial"), timeout=2)
+        self.assertEqual(_names(got[-1][1]), ["needle.bin"])
+        self.assertEqual({m["id"] for _t, m in got}, {1})
+
+    def test_first_answer_after_a_new_folder_has_the_hit(self):
+        c = self.client()
+        self.warm(c)
+        (self.docs / "d01" / "new").mkdir()
+        (self.docs / "d01" / "new" / "needle2.bin").touch()
+        time.sleep(0.05)
+        c.send(2, query="needle")
+        got = c.until(lambda m: not m.get("partial"))
+        self.assertIn("needle.bin", _names(got[0][1]))
+        self.assertEqual(sorted(_names(got[-1][1])), ["needle.bin", "needle2.bin"])
+
+    def test_deleted_file_is_not_offered_from_the_old_index(self):
+        c = self.client()
+        self.warm(c)
+        (self.docs / "d01" / "new").mkdir()
+        (self.docs / "d20" / "needle.bin").unlink()
+        c.send(2, query="needle")
+        for _t, m in c.until(lambda m: not m.get("partial")):
+            self.assertEqual(_names(m), [])
+
+    def slow_content_client(self, seconds):
+        """A client over its text cap, so content hits come from an ``rg`` that takes ``seconds``."""
+        tool = self.home / "bin" / "rg"
+        tool.parent.mkdir()
+        tool.write_text(f"#!/bin/sh\nsleep {seconds}\nprintf '%s\\0001:needle text\\n' '{self.docs}/d02/file001.bin'\n")
+        tool.chmod(0o755)
+        shim = self.home / "client.py"
+        core = ROOT / "MacShell" / "assets" / "spotlight-search.py"
+        shim.write_text("import importlib.util, sys\n"
+                        f"spec = importlib.util.spec_from_file_location('ss', {str(core)!r})\n"
+                        "ss = importlib.util.module_from_spec(spec); spec.loader.exec_module(ss)\n"
+                        "ss.INDEX_MAX_RAM_BYTES = 0\nraise SystemExit(ss.client_loop())\n")
+        (self.docs / "note.md").write_text("over the text cap\n")
+        popen = subprocess.Popen
+        with mock.patch.object(subprocess, "Popen", lambda argv, **kw: popen([sys.executable, str(shim)], **kw)):
+            c = self.client(PATH=f"{tool.parent}:{os.environ['PATH']}")
+        self.warm(c)
+        return c
+
+    def test_slow_content_search_gives_way_to_the_next_request(self):
+        c = self.slow_content_client(1)
+        c.send(2, query="needle")
+        time.sleep(0.1)
+        sent = c.send(3, op="preview", path=str(self.docs / "note.md"))
+        got = c.until(lambda m: m["id"] == 3)
+        self.assertLess(got[-1][0] - sent, 0.3)
+        self.assertEqual([(m["id"], _names(m)) for _t, m in got[:-1]], [(2, ["needle.bin"])])
+        # the interrupted search still completes, as nothing newer replaced it
+        got = c.until(lambda m: m["id"] == 2 and not m.get("partial"))
+        self.assertEqual(sorted(_names(got[-1][1])), ["file001.bin", "needle.bin"])
+
+    def test_a_preview_for_every_early_answer_does_not_restart_the_search_forever(self):
+        # The panel previews the selected row whenever the list changes, so each early answer brings a preview request.
+        c = self.slow_content_client(0.3)
+        c.send(7, query="needle")
+        partials, end = 0, time.monotonic() + 3
+        while time.monotonic() < end:
+            msg = c.replies.get(timeout=3)[1]
+            if msg["id"] != 7:
+                continue
+            if not msg.get("partial"):
+                break
+            partials += 1
+            c.send(8, op="preview", path=str(self.docs / "d20" / "needle.bin"))
+        else:
+            self.fail(f"no complete answer, {partials} early ones")
+        self.assertEqual(partials, 1)
+        self.assertEqual(sorted(_names(msg)), ["file001.bin", "needle.bin"])
+
+    def test_capped_index_walks_only_what_it_left_out(self):
+        ss = mod
+        self.addCleanup(ss._close_all_root_indexes)
+        (self.home / "src").mkdir()
+        (self.home / "src" / "main_needle.c").touch()
+        with mock.patch.dict(os.environ, {"XDG_CACHE_HOME": str(self.home / ".cache")}), \
+                mock.patch.object(ss, "INDEX_MAX_ENTRIES", 1500), mock.patch.object(ss, "_INDEX_ENABLED", True):
+            idx = ss._ROOT_INDEXES[str(self.home)] = ss._build_root_index(str(self.home))
+            self.assertTrue(idx["over_entry_cap"])
+            self.assertIn(str(self.home / "src" / "main_needle.c"), idx["entry_by_path"])
+            scanned = []
+            real = os.scandir
+            with mock.patch.object(ss.os, "scandir", lambda p: scanned.append(p) or real(p)):
+                hits = ss.search_files("needle", str(self.home))
+            self.assertEqual(sorted(os.path.basename(h["path"]) for h in hits), ["main_needle.c", "needle.bin"])
+            self.assertLess(len(scanned), 14)
 
 
 if __name__ == "__main__":

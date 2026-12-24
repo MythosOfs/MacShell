@@ -798,7 +798,10 @@ Scope {
         if (msg.ok === true && Array.isArray(msg.result)) {
             barCtx.fileSearchFailCount = 0;
             barCtx.fileSearchFailedFor = "";
+            // partial: the complete answer follows under the same id
+            if (msg.partial === true && msg.result.length === 0) return;
             barCtx.applyFileSearchHits(msg.result);
+            if (msg.partial === true) barCtx.fileSearchPending = true;
         } else {
             barCtx.fileSearchPending = false;
         }
