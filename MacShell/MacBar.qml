@@ -3358,7 +3358,8 @@ Scope {
         for (var q2 in root.screenCovered) if (root.screenCovered[q2] === true && next[q2] !== true) same = false;
         if (!same) root.screenCovered = next;
         if (!root.videoWall) return;
-        for (var k in next) if (next[k] !== (root.wallPaused[k] === true))
+        // an output without an entry is told either way: the player may still hold the state of the last shell
+        for (var k in next) if (next[k] !== root.wallPaused[k])
             Quickshell.execDetached([root.wallPauseScript, k, next[k] ? "pause" : "resume"]);
         root.wallPaused = next;
     }

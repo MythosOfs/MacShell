@@ -1,4 +1,6 @@
-"""Item 792: the last wallpaper picked is the one that stays, and only MacShell's own video players are touched."""
+"""Item 792: the last wallpaper picked is the one that stays, only MacShell's own video players are touched, and a video
+nobody can see stays paused, also across a shell restart and around Game Mode."""
+import json
 import unittest
 
 from macbar_rt import Sandbox
@@ -82,6 +84,50 @@ class LastPickWinsTest(WallpaperCase):
                 self.assertEqual(self.shown(), (self.box.dir / "second").read_text().strip())
                 state = self.state.read_text().strip() if self.state.exists() else ""
                 self.assertEqual(state, self.path(second) if second == "b.mp4" else "")
+
+
+class Desktop(WallpaperCase):
+    """One monitor whose desktop is either free or covered by a window."""
+    game = {"class": "steam_app_1", "fullscreen": 2}
+    evals_fail = 0
+
+    def desktop(self, covered=False, active=None):
+        monitor = {"name": "DP-1", "id": 0, "width": 1920, "height": 1080, "transform": 0, "activeWorkspace": {"id": 1}}
+        window = {"address": "0x1", "mapped": True, "monitor": 0, "workspace": {"id": 1}, "size": [1920, 1080]}
+        self.box.stub("hyprctl", f"""
+case "$*" in
+    *batch*) ;;
+    *monitors*) echo '{json.dumps([monitor])}' ;;
+    *clients*) echo '{json.dumps([window] if covered else [])}' ;;
+    *activewindow*) echo '{json.dumps(active or {})}' ;;
+    getoption*) echo "int: 1" ;;
+    eval*) echo x >> evals; [ "$(wc -l < evals)" -gt {self.evals_fail} ] ;;
+esac""")
+
+    def paused(self):
+        marker = self.box.runtime / "macshell-mpv-DP-1.paused"
+        return marker.read_text().strip() if marker.exists() else ""
+
+
+class PausedVideoTest(Desktop):
+    def test_pause_while_the_player_is_being_prepared(self):
+        self.desktop()
+        self.box.sh(f"""{self.setwall} "{self.path("a-slow.mp4")}" &
+            sleep 0.3; echo true > "$XDG_RUNTIME_DIR/macshell-mpv-GONE.paused"
+            {self.box.scripts}/macshell-wallpause.sh DP-1 pause; wait; sleep 1""")
+        self.assertEqual(self.paused(), "true")
+        self.assertFalse((self.box.runtime / "macshell-mpv-GONE.paused").exists())
+
+    def test_shell_restart(self):
+        for covered, before in ((True, "true"), (False, "true"), (True, "false")):
+            with self.subTest(covered=covered, before=before):
+                self.setUp()
+                self.desktop(covered)
+                self.box.settings(wallpaperVideo=self.path("b.mp4"))
+                (self.box.runtime / "macshell-mpv-DP-1.paused").write_text(before + "\n")
+                self.box.bar("after(5000, () => done());")
+                self.assertTrue(self.box.calls("mpvpaper"), "the video never started")
+                self.assertEqual(self.paused(), "true" if covered else "false")
 
 
 if __name__ == "__main__":

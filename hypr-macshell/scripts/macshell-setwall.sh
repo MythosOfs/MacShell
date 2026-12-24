@@ -187,8 +187,13 @@ start_video() {
         mkdir -p "$run" && chmod 700 "$run" || return 1
     fi
     log="$cache/wallsup.log"
-    # a new wallpaper starts unpaused and retries every monitor: clear crash-session state from the previous one
-    rm -f "$run"/macshell-mpv-*.paused "$run"/macshell-mpv-*.gaveup
+    # a new wallpaper retries every monitor. A monitor that is covered right now stays paused; MacShell only reports
+    # changes, so its marker must survive. Markers of unplugged monitors go.
+    rm -f "$run"/macshell-mpv-*.gaveup
+    for pf in "$run"/macshell-mpv-*.paused; do
+        o=${pf##*/macshell-mpv-}; o=${o%.paused}
+        case " $(printf %s "$outs" | tr '\n' ' ') " in *" $o "*|" ALL ") ;; *) rm -f "$pf" ;; esac
+    done
     # shellcheck disable=SC2086 # $outs is an intentional list of monitor names
     setsid sh "$here/macshell-wallsupervisor.sh" "$src" "$play" "$state" "$MPV_OPTS" "$supfile" "$run" "$log" $outs \
         9>&- >/dev/null 2>&1 </dev/null &
