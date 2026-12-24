@@ -1,0 +1,28 @@
+[Unit]
+Description=Local Qwen3-VL model for MacShell screenshot vision (4B on GPU, 2B on CPU)
+StopWhenUnneeded=yes
+
+[Service]
+Type=exec
+Nice=10
+# GPU (Vulkan) braucht ~3,6 GB VRAM und ~1 s pro Bild statt 6-40 s auf der CPU. Sind weniger als
+# 7300 MiB VRAM frei (3,6 GiB Bedarf + 3,5 GiB Reserve, die gpu-job verlangt, wenn ein Spiel laeuft)
+# oder haelt ein exklusiver gpu-job gpu.lock, rechnet das kleinere 2B-Modell
+# auf der CPU (-t 5, damit das Spiel genug Kerne behaelt; -nr spart die RAM-Kopie der Gewichte).
+# 256 Bild-Tokens in beiden Zweigen: halbiert die 2B-Latenz, passt zu vision_timeout() in MacShell.
+# Der GPU-Zweig läuft als `gpu-job --shared`: ein exklusiver Job sieht das Modell und misst nicht daneben. Lehnt gpu-job ab
+# (GPU belegt, Reserve, Quarantäne) oder beendet es das Modell, übernimmt das 2B-Modell auf der CPU.
+ExecStart=/bin/sh -c 'g=/sys/bus/pci/devices/0000:2d:00.0; v=%h/models/macshell/vision; \
+  serve() { m=$$1; shift; "$$@" /usr/bin/llama-server \
+    -m $$v/$$m-Instruct-Q4_K_M.gguf \
+    --mmproj $$v/mmproj-$$m-Instruct-Q8_0.gguf \
+    --host 127.0.0.1 --port 18194 --alias macshell-screenshots \
+    -c 4096 -np 1 --reasoning off --image-max-tokens 256 $$dev -t 5; }; \
+  if [ $$(( ($$(cat $$g/mem_info_vram_total) - $$(cat $$g/mem_info_vram_used)) >> 20 )) -ge 7300 ] \
+     && /usr/bin/flock -n -s %h/Development/dev/gpu-job/state/gpu.lock true; \
+  then dev="-ngl 99"; serve Qwen3VL-4B %h/.local/bin/gpu-job --shared --wait 3 --vram-gib 3.6 --label macshell-vision && exit; fi; \
+  dev="-ngl 0 --no-mmproj-offload -nr"; serve Qwen3VL-2B exec'
+ExecStartPost=/usr/bin/timeout 30 /bin/sh -c 'until /usr/bin/curl --noproxy "*" -fs http://127.0.0.1:18194/health >/dev/null; do /usr/bin/sleep .2; done'
+TimeoutStartSec=40
+# gpu-job braucht beim Stoppen Zeit; ein SIGKILL dazwischen setzt eine GPU-Quarantäne
+TimeoutStopSec=90

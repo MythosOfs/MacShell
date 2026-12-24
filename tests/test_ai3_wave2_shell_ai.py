@@ -375,7 +375,7 @@ class SpeculativeArgsTests(unittest.TestCase):
         key.write_text("secret\n")
         with unittest.mock.patch.object(core, "gpu_prefix", lambda: True), \
                 unittest.mock.patch.object(core, "resolve_llama_prefix",
-                                           lambda s=None: ["/usr/bin/gpu-job", "--shared", "/usr/bin/llama-server"]), \
+                                           lambda s=None, **k: ["/usr/bin/gpu-job", "--shared", "/usr/bin/llama-server"]), \
                 unittest.mock.patch.object(core, "vram_free_bytes", lambda: 10 * GIB):
             return core.build_llama_cmd(str(model), 9001, key, **kwargs)
 

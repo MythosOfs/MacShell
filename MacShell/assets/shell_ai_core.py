@@ -747,8 +747,11 @@ def select_auto_model(models: list[dict] | None = None) -> str:
 
 def resolve_llama_prefix(server_override: str | None = None,
                          gpu_job_path: str | None = None,
-                         system_llama: str = "/usr/bin/llama-server") -> list[str]:
-    """Build the executable prefix for llama-server, using `gpu-job --shared` when available."""
+                         system_llama: str = "/usr/bin/llama-server",
+                         vram_gib: float = 0.0) -> list[str]:
+    """Build the executable prefix for llama-server, using `gpu-job --shared` when available.
+
+    vram_gib: the need gpu-job weighs against what other jobs declared; it then refuses after GPU_WAIT_S."""
     override = server_override if server_override is not None else os.environ.get("MACSHELL_LLAMA_SERVER", "")
     if override:
         return [override]
@@ -760,11 +763,22 @@ def resolve_llama_prefix(server_override: str | None = None,
             if os.path.isfile(cand) and os.access(cand, os.X_OK):
                 gj = cand
     if gj and os.path.isfile(system_llama) and os.access(system_llama, os.X_OK):
-        return [gj, "--shared", system_llama]
+        need = ["--wait", str(GPU_WAIT_S), "--vram-gib", f"{vram_gib:.2f}"] if vram_gib > 0 else []
+        return [gj, "--shared", *need, system_llama]
     return ["llama-server"]
 
 
 VRAM_RESERVE = 3 * 1024 ** 3        # VRAM left free for the desktop and games, the same floor as the AI bench
+GPU_WAIT_S = 3                      # gpu-job gives up after this; its own default is an hour
+# Peak VRAM on top of the GGUF files, measured at the default 4096 tokens per slot (item 999): Qwen3-4B 476 MiB with
+# 1 slot and 1088 MiB with 3, Qwen3VL-4B 800 MiB.
+CHAT_VRAM_GIB = {1: 0.5, 3: 1.1}
+VISION_VRAM_GIB = 0.8
+GPU_REFUSED = {                     # gpu-job's own exit codes: no room, wait over, quarantine or another guard
+    75: "Die GPU ist gerade belegt. Versuch es gleich noch einmal.",
+    124: "Die GPU ist gerade belegt. Versuch es gleich noch einmal.",
+    125: "Die GPU ist gerade gesperrt. Der Grund steht in ~/.cache/macshell/shell-ai-llama.log.",
+}
 VRAM_WORK = 1024 ** 3               # KV cache (-c 4096) and compute buffers on top of the GGUF files
 
 
@@ -789,6 +803,18 @@ def vram_free_bytes() -> int | None:
         if best is None or total > best[0]:
             best = (total, total - used)
     return None if best is None else best[1]
+
+
+def gpu_need_gib(overhead: float, *paths: str) -> float:
+    """VRAM to declare to gpu-job for a server with these GGUF files."""
+    size = 0
+    for p in paths:
+        if p:
+            try:
+                size += os.path.getsize(p)
+            except OSError:
+                pass
+    return overhead + size / 1024 ** 3
 
 
 def gpu_headroom(*paths: str) -> bool:
@@ -976,7 +1002,7 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         ctx=MULTISLOT_CTX if np_slots > 1 else None,
         cpu_only=False,
     )
-    prefix = resolve_llama_prefix(server)
+    prefix = resolve_llama_prefix(server, vram_gib=gpu_need_gib(CHAT_VRAM_GIB[np_slots], model, mtp))
     cmd = [
         *prefix,
         "-m", model,
@@ -1161,7 +1187,7 @@ def build_vision_cmd(model: str, mmproj: str, port: int, keyfile: Path,
     """llama-server for Qwen3VL with the mmproj projector: CPU-only by default (-ngl 0, 0 MB VRAM, no gpu-job);
     gpu=True runs it under `gpu-job --shared` , unloadable like the chat model."""
     if gpu:
-        head = [*resolve_llama_prefix(server), "-m", model, "--mmproj", mmproj, "--host", "127.0.0.1",
+        head = [*resolve_llama_prefix(server, vram_gib=gpu_need_gib(VISION_VRAM_GIB, model, mmproj)), "-m", model, "--mmproj", mmproj, "--host", "127.0.0.1",
                 "--port", str(port), "-np", "1", "--no-warmup", "-ngl", "99",
                 *AI_RUNTIME.vision_server_flags(cpu_only=False)]
     else:
@@ -1872,6 +1898,8 @@ class LlamaSlot:
                         self.draft = ""
                         self.tiny = False
                         self._starting = False
+                if "--shared" in p.args and p.returncode in GPU_REFUSED:
+                    return GPU_REFUSED[p.returncode]
                 return f"llama-server exited (see ~/.cache/macshell/{self.log_name})"
             # Check ownership strictly BEFORE the health request that carries the Bearer key. When no
             # listener exists yet the model is still loading; when one exists but is not ours, fail closed.
@@ -2052,7 +2080,8 @@ class Daemon(LlamaSlot):
                     "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Spotlight."}, None
         err = self.ensure_llama(model)
         if err:
-            return {"ok": False, "error": "server", "answer": "Shell AI could not start: " + err}, None
+            return {"ok": False, "error": "server",
+                    "answer": err if err in GPU_REFUSED.values() else "Shell AI could not start: " + err}, None
         return None, ("127.0.0.1", self.port, self.key)
 
     def _chat_model(self, cfg: dict) -> str:

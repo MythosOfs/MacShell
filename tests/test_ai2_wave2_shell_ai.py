@@ -238,7 +238,7 @@ class MultiSlotSharedGpuTests(unittest.TestCase):
             m.write_bytes(b"GGUF" * 16)
             key = pathlib.Path(td) / "k"
             with unittest.mock.patch.object(core, "gpu_prefix", lambda: True), \
-                    unittest.mock.patch.object(core, "resolve_llama_prefix", lambda s=None: ["/usr/bin/gpu-job", "--shared", "/usr/bin/llama-server"]):
+                    unittest.mock.patch.object(core, "resolve_llama_prefix", lambda s=None, **k: ["/usr/bin/gpu-job", "--shared", "/usr/bin/llama-server"]):
                 with unittest.mock.patch.object(core, "vram_free_bytes", lambda: 10 * GIB):
                     cmd3 = core.build_llama_cmd(str(m), 9001, key, draft="")
                 self.assertEqual(cmd3[cmd3.index("-np") + 1], "3")

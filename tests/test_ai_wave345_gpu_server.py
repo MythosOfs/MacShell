@@ -8,6 +8,7 @@ import importlib.util
 import json
 import os
 import pathlib
+import shlex
 import socket
 import subprocess
 import sys
@@ -452,6 +453,161 @@ class VisionOnGpu(Sandbox):
         self.assertEqual(out["answer"], "Ein Editor.")
         self.assertEqual(seen, [core.vision_timeout(core.context_question("screen", "Was ist das?"), 400, True)])
         self.assertLess(seen[0], core.VISION_TIMEOUT)
+
+
+# gpu-job's admission, simulated: FAKE_ROOM GiB are left next to a job that declared but does not use its VRAM. A job that
+# declares more waits --wait seconds and ends with 124; one that declares nothing gets in, as with the real tool.
+FAKE_GPU_JOB = r'''
+import json, os, sys, time
+argv = sys.argv[1:]
+open(os.environ["FAKE_JOBS"], "a").write(json.dumps(argv) + "\n")
+opts = {"--wait": "3600", "--vram-gib": "0"}
+while argv[0].startswith("--"):
+    name = argv.pop(0)
+    if name != "--shared":
+        opts[name] = argv.pop(0)
+if os.environ.get("FAKE_EXIT"):
+    sys.exit(int(os.environ["FAKE_EXIT"]))
+if float(opts["--vram-gib"]) > float(os.environ["FAKE_ROOM"]):
+    time.sleep(float(opts["--wait"]))
+    sys.exit(124)
+os.execv(argv[0], argv)
+'''
+
+
+class VramDeclaration(Sandbox):
+    """Item 999: chat and vision declare their measured VRAM to gpu-job and wait 3 s at most, not an hour."""
+    bare = VisionOnGpu.bare
+
+    def setUp(self):
+        super().setUp()
+        self.gj, self.jobs = self.t / "gpu-job", self.t / "jobs"
+        self.gj.write_text("#!" + sys.executable + " -I\n" + FAKE_GPU_JOB, encoding="utf-8")
+        self.gj.chmod(0o755)
+        self.mm = self.t / "mmproj.gguf"
+        for path, gib in ((self.model, 2.33), (self.mm, 0.42)):     # sparse files of the real sizes
+            with open(path, "wb") as f:
+                f.truncate(int(gib * GIB))
+
+    @contextlib.contextmanager
+    def gpu(self, room, **env):
+        real = core.resolve_llama_prefix
+        with unittest.mock.patch.dict(os.environ, {**self.env, "FAKE_JOBS": str(self.jobs), "FAKE_ROOM": str(room), **env}), \
+                unittest.mock.patch.object(core, "vram_free_bytes", lambda: 13 * GIB), \
+                unittest.mock.patch.object(core, "resolve_llama_prefix", lambda server=None, **k: real(
+                    server or "", gpu_job_path=str(self.gj), system_llama=str(self.llama), **k)):
+            yield
+
+    def declared(self, cmd):
+        head = cmd[:cmd.index(str(self.llama))]
+        self.assertEqual(head[:2], [str(self.gj), "--shared"])
+        self.assertEqual(head[head.index("--wait") + 1], "3")
+        return float(head[head.index("--vram-gib") + 1])
+
+    def test_commands_declare_the_measured_need(self):
+        key = pathlib.Path("/k")
+        with self.gpu(9):
+            one, three = (self.declared(core.build_llama_cmd(str(self.model), 1, key, draft="", slots=n)) for n in (1, 3))
+            vision = self.declared(core.build_vision_cmd(str(self.model), str(self.mm), 1, key, gpu=True))
+            draft = self.declared(core.build_llama_cmd(str(self.model), 1, key, draft=str(self.mm), slots=1))
+        # measured peaks with Qwen3-4B / Qwen3VL-4B: 2858, 3470 and 3615 MiB
+        for need, mib in ((one, 2858), (three, 3470), (vision, 3615)):
+            self.assertGreaterEqual(need * 1024, mib)
+            self.assertLess(need * 1024, mib + 200)
+        self.assertGreater(draft, one, "the MTP draft model counts too")
+
+    def test_an_override_or_the_cpu_vision_server_declares_nothing(self):
+        with self.gpu(9):
+            for cmd in (core.build_llama_cmd(str(self.model), 1, pathlib.Path("/k"), server="/fake/llama", draft=""),
+                        core.build_vision_cmd(str(self.model), str(self.mm), 1, pathlib.Path("/k"))):
+                self.assertNotIn("--vram-gib", cmd)
+
+    def ask(self, d):
+        cfg = {**host.load_config(), "aiEnabled": True, "aiEndpoint": "", "aiTinyEnabled": False, "aiModel": str(self.model)}
+        with unittest.mock.patch.object(host, "load_config", lambda: cfg):
+            t0 = time.monotonic()
+            reply, backend = d._prepare_backend()
+            return reply, backend, time.monotonic() - t0
+
+    def test_chat_beside_a_reserving_job_says_the_gpu_is_busy(self):
+        d = self.bare()
+        with self.gpu(1):
+            reply, backend, took = self.ask(d)
+        d.stop_llama()
+        self.assertIsNone(backend)
+        self.assertFalse(reply["ok"])
+        self.assertIn("GPU ist gerade belegt", reply["answer"])
+        self.assertNotIn("could not start", reply["answer"])
+        self.assertLessEqual(took, 5)
+        self.assertEqual(self.starts(), [], "no model was loaded next to the other job")
+
+    def test_chat_starts_when_the_need_fits(self):
+        d = self.bare()
+        with self.gpu(9):
+            try:
+                reply, backend, _ = self.ask(d)
+            finally:
+                d.stop_llama()
+        self.assertIsNone(reply)
+        self.assertEqual(backend[0], "127.0.0.1")
+
+    def test_other_exits_are_named_for_what_they_are(self):
+        for code, text in (("75", "GPU ist gerade belegt"), ("125", "GPU ist gerade gesperrt"), ("1", "llama-server exited")):
+            with self.subTest(code=code), self.gpu(9, FAKE_EXIT=code):
+                self.assertIn(text, self.ask(self.bare())[0]["answer"])
+
+    def test_vision_beside_a_reserving_job_runs_on_the_cpu(self):
+        d = self.bare()
+        with self.gpu(1), unittest.mock.patch.object(core._core, "cpu_llama_prefix", lambda server=None: [str(self.llama)]):
+            try:
+                err = d.ensure_vision(str(self.model), str(self.mm))
+                self.assertEqual((err, d.vgpu), ("", False))
+            finally:
+                d.stop_vision()
+        self.assertEqual([a[a.index("-ngl") + 1] for a in self.starts()], ["0"])
+
+
+class VisionUnit(unittest.TestCase):
+    """Item 999: contrib/macshell-vision/macshell-vision-model.service, its real ExecStart against a fake sysfs."""
+
+    def start(self, free_mib, gpu_exit=0):
+        unit = (ROOT / "contrib/macshell-vision/macshell-vision-model.service").read_text(encoding="utf-8")
+        line = unit.replace("\\\n", "").split("\nExecStart=", 1)[1].split("\n", 1)[0]
+        with tempfile.TemporaryDirectory() as td:
+            t = pathlib.Path(td)
+            for d in ("gpu", ".local/bin", "Development/dev/gpu-job/state"):
+                (t / d).mkdir(parents=True)
+            (t / "Development/dev/gpu-job/state/gpu.lock").touch()
+            (t / "gpu/mem_info_vram_total").write_text(str(16304 << 20))
+            (t / "gpu/mem_info_vram_used").write_text(str(16304 - free_mib << 20))
+            for path, code in ((t / ".local/bin/gpu-job", gpu_exit), (t / "llama-server", 0)):
+                path.write_text(f'#!/bin/sh\necho "${{0##*/}} $*" >> {t}/log\nexit {code}\n')
+                path.chmod(0o755)
+            for old, new in (("/sys/bus/pci/devices/0000:2d:00.0", f"{t}/gpu"), ("/usr/bin/llama-server", f"{t}/llama-server"),
+                             ("%h", td), ("$$", "$")):
+                self.assertIn(old, line)
+                line = line.replace(old, new)
+            subprocess.run(shlex.split(line), check=True, timeout=10)
+            return (t / "log").read_text().splitlines()
+
+    def test_below_7300_mib_the_cpu_model_starts_without_a_gpu_attempt(self):
+        for free in (6500, 7299):
+            with self.subTest(free=free):
+                (only,) = self.start(free)
+                self.assertTrue(only.startswith("llama-server "), only)
+                self.assertIn("Qwen3VL-2B", only)
+                self.assertIn("-ngl 0 ", only)
+
+    def test_from_7300_mib_the_gpu_model_starts(self):
+        for free in (7300, 8000):
+            with self.subTest(free=free):
+                (only,) = self.start(free)
+                self.assertTrue(only.startswith("gpu-job --shared --wait 3 --vram-gib 3.6 "), only)
+                self.assertIn("Qwen3VL-4B", only)
+                self.assertIn("-ngl 99", only)
+
+    def test_a_refused_gpu_start_still_falls_back_to_the_cpu(self):
+        self.assertEqual([l.split()[0] for l in self.start(8000, gpu_exit=75)], ["gpu-job", "llama-server"])
 
 
 class FakeRouter:
