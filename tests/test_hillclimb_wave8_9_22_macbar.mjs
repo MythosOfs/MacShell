@@ -218,7 +218,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     assert.equal(forks, 1);
     has(body("id: txProcess"), /onExited: if \(txPendingArgs\) \{ var a = txPendingArgs; txPendingArgs = null; Qt\.callLater\(function \(\) \{ txRun\(a\); \}\); \}/);
     has(body("id: txProcess"), /if \(txProcess\.isStatus && txPendingArgs\) return;/);
-    has(bar, /TxStatusClient \{\s*id: txStatusSock\s*path: root\.txSockPath/);
+    has(bar, /TxStatusClient \{\s*id: txStatusSock\s*path: txBackend\.txSockPath/);
     has(bar, /onFailed: if \(!txProcess\.running && !txPendingArgs\) txRun\(\["status"\]\)/);
     // the daemon answers {"cmd":"status"} on this socket and the CLI adds running: true (what the client sets too)
     const lt = read("../MacShell/assets/live-transcribe.py");

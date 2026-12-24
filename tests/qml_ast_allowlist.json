@@ -129,14 +129,14 @@
     "file": "MacShell/MacBarTranscribeBackend.qml",
     "object_type": "Socket",
     "enclosing_scope": "bind:path",
-    "scope_sha256": "dc15882b6d98a9002cb61ce49be918c0fc9c5ca64637c26465bfa5cfe60a9285",
+    "scope_sha256": "7a2eea66ded792e171e87bfb780f41e86775e2ff13ef9a57d638bc8f76e76636",
     "target_type": "Socket",
     "kind": "BIND",
     "property": "path",
-    "expr_sha256": "a2d1fcfec52cd80f32dc52dcd5763f5259f14f2382281d143a29c887378d76c9",
+    "expr_sha256": "db10117fbb9ebd5a11675d6c9c85197368ed191039baabd326ef72590afaf61a",
     "rhs_deps_sha256": "none",
     "expected_count": 1,
-    "expr_preview": "root.txSockPath",
+    "expr_preview": "txBackend.txSockPath",
     "reason": "live-transcribe daemon status socket, $MACSHELL_TRANSCRIBE_SOCKET or fixed $XDG_RUNTIME_DIR/macshell/live-transcribe.sock (BUG-124/PERF-103 status poll without a fork)"
   },
   {

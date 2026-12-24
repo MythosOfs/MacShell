@@ -3,7 +3,7 @@ import Quickshell
 import Quickshell.Io
 
 Scope {
-    id: root
+    id: txBackend
     property var barCtx: null
     function txParseJson(raw) {
         var lines = String(raw || "").trim().split("\n");
@@ -416,7 +416,7 @@ Scope {
     }
     TxStatusClient {
         id: txStatusSock
-        path: root.txSockPath
+        path: txBackend.txSockPath
         onStatus: o => { if (!txProcess.running && !barCtx.txPendingArgs) barCtx.txApplyStatus(o); }
         onFailed: if (!txProcess.running && !barCtx.txPendingArgs) barCtx.txRun(["status"])
     }

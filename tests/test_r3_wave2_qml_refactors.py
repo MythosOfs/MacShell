@@ -177,13 +177,20 @@ for (const ev of ["workspacev2", "activewindowv2", "activespecialv2"]) {{
             base_keys = {key_of(e) for e in base_entries}
             cur_keys = {key_of(e) for e in entries}
             # an entry that moved with its code into another file: every hash must still be the reviewed one
-            moved_from = {"MacShell/BarTray.qml": "MacShell/MacBar.qml", "MacShell/MacBarTranscribeBackend.qml": "MacShell/MacBar.qml"}
+            moved_from = {"MacShell/BarTray.qml": "MacShell/MacBar.qml"}
             added = {k for k in cur_keys - base_keys if (moved_from.get(k[0]), *k[1:]) not in base_keys}
             # item 725: the entry stub loads its own ShellMain.qml by file: URL (Qt's QML disk cache); exactly this expression
             entry_stub = {k for k in added if (k[0], k[1], k[6], k[7]) == (
                 "MacShell/shell.qml", "Loader", "source", "875bd0659b57e2b2657d9d86aa423ec20691483e0074b1ad1141a0c1e5a9dd8d")}
             self.assertLessEqual(len(entry_stub), 1)
             added -= entry_stub
+            # item 879: MacBar.qml's status socket (path: root.txSockPath) moved into the lazy backend; exactly this expression, one for one
+            tx_socket = {k for k in added if (k[0], k[1], k[6], k[7]) == (
+                "MacShell/MacBarTranscribeBackend.qml", "Socket", "path", "db10117fbb9ebd5a11675d6c9c85197368ed191039baabd326ef72590afaf61a")}
+            self.assertLessEqual(len(tx_socket), 1)
+            if tx_socket:
+                self.assertFalse([k for k in cur_keys if k[:2] == ("MacShell/MacBar.qml", "Socket")])
+            added -= tx_socket
             unexpected = {k for k in added if (k[0], k[1], k[6]) not in allowed_changes}
             removed = base_keys - cur_keys
             self.assertEqual(unexpected, set(), f"allowlist has unexpected additions: {unexpected}")
