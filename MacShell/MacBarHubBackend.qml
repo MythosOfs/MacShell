@@ -368,6 +368,17 @@ Scope {
             }
         }
     }
+    // One helper at a time, in click order: started side by side, a slow deafen could finish after the undeafen.
+    Process {
+        id: discordToggleProc
+        property var queue: []
+        onRunningChanged: if (!running && queue.length > 0) { command = queue[0]; queue = queue.slice(1); running = true; }
+    }
+    function discordToggle(args) {
+        var cmd = ["python3", barCtx.discordCtlScript].concat(args);
+        if (discordToggleProc.running) discordToggleProc.queue = discordToggleProc.queue.concat([cmd]);
+        else { discordToggleProc.command = cmd; discordToggleProc.running = true; }
+    }
     function discordAction(subcmd, arg) {
         barCtx.lastDiscordActMs = Date.now();
         var next = Object.assign({}, barCtx.discordState);
@@ -379,7 +390,7 @@ Scope {
             if (barCtx.micSource && barCtx.micSource.audio) barCtx.micSource.audio.muted = targetMute;
             var ins = barCtx.discordInNodes;
             for (var i = 0; i < ins.length; i++) if (ins[i] && ins[i].audio) ins[i].audio.muted = targetMute;
-            Quickshell.execDetached(["python3", barCtx.discordCtlScript, "toggle-mute", targetMute ? "1" : "0"]);
+            discordToggle(["toggle-mute", targetMute ? "1" : "0"]);
             hubSyncT.restart();
             return;
         }
@@ -390,8 +401,13 @@ Scope {
             barCtx.discordState = next;
             var outs = barCtx.discordOutNodes;
             for (var j = 0; j < outs.length; j++) if (outs[j] && outs[j].audio) outs[j].audio.muted = targetDeaf;
-            if (targetDeaf && barCtx.micSource && barCtx.micSource.audio) barCtx.micSource.audio.muted = true;
-            Quickshell.execDetached(["python3", barCtx.discordCtlScript, "toggle-deaf", targetDeaf ? "1" : "0"]);
+            var args = ["toggle-deaf", targetDeaf ? "1" : "0"];
+            if (targetDeaf && barCtx.micSource && barCtx.micSource.audio) {
+                // while an earlier click is still being applied the node is not settled: the helper then uses what it applied last
+                if (!discordToggleProc.running) args.push(barCtx.micSource.audio.muted ? "1" : "0");
+                barCtx.micSource.audio.muted = true;
+            }
+            discordToggle(args);
             hubSyncT.restart();
             return;
         }
