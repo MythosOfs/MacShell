@@ -319,14 +319,14 @@ Scope {
         var legacy = mods + ", V, activewindow";
         closePanel();
         // The user's own clipboard comes back once the paste is done (not a password manager's entry, that never goes to
-        // a file). If the paste was refused the result stays on the clipboard, ready for a paste by hand.
+        // a file, nor one whose owner does not answer within a second). If the paste was refused the result stays on the clipboard, ready for a paste by hand.
         Quickshell.execDetached(["sh", "-c",
-            'umask 077; t=; old=; types=$(wl-paste --list-types 2>/dev/null) || types=; ' +
+            'umask 077; t=; old=; types=$(timeout 1 wl-paste --list-types 2>/dev/null) || types=; ' +
             'has() { printf "%s\\n" "$types" | grep -qxF -- "$1"; }; ' +
             'if [ -n "$types" ] && ! has x-kde-passwordManagerHint; then ' +
             '  for w in text/uri-list "text/plain;charset=utf-8" UTF8_STRING text/plain image/png; do if has "$w"; then t=$w; break; fi; done; ' +
             '  [ -n "$t" ] || t=$(printf "%s\\n" "$types" | head -n 1); ' +
-            '  old=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/writing-tools.XXXXXX") && wl-paste --no-newline --type "$t" > "$old" 2>/dev/null || t=; ' +
+            '  old=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/writing-tools.XXXXXX") && timeout 1 wl-paste --no-newline --type "$t" > "$old" 2>/dev/null || t=; ' +
             'fi; ' +
             'paste() { hyprctl dispatch "$1" 2>/dev/null | grep -qx ok; }; ' +
             'printf %s "$1" | wl-copy; sleep 0.28; ' +

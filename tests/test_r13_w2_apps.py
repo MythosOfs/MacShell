@@ -42,7 +42,6 @@ ShellRoot {
 """
 
 
-@unittest.skipUnless(shutil.which("qs"), "quickshell missing")
 class AppCase(unittest.TestCase):
     app = ""
     files: tuple[str, ...] = ()
@@ -250,7 +249,6 @@ class FinderTests(AppCase):
         (self.dir / "x").touch()
         self.assertEqual(self.listing(self.dir)["cur"], [120, more])
 
-    @unittest.skipIf(os.geteuid() == 0, "root reads everything")
     def test_unreadable_folder_is_reported(self) -> None:
         self.dir.chmod(0o300)
         self.addCleanup(self.dir.chmod, 0o700)
@@ -353,7 +351,7 @@ class WritingToolsTests(AppCase):
         self.assertEqual(r, {"busy": False, "sel": 0, "error": "Could not read the selection."})
         self.assertEqual(self.runs(), 2)
 
-    def replace(self, clip: dict[str, str], hypr: str = "ok") -> tuple[dict[str, str], str]:
+    def replace(self, clip: dict[str, str], hypr: str = "ok", owner: str = "") -> tuple[dict[str, str], str]:
         """Runs Replace over a clipboard {type: content} kept in files; returns the clipboard afterwards and at paste time."""
         d = self.base / "clip"
         shutil.rmtree(d, ignore_errors=True)
@@ -361,10 +359,11 @@ class WritingToolsTests(AppCase):
         for i, (k, v) in enumerate(clip.items()):
             (d / f"{i}").write_text(f"{k}\n{v}")
         self.stub("wl-paste", f'''cd "{d}"; if [ "$1" = --list-types ]; then [ -e 0 ] || exit 1; for f in *; do head -n1 $f; done; exit; fi
+{owner}
 for f in *; do [ "$(head -n1 $f)" = "$3" ] && {{ tail -n +2 $f; exit; }}; done; exit 1''')
         self.stub("wl-copy", f'''cd "{d}"; c=$(cat; echo .); rm -f *; t=text/plain; [ "$1" = --type ] && t=$2; printf '%s\\n%s' "$t" "${{c%.}}" > 0''')
         self.stub("hyprctl", f'cat "{d}/0" > "{self.base}/pasted"; echo "{hypr}"')
-        self.qml('app.resultText = "new"; app.replaceResult(); after(1900, () => done({}));', warnings=False)
+        self.qml('app.resultText = "new"; app.replaceResult(); after(%d, () => done({}));' % (2900 if owner else 1900), warnings=False)
         self.assertEqual(list(self.run_dir.glob("writing-tools.*")), [])
         after = dict(f.read_text().split("\n", 1) for f in sorted(d.iterdir()))
         return after, (self.base / "pasted").read_text()
@@ -378,6 +377,8 @@ for f in *; do [ "$(head -n1 $f)" = "$3" ] && {{ tail -n +2 $f; exit; }}; done; 
         self.assertEqual(self.replace({"text/plain": "pw", "x-kde-passwordManagerHint": "secret"})[0], {"text/plain": "new"})
         self.assertEqual(self.replace({})[0], {"text/plain": "new"})
         self.assertEqual(self.replace({"text/plain": "old"}, hypr="Invalid dispatcher")[0], {"text/plain": "new"})
+        after, pasted = self.replace({"text/plain": "old"}, owner="exec sleep 8")      # the clipboard's owner hangs
+        self.assertEqual((after, pasted), ({"text/plain": "new"}, "text/plain\nnew"))
 
 
 EDITOR = """import QtQuick
@@ -406,7 +407,6 @@ Item {
 
 
 class MacTextTests(unittest.TestCase):
-    @unittest.skipUnless(Path("/usr/lib/qt6/bin/qmltestrunner").exists(), "qmltestrunner missing")
     def test_return_inserts_one_line_break(self) -> None:
         with tempfile.TemporaryDirectory() as td:
             p = Path(td) / "tst_return.qml"
@@ -415,7 +415,6 @@ class MacTextTests(unittest.TestCase):
                                env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"})
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
 
-    @unittest.skipUnless(QMLLINT.exists(), "qmllint missing")
     def test_no_write_to_a_read_only_property(self) -> None:
         r = subprocess.run([str(QMLLINT), "-I", "/usr/lib/qt6/qml", *map(str, sorted((ROOT / "MacText").glob("*.qml")))],
                            capture_output=True, text=True, timeout=60)
