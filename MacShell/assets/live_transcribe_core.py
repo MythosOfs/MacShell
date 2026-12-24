@@ -303,12 +303,21 @@ def parse_transcribe_output(stdout: str, allow_empty: bool = False) -> dict[str,
     return {"text": text, "realtime": realtime}
 
 
+def stt_timeout(wav_path: str = "", pcm: bytes | None = None) -> float:
+    """Time limit for one transcription: 300 s, for long recordings twice their length."""
+    try:
+        size = len(pcm) if pcm is not None else os.path.getsize(wav_path)
+    except OSError:
+        size = 0
+    return max(300.0, 2.0 * size / (SAMPLE_RATE * 2))
+
+
 def _run_transcribe_cli(
     wav_path: str,
     model: str = "",
     bin_path: str = "",
     language: str = "auto",
-    timeout: float = 300.0,
+    timeout: float | None = None,
     threads: int | None = None,
     nano: bool | None = None,
     allow_empty: bool = False,
@@ -327,7 +336,7 @@ def _run_transcribe_cli(
     is_nano = (str(weights) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano)
     cmd = build_transcribe_cmd(binary, weights, wav_path, language, nano=is_nano, threads=threads)
     try:
-        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout or stt_timeout(wav_path))
     except FileNotFoundError as err:
         raise RuntimeError(f"transcribe.cpp could not start: {err}") from err
     except _subprocess().TimeoutExpired as err:
@@ -354,7 +363,7 @@ def transcribe_audio(
     model: str = "",
     bin_path: str = "",
     language: str = "auto",
-    timeout: float = 300.0,
+    timeout: float | None = None,
     threads: int | None = None,
     nano: bool | None = None,
     use_worker: bool = True,
@@ -2445,11 +2454,13 @@ class SttWorkerClient:
         language: str = "auto",
         nano: bool | None = None,
         threads: int | None = None,
-        timeout: float = 300.0,
+        timeout: float | None = None,
         allow_empty: bool = False,
         pcm: bytes | None = None,
     ) -> dict[str, Any] | None:
         """Transcribe a WAV path or in-memory 16 kHz mono s16le PCM (no chunk WAV on disk)."""
+        timeout = timeout or stt_timeout(wav_path, pcm)
+        started = time.monotonic()
         payload: dict[str, Any] = {
             "cmd": "transcribe",
             "model": str(model),
@@ -2476,10 +2487,32 @@ class SttWorkerClient:
                 payload["pcmB64"] = _encode_pcm_b64(raw_pcm)
                 resp = self.request(payload, timeout=timeout + 5.0)
         if resp is None:
+            if time.monotonic() - started >= timeout:
+                self._kill_worker()     # a native run cannot be interrupted; the caller's replacement must not run beside it
             return None
         if not resp.get("ok"):
             raise RuntimeError(str(resp.get("error") or "stt worker transcription failed"))
         return resp
+
+    def _kill_worker(self) -> None:
+        pid = int((self.ping() or {}).get("pid") or (self._proc.pid if self._proc is not None else 0))
+        self._close_sock()
+        if pid <= 0 or pid == os.getpid():
+            return
+        sig = _signal().SIGKILL
+        try:
+            if os.getpgid(pid) == pid:      # started by ensure_running(): its transcribe-cli goes too
+                os.killpg(pid, sig)
+            else:
+                os.kill(pid, sig)
+        except OSError:
+            return
+        if self._proc is not None and self._proc.pid == pid:
+            self._proc.wait()
+            self._proc = None
+        deadline = time.monotonic() + 5.0       # another process may have started it: gone when nobody answers any more
+        while self.ping() is not None and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     def shutdown(self, timeout: float = 3.0) -> dict[str, Any] | None:
         try:

@@ -3,6 +3,8 @@ import importlib.machinery
 import importlib.util
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
 import threading
 import time
@@ -200,6 +202,57 @@ class QuietSpeechTests(unittest.TestCase):
         self.assertLess(len(final), 32000 * 4)
         final, partials = self._final_pcm(b"\0\0" * 16000 * 4)
         self.assertEqual((final, partials), (None, 0))
+
+
+WORKER = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("lt_core", sys.argv[1])
+lt = importlib.util.module_from_spec(spec); spec.loader.exec_module(lt)
+class Hung(lt.SttModelSession):
+    def transcribe(self, *a, **k):
+        time.sleep(60)
+lt.worker_serve(sys.argv[2], 60, lt.SttWorker(Hung()))
+"""
+
+
+class HungWorkerTests(unittest.TestCase):
+    def test_replacement_starts_only_after_the_hung_worker_is_gone(self):
+        with tempfile.TemporaryDirectory() as td:
+            sock = os.path.join(td, "stt.sock")
+            core = os.path.join(ASSETS, "live_transcribe_core.py")
+            proc = subprocess.Popen([sys.executable, "-c", WORKER, core, sock], start_new_session=True)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            client = lt.SttWorkerClient(socket_path=sock, idle_timeout=60)
+            deadline = time.monotonic() + 10
+            while client.ping() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            alive = []
+
+            def replacement(*_a, **_k):
+                try:
+                    proc.wait(0.5)
+                    alive.append(False)
+                except subprocess.TimeoutExpired:
+                    alive.append(True)
+                return {"text": "Ersatz"}
+
+            wav = os.path.join(td, "rec.wav")
+            lt.write_pcm_wav(wav, _tone(1.0, 4000), sample_rate=16000, channels=1)
+            st = lt.StreamingTranscriber(wav, td, replacement, worker_client=client)
+            real = lt.SttWorkerClient.request
+            # the limit itself is 300 s; the socket wait is what gets shortened here
+            with mock.patch.object(lt, "stt_timeout", return_value=0.3, create=True), \
+                    mock.patch.object(lt.SttWorkerClient, "request",
+                                      lambda self, p, timeout=5.0, raw=None: real(self, p, min(timeout, 0.5), raw)):
+                self.assertEqual(st._call_stt(wav)["text"], "Ersatz")
+            self.assertEqual(alive, [False])
+
+    def test_limit_grows_with_the_recording(self):
+        self.assertEqual(lt.stt_timeout(pcm=b"\0" * 32000), 300)
+        with tempfile.NamedTemporaryFile() as f:
+            os.truncate(f.name, 32000 * 3600)
+            self.assertEqual(lt.stt_timeout(f.name), 7200)
 
 
 class FakeRecorder:
