@@ -141,6 +141,28 @@ class TranscriptFileTests(unittest.TestCase):
         self.assertEqual([p.read_text(encoding="utf-8").split()[-1] for p in paths], ["eins", "zwei", "drei"])
 
 
+class PasteTests(unittest.TestCase):
+    def _dictate(self, wtype_rc, copied):
+        with tempfile.TemporaryDirectory() as td:
+            tool = Path(td) / "wtype"
+            tool.write_text(f"#!/bin/sh\nexit {wtype_rc}\n")
+            tool.chmod(0o755)
+            with mock.patch.object(lt, "TRANSCRIPT_DIR", Path(td)), mock.patch.object(lt, "Recorder", FakeRecorder), \
+                    mock.patch.object(lt, "availability", return_value={"available": True}), \
+                    mock.patch.object(lt, "_which", lambda n: str(tool) if n == "wtype" else ""), \
+                    mock.patch.object(lt, "copy_to_clipboard", return_value=copied), \
+                    mock.patch.dict(os.environ, {"PATH": td + os.pathsep + os.environ["PATH"]}):
+                daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "Diktat"}, streaming=False)
+                daemon.start(mode="dictation", auto_paste=True)
+                daemon.stop()
+                return daemon.error
+
+    def test_failed_typing_is_reported(self):
+        self.assertEqual(self._dictate(0, True), "")
+        self.assertEqual(self._dictate(1, True), "inserting the text failed, it is in the clipboard")
+        self.assertEqual(self._dictate(1, False), "inserting the text failed")
+
+
 class FakeRecorder:
     instances = []
 

@@ -706,12 +706,10 @@ def paste_text(text: str) -> bool:
         return False
     try:
         if _which("wtype"):
-            _subprocess().run(["wtype", "--", text], check=False, timeout=30)
-            return True
+            return _subprocess().run(["wtype", "--", text], check=False, timeout=30).returncode == 0
         if _which("ydotool"):
-            _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
-                           text=True, check=False, timeout=30)
-            return True
+            return _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
+                                     text=True, check=False, timeout=30).returncode == 0
     except (OSError, _subprocess().SubprocessError):
         return False
     return False
@@ -3325,9 +3323,10 @@ class Daemon:
                 ))
                 self._transcribing = None
             if self.mode == "dictation":        # typing takes up to 30 s, so not under the lock either
-                copy_to_clipboard(self.transcript)
-                if self.auto_paste:
-                    paste_text(self.transcript)
+                copied = copy_to_clipboard(self.transcript)
+                if self.auto_paste and not paste_text(self.transcript):
+                    with self.lock:
+                        self.error = "inserting the text failed" + (", it is in the clipboard" if copied else "")
         except Exception as err:  # noqa: BLE001 - status reports backend problems, never crashes
             with self.lock:
                 self.error = _text(err)
