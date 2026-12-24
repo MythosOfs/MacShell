@@ -252,7 +252,6 @@ Scope {
     Process {
         id: procPoll
         command: ["python3", "-S", "-I", "-B", "-c", root.procSamplerCode, root.actTab]
-        running: root.actVisibleNow
         stdinEnabled: true
         stdout: SplitParser {
             splitMarker: "\n\n"
@@ -274,6 +273,13 @@ Scope {
                 root.procList = out;
             }
         }
+    }
+    onActVisibleNowChanged: procPoll.running = actVisibleNow
+    // brings the sampler back when it died on its own
+    Timer {
+        interval: 2000; repeat: true
+        running: root.actVisibleNow
+        onTriggered: if (!procPoll.running) procPoll.running = true
     }
     onActTabChanged: { actSelectedPid = -1; if (procPoll.running) procPoll.write(actTab + "\n"); }
 
