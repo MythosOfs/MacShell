@@ -202,7 +202,7 @@ TOOLS = {
 MULTISLOT_MIN_FREE_VRAM = 6 * 1024 ** 3
 MULTISLOT_COUNT = 3
 MULTISLOT_CTX = 12288
-MULTISLOT_KV_TYPE = "q8_0"
+GPU_KV_TYPE = "q8_0"                # KV cache of the GPU chat server, any slot count (~half the VRAM of f16)
 SHARED_IDLE_HIGH_VRAM = 1800.0
 VRAM_POLL_S = 5.0
 
@@ -935,7 +935,7 @@ def drop_shared_lease() -> None:
 def build_llama_cmd(model: str, port: int, keyfile: Path,
                     server: str | None = None, draft: str | None = None,
                     slots: int | None = None) -> list[str]:
-    """Build the optimized llama-server command line (MTP draft pairing + multi-slot KV)."""
+    """Build the optimized llama-server command line (MTP draft pairing + multi-slot, quantized KV)."""
     mtp = _h("find_mtp_draft")(model) if draft is None else draft
     if slots is None:
         slots = resolve_gpu_slots(model, mtp, server=server)
@@ -955,8 +955,8 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         "-ngl", "99",
         *flags,
     ]
-    if np_slots > 1:
-        cmd.extend(["-ctk", MULTISLOT_KV_TYPE, "-ctv", MULTISLOT_KV_TYPE])
+    if flags[flags.index("-fa") + 1] != "off":     # llama-server refuses a quantized V cache without flash attention
+        cmd.extend(["-ctk", GPU_KV_TYPE, "-ctv", GPU_KV_TYPE])
     cmd.extend([
         "--jinja",
         "--no-webui",

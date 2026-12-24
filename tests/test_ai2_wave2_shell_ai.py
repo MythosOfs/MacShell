@@ -230,7 +230,7 @@ class ServerFastPathTests(unittest.TestCase):
 
 
 class MultiSlotSharedGpuTests(unittest.TestCase):
-    """AI2-PERF-010: -np 3 -c 12288 -ctk q8_0 -ctv q8_0 when free VRAM >= 6 GiB, else -np 1 -c 4096, plus id_slot."""
+    """AI2-PERF-010: -np 3 -c 12288 -ctk q8_0 -ctv q8_0 when free VRAM >= 6 GiB, else -np 1 -c 4096 (same KV type), plus id_slot."""
 
     def test_build_llama_cmd_multislot_vs_fallback(self):
         with tempfile.TemporaryDirectory() as td:
@@ -250,12 +250,26 @@ class MultiSlotSharedGpuTests(unittest.TestCase):
                     cmd1 = core.build_llama_cmd(str(m), 9001, key, draft="")
                 self.assertEqual(cmd1[cmd1.index("-np") + 1], "1")
                 self.assertEqual(cmd1[cmd1.index("-c") + 1], "4096")
-                self.assertNotIn("-ctk", cmd1)
-                self.assertNotIn("-ctv", cmd1)
+                self.assertEqual(cmd1[cmd1.index("-fa") + 1], "on")
+                self.assertEqual(cmd1[cmd1.index("-ctk") + 1], "q8_0")
+                self.assertEqual(cmd1[cmd1.index("-ctv") + 1], "q8_0")
 
                 with unittest.mock.patch.object(core, "vram_free_bytes", lambda: None):
                     cmd_unk = core.build_llama_cmd(str(m), 9001, key, draft="")
                 self.assertEqual(cmd_unk[cmd_unk.index("-np") + 1], "1")
+
+    def test_kv_stays_default_without_flash_attention(self):
+        """llama-server refuses a quantized V cache with -fa off, so the user's flashAttn=off must keep f16."""
+        with tempfile.TemporaryDirectory() as td:
+            key = pathlib.Path(td) / "k"
+            for fa, quantized in (("on", True), ("auto", True), ("off", False)):
+                for slots in (1, 3):
+                    with self.subTest(fa=fa, slots=slots), \
+                            unittest.mock.patch.dict(os.environ, {"MACSHELL_AI_FLASH_ATTN": fa}):
+                        cmd = core.build_llama_cmd("/m.gguf", 9001, key, server="/fake/llama", draft="", slots=slots)
+                        self.assertEqual(cmd[cmd.index("-fa") + 1], fa)
+                        self.assertEqual("-ctk" in cmd, quantized)
+                        self.assertEqual("-ctv" in cmd, quantized)
 
     def test_slot_for_role_mapping(self):
         self.assertEqual(core.slot_for_role("chat", 3), 0)
