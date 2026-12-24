@@ -934,7 +934,7 @@ Scope {
         if (nextProf && nextProf.wallpaper) {
             if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperVideo || barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
             barCtx.applyFocusWallpaper(nextProf.wallpaper);
-        } else if (prevProf && prevProf.wallpaper && barCtx.focusPrevWallpaper !== "") {
+        } else if (barCtx.focusPrevWallpaper !== "") {      // not asking prevProf: its picture may have been cleared meanwhile
             var restore = barCtx.focusPrevWallpaper;
             barCtx.focusPrevWallpaper = "";
             barCtx.applyFocusWallpaper(restore);

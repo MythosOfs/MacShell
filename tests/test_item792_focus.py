@@ -89,6 +89,18 @@ class WallpaperTest(FocusCase):
                 self.assertEqual(out, {"video": str(video), "players": "1"})
                 self.assertEqual(state.read_text().strip(), str(video))
 
+    def test_picture_returns_when_the_focus_picture_was_cleared_meanwhile(self):
+        before, picture = self.box.home / "a.png", self.box.home / "focus.png"
+        before.write_text("a")
+        picture.write_text("p")
+        self.box.settings(wallpaperPath=str(before), wallpaperAllSpaces=False,
+                          focusProfiles=[{"id": "work", "wallpaper": str(picture)}])
+        out = self.box.bar("""after(1200, () => { bar.setFocusMode("work", false);
+            after(900, () => { var on = bar.wallpaperPath; bar.updateFocusProfile("work", { wallpaper: "" });
+                bar.setFocusMode("", false);
+                after(900, () => done({ on: on, off: bar.wallpaperPath, kept: bar.focusPrevWallpaper, spaces: bar.spacesActive })); }); });""")
+        self.assertEqual(out, {"on": str(picture), "off": str(before), "kept": "", "spaces": True})
+
 
 if __name__ == "__main__":
     unittest.main()
