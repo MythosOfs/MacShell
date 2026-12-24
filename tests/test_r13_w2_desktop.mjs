@@ -176,6 +176,11 @@ try {
     for (const n in files) delete files[n];
     c.itemRenamed("/d/Plain", "/d/Plainer");
     assert.deepEqual(files, {}, "a rename wrote maps that do not contain the item");
+    // nor does it inherit what is left of an earlier item with the new name
+    c.places = { "DP-1::Gone": { x: 1, y: 1 } };
+    c.folderColors = { "/d/Gone": "red" };
+    c.itemRenamed("/d/Plain", "/d/Gone");
+    assert.deepEqual([files.places, files.colors], [{}, {}]);
 }
 
 // ── the Dock's footprint is on the monitor it is on, not on the unplugged one it is pinned to ──

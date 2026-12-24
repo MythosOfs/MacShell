@@ -57,7 +57,7 @@ PanelWindow {
                 smooth: true
                 fillMode: Image.PreserveAspectCrop
                 sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, ov.devicePixelRatio || 1)))
-                source: ov.glassNeeded && ov.app.dock && ov.app.dock.wallpaperFor && ov.app.dock.fileUrl
+                source: ov.glassNeeded && ov.app.dock && ov.app.dock.wallpaperFor && ov.app.dock.fileUrl && ov.host.modelData
                     ? FileUrl.fromPath(ov.app.dock.wallpaperFor(ov.host.modelData.name)) : ""
             }
             LiveWall {
@@ -66,8 +66,8 @@ PanelWindow {
                 video: ov.app.bar ? ov.app.bar.glassVideo : ""
                 live: !!ov.app.dock && ov.app.dock.glassLive && ov.ctx.open
                 priority: 35
-                preferred: Quickshell.screens.length > 0 && ov.host.modelData.name === Quickshell.screens[0].name
-                paused: !ov.glassNeeded || (!!ov.app.bar && (ov.app.bar.gaming || ov.app.bar.screenCovered[ov.host.modelData.name] === true))
+                preferred: Quickshell.screens.length > 0 && !!ov.host.modelData && ov.host.modelData.name === Quickshell.screens[0].name
+                paused: !ov.glassNeeded || !ov.host.modelData || (!!ov.app.bar && (ov.app.bar.gaming || ov.app.bar.screenCovered[ov.host.modelData.name] === true))
             }
         }
 

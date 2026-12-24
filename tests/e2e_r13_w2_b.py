@@ -109,7 +109,7 @@ def cell(row):
 
 
 def unplug(ctx, sc):
-    """The monitor goes away while its menu, sheet or drag is open: the desktop menu still opens on the other one."""
+    """The monitor goes away while its menu, sheet or drag is open: nothing stays behind on the other one."""
     d = Desk(ctx, sc)
     for what in ("menu", "sheet", "drag"):
         d.add_monitor()
@@ -132,6 +132,8 @@ def unplug(ctx, sc):
         if what == "drag":
             ctx.inp.cmd("up l")
             d.clear()
+        gone = ctx.wait(lambda: ctx.layer("macdesktop") is None, 3, 0.05)[0]
+        sc.check(f"no desktop window stays on the empty desktop after the monitor left with its {what} open", bool(gone))
         sc.check(f"right click opens the menu after the monitor left with its {what} open", d.open_menu(*EMPTY))
         ctx.inp.key("Escape")
         ctx.wait(lambda: d.menu() is None and ctx.layer("macdesktop") is None, 3, 0.05)
