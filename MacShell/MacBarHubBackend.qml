@@ -1172,7 +1172,8 @@ Scope {
             nid: id, app: n.appName || "", summary: n.summary || "", body: n.body || "",
             icon: ic.icon, iconAlt: ic.alt, urgency: urg, time: Date.now(),
             // Quickshell 0.3.2 documents seconds but passes the D-Bus milliseconds through; accept both
-            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : 0,
+            // here 0 = the app leaves it to us, -1 = never (on D-Bus it is the other way round)
+            timeout: n.expireTimeout > 0 ? Math.round(n.expireTimeout >= 100 ? n.expireTimeout : n.expireTimeout * 1000) : (n.expireTimeout === 0 ? -1 : 0),
             actionsJson: JSON.stringify(barCtx.notifExtractActions(n)),
             hasReply: Boolean(n.hasInlineReply),
             replyPlaceholder: String(n.inlineReplyPlaceholder || ""),

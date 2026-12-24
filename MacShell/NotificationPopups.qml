@@ -124,7 +124,7 @@ import "shared/I18n.js" as I18n
                                 required property int gen
                                 property bool shown: false
                                 property bool leaving: false
-                                readonly property int life: timeout > 0 ? timeout : (urgency === 2 ? 10000 : 6000)
+                                readonly property int life: urgency === 2 || timeout < 0 ? 0 : (timeout > 0 ? timeout : 6000)      // 0 = stays until closed
                                 // the clockRef runs only while the popup is on screen, not hovered (HoverHandler stays hovered
                                 // over the action buttons) and not being replied to; pausing keeps the time left
                                 readonly property bool lifeRunning: toastArea.visible && toast.shown && !toast.leaving && !thov.hovered && barRef.notifReplyNid !== toast.nid
@@ -168,7 +168,7 @@ import "shared/I18n.js" as I18n
                                 Timer {
                                     id: lifeTimer
                                     interval: Math.max(Math.min(toast.life, 1500), toast.lifeState.left)
-                                    running: toast.lifeRunning
+                                    running: toast.lifeRunning && toast.life > 0
                                     onTriggered: toast.dismiss()
                                 }
                                 HoverHandler { id: thov }
