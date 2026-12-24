@@ -64,6 +64,11 @@ Scope {
         var p = String(path || "").trim();
         if (!p) return;
         if (p.indexOf("~/") === 0) p = Quickshell.env("HOME") + p.substring(1);
+        if (barCtx.wpIsVideo(p)) {
+            barCtx.wallpaperVideo = p;
+            barCtx.wpRun([barCtx.setwallScript, p]);
+            return;
+        }
         barCtx.wallpaperVideo = "";
         barCtx.wallpaperPath = p;
         try { if (barCtx.hub && barCtx.hub.dock) barCtx.hub.dock.wallpaperPath = p; } catch (e) {}

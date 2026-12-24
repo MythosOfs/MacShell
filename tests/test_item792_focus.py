@@ -60,5 +60,35 @@ class ScheduleTest(FocusCase):
         self.assertFocus(self.start(-1, 1, focusOverrideAt=(time.time() - 20 * HOUR) * 1000), "sleep")
 
 
+class WallpaperTest(FocusCase):
+    def test_video_returns(self):
+        self.box.stub("hyprctl", """case "$*" in *monitors*) echo '[{"name":"DP-1","width":1920}]' ;; *) echo '[]' ;; esac""")
+        self.box.stub("mpvpaper", "while :; do sleep 0.1; done")
+        self.box.stub("ffprobe", "echo video")
+        self.box.stub("ffmpeg", 'for a; do last="$a"; done; echo x > "$last"')
+        video, picture = self.box.home / "v.mp4", self.box.home / "focus.png"
+        video.write_text("v")
+        picture.write_text("p")
+        state = self.box.home / ".config/macshell/wallpaper-video"
+        for restart in (False, True):
+            with self.subTest(restart=restart):
+                self.box.settings(wallpaperVideo=str(video), focusProfiles=[{"id": "work", "wallpaper": str(picture)}])
+                on = 'bar.setFocusMode("work", false);'
+                off = """bar.setFocusMode("", false);
+                    after(1500, () => sh("pgrep -r R,S -x mpvpaper | wc -l", n => done({ video: bar.wallpaperVideo, players: n })));"""
+                shown = "done({ video: bar.wallpaperVideo, path: bar.wallpaperPath })"
+                if restart:
+                    out = self.box.bar(f"after(3600, () => {{ {on} after(1200, () => {shown}); }});")
+                    self.assertEqual(out, {"video": "", "path": str(picture)})
+                    self.assertFalse(state.exists())
+                    out = self.box.bar(f"after(4200, () => {shown});")
+                    self.assertEqual(out, {"video": "", "path": str(picture)})
+                    out = self.box.bar(f"after(300, () => {{ {off} }});")
+                else:
+                    out = self.box.bar(f"after(3600, () => {{ {on} after(1200, () => {{ {off} }}); }});")
+                self.assertEqual(out, {"video": str(video), "players": "1"})
+                self.assertEqual(state.read_text().strip(), str(video))
+
+
 if __name__ == "__main__":
     unittest.main()

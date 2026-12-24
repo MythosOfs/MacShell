@@ -915,7 +915,7 @@ Scope {
         else if (prevProf && prevProf.autoGaming && (!nextProf || !nextProf.autoGaming) && barCtx.gamingMode) barCtx.gamingMode = false;
         // Per-Focus wallpaper: apply when profile defines one, restore previous wallpaper on exit
         if (nextProf && nextProf.wallpaper) {
-            if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
+            if (barCtx.focusPrevWallpaper === "") barCtx.focusPrevWallpaper = barCtx.wallpaperVideo || barCtx.wallpaperPath || barCtx.dominantWallpaperPath || "";
             barCtx.applyFocusWallpaper(nextProf.wallpaper);
         } else if (prevProf && prevProf.wallpaper && barCtx.focusPrevWallpaper !== "") {
             var restore = barCtx.focusPrevWallpaper;

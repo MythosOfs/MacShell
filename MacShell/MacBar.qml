@@ -3976,7 +3976,7 @@ Scope {
     // shared wpProc parse (tr/sed/head/hyprctl pipes) when awww/swww is installed: shell.qml's probeLiveWallpaper()
     // then only asks awww/swww for the live path and updates the map only when it really changed. Without awww/swww
     // (hyprpaper/Noctalia) it falls back to the full probe, so an external hyprpaper change is still picked up within
-    // 30 s even in the non-liquid idle bar. Workspace/monitor events still refresh the full probe, setwallProc
+    // 30 s even in the non-liquid idle bar. Workspace/monitor events still refresh the full probe, wpApplyProc
     // re-probes right away for a video still, and sampleWallpaperColor() is spawn-free when the path is unchanged.
     Timer { interval: 30000; repeat: true; running: root.barEnabled && !root.gaming; onTriggered: { if (root.hub && root.hub.probeLiveWallpaper) root.hub.probeLiveWallpaper(); root.sampleWallpaperColor(); } }
     Process {
@@ -4379,6 +4379,7 @@ Scope {
     // A picture is skipped when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
     function wpRestore() {
         if (wpHasPair) return;
+        if (focusPrevWallpaper !== "" && activeFocusProfile && activeFocusProfile.wallpaper) { applyFocusWallpaper(activeFocusProfile.wallpaper); return; }
         if (wallpaperVideo !== "") {
             wpRun(["sh", "-c", '[ -x "$1" ] && exec "$1" "$2"', "sh", setwallScript, wallpaperVideo]);
             return;
