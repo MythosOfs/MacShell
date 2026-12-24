@@ -13,6 +13,7 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True      # the repo allows no __pycache__ (test_repo_invariants)
 spec = importlib.util.spec_from_file_location("e2e", Path(__file__).resolve().parent / "e2e_interactive_hyprland.py")
 e2e = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(e2e)
