@@ -10,18 +10,24 @@ note() { command -v notify-send >/dev/null 2>&1 && notify-send -a macshell -- "$
 [ -n "$p" ] || exit 1
 
 # Outside the big desktops (Hyprland too) xdg-open starts the handler itself: without a terminal for Terminal=true, with
-# quotes in Exec= taken literally, and with some browser if there is no handler. gio does these right, so they go there.
+# quotes in Exec= taken literally, and with some browser if there is no (installed) handler. It also guesses the type from the
+# content alone (notes.md = text/plain). gio does these right, so they go there; xdg-open only gets what both open alike.
 xdg_open_fits() {
-    local type app dir dirs
+    local type app dir dirs cmd
     type=$(xdg-mime query filetype "$1" 2>/dev/null)
     app=$(xdg-mime query default "${type%%;*}" 2>/dev/null)
     [ -n "$app" ] || return 1
+    if command -v gio >/dev/null 2>&1; then
+        type=$(LC_ALL=C gio info -a standard::content-type -- "$1" 2>/dev/null | sed -n 's/^ *standard::content-type: //p')
+        [ "$(xdg-mime query default "$type" 2>/dev/null)" = "$app" ] || return 1
+    fi
     IFS=: read -ra dirs <<< "${XDG_DATA_HOME:-$HOME/.local/share}:${XDG_DATA_DIRS:-/usr/local/share:/usr/share}"
     for dir in "${dirs[@]}"; do
         [ -r "$dir/applications/$app" ] || continue
-        awk '/^\[/ { main = ($0 == "[Desktop Entry]") }
-             main && (/^Terminal=true/ || /^Exec=.*["\\]/) { bad = 1 }
-             END { exit bad }' "$dir/applications/$app"
+        cmd=$(awk '/^\[/ { main = ($0 == "[Desktop Entry]") }
+                   main && (/^Terminal=true/ || /^Exec=.*["\\]/) { bad = 1 }
+                   main && /^Exec=/ { sub(/^Exec=/, ""); print $1 }
+                   END { exit bad }' "$dir/applications/$app") && command -v "$cmd" >/dev/null 2>&1
         return
     done
     return 1

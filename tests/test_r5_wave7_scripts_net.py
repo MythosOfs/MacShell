@@ -186,12 +186,13 @@ class OpenPathTests(Base):
         write_exe(self.bin / "xdg-mime", "#!/bin/sh\n[ \"$2\" = default ] && echo viewer.desktop || echo text/plain\n")
         apps = self.tmp / "data" / "applications"
         apps.mkdir(parents=True)
-        (apps / "viewer.desktop").write_text("[Desktop Entry]\nExec=viewer %f\n", encoding="utf-8")
+        (apps / "viewer.desktop").write_text("[Desktop Entry]\nExec=true %f\n", encoding="utf-8")
         write_exe(self.bin / "xdg-open", """#!/bin/sh
 printf 'xdg-open %s\\n' "$*" >> "$LOG/open.log"
 exit 0
 """)
         write_exe(self.bin / "gio", """#!/bin/sh
+[ "$1" = info ] && { echo "  standard::content-type: text/plain"; exit 0; }
 printf 'gio %s\\n' "$*" >> "$LOG/open.log"
 exit 1
 """)
@@ -204,6 +205,7 @@ exit 1
         # xdg-open fails -> gio open -- <path>
         write_exe(self.bin / "xdg-open", "#!/bin/sh\nexit 1\n")
         write_exe(self.bin / "gio", """#!/bin/sh
+[ "$1" = info ] && { echo "  standard::content-type: text/plain"; exit 0; }
 printf 'gio %s\\n' "$*" >> "$LOG/open.log"
 [ "$1" = open ] && exit 0
 exit 1

@@ -125,10 +125,12 @@ class OpenPathTest(unittest.TestCase):
         # rejects every option like xdg-open 1.2.1
         self.tool("xdg-open", 'case "$1" in -*) echo "unexpected option" >&2; exit 1 ;; esac\n'
                               '[ $# = 1 ] || exit 1\nprintf "xdg-open|%s\\n" "$1" >> "$LOG"')
-        self.tool("gio", 'printf "gio|%s|%s|%s\\n" "$1" "$2" "$3" >> "$LOG"')
+        self.tool("viewer", "exit 0")
+        self.tool("gio", '[ "$1" = info ] && { echo "  standard::content-type: ${GIO_TYPE:-text/plain}"; exit 0; }\nprintf "gio|%s|%s|%s\\n" "$1" "$2" "$3" >> "$LOG"')
         self.tool("notify-send", "exit 0")
         self.tool("zenity", "exit 1")
-        self.tool("xdg-mime", 'if [ "$2" = filetype ]; then echo "text/plain; charset=x"; else echo "$HANDLER"; fi')
+        self.tool("xdg-mime", 'if [ "$2" = filetype ]; then echo "text/plain; charset=x"; \n'
+                              'elif [ "$3" = text/plain ]; then echo "$HANDLER"; else echo "other.desktop"; fi')
         self.handler("viewer.desktop", "Exec=viewer %f\nTerminal=false\n[Desktop Action x]\nExec=viewer \"new window\"\n")
 
     def tool(self, name, body):
@@ -139,12 +141,12 @@ class OpenPathTest(unittest.TestCase):
     def handler(self, name, body):
         (self.tmp / "data" / "applications" / name).write_text(f"[Desktop Entry]\n{body}", encoding="utf-8")
 
-    def open(self, arg, handler="viewer.desktop"):
+    def open(self, arg, handler="viewer.desktop", gio_type="text/plain"):
         log = self.tmp / "log"
         log.write_text("")
         r = subprocess.run(["bash", str(OPEN_PATH), arg], cwd=self.files, capture_output=True, text=True, timeout=20, env={
             "HOME": str(self.tmp / "home"), "XDG_DATA_HOME": str(self.tmp / "data"), "XDG_DATA_DIRS": str(self.tmp / "none"),
-            "PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin", "LOG": str(log), "HANDLER": handler})
+            "PATH": f"{self.tmp / 'bin'}:/usr/bin:/bin", "LOG": str(log), "HANDLER": handler, "GIO_TYPE": gio_type})
         return r.returncode, log.read_text(encoding="utf-8").splitlines()
 
     def test_files_open_directly_with_xdg_open(self):
@@ -168,8 +170,17 @@ class OpenPathTest(unittest.TestCase):
         f.write_text("x")
         self.handler("term.desktop", "Exec=vim %F\nTerminal=true\n")
         self.handler("quoted.desktop", 'Exec=sh -c "exec viewer \\"$1\\"" sh %f\n')
-        for handler in ("term.desktop", "quoted.desktop", "not-installed.desktop", ""):
+        self.handler("gone.desktop", "Exec=no-such-program-r13 %f\n")
+        for handler in ("gone.desktop", "term.desktop", "quoted.desktop", "not-installed.desktop", ""):
             self.assertEqual(self.open(str(f), handler), (0, [f"gio|open|--|{f}"]), handler)
+
+    def test_type_that_only_gio_recognises_keeps_its_app(self):
+        f = self.files / "notes.md"
+        f.write_text("x")
+        self.assertEqual(self.open(str(f), gio_type="text/markdown"), (0, [f"gio|open|--|{f}"]))
+        self.assertEqual(self.open(str(f), "other.desktop", "text/x-same-app"), (0, [f"gio|open|--|{f}"]), "app not installed")
+        self.handler("other.desktop", "Exec=viewer %f\n")
+        self.assertEqual(self.open(str(f), "other.desktop", "text/x-same-app"), (0, [f"xdg-open|{f}"]))
 
     def test_untrusted_launchers_still_need_a_yes(self):
         for name in ("x.desktop", "x.AppImage"):
