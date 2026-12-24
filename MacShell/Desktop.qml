@@ -696,7 +696,9 @@ Scope {
         folderGlyphs = moved(folderGlyphs, glyphFile);
         folderEmoji = moved(folderEmoji, emojiFile);
         // the icon takes its new name now, not at the rescan: under the old one it would jump to a free cell first
-        rawItems = rawItems.map(function (it) { return it.path === src ? Object.assign({}, it, { name: to, path: root.dir + "/" + to }) : it; });
+        rawItems = rawItems.map(function (it) {
+            return it.path !== src ? it : { name: to, path: dst, isDir: it.isDir, isApp: it.isApp, isLink: it.isLink, mtime: it.mtime, kind: it.kind };
+        });
     }
     readonly property string folderScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-folder.sh")).replace(/^file:\/\//, ""))
     // a .desktop on the Desktop can come from anywhere (a download, an archive): open-path.sh runs it only from a
