@@ -62,7 +62,7 @@ test("R13b-4: Apply and Revert leave every Dock and Menu Bar mode alone", () => 
 function pane(monList) {
     const src = read("SettingsPaneDisplays.qml");
     const root = { monList, pendingLayout: null, barState: () => ({}), dockState: () => ({}), stageArrangement(l) { root.sent = l; } };
-    const c = vm.createContext({ DisplayLayout: layoutJs, I18n: { tr: (s) => s }, root, draft: {}, edited: {}, draftReady: false, selected: "" });
+    const c = vm.createContext({ DisplayLayout: layoutJs, I18n: { tr: (s) => s }, root, draft: {}, edited: [], draftReady: false, selected: "" });
     c.dispPane = c;
     vm.runInContext(fns(read("DockDisplaysBackend.qml"), ["monitorLayout"]).replace("monList", "root.monList"), c);
     root.monitorLayout = c.monitorLayout;
