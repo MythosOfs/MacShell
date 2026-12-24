@@ -81,11 +81,11 @@ Scope {
     function repeatText(days) {
         if (!days || days.length === 0) return "";
         var d = days.slice().sort();
-        if (d.length === 7) return "every day";
-        if (d.join() === "1,2,3,4,5") return "weekdays";
-        if (d.join() === "0,6") return "weekends";
+        if (d.length === 7) return I18n.tr("every day");
+        if (d.join() === "1,2,3,4,5") return I18n.tr("weekdays");
+        if (d.join() === "0,6") return I18n.tr("weekends");
         var n = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
-        return d.map(function (i) { return n[i]; }).join(", ");
+        return d.map(function (i) { return I18n.tr(n[i]); }).join(", ");
     }
 
     // ── persistence ──
@@ -95,6 +95,7 @@ Scope {
         printErrors: false
         atomicWrites: true             // setText writes a unique temp file and renames it: overlapping saves never interleave
         onLoaded: {
+            var rings = null, first = !root.loaded;
             try {
                 var o = JSON.parse(text());
                 if (Array.isArray(o.alarms)) root.alarms = o.alarms.map(function (a) { return a ? Object.assign({}, a, { days: Array.isArray(a.days) ? a.days : [] }) : a; });
@@ -103,8 +104,19 @@ Scope {
                 if (o.sw) root.sw = o.sw;
                 if (o.recents) root.recents = root.timerDirty ? root.recents.concat(o.recents.filter(function (x) { return root.recents.indexOf(x) < 0; })).slice(0, 6) : o.recents;
                 if (o.snoozes) root.snoozes = o.snoozes;
+                if (first) {
+                    // A restart keeps what was ringing and catches up on what came due meanwhile, as far back as a ring lasts.
+                    var now = Date.now(), oldest = now - 5 * 60000;
+                    if (o.ringing) rings = [];             // too old to ring on: also clears it for the lock screen
+                    if (o.lastCheckMs > 0 && o.lastCheckMs <= now) {
+                        root.lastCheckMs = Math.max(o.lastCheckMs, oldest);
+                        if (o.lastCheckMs > oldest && Array.isArray(o.ringQueue) && o.ringQueue.length > 0)
+                            rings = o.ringQueue.filter(function (r) { return r && r.key && r.kind; });
+                    }
+                }
             } catch (e) { }
             root.finishLoad();
+            if (rings) root.setRings(rings);
         }
         onLoadFailed: root.finishLoad()
     }
@@ -138,7 +150,8 @@ Scope {
             if (!configDirProc.running) configDirProc.running = true;
             return;
         }
-        store.setText(JSON.stringify({ alarms: alarms, cities: cities, timer: timer, sw: sw, recents: recents, snoozes: snoozes, ringing: ringing }, null, 1) + "\n");
+        store.setText(JSON.stringify({ alarms: alarms, cities: cities, timer: timer, sw: sw, recents: recents, snoozes: snoozes, ringing: ringing,
+                                       ringQueue: root.ringQueue, lastCheckMs: root.lastCheckMs }, null, 1) + "\n");
     }
 
     // ── alarms ──
@@ -225,9 +238,9 @@ Scope {
         var off = tzOff[tz]; if (off === undefined) off = localOff;
         var c = cityDate(tz), l = new Date(nowMs);
         var dd = Math.round((new Date(c.getFullYear(), c.getMonth(), c.getDate()) - new Date(l.getFullYear(), l.getMonth(), l.getDate())) / 86400000);
-        var day = dd === 0 ? "Today" : (dd > 0 ? "Tomorrow" : "Yesterday");
+        var day = I18n.tr(dd === 0 ? "Today" : (dd > 0 ? "Tomorrow" : "Yesterday"));
         var diff = (off - localOff) / 60, hrs = Math.abs(diff);
-        var hs = (hrs % 1 === 0 ? hrs : hrs.toFixed(1)) + (hrs === 1 ? "HR" : "HRS");
+        var hs = (hrs % 1 === 0 ? hrs : hrs.toFixed(1)) + I18n.tr(hrs === 1 ? "HR" : "HRS");
         return day + ", " + (diff >= 0 ? "+" : "-") + hs;
     }
     readonly property var cityChoices: [
@@ -316,7 +329,7 @@ Scope {
                 if (days.length > 0 && days.indexOf(dayNum) < 0) continue;
                 var targetMin = al.h * 60 + al.m;
                 if (!(loMin < targetMin && targetMin <= hiMin)) continue;
-                var fKey = al.id + "|" + dateStr;
+                var fKey = al.id + "|" + al.h + ":" + al.m + "|" + dateStr;   // with the time: an alarm moved after it rang rings again today
                 if (nextFired[fKey]) continue;
                 nextFired[fKey] = true;
                 ring({ key: "alarm:" + al.id, kind: "alarm", label: al.label || "Alarm", time: fmtHM(al.h, al.m) + (ampm(al.h) ? " " + ampm(al.h) : "") });
@@ -389,7 +402,7 @@ Scope {
             for (var i = 0; i < Quickshell.screens.length; i++) if (Quickshell.screens[i].name === n) return Quickshell.screens[i];
             return Quickshell.screens[0];
         }
-        visible: root.appEnabled && (root.ringing !== null || bannerCard.opacity > 0.01)
+        visible: root.ringing !== null || bannerCard.opacity > 0.01   // also with the app switched off: a ring that sounds must be stoppable
         anchors { top: true; right: true }
         Binding { target: banner; property: "margins.top"; value: 38 }
         Binding { target: banner; property: "margins.right"; value: 12 }
@@ -560,7 +573,7 @@ Scope {
                 GlassSegmented {
                     id: seg
                     anchors.centerIn: parent
-                    model: ["World Clock", "Alarms", "Stopwatch", "Timers"]
+                    model: [I18n.tr("World Clock"), I18n.tr("Alarms"), I18n.tr("Stopwatch"), I18n.tr("Timers")]
                     current: win.tab
                     onPicked: i => win.tab = i
                     height: 28
@@ -734,7 +747,7 @@ Scope {
                             Text {
                                 x: 13; y: 66
                                 textFormat: Text.PlainText
-                                text: (ar.modelData.label || "Alarm") + (Array.isArray(ar.modelData.days) && ar.modelData.days.length ? ", " + root.repeatText(ar.modelData.days) : "")
+                                text: (ar.modelData.label || I18n.tr("Alarm")) + (Array.isArray(ar.modelData.days) && ar.modelData.days.length ? ", " + root.repeatText(ar.modelData.days) : "")
                                 color: ar.modelData.on ? pal.text2 : pal.text3
                                 font.family: root.fam; font.pixelSize: 13
                             }
@@ -849,9 +862,9 @@ Scope {
                         y: 36
                         spacing: 6
                         Repeater {
-                            model: [{ n: 24, u: "hours", v: Math.floor(root.timer.total / 3600000) },
-                                    { n: 60, u: "min", v: Math.floor(root.timer.total / 60000) % 60 },
-                                    { n: 60, u: "sec", v: Math.floor(root.timer.total / 1000) % 60 }]
+                            model: [{ n: 24, u: I18n.tr("hours"), v: Math.floor(root.timer.total / 3600000) },
+                                    { n: 60, u: I18n.tr("min"), v: Math.floor(root.timer.total / 60000) % 60 },
+                                    { n: 60, u: I18n.tr("sec"), v: Math.floor(root.timer.total / 1000) % 60 }]
                             delegate: Row {
                                 required property var modelData
                                 required property int index
@@ -879,7 +892,7 @@ Scope {
                             width: 200; horizontalAlignment: TextInput.AlignRight
                             color: pal.text2; font.family: root.fam; font.pixelSize: 13
                             text: ""
-                            Text { anchors.right: parent.right; visible: parent.text === ""; text: "Timer"; color: pal.text3; font: parent.font }
+                            Text { anchors.right: parent.right; visible: parent.text === ""; textFormat: Text.PlainText; text: I18n.tr("Timer"); color: pal.text3; font: parent.font }
                         }
                     }
                     RoundBtn {
@@ -1029,7 +1042,7 @@ Scope {
                         width: 220; horizontalAlignment: TextInput.AlignRight
                         text: sa.ed ? sa.ed.label : ""
                         color: pal.text2; font.family: root.fam; font.pixelSize: 13
-                        Text { anchors.right: parent.right; visible: parent.text === ""; text: "Alarm"; color: pal.text3; font: parent.font }
+                        Text { anchors.right: parent.right; visible: parent.text === ""; textFormat: Text.PlainText; text: I18n.tr("Alarm"); color: pal.text3; font: parent.font }
                     }
                 }
                 Row {

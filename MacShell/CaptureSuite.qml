@@ -43,6 +43,8 @@ Scope {
     property string markupTool: "arrow"   // "pen" | "arrow" | "rect" | "redact" | "text"
     property color markupColor: "#FF453A"
     property string markupText: "Note"
+    property string markupFreePath: ""    // first free "<name>-markup.png" / "<name>-markup-2.png" …, read when the editor opens
+    property bool markupAsk: false        // "discard the drawing?" is showing
     property var markupShapes: []         // [{ tool, color, x0, y0, x1, y1, pts, text }]
 
     function openToolbar() { toolbarScreen = focusedScreen(); toolbarOpen = true; }
@@ -126,6 +128,11 @@ Scope {
         markupScreen = focusedScreen();
         markupPath = p;
         markupShapes = [];
+        markupAsk = false;
+        markupFreePath = "";
+        markupNameProc.running = false;
+        markupNameProc.outPath = markupOutPath(p);
+        markupNameProc.running = true;
         markupSrcW = 0;
         markupSrcH = 0;
         imgDimsProc.running = false;
@@ -133,10 +140,25 @@ Scope {
         imgDimsProc.running = true;
         markupOpen = true;
     }
-    // Save & Copy writes "<name>-markup.png" next to the screenshot; the original file stays untouched
+    // Save & Copy writes "<name>-markup.png" next to the screenshot; the original file and earlier markups stay untouched
     function markupOutPath(p) { return String(p).replace(/(\.[^./]*)?$/, "-markup.png"); }
+    Process {
+        id: markupNameProc
+        property string outPath: ""
+        command: ["sh", "-c", "b=${1%.png}; f=$1; n=2; while [ -e \"$f\" ] || [ -L \"$f\" ]; do f=$b-$n.png; n=$((n+1)); done; printf '%s' \"$f\"", "sh", outPath]
+        stdout: StdioCollector { onStreamFinished: if (text !== "" && markupNameProc.outPath === root.markupOutPath(root.markupPath)) root.markupFreePath = text }
+    }
+    // Escape and Cancel: a drawing is only thrown away after a question
+    function requestCloseMarkup() { if (markupShapes.length > 0) markupAsk = true; else closeMarkup(); }
+    // A click without a drag draws nothing visible, except with the text tool
+    function shapeVisible(s) {
+        if (s.tool === "text") return true;
+        var xs = s.pts.map(function (p) { return p[0]; }).concat(s.x0, s.x1), ys = s.pts.map(function (p) { return p[1]; }).concat(s.y0, s.y1);
+        return Math.max(Math.max.apply(null, xs) - Math.min.apply(null, xs), Math.max.apply(null, ys) - Math.min.apply(null, ys)) >= 3;
+    }
     function closeMarkup() {
         markupOpen = false;
+        markupAsk = false;
         markupShapes = [];
         imgDimsProc.running = false;
     }
@@ -221,7 +243,8 @@ Scope {
             implicitHeight: root.optionsOpen ? Math.max(190, optMenu.height + 8 + tbPill.height + tbPill.anchors.bottomMargin + 12) : 190
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
-            // input mask follows the visible pill/menu only, and the timer takes no keyboard focus.
+            // input mask follows the visible pill/menu only, and the timer takes no keyboard focus, so the shot can be
+            // prepared (menus, typing) while it runs: a click on the pill cancels it instead of Escape.
             mask: Region {
                 Region { x: root.countdown > 0 ? countdownPill.x : 0; y: root.countdown > 0 ? countdownPill.y : 0; width: root.countdown > 0 ? countdownPill.width : 0; height: root.countdown > 0 ? countdownPill.height : 0 }
                 Region { x: root.toolbarOpen ? tbPill.x : 0; y: root.toolbarOpen ? tbPill.y : 0; width: root.toolbarOpen ? tbPill.width : 0; height: root.toolbarOpen ? tbPill.height : 0 }
@@ -248,15 +271,20 @@ Scope {
                     visible: root.countdown > 0
                     anchors.horizontalCenter: parent.horizontalCenter
                     anchors.bottom: parent.bottom; anchors.bottomMargin: 36
-                    width: 140; height: 42; radius: 21
-                    color: Qt.rgba(0.10, 0.10, 0.12, 0.92)
+                    width: countdownRow.implicitWidth + 32; height: 42; radius: 21
+                    color: countdownMa.containsMouse ? Qt.rgba(0.20, 0.20, 0.23, 0.95) : Qt.rgba(0.10, 0.10, 0.12, 0.92)
                     border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.22)
-                    Text {
-                        anchors.centerIn: parent
-                        textFormat: Text.PlainText
-                        text: I18n.tr("Capturing in ") + root.countdown + "s"
-                        color: "#FFFFFF"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13
+                    Row {
+                        id: countdownRow
+                        anchors.centerIn: parent; spacing: 10
+                        Text {
+                            textFormat: Text.PlainText
+                            text: I18n.tr("Capturing in ") + root.countdown + "s"
+                            color: "#FFFFFF"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13
+                        }
+                        Text { textFormat: Text.PlainText; text: I18n.tr("Cancel"); color: Qt.rgba(1, 1, 1, 0.65); font.family: root.fam; font.pixelSize: 13 }
                     }
+                    MouseArea { id: countdownMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: root.cancelCountdown() }
                 }
 
                 // Main toolbar pill (sits cleanly above the Dock like macOS Cmd+Shift+5)
@@ -412,6 +440,7 @@ Scope {
             implicitWidth: 220; implicitHeight: 230
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
+            mask: Region { item: thumbCard }      // clicks beside the card reach the windows below
             WlrLayershell.namespace: "macthumb"
             WlrLayershell.layer: WlrLayer.Overlay
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
@@ -494,7 +523,7 @@ Scope {
             Item {
                 anchors.fill: parent
                 focus: true
-                Keys.onEscapePressed: root.closeMarkup()
+                Keys.onEscapePressed: { if (root.markupAsk) root.markupAsk = false; else root.requestCloseMarkup(); }
 
                 Rectangle { anchors.fill: parent; color: Qt.rgba(0, 0, 0, 0.55) }
 
@@ -575,7 +604,7 @@ Scope {
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
-                                    var outPath = root.markupOutPath(root.markupPath);
+                                    var outPath = root.markupFreePath || root.markupOutPath(root.markupPath);
                                     var onGrabbed = function (res) {
                                         if (!res || !res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
                                             Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + outPath]);
@@ -597,7 +626,7 @@ Scope {
                             height: 28; radius: 8; width: mkClose.implicitWidth + 14
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.07)
                             Text { id: mkClose; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Cancel"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 12 }
-                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.closeMarkup() }
+                            MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: root.requestCloseMarkup() }
                         }
                     }
 
@@ -702,12 +731,44 @@ Scope {
                                     }
                                     onReleased: {
                                         if (!mkCanvas.liveShape) return;
-                                        var next = root.markupShapes.slice();
-                                        next.push(mkCanvas.liveShape);
-                                        root.markupShapes = next;
+                                        if (root.shapeVisible(mkCanvas.liveShape)) root.markupShapes = root.markupShapes.concat([mkCanvas.liveShape]);
                                         mkCanvas.liveShape = null;
                                         mkCanvas.requestPaint();
                                     }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                // ── question before a drawing is thrown away ──
+                Rectangle {
+                    visible: root.markupAsk
+                    anchors.fill: mkCard; radius: mkCard.radius
+                    color: Qt.rgba(0, 0, 0, 0.45)
+                    MouseArea { anchors.fill: parent; hoverEnabled: true }
+                    Rectangle {
+                        anchors.centerIn: parent
+                        width: Math.max(300, askRow.implicitWidth + 40); height: 112; radius: 14
+                        color: root.darkMode ? "#2A2A2E" : "#FFFFFF"
+                        border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                        Text {
+                            y: 22; width: parent.width; horizontalAlignment: Text.AlignHCenter
+                            textFormat: Text.PlainText; text: I18n.tr("Discard your drawing?")
+                            color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
+                        }
+                        Row {
+                            id: askRow
+                            anchors.horizontalCenter: parent.horizontalCenter
+                            y: 64; spacing: 10
+                            Repeater {
+                                model: [{ keep: true, label: I18n.tr("Keep Editing") }, { keep: false, label: I18n.tr("Discard") }]
+                                delegate: Rectangle {
+                                    id: askBtn; required property var modelData
+                                    width: Math.max(110, askL.implicitWidth + 24); height: 28; radius: 8
+                                    color: modelData.keep ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08))
+                                    Text { id: askL; anchors.centerIn: parent; textFormat: Text.PlainText; text: askBtn.modelData.label; color: askBtn.modelData.keep ? "#FFFFFF" : "#FF453A"; font.family: root.fam; font.pixelSize: 13 }
+                                    MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (askBtn.modelData.keep) root.markupAsk = false; else root.closeMarkup(); } }
                                 }
                             }
                         }

@@ -36,6 +36,7 @@ Scope {
     property var contScreen: null
     property var kdeDevices: []
     property string continuityNotice: ""
+    property bool continuityOk: true
     function openContinuity() { contScreen = focusedScreen(); continuityOpen = true; continuityNotice = ""; if (!kdeProc.running) kdeProc.running = true; }
     function closeContinuity() { continuityOpen = false; }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
@@ -55,6 +56,7 @@ Scope {
         id: kdeClipProc
         property string devName: ""
         onExited: (code, status) => {
+            root.continuityOk = code === 0;
             root.continuityNotice = code === 0
                 ? (I18n.tr("Clipboard sent to ") + devName)
                 : (I18n.tr("Failed to send clipboard to ") + devName);
@@ -183,7 +185,7 @@ Scope {
                                 }
                             }
                         }
-                        Text { visible: root.continuityNotice !== ""; textFormat: Text.PlainText; text: root.continuityNotice; color: "#30D158"; font.pixelSize: 12 }
+                        Text { visible: root.continuityNotice !== ""; textFormat: Text.PlainText; text: root.continuityNotice; color: root.continuityOk ? "#30D158" : "#FF453A"; font.pixelSize: 12 }
                     }
                 }
             }
@@ -247,12 +249,35 @@ Scope {
         root.tmDirProc = job;
         if (job) job.running = true;
     }
+    // Folder listings fetch one entry more than they show, so a cut list says so instead of looking complete.
+    readonly property int tmMax: 60
+    readonly property int fnCurMax: 120
+    readonly property int fnParMax: 80
+    property string tmNote: ""
+    property string finderCurNote: ""
+    property string finderParNote: ""
+    function listingNote(text, count, max) {
+        if (text.trim() === "!unreadable") return I18n.tr("This folder can't be read.");
+        return count > max ? I18n.tr("More items are not shown.") : "";
+    }
+    component ListingNote: Column {
+        property alias text: noteText.text
+        width: ListView.view ? ListView.view.width : 0
+        Text {
+            id: noteText
+            width: parent.width; visible: text !== ""
+            padding: 8; wrapMode: Text.WordWrap
+            textFormat: Text.PlainText; color: root.muted; font.pixelSize: 11
+        }
+    }
     function finishTmDir(token, path, text) {
         if (token !== root.tmDirToken) return;
-        root.tmFiles = DockLogic.parseFolderListing(text, path);
+        var items = DockLogic.parseFolderListing(text, path);
+        root.tmFiles = items.slice(0, root.tmMax);
+        root.tmNote = root.listingNote(text, items.length, root.tmMax);
     }
     function tmBrowseCurrent() {
-        if (tmSnapshots.length === 0) { tmFiles = []; return; }
+        if (tmSnapshots.length === 0) { tmFiles = []; tmNote = ""; return; }
         var snap = tmSnapshots[Math.max(0, Math.min(tmSelected, tmSnapshots.length - 1))];
         if (!snap) return;
         var full = snap.path + (tmSubPath ? ("/" + tmSubPath) : "");
@@ -349,7 +374,7 @@ Scope {
             id: tmDirJob
             property int runToken: 0
             property string targetPath: ""
-            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -rn | head -n 60", "sh", targetPath]
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null && [ -r . ] || { echo '!unreadable'; exit 0; }; find . -maxdepth 1 -mindepth 1 ! -name '.*' -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -rn | head -n \"$2\"", "sh", targetPath, root.tmMax + 1]
             stdout: StdioCollector { onStreamFinished: root.finishTmDir(tmDirJob.runToken, tmDirJob.targetPath, text) }
         }
     }
@@ -443,7 +468,7 @@ Scope {
                                             height: 24; radius: 6; width: tmUp.implicitWidth + 14
                                             opacity: root.tmSnapshots.length > 0 ? 1 : 0.4
                                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
-                                            Text { id: tmUp; anchors.centerIn: parent; text: "\u2190 Up"; color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
+                                            Text { id: tmUp; anchors.centerIn: parent; textFormat: Text.PlainText; text: "\u2190 " + I18n.tr("Up"); color: root.darkMode ? "#FFFFFF" : "#1D1D1F"; font.pixelSize: 11 }
                                             MouseArea {
                                                 anchors.fill: parent; enabled: root.tmSnapshots.length > 0; cursorShape: enabled ? Qt.PointingHandCursor : Qt.ArrowCursor
                                                 onClicked: {
@@ -459,6 +484,7 @@ Scope {
                                     ListView {
                                         width: parent.width; height: parent.height - 32; clip: true
                                         model: root.tmFiles
+                                        footer: ListingNote { text: root.tmNote }
                                         delegate: Rectangle {
                                             id: tmf; required property var modelData
                                             width: ListView.view.width; height: 30; radius: 6
@@ -563,7 +589,19 @@ Scope {
         path: root.home + "/.config/macshell/finder-tags.json"
         printErrors: false
         atomicWrites: true
-        onLoaded: { try { root.finderTags = JSON.parse(text()); } catch (e) { root.finderTags = ({}); } }
+        onLoaded: {
+            try {
+                var o = JSON.parse(text());
+                if (o && typeof o === "object" && !Array.isArray(o)) { root.finderTags = o; return; }
+            } catch (e) { }
+            // Damaged: the next tag click writes a new file, so keep a copy of what was in this one.
+            if (text().trim() !== "") Quickshell.execDetached(["cp", "-f", "--", finderTagsStore.path, finderTagsStore.path + ".bak"]);
+            root.finderTags = ({});
+        }
+    }
+    function tagName(id) {
+        for (var i = 0; i < Eco.FINDER_TAGS.length; i++) if (Eco.FINDER_TAGS[i].id === id) return I18n.tr(Eco.FINDER_TAGS[i].name);
+        return id;
     }
     function saveFinderTags() {
         // FileView.setText with atomicWrites writes a unique temp file and renames it: no argv size limit and
@@ -580,6 +618,9 @@ Scope {
         finderTagFilter = "";
         finderNavigate(dirPath || home);
     }
+    // Like Spotlight and the Dock: programs from Downloads etc. are asked about first
+    readonly property string openScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
+    function openFile(path) { Quickshell.execDetached(["bash", openScript, path]); }
     function closeFinder() { finderOpen = false; }
     function toggleFinder(dirPath) { if (finderOpen) closeFinder(); else openFinder(dirPath); }
     function startFinderCur(path) {
@@ -598,11 +639,15 @@ Scope {
     }
     function finishFinderCur(token, path, text) {
         if (token !== root.fnCurToken) return;
-        root.finderCurItems = DockLogic.parseFolderListing(text, path);
+        var items = DockLogic.parseFolderListing(text, path);
+        root.finderCurItems = items.slice(0, root.fnCurMax);
+        root.finderCurNote = root.listingNote(text, items.length, root.fnCurMax);
     }
     function finishFinderPar(token, path, text) {
         if (token !== root.fnParToken) return;
-        root.finderParentItems = DockLogic.parseFolderListing(text, path);
+        var items = DockLogic.parseFolderListing(text, path);
+        root.finderParentItems = items.slice(0, root.fnParMax);
+        root.finderParNote = root.listingNote(text, items.length, root.fnParMax);
     }
     function finderRefreshParent() {
         // Only scan the parent folder when its Miller column is actually laid out. A narrow Finder window
@@ -626,7 +671,7 @@ Scope {
             property int runToken: 0
             property string targetPath: ""
             // %Y (not %y) reports the type of a symlink target, so symlinked folders stay folders.
-            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k2,2 -k3,3f | head -n 120", "sh", targetPath]
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null && [ -r . ] || { echo '!unreadable'; exit 0; }; find . -maxdepth 1 -mindepth 1 ! -name '.*' -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k2,2 -k3,3f | head -n \"$2\"", "sh", targetPath, root.fnCurMax + 1]
             stdout: StdioCollector { onStreamFinished: root.finishFinderCur(fnCurJob.runToken, fnCurJob.targetPath, text) }
         }
     }
@@ -636,7 +681,7 @@ Scope {
             id: fnParJob
             property int runToken: 0
             property string targetPath: ""
-            command: ["sh", "-c", "cd \"$1\" 2>/dev/null || exit 0; find . -maxdepth 1 -mindepth 1 -xtype d -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k3,3f | head -n 80", "sh", targetPath]
+            command: ["sh", "-c", "cd \"$1\" 2>/dev/null && [ -r . ] || { echo '!unreadable'; exit 0; }; find . -maxdepth 1 -mindepth 1 ! -name '.*' -xtype d -printf '%T@\\t%Y\\t%f\\n' 2>/dev/null | sort -t\"$(printf '\\t')\" -k3,3f | head -n \"$2\"", "sh", targetPath, root.fnParMax + 1]
             stdout: StdioCollector { onStreamFinished: root.finishFinderPar(fnParJob.runToken, fnParJob.targetPath, text) }
         }
     }
@@ -693,7 +738,7 @@ Scope {
                             Text {
                                 x: 24; anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: I18n.tr("Finder") + " \u2014 " + (root.finderTagFilter ? ("Tag: " + root.finderTagFilter) : root.finderDir)
+                                text: I18n.tr("Finder") + " \u2014 " + (root.finderTagFilter ? (I18n.tr("Tag: ") + root.tagName(root.finderTagFilter)) : root.finderDir)
                                 color: root.darkMode ? "#FFFFFF" : "#1D1D1F"
                                 font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 14; font.weight: Font.DemiBold
                             }
@@ -742,11 +787,11 @@ Scope {
                                     Text { textFormat: Text.PlainText; text: I18n.tr("Favorites"); color: root.muted; font.pixelSize: 10; font.weight: Font.DemiBold }
                                     Repeater {
                                         model: [
-                                            { label: "Home", path: root.home },
-                                            { label: "Desktop", path: root.home + "/Desktop" },
-                                            { label: "Documents", path: root.home + "/Documents" },
-                                            { label: "Downloads", path: root.home + "/Downloads" },
-                                            { label: "Pictures", path: root.home + "/Pictures" }
+                                            { label: I18n.tr("Home"), path: root.home },
+                                            { label: I18n.tr("Desktop"), path: root.home + "/Desktop" },
+                                            { label: I18n.tr("Documents"), path: root.home + "/Documents" },
+                                            { label: I18n.tr("Downloads"), path: root.home + "/Downloads" },
+                                            { label: I18n.tr("Pictures"), path: root.home + "/Pictures" }
                                         ]
                                         delegate: Rectangle {
                                             id: favR; required property var modelData
@@ -767,7 +812,7 @@ Scope {
                                             Row {
                                                 x: 8; anchors.verticalCenter: parent.verticalCenter; spacing: 7
                                                 Rectangle { width: 8; height: 8; radius: 4; anchors.verticalCenter: parent.verticalCenter; color: tagF.modelData.color }
-                                                Text { textFormat: Text.PlainText; text: tagF.modelData.name; color: root.finderTagFilter === tagF.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 11 }
+                                                Text { textFormat: Text.PlainText; text: I18n.tr(tagF.modelData.name); color: root.finderTagFilter === tagF.modelData.id ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 11 }
                                             }
                                             MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { root.finderTagFilter = root.finderTagFilter === tagF.modelData.id ? "" : tagF.modelData.id; root.finderSelected = null; } }
                                         }
@@ -793,6 +838,7 @@ Scope {
                                 ListView {
                                     anchors.fill: parent; anchors.margins: 6
                                     model: root.finderParentItems
+                                    footer: ListingNote { text: root.finderParNote }
                                     delegate: Rectangle {
                                         id: pColR; required property var modelData
                                         width: ListView.view.width; height: 26; radius: 6
@@ -811,6 +857,7 @@ Scope {
                                 ListView {
                                     anchors.fill: parent; anchors.margins: 6
                                     model: shownCurItems
+                                    footer: ListingNote { text: root.finderTagFilter === "" ? root.finderCurNote : "" }
                                     delegate: Rectangle {
                                         id: cColR; required property var modelData
                                         readonly property bool sel: root.finderSelected && root.finderSelected.path === modelData.path
@@ -845,7 +892,7 @@ Scope {
                                             onClicked: root.finderSelected = cColR.modelData
                                             onDoubleClicked: {
                                                 if (cColR.modelData.isDir) root.finderNavigate(cColR.modelData.path);
-                                                else Quickshell.execDetached(["xdg-open", cColR.modelData.path]);
+                                                else root.openFile(cColR.modelData.path);
                                             }
                                         }
                                     }
@@ -923,7 +970,7 @@ Scope {
                                                 onClicked: {
                                                     var s = root.finderSelected; if (!s) return;
                                                     var aid = qaBtn.modelData.id;
-                                                    if (aid === "open") { if (s.isDir) root.finderNavigate(s.path); else Quickshell.execDetached(["xdg-open", s.path]); }
+                                                    if (aid === "open") { if (s.isDir) root.finderNavigate(s.path); else root.openFile(s.path); }
                                                     else if (aid === "ql" && root.hub && root.hub.quickLook) root.hub.quickLook.openPath(s.path);
                                                     else if (aid === "markup" && root.hub && root.hub.capture) { root.closeFinder(); root.hub.capture.openMarkup(s.path); }
                                                     else if (aid === "share") root.shareFile(s.path);

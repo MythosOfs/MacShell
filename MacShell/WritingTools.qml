@@ -40,6 +40,7 @@ Scope {
 
     property bool open: false
     property bool clientReady: false
+    property bool clientRetried: false     // one restart per request while the panel is open, see client.onExited
     property var pendingMsgs: []
     property int reqSeq: 0
     property int activeId: 0
@@ -153,6 +154,7 @@ Scope {
         if (open) return;
         reset();
         openScreen = focusedScreen();
+        clientRetried = false;
         open = true;
         ensureClient();
         sendClient({ op: "prewarm", id: ++reqSeq });
@@ -229,6 +231,8 @@ Scope {
             if (!root.open) return;
             if (root.selectionId === 0 || msg.id === undefined || Number(msg.id) !== root.selectionId) return;
             selectionTimeout.stop();
+            selectionId = 0;
+            clientRetried = false;
             selectionSource = String(msg.source || "");
             sourceText = String(msg.text || "");
             if (msg.error === "too-long") {
@@ -278,7 +282,11 @@ Scope {
     }
 
     function startRewrite() {
-        if (!sourceText) { errorText = I18n.tr("Select text in an app first."); return; }
+        if (!sourceText) {
+            if (selectionId !== 0) return;         // still being read: the answer starts the chosen mode
+            errorText = I18n.tr("Select text in an app first.");
+            return;
+        }
         if (sourceText.length > maxText) { errorText = tooLongText; return; }
         if (mode === "custom" && instruction.trim().length === 0) {
             errorText = I18n.tr("Please enter an instruction.");
@@ -310,9 +318,20 @@ Scope {
         var lua = 'hl.dsp.send_shortcut({ mods = "' + mods + '", key = "v" })';
         var legacy = mods + ", V, activewindow";
         closePanel();
+        // The user's own clipboard comes back once the paste is done (not a password manager's entry, that never goes to
+        // a file). If the paste was refused the result stays on the clipboard, ready for a paste by hand.
         Quickshell.execDetached(["sh", "-c",
+            'umask 077; t=; old=; types=$(wl-paste --list-types 2>/dev/null) || types=; ' +
+            'has() { printf "%s\\n" "$types" | grep -qxF -- "$1"; }; ' +
+            'if [ -n "$types" ] && ! has x-kde-passwordManagerHint; then ' +
+            '  for w in text/uri-list "text/plain;charset=utf-8" UTF8_STRING text/plain image/png; do if has "$w"; then t=$w; break; fi; done; ' +
+            '  [ -n "$t" ] || t=$(printf "%s\\n" "$types" | head -n 1); ' +
+            '  old=$(mktemp "${XDG_RUNTIME_DIR:-/tmp}/writing-tools.XXXXXX") && wl-paste --no-newline --type "$t" > "$old" 2>/dev/null || t=; ' +
+            'fi; ' +
+            'paste() { hyprctl dispatch "$1" 2>/dev/null | grep -qx ok; }; ' +
             'printf %s "$1" | wl-copy; sleep 0.28; ' +
-            'hyprctl dispatch "$2" >/dev/null 2>&1 || hyprctl dispatch "$3" >/dev/null 2>&1',
+            'if { paste "$2" || paste "$3"; } && [ -n "$t" ]; then sleep 1; wl-copy --type "$t" < "$old"; fi; ' +
+            '[ -z "$old" ] || rm -f -- "$old"',
             "sh", text, lua, legacy]);
     }
 
@@ -322,6 +341,16 @@ Scope {
         stdinEnabled: true
         stdout: SplitParser { onRead: line => root.handleLine(line) }
         onExited: {
+            // The panel was opened while the previous client was ending: start a new one and keep what it did not take.
+            if (root.open && !root.clientRetried && (root.selectionId !== 0 || root.pendingMsgs.length > 0)) {
+                root.clientRetried = true;
+                root.clientReady = false;
+                root.pendingMsgs = root.pendingMsgs.filter(function (m) { return m.op !== "selection"; });
+                if (root.selectionId !== 0) root.requestSelection();
+                else client.running = true;
+                return;
+            }
+            if (root.open && root.selectionId !== 0) root.errorText = I18n.tr("Could not read the selection.");
             rewriteTimeout.stop();
             selectionTimeout.stop();
             root.activeId = 0;

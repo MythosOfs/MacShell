@@ -278,8 +278,8 @@ Item {
         if (ed.readOnly) return;
         var pos = edit.cursorPosition;
         if (edit.selectionStart !== edit.selectionEnd) {
-            edit.remove(edit.selectionStart, edit.selectionEnd);
             pos = edit.selectionStart;
+            edit.remove(pos, edit.selectionEnd);
         }
         var b = lineBounds(lineAtOffset(pos));
         var before = edit.text.slice(b.start, pos);
@@ -292,8 +292,6 @@ Item {
         var ins = "\n" + indent + extra;
         edit.insert(pos, ins);
         edit.cursorPosition = pos + ins.length;
-        edit.selectionStart = edit.cursorPosition;
-        edit.selectionEnd = edit.cursorPosition;
     }
 
     function toggleComment() {
