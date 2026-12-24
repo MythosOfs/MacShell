@@ -24,6 +24,7 @@ Scope {
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property bool darkMode: dock ? dock.darkMode : true
+    readonly property string dangerLight: "#B3140A"     // red text on the light glass (the dark theme's reds are too pale there)
     readonly property int iconSize: dock ? Math.max(32, Math.min(128, Math.round(dock.desktopIconSize || 48))) : 48
     readonly property string home: Quickshell.env("HOME")
     property string xdgDesktop: ""
@@ -41,6 +42,8 @@ Scope {
     property bool useStacks: false          // macOS Desktop Stacks
     property string stackGroupBy: "kind"    // "kind" | "date"
     property var activeStack: null          // expanded stack object { stackName, stackItems }
+    property string activeStackScreen: ""   // the monitor it was opened on
+    function openStack(it, screenName) { activeStackScreen = screenName; activeStack = it; }
     readonly property var items: DesktopWidgets.buildDesktopStacks(rawItems, useStacks, stackGroupBy, stackNow)
     // the "now" that date stacks sort by (a bare Date.now() in the binding never re-evaluated): moved on only when a file
     // crosses its 24 h / 7 day line, so the stacks regroup on their own without rebuilding the layout every tick.
@@ -67,6 +70,25 @@ Scope {
     Timer { id: stackClock; onTriggered: root.stackTick() }
     onUseStacksChanged: stackTick()
     onStackGroupByChanged: stackTick()
+    FileView {
+        id: stackFile
+        path: root.home + "/.config/macshell/desktop-stacks.json"
+        blockWrites: true
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: root.loadStacks(text())
+    }
+    function loadStacks(text) {
+        var s = null;
+        try { s = JSON.parse(text); } catch (e) {}
+        useStacks = !!s && s.useStacks === true;
+        stackGroupBy = s && s.groupBy === "date" ? "date" : "kind";
+    }
+    function setStacks(use, groupBy) {
+        useStacks = use; stackGroupBy = groupBy; activeStack = null;
+        stackFile.setText(JSON.stringify({ useStacks: use, groupBy: groupBy }));
+    }
     property var places: ({})               // "screen::name" → { x, y }
     property bool anySheetOpen: false
     property bool desktopMenuOpen: false
@@ -158,7 +180,9 @@ Scope {
     // the Dock's footprint on a screen (null when it is off or on another monitor), and the strip the top bar takes
     function dockRect(screenName, screenW, screenH) {
         var d = dock;
-        if (!d || !d.dockEnabled || (d.monitor && d.monitor !== "" && d.monitor !== screenName)) return null;
+        if (!d || !d.dockEnabled) return null;
+        var mon = d.effectiveMonitor !== undefined ? d.effectiveMonitor : d.monitor;   // a pinned Dock moves on when its monitor is unplugged
+        if (mon && mon !== screenName) return null;
         var pos = d.dockPosition || "bottom";
         var dh = Math.max(76, d.bgHeight || 88);
         if (pos === "left") {
@@ -650,6 +674,26 @@ Scope {
         for (var n in byName) m[positionKey(screenName, n)] = byName[n];
         places = m; savePlaces();
     }
+    // a renamed icon keeps its place on every monitor, its colour, symbol and emoji; what an earlier file of the new name left is dropped
+    function itemRenamed(src, dst) {
+        var from = src.split("/").pop(), to = dst.split("/").pop(), m = {};
+        for (var k in places) {
+            var cut = k.indexOf("::"), prefix = cut < 0 ? "" : k.substring(0, cut + 2), name = k.substring(prefix.length);
+            if (name === from) m[prefix + to] = places[k];
+            else if (name !== to) m[k] = places[k];
+        }
+        places = m; savePlaces();
+        function moved(map) {
+            var o = {};
+            for (var p in map) if (p === src) o[dst] = map[p]; else if (p !== dst) o[p] = map[p];
+            return o;
+        }
+        folderColors = moved(folderColors); colorFile.setText(JSON.stringify(folderColors));
+        folderGlyphs = moved(folderGlyphs); glyphFile.setText(JSON.stringify(folderGlyphs));
+        folderEmoji = moved(folderEmoji); emojiFile.setText(JSON.stringify(folderEmoji));
+        // the icon takes its new name now, not at the rescan: under the old one it would jump to a free cell first
+        rawItems = rawItems.map(function (it) { return it.path === src ? Object.assign({}, it, { name: to, path: dst }) : it; });
+    }
     readonly property string folderScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-folder.sh")).replace(/^file:\/\//, ""))
     // a .desktop on the Desktop can come from anywhere (a download, an archive): open-path.sh runs it only from a
     // trusted location or after the user confirms what it will run, never blindly
@@ -670,11 +714,11 @@ Scope {
         root.rescanSoon();
         if (host && host.ctxOverlay) host.ctxOverlay.beginRename({ name: n, path: root.dir + "/" + n, isDir: true });
     }
-    // dropping one icon onto another makes a folder holding both, the way macOS does
-    function combine(aPath, bPath) {
+    // dropping one icon (a stack: all its files) onto another makes a folder holding both, the way macOS does
+    function combine(paths, target) {
         Quickshell.execDetached(["sh", "-c",
-            "d=\"$1\"; a=\"$2\"; b=\"$3\"; n=\"$d/New Folder\"; i=2; while [ -e \"$n\" ]; do n=\"$d/New Folder $i\"; i=$((i+1)); done; "
-            + "mkdir \"$n\" && mv \"$a\" \"$b\" \"$n\"/", "sh", root.dir, aPath, bPath]);
+            "d=\"$1\"; shift; n=\"$d/New Folder\"; i=2; while [ -e \"$n\" ]; do n=\"$d/New Folder $i\"; i=$((i+1)); done; "
+            + "mkdir -- \"$n\" && mv -- \"$@\" \"$n\"/", "sh", root.dir].concat(paths, [target]));
         rescan.restart();
     }
     function moveInto(srcPath, folderPath) { moveMany([srcPath], folderPath); }
@@ -686,6 +730,9 @@ Scope {
     // icons that have just been thrown away: hidden at once (the folder is only re-read a moment later)
     property var trashHidden: ({})
     Timer { id: trashHiddenClear; interval: 1800; onTriggered: root.trashHidden = ({}) }
+    function isTrashHidden(it) {
+        return DesktopWidgets.expandStacks([it]).every(function (f) { return trashHidden[f.path] === true; });
+    }
     function trash(path) { trashMany([path]); }
     function trashInfoPath(path) { return String(path).split("/").map(encodeURIComponent).join("/"); }
     function trashMany(paths) {
@@ -699,8 +746,8 @@ Scope {
             'mkdir -p "$files" "$info"',
             'while [ $# -ge 2 ]; do',
             '  f="$1"; uri="$2"; shift 2',
-            '  [ -e "$f" ] || continue',
-            '  if gio trash "$f" 2>/dev/null && [ ! -e "$f" ]; then continue; fi',
+            '  [ -e "$f" ] || [ -L "$f" ] || continue',   // -L: a link whose target is gone
+            '  if gio trash "$f" 2>/dev/null && [ ! -e "$f" ] && [ ! -L "$f" ]; then continue; fi',
             '  b=$(basename -- "$f"); stem="$b"; ext=""; case "$b" in *.*) stem="${b%.*}"; ext=".${b##*.}";; esac',
             '  n="$b"; i=2; while [ -e "$files/$n" ] || [ -e "$info/$n.trashinfo" ]; do n="$stem $i$ext"; i=$((i+1)); done',
             '  if mv -- "$f" "$files/$n" 2>/dev/null; then',
@@ -839,6 +886,13 @@ Scope {
                 var pm = root.takePendingMenu(modelData.name);
                 if (pm) dctx.show(pm.item, pm.x, pm.y);
             }
+            // unplugged with its menu, a sheet or a drag open: nothing else would clear the shared flags, and the desktop menu stays blocked
+            Component.onDestruction: {
+                if (dctx.open) root.desktopMenuOpen = false;
+                if (sheetOpen) root.anySheetOpen = false;
+                if (dragActive) root.dragActive = false;
+                if (!Quickshell.screens.some(function (sc) { return sc && sc.name === root.activeStackScreen; })) root.activeStack = null;
+            }
             WlrLayershell.namespace: "macdesktop"
             WlrLayershell.layer: WlrLayer.Bottom
             WlrLayershell.keyboardFocus: (emojiSheetL.open && !root.picking)
@@ -872,6 +926,7 @@ Scope {
             readonly property var ctxOverlay: ctxL.item
             readonly property bool ctxSheetOpen: !!ctxOverlay && ctxOverlay.sheetOpen
             readonly property bool sheetOpen: ctxSheetOpen || previewSheetL.open || picSheetL.open || glyphSheetL.open || emojiSheetL.open
+            readonly property bool stackOpen: root.activeStack !== null && !!modelData && root.activeStackScreen === modelData.name
             onSheetOpenChanged: root.anySheetOpen = sheetOpen
             onDragActiveChanged: root.dragActive = dragActive
             function closeSheets() { if (ctxOverlay) ctxOverlay.closeSheets(); previewSheetL.open = false; picSheetL.open = false; glyphSheetL.open = false; emojiSheetL.open = false; }
@@ -974,21 +1029,22 @@ Scope {
                 updateTrashArmOff();
                 dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
                 if (moved.length === 0) return;
+                var paths = DesktopWidgets.expandStacks(moved).map(function (it) { return it.path; });
                 // let go over the Dock's Trash: only now are the dragged icons thrown away
                 if (overTrash) {
                     flyToTrash(moved, dx, dy, px, py);
-                    root.trashMany(moved.map(function (it) { return it.path; }));
+                    root.trashMany(paths);
                     return;
                 }
                 // let go over any Dock app icon: open the dragged files with that application
                 if (overAppKey !== "" && root.dock && root.dock.dropFilesOnApp) {
-                    root.dock.dropFilesOnApp(overAppKey, moved.map(function (it) { return it.path; }));
+                    root.dock.dropFilesOnApp(overAppKey, paths);
                     return;
                 }
                 var target = iconAt(px, py);
-                if (target && root.isSelected(target.path)) target = null;
-                if (target && target.isDir) { root.moveMany(moved.map(function (it) { return it.path; }), target.path); return; }
-                if (target && moved.length === 1) { root.combine(moved[0].path, target.path); return; }
+                if (target && (target.isStack || root.isSelected(target.path))) target = null;
+                if (target && target.isDir) { root.moveMany(paths, target.path); return; }
+                if (target && moved.length === 1) { root.combine(paths, target.path); return; }
 
                 var layout = {}, k;
                 for (k in layoutMap) layout[k] = layoutMap[k];
@@ -1049,6 +1105,7 @@ Scope {
                     property bool ignoring: false         // the press landed on a widget: the desktop does nothing (no menu, no selection)
 
                     onPressed: mouse => {
+                        root.activeStack = null;
                         ignoring = !!w.modelData && root.pointOverWidget(mouse.x, mouse.y, w.modelData.name);
                         if (ignoring) {
                             // on a widget the desktop does nothing, except offering its settings
@@ -1086,7 +1143,7 @@ Scope {
                             w.dragDY = mouse.y - py;
                             var t = w.iconAt(mouse.x, mouse.y);
                             w.updateTrashArm(mouse.x, mouse.y);
-                            w.dropPath = (t && !root.isSelected(t.path) && (t.isDir || root.selectionCount === 1)) ? t.path : "";
+                            w.dropPath = (t && !t.isStack && !root.isSelected(t.path) && (t.isDir || root.selectionCount === 1)) ? t.path : "";
                         } else {
                             w.marqueeActive = true;
                             w.mqX0 = px; w.mqY0 = py; w.mqX1 = mouse.x; w.mqY1 = mouse.y;
@@ -1110,7 +1167,7 @@ Scope {
                     onDoubleClicked: mouse => {
                         if (ignoring || mouse.button !== Qt.LeftButton || addMode) return;
                         var it = w.iconAt(mouse.x, mouse.y);
-                        if (it && it.isStack) { root.activeStack = it; return; }
+                        if (it && it.isStack) { root.openStack(it, w.modelData.name); return; }
                         if (it) root.openItem(it);
                     }
                 }
@@ -1132,7 +1189,7 @@ Scope {
                 // Expanded Desktop Stack overlay
                 Rectangle {
                     id: deskStackPop
-                    visible: root.activeStack !== null
+                    visible: w.stackOpen
                     z: 45
                     anchors.centerIn: parent
                     width: Math.min(parent.width - 60, 420)
@@ -1140,6 +1197,7 @@ Scope {
                     radius: 18
                     color: root.darkMode ? Qt.rgba(0.11, 0.11, 0.13, 0.94) : Qt.rgba(0.97, 0.97, 0.98, 0.96)
                     border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                    MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }   // a click on the panel itself must not reach the desktop, which closes it
                     Column {
                         id: deskStackCol
                         anchors.fill: parent; anchors.margins: 14; spacing: 8
@@ -1212,7 +1270,7 @@ Scope {
                                      y: Math.max(0, w.height - root.cellH - 96 - Math.floor(i / 6) * 12) };
                         }
                         readonly property bool moving: w.dragActive && selected
-                        visible: place !== null && root.trashHidden[modelData.path] !== true
+                        visible: place !== null && !root.isTrashHidden(modelData)
                         x: (place ? place.x : 0) + (moving ? w.dragDX : 0)
                         y: (place ? place.y : 0) + (moving ? w.dragDY : 0)
                         Behavior on x { enabled: !icon.moving; NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
@@ -1312,6 +1370,9 @@ Scope {
                                          { t: "Use Stacks", k: "stacks", checked: a.useStacks },
                                          { t: "Group Stacks By: %1", arg: a.stackGroupBy === "date" ? "Date" : "Kind", k: "stackmode" },
                                          { t: "sep" }, { t: "Desktop Settings\u2026", k: "settings" }, { t: "Change Wallpaper\u2026", k: "wallpaper" }];
+                        // a stack is no file: nothing to rename, copy, share or colour
+                        if (a.selectedItems().some(function (x) { return x.isStack; }))
+                            return [{ t: "Open", k: "open" }, { t: "sep" }, { t: "Move to Trash", k: "trash", danger: true }];
                         var m = [{ t: "Open", k: "open" }];
                         if (a.selectionCount <= 1) { m.push({ t: "Quick Preview", k: "ql" }); m.push({ t: "Rename\u2026", k: "rename" }); }
                         if (hasDir) { m.push({ t: "sep" }); m.push({ t: "colors" }); m.push({ t: "Folder Icon\u2026", k: "glyph" }); m.push({ t: "Folder Emoji\u2026", k: "emoji" }); }
@@ -1333,16 +1394,18 @@ Scope {
                     function run(k) {
                         var a = dctx.app, it = dctx.item, sel = a.selectedItems();
                         if (k === "open" && it) {
-                            if (it.isStack) a.activeStack = it;
-                            else { for (var i = 0; i < sel.length; i++) a.openItem(sel[i]); }
+                            for (var i = 0; i < sel.length; i++) {
+                                if (sel[i].isStack) a.openStack(sel[i], w.modelData.name);
+                                else a.openItem(sel[i]);
+                            }
                         }
                         else if (k === "ql" && it) {
                             if (a.hub && a.hub.quickLook && !it.isStack) a.hub.quickLook.openPath(it.path);
                             else if (it.kind === "Image") picSheetL.begin(it);
                             else previewSheetL.begin(it);
                         }
-                        else if (k === "stacks") { a.useStacks = !a.useStacks; a.activeStack = null; }
-                        else if (k === "stackmode") { a.stackGroupBy = a.stackGroupBy === "kind" ? "date" : "kind"; a.activeStack = null; }
+                        else if (k === "stacks") a.setStacks(!a.useStacks, a.stackGroupBy);
+                        else if (k === "stackmode") a.setStacks(a.useStacks, a.stackGroupBy === "kind" ? "date" : "kind");
                         else if (k === "rename" && it) w.ctxOverlay.beginRename(it);
                         else if (k === "link") w.ctxOverlay.beginLink();
                         else if (k === "settings" && a.dock) a.dock.openPrefs("dock");
@@ -1357,7 +1420,7 @@ Scope {
                         else if (k === "share" && it && a.hub && a.hub.eco) a.hub.eco.shareFile(it.path);
                         else if (k === "trash" && it) {
                             w.flyToTrash(sel, 0, 0, dctx.clickX, dctx.clickY);      // the same fly-into-the-Trash as a drag and drop
-                            a.trashMany(sel.map(function (s) { return s.path; }));
+                            a.trashMany(DesktopWidgets.expandStacks(sel).map(function (s) { return s.path; }));
                         }
                         else if (k === "newfolder") a.newFolder(w);
                         else if (k === "wallpaper" && a.dock) a.dock.openPrefs("wallpaper");
@@ -1936,7 +1999,7 @@ Scope {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
                             text: I18n.tr("Remove Emoji")
-                            color: "#FF6A5F"
+                            color: root.darkMode ? "#FF6A5F" : root.dangerLight
                             font.family: root.fam; font.weight: Font.Medium; font.pixelSize: Math.max(10, Math.round(13 * emojiSheet.k))
                         }
                         MouseArea { id: rmMa; anchors.fill: parent; hoverEnabled: true; enabled: removeBtn.live; onClicked: emojiSheet.apply("") }

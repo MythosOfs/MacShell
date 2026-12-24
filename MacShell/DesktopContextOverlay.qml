@@ -183,7 +183,7 @@ PanelWindow {
                             text: (mrow.modelData.checked ? "\u2713 " : "")
                                   + (mrow.modelData.arg !== undefined ? I18n.tr(mrow.modelData.t).arg(I18n.tr(mrow.modelData.arg)) : I18n.tr(mrow.modelData.t))
                             color: mMa.containsMouse ? "white"
-                                   : (mrow.modelData.danger ? "#FF453A" : (menu.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)))
+                                   : (mrow.modelData.danger ? (menu.dark ? "#FF453A" : ov.app.dangerLight) : (menu.dark ? Qt.rgba(1, 1, 1, 0.92) : Qt.rgba(0, 0, 0, 0.86)))
                             font.family: ov.app.fam; font.pixelSize: Math.max(9, Math.round(13 * menu.k))
                         }
                         MouseArea {
@@ -252,16 +252,20 @@ PanelWindow {
             // source really went away: `mv -n` exits 0 even when it refused, and a silent refusal looked like a lost rename.
             Process {
                 id: renameProc
+                property string src: ""
+                property string dst: ""
                 readonly property string script: 'if [ -e "$2" ] || [ -L "$2" ]; then exit 3; fi; '
                                                  + 'mv -n -T -- "$1" "$2" || exit 4; '
                                                  + 'if [ -e "$1" ] || [ -L "$1" ]; then exit 4; fi'
                 function start(src, dst) {
+                    renameProc.src = src; renameProc.dst = dst;
                     command = ["sh", "-c", script, "sh", src, dst];
                     running = true;
                 }
                 onExited: (code, status) => {
                     if (code === 0) {
                         renameSheet.open = false;
+                        ov.app.itemRenamed(src, dst);
                         ov.app.rescanSoon();
                         return;
                     }
@@ -295,7 +299,7 @@ PanelWindow {
                 visible: renameSheet.error !== ""
                 textFormat: Text.PlainText
                 text: renameSheet.error
-                color: "#FF453A"
+                color: ov.app.darkMode ? "#FF453A" : ov.app.dangerLight
                 elide: Text.ElideRight
                 font.family: ov.app.fam; font.pixelSize: Math.max(9, Math.round(11 * renameSheet.k))
             }
@@ -395,7 +399,7 @@ PanelWindow {
                 width: linkSheet.width - 2 * x - addBtn.width - Math.round(10 * linkSheet.k)
                 textFormat: Text.PlainText
                 text: linkSheet.error
-                color: "#FF6A5F"
+                color: ov.app.darkMode ? "#FF6A5F" : ov.app.dangerLight
                 font.family: ov.app.fam; font.pixelSize: Math.max(9, Math.round(12 * linkSheet.k))
                 elide: Text.ElideRight
             }

@@ -93,6 +93,13 @@ function buildDesktopStacks(items, enabled, groupBy, nowMs) {
     return out;
 }
 
+// the real files behind a list of icons: a stack is no folder on disk, only the files it holds exist
+function expandStacks(items) {
+    var out = [];
+    for (var i = 0; i < items.length; i++) out = out.concat(items[i].isStack ? items[i].stackItems : [items[i]]);
+    return out;
+}
+
 // preserve previously fetched stock quotes when a fetch fails or only returns a subset.
 function mergeStockQuotes(prev, rawText) {
     var out = {};
