@@ -1209,8 +1209,12 @@ Scope {
             else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
         }
         while (barCtx.lazyIds.notifToasts.count > 4) {
-            var oldT = barCtx.lazyIds.notifToasts.get(barCtx.lazyIds.notifToasts.count - 1).nid;
-            barCtx.lazyIds.notifToasts.remove(barCtx.lazyIds.notifToasts.count - 1);
+            // the oldest one goes, but a critical one or one being answered only when there is nothing else
+            var last = barCtx.lazyIds.notifToasts.count - 1, drop = last;
+            while (drop >= 0 && (barCtx.lazyIds.notifToasts.get(drop).urgency === 2 || barCtx.lazyIds.notifToasts.get(drop).nid === barCtx.notifReplyNid)) drop--;
+            if (drop < 0) drop = last;
+            var oldT = barCtx.lazyIds.notifToasts.get(drop).nid;
+            barCtx.lazyIds.notifToasts.remove(drop);
             barCtx.notifClearReply(oldT);
         }
         if (countUnread) {
