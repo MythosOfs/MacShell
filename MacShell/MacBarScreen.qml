@@ -491,14 +491,13 @@ Scope {
                     property string spAppCat: ""
                     // action panel (Ctrl+K / Alt+Return / right click / Tab): actions for the selected result, walked with Up/Down
                     property bool spActionOpen: false
+                    property var spActionTarget: null       // result the panel was opened on: rows landing meanwhile must not change it
                     property var spEmojiForActions: null    // the emoji grid row a right click asked actions for
                     property int spActionSel: 0
                     property string spActionArmed: ""      // id of a destructive action waiting for a second Return
                     readonly property var spActionItems: {
                         if (!spActionOpen) return [];
-                        var it = spResults[Math.min(spSel, Math.max(0, spResults.length - 1))];
-                        if (spMode === "emoji") it = spEmojiForActions;
-                        return spotActionsFor(it);
+                        return spotActionsFor(spMode === "emoji" ? spEmojiForActions : spActionTarget);
                     }
                     // footer hints: what the keys do right now
                     readonly property var spFooterHints: {
@@ -525,7 +524,31 @@ Scope {
                                             : (spMode === "clip" ? barRef.clipFiltered(spQuery)
                                             : (spMode === "emoji" ? barRef.emojiItems(spQuery, emCat)
                                             : (spQuery.trim() === "" ? [] : barRef.scopedItems(spQuery, spScope))))
+                    // the row the user moved to keeps the selection while providers add rows above it; "" = nothing chosen, stay on the top hit
+                    property string spSelKey: ""
+                    property bool spFollowing: false
+                    onSpSelChanged: { if (!spFollowing) spSelKey = spSel > 0 ? spRowKey(spResults[spSel]) : ""; }
+                    onSpResultsChanged: { spFollowRow(); }
+                    function spRowKey(it) {
+                        if (!it) return "";
+                        if (Array.isArray(it)) return "e:" + it[0];
+                        if (spMode === "clip") return "c:" + it.id;
+                        if (it.card && it.card.kind) return "card:" + it.card.kind;
+                        if (it.filePath || it.path) return "p:" + (it.filePath || it.path);
+                        return "t:" + (it.glyph || "") + "|" + (it.icon || "") + "|" + (it.title || "");
+                    }
+                    function spFollowRow() {
+                        if (spSelKey === "" || spResults.length === 0 || spRowKey(spResults[spSel]) === spSelKey) return;
+                        for (var i = 0; i < spResults.length; i++) {
+                            if (spRowKey(spResults[i]) !== spSelKey) continue;
+                            spFollowing = true; spSel = i; spFollowing = false;
+                            return;
+                        }
+                        spSelKey = spRowKey(spResults[Math.min(spSel, spResults.length - 1)]);
+                    }
                     onSpQueryChanged: {
+                        spSelKey = "";
+                        if (spActionOpen) spCloseActions();
                         barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope));
                         if (spMode === "home") {
                             barScreenshotSearch.request = barRef.isScreenshotQuery(spQuery) ? spQuery : "";
@@ -601,10 +624,11 @@ Scope {
                     }
                     function spOpenActions() {
                         if (spResults.length === 0) return;
-                        if (spMode === "emoji") spEmojiForActions = spResults[Math.min(spSel, spResults.length - 1)];
+                        spActionTarget = spResults[Math.min(spSel, spResults.length - 1)];
+                        if (spMode === "emoji") spEmojiForActions = spActionTarget;
                         spActionSel = 0; spActionArmed = ""; spActionOpen = true;
                     }
-                    function spCloseActions() { spActionOpen = false; spActionSel = 0; spActionArmed = ""; }
+                    function spCloseActions() { spActionOpen = false; spActionTarget = null; spActionSel = 0; spActionArmed = ""; }
                     function spToggleActions() { if (spActionOpen) spCloseActions(); else spOpenActions(); }
                     function spMoveAction(d) {
                         var n = spActionItems.length;
