@@ -33,8 +33,9 @@ get_state() {
     fi
 }
 
+# Returns only when the instance went away between its "ready" and this call: the caller looks again.
 lock_now() {
-    exec qs -c MacLock ipc call lockscreen lock
+    qs -c MacLock ipc call lockscreen lock && exit 0
 }
 
 state=$(get_state)
@@ -46,6 +47,9 @@ while :; do
     case "$state" in
         ready)
             lock_now
+            [ "$tries" -lt 60 ] || break
+            state=$(get_state)
+            tries=$((tries + 1))
             ;;
         busy)
             # Already locked or currently entering the lock; don't start a competing locker.

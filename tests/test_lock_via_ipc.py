@@ -99,6 +99,16 @@ class LockViaIpcStateTest(unittest.TestCase):
         self.assertTrue(any(c.endswith("lockscreen lock") for c in calls), calls)
         self.assertNotIn("-c MacLock", calls, "ready must not start a second daemon")
 
+    def test_instance_gone_between_ready_and_lock_starts_a_fresh_one(self) -> None:
+        qs = self.bin / "qs"
+        qs.write_text(qs.read_text(encoding="utf-8").replace(
+            "esac\n", f'  *"lockscreen lock") [ -e "{self.base}/second" ] || {{ touch "{self.base}/second"; exit 255; }} ;;\nesac\n'),
+            encoding="utf-8")
+        rc, calls = self.run_script("ready\n\nready\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual([c for c in calls if not c.endswith("state")],
+                         ["-c MacLock ipc call lockscreen lock", "-c MacLock", "-c MacLock ipc call lockscreen lock"])
+
     def test_busy_does_nothing(self) -> None:
         rc, calls = self.run_script("busy\n")
         self.assertEqual(rc, 0)
