@@ -8,7 +8,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const read = (f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8");
+const read = (f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8").replaceAll(" as Process)", ")");   // a QML cast, no JavaScript
 function braced(src, at) {
     let i = src.indexOf("{", at) + 1;
     for (let depth = 1; depth > 0; i++) depth += src[i] === "{" ? 1 : src[i] === "}" ? -1 : 0;
@@ -125,10 +125,10 @@ test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never o
             writeFileSync(file, text);
             const writes = [];
             const c = vm.createContext({ console: { warn() {} }, text: () => text, iconSize: 48, settingKeys: ["iconSize"], lastSavedSettings: "", settingsReady: false,
-                settingsBlocked: false, saveWaiting: false, dockStyle: "blur", settingsStore: { path: file, setText: (s) => writes.push(s) }, Qt: { resolvedUrl: (u) => u },
-                settingsBackupL: { item: null, setSource(url, props) { assert.equal(url, "SettingsBackup.qml"); this.item = { running: true }; Object.assign(c, props); } },
+                settingsBlocked: false, saveWaiting: false, dockStyle: "blur", settingsStore: { path: file, setText: (s) => writes.push(s) }, settingsBackupL: { item: null, set active(on) { if (on) this.item = { running: false }; } },
                 saveTimer: { restart() { c.saveSettings(); } }, applySettings(o) { if (o.iconSize) c.iconSize = o.iconSize; } });
             c.root = c;
+            Object.assign(c, vm.runInContext("(" + src.match(/settingsBackupL\.setSource\(Qt\.resolvedUrl\("SettingsBackup\.qml"\), (\{.*?\})\)/)[1] + ")", c));
             vm.runInContext(fns(src, ["saveSettings", "protectSettings"]) + "\nfunction loaded() {" + braced(store, store.indexOf("onLoaded:")) + "}", c);
             c.loaded();
             return { c, writes };
@@ -137,7 +137,7 @@ test("R13b-5: an unreadable Dock settings.json is kept byte for byte and never o
         const { c, writes } = load(broken);
         assert.equal(c.settingsReady, true, "the Dock still starts");
         assert.equal(c.settingsBackupL.item?.running, true);
-        assert.equal(c.path, file);
+        assert.equal(c.store.path, file);
         c.saveSettings();
         assert.deepEqual(writes, [], "no save before the copy exists");
         const argv = vm.runInContext(proc.match(/command: (\[[\s\S]*?\])\n/)[1], c);

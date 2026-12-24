@@ -3776,10 +3776,10 @@ Scope {
     property bool saveWaiting: false         // a change came in while blocked
     function protectSettings() {
         settingsBlocked = true;
-        if (settingsBackupL.item) settingsBackupL.item.running = true;
-        else settingsBackupL.setSource(Qt.resolvedUrl("SettingsBackup.qml"), { owner: root, saveTimer: saveTimer, path: store.path, who: "macbar" });
+        settingsBackupL.active = true;
+        if (settingsBackupL.item) (settingsBackupL.item as Process).running = true;
     }
-    Loader { id: settingsBackupL }
+    Loader { id: settingsBackupL; active: false; Component.onCompleted: settingsBackupL.setSource(Qt.resolvedUrl("SettingsBackup.qml"), { owner: root, saveTimer: saveTimer, store: store, who: "macbar" }) }
 
     function saveSettings() {
         saveWaiting = settingsBlocked;

@@ -9,7 +9,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 import vm from "node:vm";
 
-const read = (f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8");
+const read = (f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8").replaceAll(" as Process)", ")");   // a QML cast, no JavaScript
 const bar = read("MacBar.qml"), backupQml = read("SettingsBackup.qml"), cc = read("ControlCenterPanel.qml"), hub = read("MacBarHubBackend.qml"), visual = read("WidgetVisual.qml"), widget = read("PlayerWidget.qml");
 const MenuBar = vm.createContext({});
 vm.runInContext(read("MenuBar.js").replace(/^\s*\.(pragma|import).*$/gm, ""), MenuBar);
@@ -125,9 +125,10 @@ function settings(content, error, backupCode) {
     const log = [], view = bar.slice(bar.indexOf("id: store\n"));
     const ctx = { FileViewError, FileView: {}, settingKeys: ["a"], a: 1, console: { warn() { } }, text: () => content ?? "",
                   settingsBlocked: false, saveWaiting: false, storeWriteBusy: false, savingSettings: false, lastSavedSettings: "", storeWritePending: false,
-                  Qt: { resolvedUrl: (u) => u }, settingsBackupL: { item: null, setSource(url, props) { assert.equal(url, "SettingsBackup.qml"); Object.assign(ctx, props); log.push("backup"); } }, saveTimer: { restart() { log.push("retry"); ctx.saveSettings(); } },
+                  settingsBackupL: { active: false, item: { set running(v) { if (v) log.push("backup"); } } }, saveTimer: { restart() { log.push("retry"); ctx.saveSettings(); } },
                   storeWriteGuardT: { restart() { } }, store: { setText() { log.push("write"); } }, mergeSettings() { log.push("merge"); } };
     ctx.root = ctx;
+    Object.assign(ctx, value(ctx, /settingsBackupL\.setSource\(Qt\.resolvedUrl\("SettingsBackup\.qml"\), (\{.*?\})\)/.exec(bar)[1]));
     for (const f of ["protectSettings", "saveSettings"]) fn(ctx, bar, f);
     if (error === undefined) run(ctx, block(view, "onLoaded:"))();
     else run(ctx, block(view, "onLoadFailed:"), "error")(error);
@@ -151,7 +152,7 @@ test("R13b-5: a good, empty or missing file is saved right away", () => {
 test("R13b-5: the backup command keeps the bytes, once per content, and fails for a missing file", () => {
     const dir = mkdtempSync(join(tmpdir(), "c2-")), path = join(dir, "settings.json");
     try {
-        const argv = value({ path }, /command: (\[.*\])/.exec(backupQml)[1]);
+        const argv = value({ store: { path } }, /command: (\[.*\])/.exec(backupQml)[1]);
         const backup = () => execFileSync(argv[0], argv.slice(1), { stdio: "ignore" });
         writeFileSync(path, "{broken");
         backup(); backup();
