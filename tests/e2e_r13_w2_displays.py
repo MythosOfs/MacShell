@@ -148,6 +148,8 @@ def d5_draft(ctx, sc):
     restart(ctx, {"modes": {"DP-1": ON, "DP-2": dict(ON, mode="1920x1080@60.00", position="2200x0"), "WAYLAND-1": OFF}})
     time.sleep(2)
     saved = lambda: json.loads(config("macshell/displays.json").read_text()).get("profiles") or []
+    move = ctx.inp.move                                     # the virtual pointer spans both outputs (2200 + 1920 px)
+    ctx.inp.move = lambda x, y: move(x * 2560 / 4120, y)
     surf = open_pane(ctx, "displays")
     sc.shot("displays-overlap-top", box(surf))
     replace_text(ctx, surf, 609, 436, "Desk")
