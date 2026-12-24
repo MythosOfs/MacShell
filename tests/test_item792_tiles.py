@@ -48,5 +48,46 @@ class WifiPasswordTest(unittest.TestCase):
         self.assertEqual(out, {"before": True, "text": "geheim12", "focus": True, "empty": "geheim12"})
 
 
+class RealStateTest(unittest.TestCase):
+    def setUp(self):
+        self.box = Sandbox(self)
+        self.box.stub("notify-send", "")
+
+    def switch_on(self, prop, js="after(4000, () => done({ on: bar.%s }))"):
+        return self.box.bar(f"bar.{prop} = true; " + js.replace("%s", prop))
+
+    def test_night_shift_goes_off_when_hyprsunset_keeps_failing(self):
+        self.box.stub("hyprsunset", "exit 1")
+        self.assertEqual(self.switch_on("nightOn"), {"on": False})
+        self.assertEqual(len(self.box.calls("hyprsunset")), 2, "one restart")
+        self.assertEqual(len(self.box.calls("notify-send")), 1)
+
+    def test_night_shift_goes_off_without_hyprsunset(self):
+        (self.box.bin / "hyprsunset").write_text("#!/nonexistent/interpreter\n")
+        (self.box.bin / "hyprsunset").chmod(0o755)
+        self.assertEqual(self.switch_on("nightOn"), {"on": False})
+        self.assertEqual(len(self.box.calls("notify-send")), 1)
+
+    def test_killed_hyprsunset_comes_back_once(self):
+        self.box.stub("hyprsunset", "exec sleep 1000")
+        out = self.switch_on("nightOn", """after(500, () => { sh("pkill -x sleep"); after(2500, () =>
+            proc.createObject(t, { command: ["pgrep", "-c", "-r", "R,S", "-x", "sleep"], fn: n => done({ on: bar.%s, n: n }) })); })""")
+        self.assertEqual(out, {"on": True, "n": "1"})
+        self.assertEqual(self.box.calls("notify-send"), [])
+
+    def test_colour_temperature_change_is_no_failure(self):
+        self.box.stub("hyprsunset", "exec sleep 1000")
+        out = self.switch_on("nightOn", """after(500, () => { bar.nightTemp = 3000; after(1500, () => { bar.nightTemp = 3500;
+            after(1500, () => done({ on: bar.%s })); }); })""")
+        self.assertEqual(out, {"on": True})
+        self.assertEqual([c.split()[-1] for c in self.box.calls("hyprsunset")][1:], ["3000", "3500"])
+        self.assertEqual(self.box.calls("notify-send"), [])
+
+    def test_keep_awake_goes_off_when_the_inhibitor_fails(self):
+        self.box.stub("systemd-inhibit", "exit 1")
+        self.assertEqual(self.switch_on("keepAwake"), {"on": False})
+        self.assertEqual(len(self.box.calls("notify-send")), 1)
+
+
 if __name__ == "__main__":
     unittest.main()

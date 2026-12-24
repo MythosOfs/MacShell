@@ -2920,10 +2920,30 @@ Scope {
     function setFocusMode(id, isAuto) { var b = root.hubBackend(); return b ? b.setFocusMode(id, isAuto) : undefined; }
     property bool nightOn: false
     property bool nightRestart: false
+    // The process behind a switch (R13d-10): an unplanned end restarts it once, after that the switch goes off and says so.
+    // A command that cannot start only reports runningChanged, never exited.
+    component SwitchProcess: Process {
+        id: sp
+        property bool wanted: false
+        property bool paused: false
+        property bool retried: false
+        property string label: ""
+        signal gaveUp()
+        property var retry: Timer { interval: 1000 }
+        running: wanted && !paused && !retry.running
+        onWantedChanged: retried = false
+        onRunningChanged: {
+            if (running || !wanted || paused || retry.running) return;
+            if (!retried) { retried = true; retry.restart(); return; }
+            Quickshell.execDetached(["notify-send", "-a", "macbar", label, I18n.tr("%1 is not running").arg(command[0])]);
+            Qt.callLater(sp.gaveUp);
+        }
+    }
     // nightRestart stops hyprsunset; it starts again with the new temperature once the old one has exited (BUG-017: dropped
     // and set again in one go, the start came while the old process was still stopping and was lost)
-    Process { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; running: root.nightOn && !root.nightRestart
-              onExited: root.nightRestart = false }
+    SwitchProcess { id: nightProc; command: ["hyprsunset", "-t", String(root.nightTemp)]; wanted: root.nightOn; paused: root.nightRestart
+              onExited: root.nightRestart = false
+              label: I18n.tr("Night Shift"); onGaveUp: root.nightOn = false }
     // a new command only applies to the next start: restart hyprsunset once the Colour Temperature slider settles
     onNightTempChanged: nightTempApply.restart()
     Timer {
@@ -2932,6 +2952,8 @@ Scope {
         onTriggered: if (nightProc.running) root.nightRestart = true
     }
     property bool keepAwake: false
+    SwitchProcess { command: ["systemd-inhibit", "--what=idle:sleep", "--who=macbar", "--why=Keep Awake", "sleep", "infinity"]; wanted: root.keepAwake
+              label: I18n.tr("Keep Awake"); onGaveUp: root.keepAwake = false }
     function mi(label, shortcut, run) { return { kind: "item", label: label, shortcut: shortcut || "", run: run }; }
     function mc(label, run) { return { kind: "item", label: label, shortcut: "", run: run, confirm: true }; }
     function ico(item, g) { item.glyph = g; return item; }

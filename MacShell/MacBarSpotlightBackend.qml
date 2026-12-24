@@ -101,11 +101,6 @@ Scope {
         running: barCtx.settingsReady && (barCtx.focusAutoActive || FocusModes.hasAnySchedule(barCtx.focusProfiles))
         onTriggered: evaluateFocusSchedules()
     }
-    Process {
-        id: awakeProc
-        command: ["systemd-inhibit", "--what=idle:sleep", "--who=macbar", "--why=Keep Awake", "sleep", "infinity"]
-        running: barCtx.keepAwake
-    }
 
     // ═════════════ MENUS ═════════════
     function msep() { return { kind: "sep" }; }
