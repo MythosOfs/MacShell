@@ -363,8 +363,8 @@ Scope {
         onRunningChanged: if (running) startedMs = Date.now()
         stdout: StdioCollector {
             onStreamFinished: {
-                // read before the last action was done: the old state. The action's own sync reads again
-                if (hubDiscordProc.startedMs <= barCtx.lastDiscordActMs || discordToggleProc.running) return;
+                // read before the last action was done: the old state, read again
+                if (hubDiscordProc.startedMs <= barCtx.lastDiscordActMs || discordToggleProc.running) { hubSyncT.restart(); return; }
                 try {
                     var o = JSON.parse(text.trim());
                     if (o && typeof o === "object" && !o.error) { barCtx.discordCtlState = o; barCtx.applyDiscord(); }
