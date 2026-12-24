@@ -891,16 +891,20 @@ Scope {
         }
     }
     function setFocusMode(id, isAuto) {
-        var nextId = String(id || "");
+        var nextId = String(id || ""), back = !!isAuto && nextId === "";
+        if (back) nextId = barCtx.focusBeforeAuto;              // the schedule is over: the Focus set by hand before it, or none
         var prevProf = barCtx.activeFocusProfile;
         var nextProf = nextId !== "" ? FocusModes.findProfile(barCtx.focusProfiles, nextId) : null;
         if (nextId !== "" && !nextProf) nextProf = FocusModes.findProfile(barCtx.focusProfiles, "dnd");
         var resolvedId = nextProf ? nextProf.id : "";
         if (!isAuto) {
             var schedNow = FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date());
-            barCtx.focusManualOverride = (resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
+            barCtx.focusManualOverride = (schedNow === "" || resolvedId === schedNow) ? "" : (resolvedId === "" ? ("off:" + schedNow) : resolvedId);
+            barCtx.focusOverrideAt = Date.now();
         }
-        barCtx.focusAutoActive = !!isAuto && resolvedId !== "";
+        if (!isAuto || back) barCtx.focusBeforeAuto = "";
+        else if (!barCtx.focusAutoActive) barCtx.focusBeforeAuto = barCtx.focusActiveId;
+        barCtx.focusAutoActive = !!isAuto && !back;
         if (barCtx.focusActiveId !== resolvedId) barCtx.focusActiveId = resolvedId;
         var on = resolvedId !== "";
         if (barCtx.dnd !== on) barCtx.dnd = on;
@@ -960,7 +964,7 @@ Scope {
         barCtx.lockClockMaterial = "glass"; barCtx.lockClockIntensity = 0.6; barCtx.lockClockTint = "#FFFFFF"; barCtx.lockClockDate = "long"; barCtx.lockClockScope = "both";
         barCtx.autoContrast = true; barCtx.recordMicSource = ""; barCtx.recordSystemAudio = false;
         barCtx.notifDnd = false; barCtx.dnd = false; barCtx.nightOn = false; barCtx.keepAwake = false;
-        barCtx.focusActiveId = ""; barCtx.focusProfiles = FocusModes.defaultProfiles(); barCtx.spotlightActions = []; barCtx.spotlightQuicklinks = []; barCtx.spotlightSnippets = [];
+        barCtx.focusActiveId = ""; barCtx.focusProfiles = FocusModes.defaultProfiles(); barCtx.focusPrevWallpaper = ""; barCtx.focusAutoActive = false; barCtx.focusBeforeAuto = ""; barCtx.focusManualOverride = ""; barCtx.focusOverrideAt = 0; barCtx.spotlightActions = []; barCtx.spotlightQuicklinks = []; barCtx.spotlightSnippets = [];
         barCtx.kbRepeatRate = 35; barCtx.kbRepeatDelay = 250; barCtx.mouseSens = 0; barCtx.mouseNatural = false; barCtx.tpNatural = true; barCtx.tpTap = true; barCtx.tpDwt = true; barCtx.tpScroll = 0.7;
     }
     function notifReplyChip(id, text) {

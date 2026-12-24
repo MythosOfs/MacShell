@@ -78,6 +78,9 @@ Scope {
     }
     function evaluateFocusSchedules() {
         var want = FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date());
+        // the choice made by hand counts until its schedule has ended once, also while the shell was off or asleep
+        for (var t = Date.now(), n = 0; barCtx.focusManualOverride !== "" && t > barCtx.focusOverrideAt; t -= 60000)
+            if (++n > 1440 || FocusModes.scheduledProfileId(barCtx.focusProfiles, new Date(t)) === "") barCtx.focusManualOverride = "";
         if (want === "") {
             barCtx.focusManualOverride = "";
             if (barCtx.focusAutoActive && barCtx.focusActiveId !== "") barCtx.setFocusMode("", true);
@@ -90,7 +93,7 @@ Scope {
     Timer {
         id: focusSchedTimer
         interval: 60000; repeat: true; triggeredOnStart: true
-        running: barCtx.settingsReady && FocusModes.hasAnySchedule(barCtx.focusProfiles)
+        running: barCtx.settingsReady && (barCtx.focusAutoActive || FocusModes.hasAnySchedule(barCtx.focusProfiles))
         onTriggered: evaluateFocusSchedules()
     }
     Process {

@@ -38,6 +38,7 @@ ShellRoot {
     Component { id: proc; Process { id: p; property var fn; running: true
         stdout: StdioCollector { onStreamFinished: p.fn(text.trim()) } } }
     function run() {
+        bar.spotlightBackend();      // ShellMain's module stage 4 loads it
         %s
     }
     Component.onCompleted: when(() => bar.settingsReady, () => after(50, run))

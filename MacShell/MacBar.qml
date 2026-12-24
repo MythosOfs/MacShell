@@ -910,9 +910,12 @@ Scope {
     property var spotlightSnippets: []        // text snippets for "snip <name>": [{ name, text }]
     property string focusActiveId: ""        // "" = off, or profile id from focusProfiles
     property var focusProfiles: FocusModes.defaultProfiles()
-    property string focusPrevWallpaper: ""
-    property bool focusAutoActive: false
-    property string focusManualOverride: ""
+    // saved too, so a restart during a Focus still knows what to go back to
+    property string focusPrevWallpaper: ""       // picture or video from before the Focus wallpaper
+    property bool focusAutoActive: false         // the schedule switched the active Focus on
+    property string focusBeforeAuto: ""          // the Focus set by hand that the schedule replaced
+    property string focusManualOverride: ""      // chosen by hand during a schedule: a profile id or "off:<scheduled id>"
+    property real focusOverrideAt: 0             // when (epoch ms)
     property var otherConnections: []
     property string keyboardLayout: "EN"      // two-letter label shown in the bar
     property var kbLayouts: []                // configured layouts of the main keyboard: [{ code, name }]
@@ -943,7 +946,7 @@ Scope {
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
         "txEnabled", "txSource", "txMode", "txLanguage", "txAutoPaste", "txNano",
-        "barAutoHide", "globalMenuEnabled", "liveActivities", "mediaIsland", "quickPlaylists", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
+        "barAutoHide", "globalMenuEnabled", "liveActivities", "mediaIsland", "quickPlaylists", "barRightOrder", "barItemModes", "clockStyle", "clockFlashSep", "clockAnnounce", "trayBlocked", "energyModeShow", "focusActiveId", "focusProfiles", "focusPrevWallpaper", "focusAutoActive", "focusBeforeAuto", "focusManualOverride", "focusOverrideAt", "spotlightActions", "spotlightQuicklinks", "spotlightSnippets",
         "kbRepeatRate", "kbRepeatDelay", "mouseSens", "mouseNatural", "tpNatural", "tpTap", "tpDwt", "tpScroll"]
     // Optional bar widgets; tray and Spotlight use their existing showTray/showSearch settings.
     property var barWidgets: ["appleMenu", "appMenus", "workspaces", "volume", "keyboard", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"]
@@ -3786,7 +3789,10 @@ Scope {
             case "txLanguage": root.txLanguage = v; break; case "txAutoPaste": root.txAutoPaste = v; break; case "txNano": root.txNano = v; break; case "barAutoHide": root.barAutoHide = v; break;
             case "globalMenuEnabled": root.globalMenuEnabled = v; break; case "liveActivities": root.liveActivities = v; break; case "mediaIsland": root.mediaIsland = v; break; case "quickPlaylists": root.quickPlaylists = v; break; case "barRightOrder": root.barRightOrder = v; break; case "barItemModes": root.barItemModes = v; break;
             case "clockStyle": root.clockStyle = v; break; case "clockFlashSep": root.clockFlashSep = v; break; case "clockAnnounce": root.clockAnnounce = v; break; case "trayBlocked": root.trayBlocked = v; break;
-            case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break; case "spotlightActions": root.spotlightActions = v; break;
+            case "energyModeShow": root.energyModeShow = v; break; case "focusActiveId": root.focusActiveId = v; break; case "focusProfiles": root.focusProfiles = v; break;
+            case "focusPrevWallpaper": root.focusPrevWallpaper = v; break; case "focusAutoActive": root.focusAutoActive = v; break; case "focusBeforeAuto": root.focusBeforeAuto = v; break;
+            case "focusManualOverride": root.focusManualOverride = v; break; case "focusOverrideAt": root.focusOverrideAt = v; break;
+            case "spotlightActions": root.spotlightActions = v; break;
             case "spotlightQuicklinks": root.spotlightQuicklinks = v; break; case "spotlightSnippets": root.spotlightSnippets = v; break; case "kbRepeatRate": root.kbRepeatRate = v; break; case "kbRepeatDelay": root.kbRepeatDelay = v; break;
             case "mouseSens": root.mouseSens = v; break; case "mouseNatural": root.mouseNatural = v; break; case "tpNatural": root.tpNatural = v; break; case "tpTap": root.tpTap = v; break;
             case "tpDwt": root.tpDwt = v; break; case "tpScroll": root.tpScroll = v; break;
@@ -3857,6 +3863,8 @@ Scope {
         if (!Array.isArray(root.trayBlocked)) root.trayBlocked = [];
         root.quickPlaylists = MenuBar.normalizeQuickPlaylists(root.quickPlaylists);
         if (root.notifDnd && root.focusActiveId === "") root.focusActiveId = "dnd";
+        // settings from before focusAutoActive was saved: a Focus with a schedule was most likely started by it
+        if (barObj && barObj.focusAutoActive === undefined && root.activeFocusProfile) root.focusAutoActive = root.activeFocusProfile.schedule.enabled;
         root.settingsReady = true;
         inputApplyT.restart();
         if (root.tvMode) root.ensureTvModeDock();
