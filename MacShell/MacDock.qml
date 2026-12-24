@@ -499,7 +499,25 @@ Scope {
     onWindowCaptureChanged: scheduleRebuild()
     onShowRecentAppsChanged: scheduleRebuild()
 
+    // An unreadable settings.json is copied to settings.json.corrupt-<time> before anything is saved over it;
+    // without that copy the Dock runs on defaults but writes nothing.
+    property bool settingsBlocked: false
+    property bool saveWaiting: false         // a change came in while blocked
+    function protectSettings() { settingsBlocked = true; settingsBackup.running = true; }
+    Process {
+        id: settingsBackup
+        command: ["sh", "-c", "for b in \"$1\".corrupt-*; do cmp -s -- \"$b\" \"$1\" && exit 0; done; cp -p -- \"$1\" \"$1.corrupt-$(date +%Y%m%dT%H%M%S)\"", "sh", settingsStore.path]
+        onExited: code => {
+            console.warn("macdock: settings.json is unreadable, " + (code === 0 ? "kept as settings.json.corrupt-*" : "backup failed, settings are not saved"));
+            if (code !== 0) return;
+            root.settingsBlocked = false;
+            if (root.saveWaiting) saveTimer.restart();
+        }
+    }
+
     function saveSettings() {
+        saveWaiting = settingsBlocked;
+        if (settingsBlocked) return;
         var o = {};
         for (var i = 0; i < settingKeys.length; i++) {
             var k = settingKeys[i];
@@ -547,11 +565,17 @@ Scope {
         printErrors: false
         onLoaded: {
             root.lastSavedSettings = text();
-            try { root.applySettings(JSON.parse(text())); } catch (err) { }
+            var o = null;
+            try { o = JSON.parse(text()); } catch (err) { }
+            if (o && typeof o === "object") root.applySettings(o);
+            else if (text().trim() !== "") root.protectSettings();
             root.settingsReady = true;
             if (root.dockStyle === "liquid") root.startGlass();
         }
-        onLoadFailed: root.settingsReady = true
+        onLoadFailed: error => {
+            if (error !== FileViewError.FileNotFound) root.protectSettings();
+            root.settingsReady = true;
+        }
     }
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 

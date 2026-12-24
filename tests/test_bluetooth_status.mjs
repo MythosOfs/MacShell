@@ -9,7 +9,7 @@ const iconFor = () => "bluetooth";
 
 const devices = [
     { address: "AA:AA", name: "Speaker", connected: false, paired: true, bonded: true, batteryAvailable: false, battery: 0 },
-    { address: "BB:BB", name: "Buds", connected: true, paired: false, bonded: true, batteryAvailable: true, battery: 80 },
+    { address: "BB:BB", name: "Buds", connected: true, paired: false, bonded: true, batteryAvailable: true, battery: 0.8 },
     { address: "CC:CC", name: " ", deviceName: "CC:CC", connected: false, paired: false, bonded: false, batteryAvailable: false, battery: 0 },
 ];
 
@@ -20,6 +20,10 @@ assert.deepEqual(BM.entries(devices, iconFor).map(d => [d.mac, d.name, d.connect
     ["AA:AA", "Speaker", false, true, ""],
     ["CC:CC", "CC:CC", false, false, ""],       // blank alias falls back to the device name/address
 ]);
+
+// Quickshell reports the battery as 0.0-1.0
+for (const [battery, bat] of [[0, "0"], [0.005, "1"], [0.85, "85"], [1, "100"], [null, ""], [undefined, ""]])
+    assert.equal(BM.entries([{ ...devices[1], battery }], iconFor)[0].bat, bat, String(battery));
 
 // bluetoothd stopped: the service model is empty
 assert.equal(BM.connectedCount([]), 0);

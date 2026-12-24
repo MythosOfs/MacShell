@@ -325,6 +325,7 @@ class BlueZMonitor:
 
 
 def get_bt_audio_devices():
+    """Audio devices, connected ones first; None if BlueZ did not answer (which says nothing about the connections)."""
     if not bt_hardware_ready():
         return []
     raw = run_cmd(
@@ -341,7 +342,7 @@ def get_bt_audio_devices():
         timeout=0.6,
     )
     if not raw:
-        return []
+        return None
 
     devices = []
     try:
@@ -388,7 +389,7 @@ def get_bt_audio_devices():
                 }
             )
     except Exception:
-        pass
+        return None
     devices.sort(key=lambda d: (not d["connected"], not d["paired"], d["name"]))
     return devices
 
@@ -607,58 +608,40 @@ def build_samsung_spp_packet(msg_id: int, payload: bytes) -> bytes:
     return b"\xFD" + header + body + struct.pack("<H", crc) + b"\xDD"
 
 
-def send_samsung_spp_async(mac: str, msg_id: int, payload: bytes, preferred_ch: int = 27):
-    """Transmit Samsung SPP packet in a detached background fork with Samsung manager handshake."""
-    if not mac or not bt_hardware_ready() or not hasattr(socket, "AF_BLUETOOTH"):
-        return
-    try:
-        pid = os.fork()
-    except Exception:
-        return
-    if pid > 0:
-        # Reap the intermediate child at once: a long-lived caller must not collect a zombie per packet.
-        try:
-            os.waitpid(pid, 0)
-        except OSError:
-            pass
-        return
-    try:
-        os.setsid()
-        if os.fork() > 0:
-            os._exit(0)
-    except Exception:
-        os._exit(0)
+def send_samsung_spp_async(mac: str, msg_id: int, payload: bytes, preferred_ch: int = 27) -> bool:
+    """Transmit a Samsung SPP packet after the manager handshake; True once it went out.
 
-    try:
-        # Manager registration handshake (MsgId 0x88 = 136): ClientType=1 (Wearable App), IsSamsung=1, SdkVer=34 (0x22)
-        handshake_pkt = build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
-        pkt = build_samsung_spp_packet(msg_id, payload)
-        channels = [preferred_ch] + [c for c in (27, 20, 10, 11, 2, 1, 5, 3, 4) if c != preferred_ch]
-        for ch in channels:
-            s = None
-            try:
-                s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
-                s.settimeout(0.8)
-                s.connect((mac, ch))
-                # Send manager registration handshake first so the earbuds unlock Samsung host controls
-                s.sendall(handshake_pkt)
-                time.sleep(0.04)
-                # Send the actual feature command
-                s.sendall(pkt)
-                time.sleep(0.06)
-                s.close()
-                if ch != preferred_ch:
-                    save_state_merged({"rfcommChannel": ch})
-                break
-            except Exception:
-                if s:
-                    try:
-                        s.close()
-                    except Exception:
-                        pass
-    except Exception:
-        pass
-    os._exit(0)
+    Blocks up to 0.8 s per dead channel: the shell starts every command detached, so nobody waits for it."""
+    if not mac or not bt_hardware_ready() or not hasattr(socket, "AF_BLUETOOTH"):
+        return False
+    # Manager registration handshake (MsgId 0x88 = 136): ClientType=1 (Wearable App), IsSamsung=1, SdkVer=34 (0x22)
+    handshake_pkt = build_samsung_spp_packet(0x88, bytes([0x01, 0x01, 0x22]))
+    pkt = build_samsung_spp_packet(msg_id, payload)
+    channels = [preferred_ch] + [c for c in (27, 20, 10, 11, 2, 1, 5, 3, 4) if c != preferred_ch]
+    for ch in channels:
+        s = None
+        try:
+            s = socket.socket(socket.AF_BLUETOOTH, socket.SOCK_STREAM, socket.BTPROTO_RFCOMM)
+            s.settimeout(0.8)
+            s.connect((mac, ch))
+            # Send manager registration handshake first so the earbuds unlock Samsung host controls
+            s.sendall(handshake_pkt)
+            time.sleep(0.04)
+            # Send the actual feature command
+            s.sendall(pkt)
+            time.sleep(0.06)
+            s.close()
+        except Exception:
+            if s:
+                try:
+                    s.close()
+                except Exception:
+                    pass
+            continue
+        if ch != preferred_ch:
+            save_state_merged({"rfcommChannel": ch})
+        return True
+    return False
 
 
 def send_via_daemon(kind: str, val) -> bool:
@@ -677,52 +660,72 @@ def send_via_daemon(kind: str, val) -> bool:
         return False
 
 
-def dispatch_hardware_cmd(st: dict, kind: str, val):
-    if not bt_hardware_ready():
-        return
-    if send_via_daemon(kind, val):
-        return
-    mac = st.get("selectedMac", "")
-    pref_ch = int(st.get("rfcommChannel", 1) or 1)
-    if not mac:
-        for d in get_bt_audio_devices():
-            if d["connected"]:
-                mac = d["mac"]
-                st["selectedMac"] = mac
-                save_state_merged({"selectedMac": mac})
-                break
-    if not mac:
-        return
+NOISE_BYTES = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
+EQ_BYTES = {"Normal": 0x00, "Bass Boost": 0x01, "Soft": 0x02, "Dynamic": 0x03, "Clear": 0x04, "Treble Boost": 0x05}
 
+
+def connected_audio_device():
+    return next((d for d in get_bt_audio_devices() or [] if d["connected"]), None)
+
+
+def dispatch_hardware_cmd(dev, kind: str, val) -> bool:
+    """Send a command to the connected earbuds; False if it cannot have reached them."""
+    if not dev or match_driver(dev["name"], load_drivers())["brand"].lower() != "samsung":
+        return False     # the packets are Samsung's own protocol
+    client_args = None
     if kind == "noise":
-        mode_map = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
-        send_samsung_spp_async(mac, 0x78, bytes([mode_map.get(val, 0x01)]), pref_ch)
-        if command_exists("GalaxyBudsClient"):
-            _spawn_detached(["GalaxyBudsClient", "--set-noise-control", str(val)])
+        if val not in NOISE_BYTES:
+            return False
+        msg_id, payload = 0x78, bytes([NOISE_BYTES[val]])
+        client_args = ["GalaxyBudsClient", "--set-noise-control", val]
     elif kind == "eq":
-        eq_map = {
-            "Normal": 0x00,
-            "Bass Boost": 0x01,
-            "Soft": 0x02,
-            "Dynamic": 0x03,
-            "Clear": 0x04,
-            "Treble Boost": 0x05,
-        }
-        send_samsung_spp_async(mac, 0x86, bytes([eq_map.get(val, 0x03)]), pref_ch)
-        if command_exists("GalaxyBudsClient"):
-            _spawn_detached(["GalaxyBudsClient", "--set-equalizer", str(val)])
+        if val not in EQ_BYTES:
+            return False
+        msg_id, payload = 0x86, bytes([EQ_BYTES[val]])
+        client_args = ["GalaxyBudsClient", "--set-equalizer", val]
     elif kind == "touch":
         # 0x00 = All touch gestures disabled (Locked); 0x01 = All touch gestures enabled (Unlocked)
-        touch_byte = 0x00 if val else 0x01
-        send_samsung_spp_async(mac, 0x90, bytes([touch_byte] * 7), pref_ch)
-    elif kind == "latency":
-        send_samsung_spp_async(mac, 0x87, bytes([0x01 if val else 0x00]), pref_ch)
+        msg_id, payload = 0x90, bytes([0x00 if val else 0x01] * 7)
+    else:
+        msg_id, payload = 0x87, bytes([0x01 if val else 0x00])
+    if send_via_daemon(kind, val):
+        return True
+    sent = send_samsung_spp_async(dev["mac"], msg_id, payload, int(load_state().get("rfcommChannel", 1) or 1))
+    if client_args and command_exists("GalaxyBudsClient"):
+        _spawn_detached(client_args)
+        return True     # it may hold the earbuds' channel itself: then our packet fails and its own gets through
+    return sent
+
+
+QUANTUM_CMD = ["pw-metadata", "-n", "settings", "0", "clock.force-quantum"]
+
+
+def set_quantum(value) -> bool:
+    if not command_exists("pw-metadata"):
+        return False
+    try:
+        return subprocess.run(QUANTUM_CMD + [str(value)], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=1.5).returncode == 0
+    except (OSError, subprocess.SubprocessError):
+        return False
+
+
+def sync_quantum(st, devices):
+    """Gaming Mode's quantum applies to every audio device and dies with PipeWire, the saved wish does neither: hold it only
+    while headphones are connected. Any value but our own 256 (or none) belongs to somebody else and stays."""
+    if devices is None or not st.get("lowLatency") or not command_exists("pw-metadata"):
+        return
+    m = re.search(r"key:'clock\.force-quantum' value:'(\d+)'", run_cmd(QUANTUM_CMD, timeout=1.0))
+    connected = any(d["connected"] for d in devices)
+    if m and int(m.group(1)) == (0 if connected else 256):
+        set_quantum(256 if connected else 0)
 
 
 def get_status():
     st = load_state()
     drivers = load_drivers()
     devices = get_bt_audio_devices()
+    sync_quantum(st, devices)
+    devices = devices or []
 
     active_dev = None
     for d in devices:
@@ -839,16 +842,9 @@ def run_daemon():
             unix_server.listen(5)
             unix_server.setblocking(False)
 
-            mode_map = {"off": 0x00, "anc": 0x01, "ambient": 0x02, "adaptive": 0x03}
+            mode_map = NOISE_BYTES
             mode_map_rev = {0x00: "off", 0x01: "anc", 0x02: "ambient", 0x03: "adaptive"}
-            eq_map = {
-                "Normal": 0x00,
-                "Bass Boost": 0x01,
-                "Soft": 0x02,
-                "Dynamic": 0x03,
-                "Clear": 0x04,
-                "Treble Boost": 0x05,
-            }
+            eq_map = EQ_BYTES
             eq_map_rev = {v: k for k, v in eq_map.items()}
 
             rfcomm_sock = None
@@ -937,7 +933,9 @@ def run_daemon():
                         state_mtime = current_mtime
                     if bt_due:
                         target_dev = None
-                        for d in get_bt_audio_devices():
+                        found = get_bt_audio_devices()
+                        sync_quantum(st, found)
+                        for d in found or []:
                             if d["connected"] and re.search(r"buds|galaxy|samsung", d["name"], re.I):
                                 target_dev = d
                                 break
@@ -1195,6 +1193,16 @@ def run_daemon():
             pass
 
 
+def run_command(kind, key, val):
+    """Save the wish only after it took effect, and say which value holds now."""
+    dev = connected_audio_device()
+    ok = dispatch_hardware_cmd(dev, kind, val)
+    if kind == "latency" and dev:
+        ok = set_quantum(256 if val else 0) or ok     # PipeWire's half works with any headphones
+    st = save_state_merged({key: val}) if ok else load_state()
+    print(json.dumps({"ok": ok, key: st.get(key)}))
+
+
 def main():
     cmd = sys.argv[1] if len(sys.argv) > 1 else "status"
 
@@ -1203,43 +1211,17 @@ def main():
     elif cmd == "status":
         print(json.dumps(get_status()))
     elif cmd == "set-mode" and len(sys.argv) > 2:
-        mode = sys.argv[2]
-        st = save_state_merged({"noiseControl": mode})
-        dispatch_hardware_cmd(st, "noise", mode)
-        print(json.dumps({"ok": True, "noiseControl": mode}))
+        run_command("noise", "noiseControl", sys.argv[2])
     elif cmd == "set-eq" and len(sys.argv) > 2:
-        preset = sys.argv[2]
-        st = save_state_merged({"eqPreset": preset})
-        dispatch_hardware_cmd(st, "eq", preset)
-        print(json.dumps({"ok": True, "eqPreset": preset}))
+        run_command("eq", "eqPreset", sys.argv[2])
     elif cmd == "toggle-360":
         target = not is_spatial_running() if len(sys.argv) <= 2 else (sys.argv[2] in ("1", "true", "on"))
         set_spatial_360(target)
         save_state_merged({"spatial360": target})
         print(json.dumps({"ok": True, "spatial360": target}))
-    elif cmd == "toggle-touch":
-        if len(sys.argv) <= 2:
-            st = save_state_merged(lambda cur: {"touchLock": not cur.get("touchLock", False)})
-        else:
-            st = save_state_merged({"touchLock": sys.argv[2] in ("1", "true", "on")})
-        target = st["touchLock"]
-        dispatch_hardware_cmd(st, "touch", target)
-        print(json.dumps({"ok": True, "touchLock": target}))
-    elif cmd == "toggle-latency":
-        if len(sys.argv) <= 2:
-            st = save_state_merged(lambda cur: {"lowLatency": not cur.get("lowLatency", False)})
-        else:
-            st = save_state_merged({"lowLatency": sys.argv[2] in ("1", "true", "on")})
-        target = st["lowLatency"]
-        dispatch_hardware_cmd(st, "latency", target)
-        if command_exists("pw-metadata"):
-            q_val = "256" if target else "0"
-            subprocess.Popen(
-                ["pw-metadata", "-n", "settings", "0", "clock.force-quantum", q_val],
-                stdout=subprocess.DEVNULL,
-                stderr=subprocess.DEVNULL,
-            )
-        print(json.dumps({"ok": True, "lowLatency": target}))
+    elif cmd in ("toggle-touch", "toggle-latency"):
+        kind, key = ("touch", "touchLock") if cmd == "toggle-touch" else ("latency", "lowLatency")
+        run_command(kind, key, sys.argv[2] in ("1", "true", "on") if len(sys.argv) > 2 else not load_state().get(key, False))
     elif cmd == "connect" and len(sys.argv) > 2:
         mac = sys.argv[2]
         save_state_merged({"selectedMac": mac})

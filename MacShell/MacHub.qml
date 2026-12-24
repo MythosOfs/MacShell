@@ -821,7 +821,7 @@ Item {
                                                 readonly property real orbD: isCenter ? 70 : 56
                                                 readonly property var val: { var b = barCtx.earbudsState.battery; return b ? (modelData.side < 0 ? b.left : modelData.side > 0 ? b.right : b.case) : null; }
                                                 readonly property bool hasVal: val !== null && val !== undefined
-                                                readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(val))) : (barCtx.earbudsState.connected ? 100 : 0)
+                                                readonly property real pct: hasVal ? Math.max(0, Math.min(100, Number(val))) : 0
 
                                                 // 3D elliptical orbital sweep + continuous water buoyancy + visionOS Z-parallax
                                                 readonly property real clampedOrb: Math.max(0, Math.min(1.08, budsStage.orbitT))
@@ -920,12 +920,14 @@ Item {
                                                     antialiasing: true
                                                     property real rPhase: budsStage.wavePhase
                                                     property real rPct: podNode.pct
-                                                    property bool liveBat: podNode.hasVal || barCtx.earbudsState.connected
+                                                    property bool liveBat: podNode.hasVal
+                                                    property bool idle: !liveBat && !barCtx.earbudsState.connected     // connected without a reading: just the empty track
                                                     property color rCol: budsHeroSlot.modeColor
                                                     property color rCol2: budsHeroSlot.modeColor2
-                                                    onRPhaseChanged: if (!liveBat) requestPaint()
+                                                    onRPhaseChanged: if (idle) requestPaint()
                                                     onRPctChanged: requestPaint()
                                                     onLiveBatChanged: requestPaint()
+                                                    onIdleChanged: requestPaint()
                                                     onRColChanged: requestPaint()
                                                     onRCol2Changed: requestPaint()
                                                     onPaint: {
@@ -949,7 +951,7 @@ Item {
                                                             c.beginPath();
                                                             c.arc(cxR, cyR, rad, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * (rPct / 100));
                                                             c.stroke();
-                                                        } else {
+                                                        } else if (idle) {
                                                             // Dual-tone gradient liquid-light shimmer arc + specular tip jewel
                                                             var a0 = rPhase * (podNode.isCenter ? -0.78 : 0.96) + podNode.modelData.side * 1.4;
                                                             var a1 = a0 + 1.95;
@@ -994,7 +996,7 @@ Item {
                                                         anchors.centerIn: parent
                                                         textFormat: Text.PlainText
                                                         text: (podNode.hasVal || barCtx.earbudsState.connected)
-                                                              ? (podNode.modelData.shortTag + " · " + Math.round(podNode.pct) + "%")
+                                                              ? (podNode.modelData.shortTag + " · " + (podNode.hasVal ? Math.round(podNode.pct) + "%" : "–"))
                                                               : podNode.modelData.fullTag
                                                         color: (podNode.hasVal || barCtx.earbudsState.connected || podMa.containsMouse) ? ccPalCtx.fg : ccPalCtx.fg2
                                                         opacity: (podNode.hasVal || barCtx.earbudsState.connected || podMa.containsMouse) ? 0.96 : 0.80

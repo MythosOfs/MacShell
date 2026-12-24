@@ -13,6 +13,7 @@ Column {
     spacing: 10
     // Editable draft of the arrangement; nothing reaches Hyprland until "Apply".
     property var draft: ({})
+    property var edited: []                 // monitors changed by hand since the last Apply or profile; all others follow the live state
     property bool draftReady: false
     property string selected: ""
     property var guides: []
@@ -37,13 +38,16 @@ Column {
             if (!dispPane.draftReady) dispPane.initDraft();
             else dispPane.mergeNewMonitors();
         }
+        function onPendingLayoutChanged() { if (root.pendingLayout !== null) dispPane.edited = []; }
     }
     function mergeNewMonitors() {
         if (root.monList.length === 0) return;
-        var live = root.monitorLayout(), added = false, o = {}, occupied = [];
+        var live = root.monitorLayout(), o = {}, occupied = [];
         for (var k in draft) {
-            o[k] = draft[k];
-            occupied.push(rectOf2(k, draft[k]));
+            var keep = edited.indexOf(k) >= 0 || !live[k] || (!live[k].enabled && !draft[k].enabled);
+            if (!keep && !live[k].enabled) continue;      // just switched off: placed below like a new one
+            o[k] = keep ? draft[k] : live[k];
+            occupied.push(rectOf2(k, o[k]));
         }
         var right = 0;
         for (var i = 0; i < occupied.length; i++) right = Math.max(right, occupied[i].x + occupied[i].w);
@@ -57,9 +61,8 @@ Column {
             o[nm] = entry;
             occupied.push(r);
             right = Math.max(right, r.x + r.w);
-            added = true;
         }
-        if (added) draft = o;
+        draft = o;
     }
 
     function posOf(entry) {
@@ -77,6 +80,7 @@ Column {
         for (var g in patch) merged[g] = patch[g];
         o[name] = merged;
         draft = o;
+        edited = edited.concat([name]);
     }
     function rectOf(m) {
         var e = entryOf(m.name), p = posOf(e);
@@ -107,6 +111,7 @@ Column {
             occupied.push(rectOf2(n, live[n]));
         }
         draft = o;
+        edited = [];
         draftReady = true;
         if (selected === "") selected = root.monList[0].name;
     }

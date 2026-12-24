@@ -145,6 +145,14 @@ const Gate = loadJs(gateJsSrc);
     assert.equal(st1.active.windows.length, 2);
     assert.deepEqual(plain(st1.inactive).map((s) => s.appClass), ["firefox", "code"]);
 
+    // MS5-7: a parked window belongs to the workspace it was parked on; without an entry (crash) it stays reachable everywhere
+    const stageApps = (ws, mon, origins) => plain(WM.buildStages(clients, mon, ws, {}, origins).inactive).map((s) => s.appClass);
+    assert.deepEqual(stageApps(1, 1, { "0x20": { ws: 2, mon: 1 } }), ["code"]);
+    assert.deepEqual(stageApps(2, 1, { "0x20": { ws: 2, mon: 1 }, "0x30": { ws: 1, mon: 1 } }), ["firefox"]);
+    assert.deepEqual(stageApps(2, 1, {}), ["firefox", "code"]);
+    // workspace 2 moved to another monitor: its parked windows come along instead of vanishing from both strips
+    assert.deepEqual(stageApps(2, 7, { "0x20": { ws: 2, mon: 1 } }), ["firefox"]);
+
     // Merge firefox into kitty's stage via override
     const st2 = WM.buildStages(clients, 1, 1, { "0x10": "app:kitty", "0x11": "app:kitty", "0x20": "app:kitty" });
     assert.equal(st2.active.windows.length, 3);

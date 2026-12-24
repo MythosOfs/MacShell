@@ -320,6 +320,7 @@ function mcEventScopes(name, data, wsNameOf) {
     if (name === "openwindow") return [d[1] || "*"];
     if (name === "closewindow" || name === "changefloatingmode") return [wsNameOf(d[0]) || "*"];
     if (name === "fullscreen" || name === "movewindow" || name === "movewindowv2") return ["*"];
+    if (name.indexOf("moveworkspace") === 0 || name.indexOf("monitoradded") === 0 || name.indexOf("monitorremoved") === 0) return ["*"];     // + v2
     return [];
 }
 
@@ -380,8 +381,11 @@ function buildStages(clients, monId, activeWsId, groupOverrides, parkedOrigin) {
 
         var addr = normAddr(c.address);
         if (!addr) continue;
-        if (isParked && monId !== undefined && monId !== null) {
-            var orig = origins ? origins[addr] : null;
+        var orig = isParked && origins ? origins[addr] : null;
+        if (orig && orig.ws !== undefined && orig.ws !== null) {
+            // parked on another workspace (which may have moved to another monitor meanwhile)
+            if (orig.ws !== activeWsId) continue;
+        } else if (isParked && monId !== undefined && monId !== null) {
             var parkedMon = (orig && orig.mon !== undefined && orig.mon !== null) ? orig.mon : c.monitor;
             if (parkedMon !== undefined && parkedMon !== null && parkedMon !== monId) continue;
         }

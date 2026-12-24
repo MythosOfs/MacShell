@@ -867,7 +867,7 @@ Scope {
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
             readonly property var stageData: root.stageByScreen[modelData.name] || ({ active: null, inactive: [] })
-            readonly property var stages: (stageData.inactive || []).slice(0, 5)
+            readonly property var stages: stageData.inactive || []
             readonly property bool stripOpen: !root.stageAutoHide || edgeHover.hovered || stripHover.hovered
             readonly property bool hasItems: stages.length > 0
 
@@ -893,159 +893,173 @@ Scope {
                 x: stageWin.stripOpen ? 10 : -162
                 anchors.verticalCenter: parent.verticalCenter
                 width: 146
-                height: stageCol.implicitHeight + 16
+                height: stageFlick.height + 16
                 visible: stageWin.hasItems
                 Behavior on x { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
                 HoverHandler { id: stripHover }
 
-                Column {
-                    id: stageCol
+                // five cards at once, the rest by scrolling; the margins leave room for the hovered card and the deck hint
+                Flickable {
+                    id: stageFlick
                     anchors.centerIn: parent
-                    spacing: 14
                     width: parent.width
+                    height: Math.max(0, Math.min(contentHeight, 5 * 98 + 4 * 14 + 12, stageWin.height - 160))
+                    contentHeight: stageCol.implicitHeight + 12
+                    interactive: contentHeight > height
+                    clip: interactive
+                    boundsBehavior: Flickable.StopAtBounds
+                    onContentHeightChanged: returnToBounds()
 
-                    Repeater {
-                        model: stageWin.stages
-                        delegate: Item {
-                            id: card
-                            required property var modelData
-                            required property int index
-                            width: 140
-                            height: 98
-                            anchors.horizontalCenter: parent.horizontalCenter
+                    Column {
+                        id: stageCol
+                        y: 6
+                        spacing: 14
+                        width: parent.width
 
-                            readonly property var primaryWin: modelData.windows.length > 0 ? modelData.windows[0] : null
-                            readonly property var tl: {
-                                if (!primaryWin || !root.hub) return null;
-                                var _t = root.hub.tlTick;
-                                return root.hub.tlFor(primaryWin.addr);
-                            }
-                            readonly property bool useCap: root.dock ? root.dock.windowCapture : true
-                            readonly property string iconSrc: root.iconForClass(modelData.appClass)
+                        Repeater {
+                            model: stageWin.stages
+                            delegate: Item {
+                                id: card
+                                required property var modelData
+                                required property int index
+                                width: 140
+                                height: 98
+                                anchors.horizontalCenter: parent.horizontalCenter
 
-                            HoverHandler { id: cardHover }
-
-                            // Stacked deck hint behind card when a stage has multiple windows
-                            Rectangle {
-                                visible: card.modelData.windows.length > 1
-                                x: 6; y: -5; width: parent.width - 12; height: parent.height - 4
-                                radius: 10
-                                color: root.darkMode ? Qt.rgba(0.18, 0.18, 0.21, 0.72) : Qt.rgba(0.92, 0.92, 0.95, 0.78)
-                                border.width: 1
-                                border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
-                            }
-
-                            Rectangle {
-                                id: cardBody
-                                anchors.fill: parent
-                                radius: 11
-                                clip: true
-                                scale: cardHover.hovered ? 1.04 : 1.0
-                                Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
-                                color: root.darkMode ? Qt.rgba(0.13, 0.13, 0.16, 0.88) : Qt.rgba(0.96, 0.96, 0.98, 0.90)
-                                border.width: cardHover.hovered ? 1.5 : 1
-                                border.color: cardHover.hovered ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16))
-
-                                SafeCapture {
-                                    id: stageCap
-                                    anchors.fill: parent
-                                    anchors.margins: 2
-                                    visible: card.useCap && hasContent
-                                    want: (card.useCap && stageWin.stripOpen) ? card.tl : null
-                                    wantLive: cardHover.hovered && stageWin.stripOpen
-                                    onHeldChanged: if (held !== null && !wantLive) snapOnce.restart()
-                                    Timer { id: snapOnce; interval: 100; onTriggered: stageCap.snap() }
+                                readonly property var primaryWin: modelData.windows.length > 0 ? modelData.windows[0] : null
+                                readonly property var tl: {
+                                    if (!primaryWin || !root.hub) return null;
+                                    var _t = root.hub.tlTick;
+                                    return root.hub.tlFor(primaryWin.addr);
                                 }
+                                readonly property bool inView: y + height > stageFlick.contentY && y < stageFlick.contentY + stageFlick.height
+                                readonly property bool useCap: root.dock ? root.dock.windowCapture : true
+                                readonly property string iconSrc: root.iconForClass(modelData.appClass)
 
-                                // Fallback icon when live capture is off or pending
-                                Image {
-                                    visible: !stageCap.visible && card.iconSrc !== ""
-                                    anchors.centerIn: parent
-                                    width: 40; height: 40
-                                    source: card.iconSrc
-                                    sourceSize: Qt.size(80, 80)
-                                    asynchronous: true
-                                    smooth: true
-                                }
+                                HoverHandler { id: cardHover }
 
-                                // Bottom gradient + app badge + label
+                                // Stacked deck hint behind card when a stage has multiple windows
                                 Rectangle {
-                                    anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
-                                    height: 28
-                                    gradient: Gradient {
-                                        GradientStop { position: 0.0; color: "transparent" }
-                                        GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.68) }
+                                    visible: card.modelData.windows.length > 1
+                                    x: 6; y: -5; width: parent.width - 12; height: parent.height - 4
+                                    radius: 10
+                                    color: root.darkMode ? Qt.rgba(0.18, 0.18, 0.21, 0.72) : Qt.rgba(0.92, 0.92, 0.95, 0.78)
+                                    border.width: 1
+                                    border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
+                                }
+
+                                Rectangle {
+                                    id: cardBody
+                                    anchors.fill: parent
+                                    radius: 11
+                                    clip: true
+                                    scale: cardHover.hovered ? 1.04 : 1.0
+                                    Behavior on scale { NumberAnimation { duration: 130; easing.type: Easing.OutCubic } }
+                                    color: root.darkMode ? Qt.rgba(0.13, 0.13, 0.16, 0.88) : Qt.rgba(0.96, 0.96, 0.98, 0.90)
+                                    border.width: cardHover.hovered ? 1.5 : 1
+                                    border.color: cardHover.hovered ? root.accent : (root.darkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.16))
+
+                                    SafeCapture {
+                                        id: stageCap
+                                        anchors.fill: parent
+                                        anchors.margins: 2
+                                        visible: card.useCap && hasContent
+                                        want: (card.useCap && stageWin.stripOpen && card.inView) ? card.tl : null
+                                        wantLive: cardHover.hovered && stageWin.stripOpen
+                                        onHeldChanged: if (held !== null && !wantLive) snapOnce.restart()
+                                        Timer { id: snapOnce; interval: 100; onTriggered: stageCap.snap() }
                                     }
-                                    Row {
-                                        anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 6; rightMargin: 6 }
-                                        spacing: 5
-                                        Image {
-                                            visible: card.iconSrc !== ""
-                                            width: 16; height: 16
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            source: card.iconSrc
-                                            sourceSize: Qt.size(32, 32)
-                                            smooth: true
+
+                                    // Fallback icon when live capture is off or pending
+                                    Image {
+                                        visible: !stageCap.visible && card.iconSrc !== ""
+                                        anchors.centerIn: parent
+                                        width: 40; height: 40
+                                        source: card.iconSrc
+                                        sourceSize: Qt.size(80, 80)
+                                        asynchronous: true
+                                        smooth: true
+                                    }
+
+                                    // Bottom gradient + app badge + label
+                                    Rectangle {
+                                        anchors { left: parent.left; right: parent.right; bottom: parent.bottom }
+                                        height: 28
+                                        gradient: Gradient {
+                                            GradientStop { position: 0.0; color: "transparent" }
+                                            GradientStop { position: 1.0; color: Qt.rgba(0, 0, 0, 0.68) }
                                         }
-                                        Text {
-                                            width: Math.max(0, parent.width - (card.iconSrc !== "" ? 22 : 0) - (card.modelData.windows.length > 1 ? 22 : 0))
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            text: root.appNameForClass(card.modelData.appClass)
-                                            textFormat: Text.PlainText
-                                            elide: Text.ElideRight
-                                            color: "#FFFFFF"
-                                            font.family: Fonts.forWeight(Font.Medium, root.fam)
-                                            font.pixelSize: 11
-                                        }
-                                        Rectangle {
-                                            visible: card.modelData.windows.length > 1
-                                            width: 18; height: 16; radius: 8
-                                            anchors.verticalCenter: parent.verticalCenter
-                                            color: Qt.rgba(1, 1, 1, 0.24)
+                                        Row {
+                                            anchors { left: parent.left; right: parent.right; verticalCenter: parent.verticalCenter; leftMargin: 6; rightMargin: 6 }
+                                            spacing: 5
+                                            Image {
+                                                visible: card.iconSrc !== ""
+                                                width: 16; height: 16
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                source: card.iconSrc
+                                                sourceSize: Qt.size(32, 32)
+                                                smooth: true
+                                            }
                                             Text {
-                                                anchors.centerIn: parent
+                                                width: Math.max(0, parent.width - (card.iconSrc !== "" ? 22 : 0) - (card.modelData.windows.length > 1 ? 22 : 0))
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                text: root.appNameForClass(card.modelData.appClass)
                                                 textFormat: Text.PlainText
-                                                text: String(card.modelData.windows.length)
+                                                elide: Text.ElideRight
                                                 color: "#FFFFFF"
-                                                font.pixelSize: 10
-                                                font.weight: Font.DemiBold
+                                                font.family: Fonts.forWeight(Font.Medium, root.fam)
+                                                font.pixelSize: 11
+                                            }
+                                            Rectangle {
+                                                visible: card.modelData.windows.length > 1
+                                                width: 18; height: 16; radius: 8
+                                                anchors.verticalCenter: parent.verticalCenter
+                                                color: Qt.rgba(1, 1, 1, 0.24)
+                                                Text {
+                                                    anchors.centerIn: parent
+                                                    textFormat: Text.PlainText
+                                                    text: String(card.modelData.windows.length)
+                                                    color: "#FFFFFF"
+                                                    font.pixelSize: 10
+                                                    font.weight: Font.DemiBold
+                                                }
                                             }
                                         }
                                     }
-                                }
 
-                                MouseArea {
-                                    anchors.fill: parent
-                                    cursorShape: Qt.PointingHandCursor
-                                    onClicked: mouse => {
-                                        if ((mouse.modifiers & Qt.ShiftModifier) !== 0)
-                                            root.addStageToActive(stageWin.modelData.name, card.modelData);
-                                        else
-                                            root.activateStage(stageWin.modelData.name, card.modelData);
-                                    }
-                                }
-
-                                // "+" button on hover: merge this stage into the active stage
-                                Rectangle {
-                                    visible: cardHover.hovered
-                                    anchors { top: parent.top; right: parent.right; margins: 5 }
-                                    width: 20; height: 20; radius: 10
-                                    color: addMa.containsMouse ? root.accent : Qt.rgba(0, 0, 0, 0.62)
-                                    border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.35)
-                                    Text {
-                                        anchors.centerIn: parent
-                                        textFormat: Text.PlainText
-                                        text: "+"
-                                        color: "#FFFFFF"
-                                        font.pixelSize: 13
-                                        font.weight: Font.Bold
-                                    }
                                     MouseArea {
-                                        id: addMa
                                         anchors.fill: parent
-                                        hoverEnabled: true
                                         cursorShape: Qt.PointingHandCursor
-                                        onClicked: root.addStageToActive(stageWin.modelData.name, card.modelData)
+                                        onClicked: mouse => {
+                                            if ((mouse.modifiers & Qt.ShiftModifier) !== 0)
+                                                root.addStageToActive(stageWin.modelData.name, card.modelData);
+                                            else
+                                                root.activateStage(stageWin.modelData.name, card.modelData);
+                                        }
+                                    }
+
+                                    // "+" button on hover: merge this stage into the active stage
+                                    Rectangle {
+                                        visible: cardHover.hovered
+                                        anchors { top: parent.top; right: parent.right; margins: 5 }
+                                        width: 20; height: 20; radius: 10
+                                        color: addMa.containsMouse ? root.accent : Qt.rgba(0, 0, 0, 0.62)
+                                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.35)
+                                        Text {
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: "+"
+                                            color: "#FFFFFF"
+                                            font.pixelSize: 13
+                                            font.weight: Font.Bold
+                                        }
+                                        MouseArea {
+                                            id: addMa
+                                            anchors.fill: parent
+                                            hoverEnabled: true
+                                            cursorShape: Qt.PointingHandCursor
+                                            onClicked: root.addStageToActive(stageWin.modelData.name, card.modelData)
+                                        }
                                     }
                                 }
                             }

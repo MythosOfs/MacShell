@@ -301,26 +301,35 @@ class StateLockingTests(unittest.TestCase):
                 "PYTHONDONTWRITEBYTECODE": "1",
             }
 
+            # a real process per command, with earbuds in reach: a command that reaches nobody is not saved
+            run = [sys.executable, "-I", "-B", "-c", (
+                "import importlib.machinery, importlib.util, sys\n"
+                "loader = importlib.machinery.SourceFileLoader('ctl', sys.argv[1])\n"
+                "ctl = importlib.util.module_from_spec(importlib.util.spec_from_loader('ctl', loader))\n"
+                "loader.exec_module(ctl)\n"
+                "ctl.dispatch_hardware_cmd = lambda *a: True\n"
+                "del sys.argv[1]\n"
+                "ctl.main()\n"), str(SCRIPT_PATH)]
             for i in range(20):
                 with open(state_path, "w", encoding="utf-8") as f:
                     json.dump(dict(earbuds.DEFAULT_STATE), f)
                 eq_val = f"Custom-{i}"
                 p1 = subprocess.Popen(
-                    [sys.executable, "-I", "-B", str(SCRIPT_PATH), "toggle-360", "on"],
+                    [*run, "toggle-360", "on"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=env,
                     text=True,
                 )
                 p2 = subprocess.Popen(
-                    [sys.executable, "-I", "-B", str(SCRIPT_PATH), "set-eq", eq_val],
+                    [*run, "set-eq", eq_val],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=env,
                     text=True,
                 )
                 p3 = subprocess.Popen(
-                    [sys.executable, "-I", "-B", str(SCRIPT_PATH), "set-mode", f"ambient-{i}"],
+                    [*run, "set-mode", f"ambient-{i}"],
                     stdout=subprocess.PIPE,
                     stderr=subprocess.PIPE,
                     env=env,

@@ -91,8 +91,9 @@ Scope {
     property var pendingLayout: null          // staged monitor layout (null = nothing pending)
     property var pendingBar: null            // staged bar state { enabled, autoHide }
     property var pendingDock: null           // staged dock state { enabled, autoHide }
-    function barState() { return { enabled: !!(bar && bar.barEnabled), autoHide: !!(bar && bar.barAutoHide !== "never") } }
-    function dockState() { return { enabled: dock.dockEnabled, autoHide: dock.hideMode !== "never" } }
+    // `mode` is the exact auto-hide mode, so Revert restores it; profiles only carry the `autoHide` flag.
+    function barState() { return { enabled: !!(bar && bar.barEnabled), autoHide: !!(bar && bar.barAutoHide !== "never"), mode: bar ? bar.barAutoHide : "" } }
+    function dockState() { return { enabled: dock.dockEnabled, autoHide: dock.hideMode !== "never", mode: dock.hideMode } }
     function monitorLayout() {
         var out = {}, l = monList || [];
         for (var i = 0; i < l.length; i++) {
@@ -117,11 +118,16 @@ Scope {
     }
     function applyChrome(barS, dockS) {
         if (barS) {
-            if (bar) { bar.barEnabled = !!barS.enabled; bar.barAutoHide = barS.autoHide ? "always" : "never"; }
+            if (bar) {
+                bar.barEnabled = !!barS.enabled;
+                if (barS.mode) bar.barAutoHide = barS.mode;
+                else if ((bar.barAutoHide !== "never") !== !!barS.autoHide) bar.barAutoHide = barS.autoHide ? "always" : "never";
+            }
         }
         if (dockS) {
             dock.dockEnabled = !!dockS.enabled;
-            dock.hideMode = dockS.autoHide ? "smart" : "never";
+            if (dockS.mode) dock.hideMode = dockS.mode;
+            else if ((dock.hideMode !== "never") !== !!dockS.autoHide) dock.hideMode = dockS.autoHide ? "smart" : "never";
         }
     }
     // Stage a whole arrangement (monitors + bar + dock) and start the keep/revert countdown.
