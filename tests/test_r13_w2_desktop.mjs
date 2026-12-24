@@ -154,6 +154,7 @@ try {
         placeFile: file("places"), colorFile: file("colors"), glyphFile: file("glyphs"), emojiFile: file("emoji"),
         rawItems: [{ name: "Old", path: "/d/Old", isDir: true }, { name: "Other", path: "/d/Other", isDir: true }],
     });
+    c.root = { dir: "/d" };
     vm.runInContext(fns("savePlaces", "itemRenamed"), c);
     // through the rename process itself: code 0 migrates, a refused rename touches nothing
     const proc = vm.createContext({

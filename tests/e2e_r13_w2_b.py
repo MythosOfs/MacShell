@@ -10,6 +10,7 @@ import sys
 import time
 from pathlib import Path
 
+sys.dont_write_bytecode = True      # importing the harness must not leave a __pycache__ in the repo
 HARNESS = Path(__file__).resolve().parent / "e2e_interactive_hyprland.py"
 spec = importlib.util.spec_from_file_location("e2e_harness", HARNESS)
 H = importlib.util.module_from_spec(spec)
