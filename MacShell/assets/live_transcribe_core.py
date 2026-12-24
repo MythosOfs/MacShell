@@ -93,6 +93,7 @@ STREAM_OVERLAP_S = 0.45
 STREAM_VAD_FRAME_MS = 30
 STREAM_VAD_SILENCE_MS = 240
 STREAM_VAD_RMS_THRESHOLD = 350.0
+FINAL_QUIET_RMS_THRESHOLD = 130.0       # too quiet for a live partial, but the final model still gets it
 FINAL_VOICED_PAD_MS = 150
 STREAM_POLL_INTERVAL_S = _env_float("MACSHELL_STT_STREAM_POLL_S", 0.10, 0.02, 2.0)
 _L = {}
@@ -2705,6 +2706,9 @@ class StreamingTranscriber:
         self._append_new_pcm()
         return bytes(self._vad_buf)
 
+    def _quiet_speech(self, rms: list[float]) -> bool:
+        return pcm_has_speech(b"", sample_rate=self._sample_rate, threshold=FINAL_QUIET_RMS_THRESHOLD, rms=rms)
+
     def _collect_voiced_span(self, start_rel: int, end_rel: int) -> None:
         if not self._ensure_header():
             return
@@ -2832,6 +2836,8 @@ class StreamingTranscriber:
             frame_bytes = self._frame_samples() * 2
             if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate, rms=self._vad_rms[:cut_bytes // frame_bytes]):
                 # Silence-skipped chunk: advance past it without touching the transcript.
+                if self.hybrid and self._quiet_speech(self._vad_rms[:cut_bytes // frame_bytes]):
+                    self._collect_voiced_span(self._cursor, self._cursor + cut_bytes)
                 self._advance_cursor(advance)
                 self._prev_overlap = need_overlap
                 self._chunk_retries = 0
@@ -2904,7 +2910,7 @@ class StreamingTranscriber:
             # Hybrid dual-model: Nano Q8 gave <50 ms live partials; Q4 renders the authoritative final text.
             if self.failed_chunks == 0:
                 tail = self._read_available_pcm()
-                if tail and pcm_has_speech(tail, sample_rate=self._sample_rate, rms=self._vad_rms):
+                if tail and self._quiet_speech(self._vad_rms):
                     self._collect_voiced_span(self._cursor, self._cursor + len(tail))
             voiced_pcm = bytes(self._final_pcm) if self.failed_chunks == 0 else b""
             if len(voiced_pcm) > MAX_WORKER_PCM_BYTES:

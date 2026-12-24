@@ -1,3 +1,4 @@
+import array
 import importlib.machinery
 import importlib.util
 import os
@@ -161,6 +162,44 @@ class PasteTests(unittest.TestCase):
         self.assertEqual(self._dictate(0, True), "")
         self.assertEqual(self._dictate(1, True), "inserting the text failed, it is in the clipboard")
         self.assertEqual(self._dictate(1, False), "inserting the text failed")
+
+
+def _tone(seconds, rms):
+    half = array.array("h", [rms] * 40 + [-rms] * 40)
+    return (half * int(seconds * 16000 / 80)).tobytes()
+
+
+class QuietSpeechTests(unittest.TestCase):
+    def _final_pcm(self, pcm):
+        """What the hybrid final model is given for a recording: (pcm, wav_path)."""
+        with tempfile.TemporaryDirectory() as td:
+            wav = os.path.join(td, "rec.wav")
+            lt.write_pcm_wav(wav, pcm, sample_rate=16000, channels=1)
+            calls = []
+
+            def run(path, model="", pcm=None, **_kw):
+                calls.append((model, pcm, path))
+                return {"text": "x"}
+
+            st = lt.StreamingTranscriber(wav, td, run, model="q4", partial_model="nano", final_model="q4",
+                                         hybrid=True, min_chunk_s=0.5, max_chunk_s=1.0)
+            st._drain_ready_chunks()
+            partials = len(calls)
+            st.finalize()
+            return calls[-1][1], partials
+
+    def test_quiet_sentence_reaches_the_final_model(self):
+        gap = b"\0\0" * 8000
+        quiet = _tone(2.0, 150)
+        for pcm in (_tone(2.0, 4000) + gap + quiet + gap + _tone(2.0, 4000), _tone(2.0, 4000) + gap + quiet):
+            final, _ = self._final_pcm(pcm)
+            self.assertGreaterEqual(final.count(_tone(0.005, 150)), 390)
+
+    def test_silence_stays_out(self):
+        final, partials = self._final_pcm(_tone(2.0, 4000) + b"\0\0" * 16000 * 6)
+        self.assertLess(len(final), 32000 * 4)
+        final, partials = self._final_pcm(b"\0\0" * 16000 * 4)
+        self.assertEqual((final, partials), (None, 0))
 
 
 class FakeRecorder:
