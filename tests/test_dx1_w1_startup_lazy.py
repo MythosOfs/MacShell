@@ -663,7 +663,7 @@ class GrabImageSizeTests(unittest.TestCase):
         grab = re.search(r"var ok = grabSrc\.grabToImage\(function \(r\) \{.*?\}, Qt\.size\(gtw, gth\)\);", bar, re.S)
         self.assertIsNotNone(grab, "grabToImage must get a targetSize")
         for dim, src in (("gtw", "gw"), ("gth", "gh")):
-            self.assertRegex(bar, r"%s = Math\.max\(1, Math\.min\(4096, Math\.round\(%s \* k\)\)\)" % (dim, src))
+            self.assertRegex(bar, r"%s = Math\.max\(1, Math\.min\(4096, %s\)\)" % (dim, src))
         img = re.search(r"Image \{\s*id: grabImg\b.*?\n        \}", bar, re.S).group(0)
         self.assertNotIn("sourceSize", img)
         self.assertIn("tp.grabUrl", img)

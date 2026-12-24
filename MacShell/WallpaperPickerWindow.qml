@@ -93,13 +93,21 @@ PanelWindow {
                 rimTint: 1
                 ringW: 1.4
             }
-            // The glass adds no veil of its own, so text would sit on the raw backdrop. Light mode: this frosted white layer keeps
-            // #1D1D1F text above 4.5:1 even over a black wallpaper; dark mode: a dark one does it for white text over a bright window.
+            // Light mode: the glass adds no light veil, so dark text would sit on the raw wallpaper. This frosted white layer
+            // keeps #1D1D1F text above 4.5:1 even over a black wallpaper.
             Rectangle {
-                readonly property real a: barRef.reduceTransparency ? 0.9 : Math.min(0.85, Math.max(0.56, 0.6 * barRef.glassIntensity))
+                id: veil
                 anchors.fill: parent
                 radius: 28
-                color: barRef.effDark ? Qt.rgba(0.11, 0.11, 0.13, a) : Qt.rgba(1, 1, 1, a)
+                visible: !barRef.effDark
+                color: Qt.rgba(1, 1, 1, barRef.reduceTransparency ? 0.9 : Math.min(0.85, Math.max(0.56, 0.6 * barRef.glassIntensity)))
+            }
+            // Dark mode: the same strength in dark, for white text over a bright window
+            Rectangle {
+                anchors.fill: parent
+                radius: 28
+                visible: barRef.effDark
+                color: Qt.rgba(0.11, 0.11, 0.13, veil.color.a)
             }
             MenuBorder {
                 z: 2
