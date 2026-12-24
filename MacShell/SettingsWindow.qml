@@ -476,9 +476,9 @@ Window {
                         y: sgl.m - 1 - prefsGlassGeo.y
                         width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
                         source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
-                        // wpSrc halves it before the blur, so half the monitor is all it can show. PreserveAspectCrop decodes
-                        // to cover this box: a strip as tall as the monitor would decode the whole wallpaper
-                        sourceSize: Qt.size(Math.max(1, Math.round(prefsGlassGeo.mw / 2)), Math.max(1, Math.round(prefsGlassGeo.mh / 2)))
+                        // wpSrc halves it before the blur, so half the monitor is all it can show. Same key as the Dock's and the
+                        // desktop's glass wallpaper (half the monitor in device pixels, width only): Qt then shares their decoded copy
+                        sourceSize.width: Math.max(1, Math.round(prefsGlassGeo.mw * root.uiS * 0.5 * Math.max(1, windowFrame.Screen.devicePixelRatio)))
                         fillMode: Image.PreserveAspectCrop
                         asynchronous: true; smooth: true
                         onStatusChanged: if (status === Image.Ready) sgl.recap()

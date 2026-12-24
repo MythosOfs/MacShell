@@ -80,7 +80,7 @@ Scope {
     property int liveDiskPct: 0
     property string liveNetSpeed: "\u2014"
     readonly property string sysmonScript: decodeURIComponent(String(Qt.resolvedUrl("sysmon_reader.py")).replace(/^file:\/\//, ""))
-    function openActivity() { activityOpen = true; actError = ""; refreshProcs(); }
+    function openActivity() { activityOpen = true; actError = ""; }
     onActivityOpenChanged: if (!activityOpen) { actKeep.restart(); actError = ""; }
     Timer { id: actKeep; interval: 400 }
     function closeActivity() { activityOpen = false; }
@@ -180,16 +180,12 @@ Scope {
         }
     }
     readonly property bool actVisibleNow: root.activityOpen && actLoader.status === Loader.Ready && !!actLoader.item && (actLoader.item as PanelWindow).visible
-    function refreshProcs() {
-        if (!root.activityOpen) return;
-        if (!procPoll.running) procPoll.running = true;
-    }
-    // Sample two /proc/<pid>/stat snapshots 250 ms apart for live % CPU (not lifetime ps pcpu)
-    // and /proc/<pid>/io deltas for real per-process disk I/O rate (KB/s).
+    // One long-lived sampler: every 2 s it prints a block (ended by an empty line) with live % CPU (not lifetime ps pcpu) and the
+    // real disk I/O rate (KB/s, disk tab only) since the previous /proc snapshot. The first block, and the first after a tab name
+    // arrives on stdin, compares two snapshots 250 ms apart. End of stdin ends it.
     readonly property string procSamplerCode:
-        "import json,os,sys,time\n" +
+        "import os,select,sys,time\n" +
         "mode=sys.argv[1] if len(sys.argv)>1 else 'cpu'\n" +
-        "dt=0.25\n" +
         "pg=os.sysconf('SC_PAGE_SIZE')\n" +
         "ncpu=os.cpu_count() or 1\n" +
         "def total_cpu():\n" +
@@ -226,27 +222,42 @@ Scope {
         "      res[int(n)]=(name,cpu,rss,io)\n" +
         "    except Exception: pass\n" +
         "  return res\n" +
-        "t1=total_cpu(); s1=snap(); time.sleep(dt); t2=total_cpu(); s2=snap()\n" +
-        "dtot=max(1,t2-t1); mkb=mem_total_kb()\n" +
-        "out=[]\n" +
-        "for pid,(name,c2,rss,io2) in s2.items():\n" +
-        "  old=s1.get(pid)\n" +
-        "  c1=old[1] if old else c2; io1=old[3] if old else io2\n" +
-        "  pct=max(0.0,min(100.0*ncpu,((c2-c1)/dtot)*100.0*ncpu))\n" +
-        "  rss_mb=round(rss/1048576.0)\n" +
-        "  mem_pct=(rss/1024.0)/mkb*100.0\n" +
-        "  io_kbs=max(0.0,(io2-io1)/(1024.0*dt))\n" +
-        "  out.append({'pid':pid,'name':name,'cpu':round(pct,1),'mem':round(mem_pct,1),'rssMb':rss_mb,'ioKbs':round(io_kbs,1)})\n" +
-        "key=('rssMb' if mode=='memory' else ('ioKbs' if mode=='disk' else 'cpu'))\n" +
-        "out.sort(key=lambda r:(r[key],r['rssMb'],r['cpu']),reverse=True)\n" +
-        "for r in out[:45]:\n" +
-        "  print(f\"{r['pid']:5d} {r['cpu']:5.1f} {r['mem']:4.1f} {r['rssMb']*1024:6d} {r['name']}\\t{r['ioKbs']:.1f}\")\n"
+        "mkb=mem_total_kb()\n" +
+        "def report(a,b):\n" +
+        "  w1,t1,s1=a; w2,t2,s2=b\n" +
+        "  dt=max(0.001,w2-w1); dtot=max(1,t2-t1)\n" +
+        "  out=[]\n" +
+        "  for pid,(name,c2,rss,io2) in s2.items():\n" +
+        "    old=s1.get(pid)\n" +
+        "    c1=old[1] if old else c2; io1=old[3] if old else io2\n" +
+        "    pct=max(0.0,min(100.0*ncpu,((c2-c1)/dtot)*100.0*ncpu))\n" +
+        "    rss_mb=round(rss/1048576.0)\n" +
+        "    mem_pct=(rss/1024.0)/mkb*100.0\n" +
+        "    io_kbs=max(0.0,(io2-io1)/(1024.0*dt))\n" +
+        "    out.append({'pid':pid,'name':name,'cpu':round(pct,1),'mem':round(mem_pct,1),'rssMb':rss_mb,'ioKbs':round(io_kbs,1)})\n" +
+        "  key=('rssMb' if mode=='memory' else ('ioKbs' if mode=='disk' else 'cpu'))\n" +
+        "  out.sort(key=lambda r:(r[key],r['rssMb'],r['cpu']),reverse=True)\n" +
+        "  for r in out[:45]:\n" +
+        "    print(f\"{r['pid']:5d} {r['cpu']:5.1f} {r['mem']:4.1f} {r['rssMb']*1024:6d} {r['name']}\\t{r['ioKbs']:.1f}\")\n" +
+        "  print(flush=True)\n" +
+        "def take(): return time.monotonic(),total_cpu(),snap()\n" +
+        "prev=None\n" +
+        "while True:\n" +
+        "  if prev is None: prev=take(); time.sleep(0.25)\n" +
+        "  cur=take(); report(prev,cur); prev=cur\n" +
+        "  if select.select([0],[],[],2)[0]:\n" +
+        "    line=os.read(0,4096).decode().split()\n" +
+        "    if not line: break\n" +
+        "    mode=line[-1]; prev=None\n"
     Process {
         id: procPoll
         command: ["python3", "-S", "-I", "-B", "-c", root.procSamplerCode, root.actTab]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var out = [], lines = text.trim().split("\n");
+        running: root.actVisibleNow
+        stdinEnabled: true
+        stdout: SplitParser {
+            splitMarker: "\n\n"
+            onRead: data => {
+                var out = [], lines = data.split("\n");
                 for (var i = 0; i < lines.length; i++) {
                     // name comes last (before optional \tioKbs): names may contain spaces ("Web Content", "Isolated Web Co")
                     var m = /^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+([^\t]+?)(?:\t([\d.]+))?$/.exec(lines[i]);
@@ -264,12 +275,7 @@ Scope {
             }
         }
     }
-    Timer {
-        interval: 2000; repeat: true
-        running: root.actVisibleNow
-        onTriggered: root.refreshProcs()
-    }
-    onActTabChanged: { actSelectedPid = -1; if (activityOpen) refreshProcs(); }
+    onActTabChanged: { actSelectedPid = -1; if (procPoll.running) procPoll.write(actTab + "\n"); }
 
     function focusedScreen() {
         var fm = Hyprland.focusedMonitor;

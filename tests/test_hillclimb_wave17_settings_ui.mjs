@@ -122,9 +122,9 @@ function extractFn(src, name) {
 // ── SystemDialogs.qml ──
 {
     const sd = read("MacShell/SystemDialogs.qml");
-    // PERF-023: 2-s process poll timer gated on visible dialog
+    // PERF-023: the process sampler only runs while the dialog is visible
     assert.match(sd, /readonly property bool actVisibleNow:\s*root\.activityOpen && actLoader\.status === Loader\.Ready && !!actLoader\.item && \(actLoader\.item as PanelWindow\)\.visible/);
-    assert.match(sd, /interval:\s*2000;\s*repeat:\s*true\s*\n\s*running:\s*root\.actVisibleNow/);
+    assert.match(sd, /id: procPoll\n[^\n]*\n\s*running:\s*root\.actVisibleNow\n/);
     // BUG-177: no pkill -9 -x fallback, unique row per pid
     assert.doesNotMatch(sd, /pkill.*-9.*-x/);
     assert.match(sd, /seenPid\[pid\]/);

@@ -222,7 +222,7 @@ class Wave17HelperExecutionTests(unittest.TestCase):
         for mode in ("cpu", "memory", "disk"):
             res = subprocess.run(
                 ["python3", "-S", "-I", "-B", "-c", code, mode],
-                capture_output=True, text=True, timeout=10,
+                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
             )
             self.assertEqual(res.returncode, 0, f"mode={mode} stderr={res.stderr}")
             lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
@@ -230,6 +230,44 @@ class Wave17HelperExecutionTests(unittest.TestCase):
             m = pat.match(lines[0])
             self.assertIsNotNone(m, f"mode={mode} bad line: {lines[0]!r}")
             self.assertIsNotNone(m.group(6), f"mode={mode} missing ioKbs tab column: {lines[0]!r}")
+
+    def test_proc_sampler_streams_blocks_switches_mode_and_ends_with_stdin(self):
+        """The Activity Monitor keeps one sampler: live CPU per block, a tab name on stdin re-sorts at once, EOF ends it."""
+        code = _extract_qml_str(DIALOGS.read_text(encoding="utf-8"), "procSamplerCode")
+        busy = subprocess.Popen(["python3", "-S", "-I", "-c", "while True: pass"])
+        writer = subprocess.Popen(["python3", "-S", "-I", "-c",
+                                   "import time\nf=open('/dev/null','wb',0)\nwhile True: f.write(bytes(1<<20)); time.sleep(0.01)"])
+        proc = subprocess.Popen(["python3", "-S", "-I", "-B", "-c", code, "cpu"],
+                                stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+        def next_block():
+            rows = []
+            while (ln := proc.stdout.readline()) not in ("\n", ""):
+                m = re.match(r"^\s*(\d+)\s+([\d.]+)\s+([\d.]+)\s+(\d+)\s+([^\t]+?)\t([\d.]+)$", ln)
+                rows.append((int(m[1]), float(m[2]), int(m[4]), float(m[6])))
+            return rows
+
+        try:
+            for _ in range(2):
+                rows = next_block()
+                cpu = {r[0]: r[1] for r in rows}
+                self.assertGreater(cpu.get(busy.pid, 0), 10, "a busy loop must show live CPU")
+                self.assertEqual([r[1] for r in rows], sorted((r[1] for r in rows), reverse=True))
+            t0 = time.monotonic()
+            proc.stdin.write("memory\ndisk\n")
+            proc.stdin.flush()
+            rows = next_block()
+            self.assertLess(time.monotonic() - t0, 1.5, "a tab switch must not wait for the 2 s tick")
+            io = {r[0]: r[3] for r in rows}
+            self.assertGreater(io.get(writer.pid, 0), 1024, "disk tab must show the live I/O rate")
+            self.assertLess(io[writer.pid], 200 * 1024, "I/O must be a rate, not the lifetime total")
+            proc.stdin.close()
+            self.assertEqual(proc.wait(timeout=3), 0)
+        finally:
+            for p in (busy, writer, proc):
+                p.kill()
+                p.wait()
+            proc.stdout.close()
 
     def test_login_item_awk_scopes_hidden_to_desktop_entry(self):
         """BUG-038: toggling Hidden= only modifies [Desktop Entry], never [Desktop Action ...]."""

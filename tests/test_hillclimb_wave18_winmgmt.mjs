@@ -479,6 +479,17 @@ function extractBlockContaining(src, anchor) {
     recompute();
     assert.equal(state.barMap["0x4"].shown, true, "Hyprland draws a pinned window above a maximized one");
     state.clients = [tiled, floating];
+    // an update that changes nothing about the bars keeps the map (no re-evaluation of bars and mask); a real change replaces it
+    recompute();
+    const kept = state.barMap;
+    const elsewhere = { ...tiled, address: "0x9", title: "spinner", workspace: { id: 7, name: "7" } };
+    state.clients = [{ ...tiled }, { ...floating }, elsewhere];
+    recompute();
+    assert.equal(state.barMap, kept, "a window on another workspace must not replace the bar map");
+    state.clients = [{ ...tiled, title: "New title" }, { ...floating }];
+    recompute();
+    assert.equal(state.barMap["0x1"].title, "New title");
+    state.clients = [tiled, floating];
     assert.equal((decorQml.match(/visible:\s*!!m && m\.outlineShown/g) || []).length, 2, "both outline rectangles bind outlineShown");
 
     // BUG-173: window dropping out of candidates restores Hyprland props and leaves applied

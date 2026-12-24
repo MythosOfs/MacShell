@@ -227,7 +227,8 @@ Scope {
             applied = nextApplied;
             for (var k in order) { order[k].sort(); key.push(k + ":" + order[k].join(",")); }
         }
-        barMap = map;
+        // a title or focus change on another workspace leaves the bars as they are: keep the map, or every bar and mask re-evaluates
+        if (JSON.stringify(map) !== JSON.stringify(barMap)) barMap = map;
         var ks = key.join("|");
         if (ks !== orderKey) { orderKey = ks; barOrder = order; }
     }

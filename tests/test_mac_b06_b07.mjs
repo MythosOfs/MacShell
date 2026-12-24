@@ -121,10 +121,10 @@ for (const [file, id] of [["MacShell/MacBar.qml", "gsettingsMonitor"], ["MacShel
 // MAC-033: Activity Monitor keeps processes whose name has spaces (Firefox's "Web Content", "Isolated Web Co")
 {
     const dialogs = read("MacShell/SystemDialogs.qml");
-    const proc = between(dialogs, "id: procPoll", "Timer {");
+    const proc = between(dialogs, "id: procPoll", "onActTabChanged");
     for (const m of proc.matchAll(/ps -eo ([^ ]+)/g)) assert.ok(m[1].endsWith(",comm="), `comm= must be the last column: ${m[1]}`);
-    const handler = between(proc, "onStreamFinished: {", "root.procList = out;");
-    const parse = new Function("text", `${handler.replace("onStreamFinished: {", "")}\nreturn out;`);
+    const handler = between(proc, "onRead: data => {", "root.procList = out;");
+    const parse = new Function("data", `${handler.replace("onRead: data => {", "")}\nreturn out;`);
     const out = parse("  123  1.0  2.0  4096 Web Content\n    7  0.0  0.1   512 systemd\n 4242 12.5 3.3 204800 Isolated Web Co\n");
     assert.deepEqual(out.map(p => [p.pid, p.name, p.cpu, p.mem, p.rssMb]),
         [[123, "Web Content", 1, 2, 4], [7, "systemd", 0, 0.1, 1], [4242, "Isolated Web Co", 12.5, 3.3, 200]]);

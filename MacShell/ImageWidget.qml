@@ -69,8 +69,8 @@ Item {
         smooth: true
         mipmap: true
         cache: false
-        sourceSize.width: Math.ceil(Math.max(w.width, w.height) * 2)
-        sourceSize.height: Math.ceil(Math.max(w.width, w.height) * 2)
+        sourceSize.width: Math.ceil(Math.max(w.width, w.height) * Math.max(1, Screen.devicePixelRatio))
+        sourceSize.height: Math.ceil(Math.max(w.width, w.height) * Math.max(1, Screen.devicePixelRatio))
         visible: status === Image.Ready
         layer.enabled: true
         layer.effect: MultiEffect {
