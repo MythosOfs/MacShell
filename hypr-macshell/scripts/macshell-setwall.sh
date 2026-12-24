@@ -2,6 +2,7 @@
 # Set the MacShell wallpaper: a picture (awww) or an animated one (video → mpvpaper on every monitor).
 #   macshell-setwall.sh <file>        apply it
 #   macshell-setwall.sh --restore     re-apply the saved animated wallpaper at login (no-op if none)
+#   macshell-setwall.sh --stop        end the animated wallpaper and forget it
 #   macshell-setwall.sh --prepare <video>   only build the cached files (thumbnail frame + optimized copy)
 # Prints the still image the Liquid Glass should refract (the picture itself, or a frame grabbed from the video).
 # The current animated wallpaper is remembered in ~/.config/macshell/wallpaper-video (MacLock reads it too).
@@ -210,7 +211,15 @@ wall_lock() {
     exec 9>"$_lr/macshell-setwall.lock" && flock 9
 }
 
+# end the video for good: no login restore, and only the players of our own supervisor
+forget_video() (
+    wall_lock
+    rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
+    stop_video
+)
+
 case "$1" in
+    --stop) forget_video; exit 0 ;;
     --prepare) f="$2"; [ -f "$f" ] && is_video "$f" && { f=$(abs_path "$f"); preview_for "$f"; frame_for "$f" >/dev/null; a=$(anim_for "$f"); glass_for "$a" >/dev/null; }; exit 0 ;;
     --restore)
         [ -f "$state" ] || exit 0
@@ -241,11 +250,7 @@ if is_video "$f"; then
         [ "$(cat "$state" 2>/dev/null)" = "$f" ] && [ -s "$g" ] && printf '%s\n' "$g" > "$HOME/.config/macshell/wallpaper-video-glass"
     ) >/dev/null 2>&1 </dev/null &
 else
-    (
-        wall_lock
-        rm -f "$state" "$HOME/.config/macshell/wallpaper-video-play" "$HOME/.config/macshell/wallpaper-video-glass"
-        stop_video
-    )
+    forget_video
     awww_ready && awww img "$f" --transition-type grow --transition-duration 0.9 >/dev/null 2>&1
     printf '%s\n' "$f"
 fi
