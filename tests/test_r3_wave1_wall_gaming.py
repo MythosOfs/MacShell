@@ -295,12 +295,6 @@ class OwnProcessesOnlyBug002(Env):
         self.assertTrue(wait_for(lambda: proc_state(own.pid) == "T"), "own player from XDG cache must be stopped")
 
     def test_gaming_off_keeps_state_when_hyprctl_eval_fails(self):
-        src = GAMING.read_text()
-        off_branch = src[src.index("\noff)\n"):]
-        eval_pos = off_branch.index("if ! hyprctl eval")
-        self.assertLess(eval_pos, off_branch.index("sig_players CONT"))
-        self.assertLess(eval_pos, off_branch.index("powerprofilesctl set"))
-        self.assertLess(eval_pos, off_branch.index('rm -f "$state"'))
         own = self.start_player(own=True)
         self.stop(own)
         self.gaming_state()
@@ -319,9 +313,8 @@ exit 0
         self.assertNotEqual(r.returncode, 0, "failed restore must be reported")
         self.assertTrue((self.run_dir / "macshell-gaming.state").exists(),
                         "state must be kept until hyprctl eval succeeds")
-        self.assertEqual(proc_state(own.pid), "T", "failed eval must not wake paused players")
-        self.assertFalse((self.logs / "power.log").exists(),
-                         "failed eval must not change the power profile")
+        self.assertTrue(wait_for(lambda: proc_state(own.pid) != "T"), "a busy Hyprland must not leave the video frozen")
+        self.assertEqual(self.log("power.log").split(), ["set", "balanced"])
 
 
 class SupervisorTests(Env):

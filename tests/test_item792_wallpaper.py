@@ -130,5 +130,35 @@ class PausedVideoTest(Desktop):
                 self.assertEqual(self.paused(), "true" if covered else "false")
 
 
+class GameModeTest(Desktop):
+    def restored(self):
+        return [c for c in self.box.calls("hyprctl eval") if "enabled = true" in c]
+
+    def test_off_is_retried_until_hyprland_answers(self):
+        self.evals_fail = 3                                       # the first one is Game Mode going on
+        self.desktop()
+        out = self.box.bar(f"""
+            var players = fn => sh("pgrep -r T -x mpvpaper | wc -l", fn);
+            bar.wpApply("{self.path("b.mp4")}");
+            after(1500, () => {{ bar.gamingMode = true; after(1000, () => players(on => {{
+                bar.gamingMode = false;
+                after(1000, () => players(off => after(6000, () => done({{ on: on, off: off }}))));
+            }})); }});
+        """)
+        self.assertEqual(out, {"on": "1", "off": "0"}, "frozen players: only while Game Mode is on")
+        self.assertEqual(len(self.restored()), 3)
+        self.assertFalse((self.box.runtime / "macshell-gaming.state").exists())
+
+    def test_shell_restart(self):
+        for active in (self.game, None):
+            with self.subTest(active=active):
+                self.setUp()
+                self.desktop(active=active)
+                (self.box.runtime / "macshell-gaming.state").write_text("blur=1\nshadow=1\nanim=1\nprofile=\n")
+                out = self.box.bar("after(3000, () => done({ gaming: bar.gaming }));")
+                self.assertEqual(out["gaming"], active is not None)
+                self.assertEqual(len(self.restored()), 0 if active else 1)
+
+
 if __name__ == "__main__":
     unittest.main()

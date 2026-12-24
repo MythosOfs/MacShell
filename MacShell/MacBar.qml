@@ -3493,13 +3493,29 @@ Scope {
         interval: 150
         onTriggered: {
             if (!root.settingsReady || root.gaming === root.gamingApplied) return;
+            if (gamingProc.running) return;                                // its onExited looks again
             root.gamingApplied = root.gaming;
-            Quickshell.execDetached([root.gamingScript, root.gaming ? "on" : "off"]);
+            root.gamingRetries = 5;
+            root.runGaming();
             if (root.uiSounds) Quickshell.execDetached(["pw-play", "--volume=0.6", root.soundDir + "/tink.wav"]);
         }
     }
-    // a crash while Game Mode was on leaves Hyprland without blur/animations: put them back at start
-    Timer { interval: 1500; running: true; onTriggered: { if (!root.gaming) Quickshell.execDetached([root.gamingScript, "off"]); else gamingApply.restart(); } }
+    property int gamingRetries: 5
+    function runGaming() {
+        gamingProc.command = [gamingScript, gaming ? "on" : "off"];
+        gamingProc.running = true;
+    }
+    Process {
+        id: gamingProc
+        onExited: code => {
+            if (root.gaming !== (command[1] === "on")) gamingApply.restart();
+            else if (!root.gaming && code !== 0 && root.gamingRetries-- > 0) gamingRetry.restart();      // Hyprland did not take the settings back
+        }
+    }
+    Timer { id: gamingRetry; interval: 2000; onTriggered: if (!root.gaming && !gamingProc.running) root.runGaming() }
+    // a crash while Game Mode was on leaves Hyprland without blur/animations: put them back at start, unless a game is in front
+    property bool gamingStartCheck: false
+    Timer { interval: 1500; running: true; onTriggered: { root.gamingStartCheck = true; root.probeGame(); } }
     // Automatic: on while the focused window is a fullscreen game
     readonly property var gameClassRe: /^(steam_app_\d+|gamescope|org\.vinegarhq\.sober|sober|robloxplayer.*|minecraft.*|com\.mojang.*|lutris|heroic|.*\.exe|osu!?|cs2|dota2|hl2_linux|factorio|terraria.*|stardew.*)$/i
     // The focused window comes from Quickshell's Hyprland IPC (the address of the last activewindowv2 event, its fresh
@@ -3510,7 +3526,14 @@ Scope {
         var w = null;
         try { w = MenuBar.ipcActiveWindow(Hyprland.toplevels.values, gameActiveAddr); } catch (err) { w = null; }
         if (w === null) { if (!gameProbe.running) gameProbe.running = true; return; }
+        applyGameWindow(w);
+    }
+    function applyGameWindow(w) {
         root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
+        if (!gamingStartCheck) return;
+        gamingStartCheck = false;
+        if (!gaming && !gamingProc.running) runGaming();
+        else gamingApply.restart();
     }
     Process {
         id: gameProbe
@@ -3519,7 +3542,7 @@ Scope {
             onStreamFinished: {
                 var w = {};
                 try { w = JSON.parse(text || "{}"); } catch (e) { w = {}; }
-                root.gamingAutoActive = root.gamingAuto && !root.gamingAutoSuppressed && MenuBar.isFullscreenGame(w, root.gameClassRe);
+                root.applyGameWindow(w);
             }
         }
     }
