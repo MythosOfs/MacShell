@@ -83,7 +83,13 @@ Loader {
     Component {
         id: paneKeyboard
         Column {
+            id: kbPane
             spacing: 10
+            readonly property string layoutName: {
+                var l = root.bar && root.bar.kbLayouts ? root.bar.kbLayouts[root.bar.kbIndex] : null;
+                return l && l.name ? l.name : "";
+            }
+            Component.onCompleted: if (root.bar) root.bar.refreshKeyboardLayout()
             SettingsControls.SCard {
                 t: pal
                 SettingsControls.SRow {
@@ -95,7 +101,7 @@ Loader {
                     SettingsControls.SSlider { t: pal; resetValue: 0.846; leftLabel: I18n.tr("Long"); rightLabel: I18n.tr("Short"); from: 0; to: 1; value: root.bar ? 1 - (root.bar.kbRepeatDelay - 150) / 650 : 0.6; onMoved: v => { if (root.bar) root.bar.kbRepeatDelay = Math.round(150 + (1 - v) * 650); } }
                 }
             }
-            SettingsControls.SLabel { t: pal; text: I18n.tr("Layout: ") + "us" + ". Changes apply right away." }
+            SettingsControls.SLabel { t: pal; text: (kbPane.layoutName !== "" ? I18n.tr("Layout: ") + kbPane.layoutName + ". " : "") + I18n.tr("Changes apply right away.") }
         }
     }
 

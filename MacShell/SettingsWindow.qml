@@ -215,6 +215,8 @@ Window {
         return Quickshell.screens.length > 0 ? Quickshell.screens[0].height : 1080;
     }
     readonly property int preferredWidth: Math.min(Math.round(800 * root.uiS), Math.max(560, maxScreenW - 48))
+    // below this the wider rows of the pages no longer fit beside the sidebar
+    readonly property int minWidthPx: Math.min(Math.round(700 * root.uiS), Math.max(560, maxScreenW - 48))
     readonly property int preferredHeight: Math.min(Math.round(880 * root.uiS), Math.max(380, maxScreenH - 130))
     // the UI scale changed while the window is open: Hyprland keeps the old floating size (and its blur / shadow region), so
     // tell it the new size again
@@ -228,7 +230,7 @@ Window {
         if (!rs) return;
         var e = rs.e, dx = p.x - rs.x, dy = p.y - rs.y;
         rs = null;
-        var minW = Math.round(560 * root.uiS), minH = Math.round(380 * root.uiS);
+        var minW = minWidthPx, minH = Math.round(380 * root.uiS);
         var nw = width, nh = height;
         if (e & Qt.RightEdge)  nw = width + dx;
         if (e & Qt.LeftEdge)   nw = width - dx;
@@ -251,7 +253,7 @@ Window {
     }
 
     function applyScaledSize() {
-        minimumWidth = Math.round(560 * root.uiS); minimumHeight = Math.round(380 * root.uiS);
+        minimumWidth = minWidthPx; minimumHeight = Math.round(380 * root.uiS);
         width = preferredWidth; height = preferredHeight;
     }
     Component.onCompleted: applyScaledSize()
@@ -312,7 +314,7 @@ Window {
         // border read as a second, blurry edge)
         readonly property color divider: dark ? Qt.rgba(0, 0, 0, 0.45) : Qt.rgba(0, 0, 0, 0.10)
         readonly property color text: dark ? "#F5F5F7" : "#1D1D1F"
-        readonly property color text2: dark ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.52)
+        readonly property color text2: dark ? Qt.rgba(1, 1, 1, 0.56) : Qt.rgba(0, 0, 0, 0.62)
         readonly property color text3: dark ? Qt.rgba(1, 1, 1, 0.32) : Qt.rgba(0, 0, 0, 0.30)
         readonly property color track: dark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.13)
         readonly property color switchOff: dark ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.14)
@@ -326,7 +328,11 @@ Window {
         readonly property color selInactive: dark ? Qt.rgba(1, 1, 1, 0.14) : Qt.rgba(0, 0, 0, 0.12)
         function lightBorder(active, c) { return active ? Qt.darker(c, dark ? 1.12 : 1.22) : "transparent"; }
         readonly property color lightOff: dark ? Qt.rgba(1, 1, 1, 0.20) : Qt.rgba(0, 0, 0, 0.15)
-        readonly property color danger: "#FF453A"
+        readonly property color danger: dark ? "#FF453A" : "#CC0014"
+        // status colours used as text
+        readonly property color ok: dark ? "#30D158" : "#19722F"
+        readonly property color warn: dark ? "#FF9F0A" : "#9A5200"
+        readonly property color info: dark ? "#0A84FF" : "#0066CC"
         // what the shared controls (SettingsControls.qml) reach through `t`
         readonly property var win: prefsWindow
         readonly property var dock: root
@@ -809,7 +815,7 @@ Window {
                     visible: searchInput.text === ""
                     textFormat: Text.PlainText
                     text: I18n.tr("Search")
-                    color: pal.text3
+                    color: pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
                     font.pixelSize: 13
                 }
@@ -819,7 +825,7 @@ Window {
                     anchors.rightMargin: 7
                     anchors.verticalCenter: parent.verticalCenter
                     width: 14; height: 14; radius: 7
-                    color: pal.text3
+                    color: pal.text2
                     Text {
                         anchors.centerIn: parent
                         anchors.verticalCenterOffset: -0.5

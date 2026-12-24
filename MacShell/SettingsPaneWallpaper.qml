@@ -97,9 +97,10 @@ Column {
                     visible: wpPane.curVideo !== ""
                     textFormat: Text.PlainText
                     text: I18n.tr("Plays on every display and pauses behind fullscreen windows. The Liquid Glass and the lock screen use it too.")
-                    color: pal.text3; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
+                    color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
                 }
-                Row {
+                Flow {
+                    width: parent.width
                     spacing: 8
                     topPadding: 4
                     SettingsControls.SButton { t: pal; text: I18n.tr("Open Folder"); onClicked: Quickshell.execDetached(["xdg-open", root.bar ? root.bar.wpDirEff : ""]) }
@@ -229,13 +230,16 @@ Column {
     }
 
     Item {
-        width: parent.width; height: 30
-        SettingsControls.SLabel { t: pal; header: true; width: 200; anchors.verticalCenter: parent.verticalCenter; text: I18n.tr("Wallpapers"); topPadding: 0 }
+        id: wpFilterRow
+        readonly property bool stacked: width < wpFilterLabel.implicitWidth + wpFilterSeg.width + 12
+        width: parent.width; height: stacked ? 56 : 30
+        SettingsControls.SLabel { id: wpFilterLabel; t: pal; header: true; width: implicitWidth; y: wpFilterRow.stacked ? 0 : (30 - height) / 2; text: I18n.tr("Wallpapers"); topPadding: 0 }
         SettingsControls.SSegmented {
+            id: wpFilterSeg
             t: pal
-            anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.bottomMargin: (30 - height) / 2
             model: ["All", "Pictures", "Animated", "★ Favourites"]
-            segWidth: 88
+            segWidth: Math.min(88, Math.floor((wpFilterRow.width - 8) / 4))
             current: wpPane.filter
             onPicked: i => wpPane.filter = i
         }
@@ -280,7 +284,7 @@ Column {
                     verticalAlignment: Text.AlignVCenter
                     textFormat: Text.PlainText
                     text: I18n.tr("Search wallpapers")
-                    color: pal.text3
+                    color: pal.text2
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
                     font.pixelSize: 12
                     visible: wpSearchInput.text === "" && !wpSearchInput.activeFocus

@@ -116,8 +116,32 @@ Loader {
             }
             Process {
                 id: clearCacheProc
-                command: ["sh", "-c", "rm -rf \"$HOME/.cache/macshell/glass\" \"$HOME/.cache/macshell/canvas\""]
-                onExited: storagePaneCol.rescan()
+                // $1: the glass video on screen (kept), $2: 1 while the bar is writing a new one (glass is left alone then)
+                property string keep: ""
+                property bool building: false
+                command: ["sh", "-c",
+                    "c=\"$HOME/.cache/macshell\"; rm -rf \"$c/canvas\" \"$c/thumbs\"; [ \"$2\" = 1 ] && exit 0; " +
+                    "for f in \"$c\"/glass/*; do [ \"$f\" = \"$1\" ] || rm -rf -- \"$f\"; done",
+                    "sh", keep, building ? "1" : "0"]
+                function start() {
+                    if (running) return;
+                    keep = root.bar ? root.bar.glassVideo : "";
+                    building = !!root.bar && root.bar.glassProxyFor !== "";
+                    running = true;
+                }
+                onExited: {
+                    var bar = root.bar;
+                    if (bar) {
+                        if (!building) {
+                            var left = {};
+                            for (var v in bar.glassProxy) if (bar.glassProxy[v] === keep) left[v] = keep;
+                            bar.glassProxy = left;
+                            bar.glassProxyEnsure();
+                        }
+                        bar.wpRefresh();
+                    }
+                    storagePaneCol.rescan();
+                }
             }
             SettingsControls.SCard {
                 t: pal
@@ -166,9 +190,16 @@ Loader {
                     t: pal; title: I18n.tr("Empty Trash")
                     subtitle: I18n.tr("Permanently remove files from the Trash folder")
                     SettingsControls.SButton {
-                        t: pal; text: I18n.tr("Empty Trash")
+                        id: emptyTrashBtn
+                        property bool armed: false
+                        t: pal; destructive: armed
+                        text: armed ? I18n.tr("Click again to confirm") : I18n.tr("Empty Trash")
+                        Timer { id: emptyTrashReset; interval: 4000; onTriggered: emptyTrashBtn.armed = false }
                         onClicked: {
                             if (emptyTrashProc.running) return;
+                            armed = !armed;
+                            if (armed) { emptyTrashReset.restart(); return; }
+                            emptyTrashReset.stop();
                             emptyTrashProc.running = true;
                             if (root.trashEmptyAnimAll) root.trashEmptyAnimAll();
                             if (root.bar && root.bar.playSound) root.bar.playSound("trash", 0.8);
@@ -178,7 +209,7 @@ Loader {
                 SettingsControls.SRow {
                     t: pal; title: I18n.tr("Clear MacShell Cache")
                     subtitle: I18n.tr("Remove cached thumbnails and shader proxies in ~/.cache/macshell")
-                    SettingsControls.SButton { t: pal; text: I18n.tr("Clear Cache"); onClicked: if (!clearCacheProc.running) clearCacheProc.running = true }
+                    SettingsControls.SButton { t: pal; text: I18n.tr("Clear Cache"); onClicked: clearCacheProc.start() }
                 }
             }
         }
@@ -190,12 +221,24 @@ Loader {
         Column {
             id: privPaneCol
             spacing: 10
-            property string fwStatus: "Checking\u2026"
+            property string fwState: ""
+            readonly property string fwStatus: ({
+                active: I18n.tr("Active"),
+                inactive: I18n.tr("Inactive"),
+                admin: I18n.tr("Administrator rights are needed to read the firewall status"),
+                none: I18n.tr("No firewall tool detected")
+            })[fwState] || I18n.tr("Checking\u2026")
             Component.onCompleted: fwProc.running = true
             Process {
                 id: fwProc
-                command: ["sh", "-c", "if command -v ufw >/dev/null 2>&1; then ufw status 2>/dev/null | head -n1; elif command -v firewall-cmd >/dev/null 2>&1; then firewall-cmd --state 2>/dev/null; else echo 'No firewall tool detected'; fi"]
-                stdout: StdioCollector { onStreamFinished: privPaneCol.fwStatus = text.trim() || "Unknown" }
+                // `ufw status` needs root, so ufw is read from its config and its unit instead
+                command: ["sh", "-c",
+                    "has() { command -v \"$1\" >/dev/null 2>&1; }; on() { systemctl is-active -q \"$1\" 2>/dev/null; }; " +
+                    "if has firewall-cmd && { firewall-cmd --state >/dev/null 2>&1 || on firewalld; }; then echo active; " +
+                    "elif has ufw; then if [ ! -r \"$1\" ]; then echo admin; elif ! grep -qi '^ENABLED=yes' \"$1\"; then echo inactive; elif on ufw; then echo active; else echo admin; fi; " +
+                    "elif has firewall-cmd; then echo inactive; else echo none; fi",
+                    "sh", "/etc/ufw/ufw.conf"]
+                stdout: StdioCollector { onStreamFinished: privPaneCol.fwState = text.trim() }
             }
             SettingsControls.SCard {
                 t: pal
@@ -231,6 +274,7 @@ Loader {
             spacing: 10
             property real zoomLevel: 1.0
             property int cursorSize: 24
+            property string cursorTheme: "default"
             readonly property string accStateFile: (Quickshell.env("XDG_CONFIG_HOME") || (Quickshell.env("HOME") + "/.config")) + "/macshell/accessibility.json"
             function persistAcc() {
                 var payload = JSON.stringify({ zoomLevel: Number(zoomLevel.toFixed(2)), cursorSize: Math.round(cursorSize) });
@@ -244,7 +288,8 @@ Loader {
                 command: ["sh", "-c",
                     "z=$(hyprctl -j getoption cursor:zoom_factor 2>/dev/null); " +
                     "f=\"$1\"; s=''; [ -r \"$f\" ] && s=$(cat \"$f\" 2>/dev/null); " +
-                    "printf '%s\\n---\\n%s\\n---\\n%s\\n' \"$z\" \"$s\" \"${XCURSOR_SIZE:-24}\"",
+                    "t=\"${XCURSOR_THEME:-}\"; [ -n \"$t\" ] || t=$(gsettings get org.gnome.desktop.interface cursor-theme 2>/dev/null | tr -d \"'\"); " +
+                    "printf '%s\\n---\\n%s\\n---\\n%s\\n---\\n%s\\n' \"$z\" \"$s\" \"${XCURSOR_SIZE:-24}\" \"${t:-default}\"",
                     "sh", accPaneCol.accStateFile]
                 stdout: StdioCollector {
                     onStreamFinished: {
@@ -252,6 +297,7 @@ Loader {
                         var zRaw = (parts[0] || "").trim();
                         var sRaw = (parts[1] || "").trim();
                         var envCur = parseInt((parts[2] || "").trim(), 10);
+                        accPaneCol.cursorTheme = (parts[3] || "").trim() || "default";
                         var zGot = false;
                         if (zRaw) {
                             try {
@@ -319,7 +365,7 @@ Loader {
                         leftLabel: "16"; rightLabel: "64"
                         onMoved: v => {
                             accPaneCol.cursorSize = Math.round(v);
-                            Quickshell.execDetached(["hyprctl", "setcursor", "default", String(accPaneCol.cursorSize)]);
+                            Quickshell.execDetached(["hyprctl", "setcursor", accPaneCol.cursorTheme, String(accPaneCol.cursorSize)]);
                             accPaneCol.persistAcc();
                         }
                     }
@@ -643,7 +689,7 @@ Loader {
                                             verticalAlignment: Text.AlignVCenter
                                             textFormat: Text.PlainText
                                             text: I18n.tr("Search apps…")
-                                            color: pal.text3
+                                            color: pal.text2
                                             font: pickerSearch.font
                                         }
                                     }
@@ -688,7 +734,7 @@ Loader {
                                                     visible: pickerRow.added
                                                     textFormat: Text.PlainText
                                                     text: I18n.tr("Added")
-                                                    color: pal.text3
+                                                    color: pal.text2
                                                     font.family: root.fontForWeight(Font.Normal, pal.fam)
                                                     font.pixelSize: 12
                                                 }
@@ -742,18 +788,37 @@ Loader {
                 command: ["timedatectl", "status"]
                 stdout: StdioCollector { onStreamFinished: dtPaneCol.td = SysPanes.parseTimedatectl(text) }
             }
+            property bool ntpFailed: false
+            readonly property bool ntpBusy: ntpProc.running || ntpSettle.running || dtProc.running
+            Process {
+                id: ntpProc
+                stderr: StdioCollector { id: ntpErr }
+                onExited: (code, status) => {
+                    dtPaneCol.ntpFailed = code !== 0;
+                    if (code === 0) ntpSettle.restart();
+                    else dtProc.running = true;
+                }
+            }
+            Timer { id: ntpSettle; interval: 400; onTriggered: dtProc.running = true }     // the unit needs a moment to change state
             SettingsControls.SCard {
                 t: pal
                 SettingsControls.SRow {
                     t: pal; title: I18n.tr("Time zone")
                     subtitle: dtPaneCol.td.timezone
-                    SettingsControls.SButton { t: pal; text: I18n.tr("Refresh"); onClicked: if (!dtProc.running) dtProc.running = true }
+                    SettingsControls.SButton { t: pal; text: I18n.tr("Refresh"); onClicked: if (!dtPaneCol.ntpBusy) dtProc.running = true }
                 }
                 SettingsControls.SRow {
                     t: pal; title: I18n.tr("Set time and date automatically (NTP)")
+                    subtitle: dtPaneCol.ntpFailed ? (ntpErr.text.trim() || I18n.tr("The time service could not be changed.")) : ""
                     SettingsControls.SSwitch {
                         t: pal; checked: dtPaneCol.td.ntp
-                        onToggled: v => { Quickshell.execDetached(["timedatectl", "set-ntp", v ? "true" : "false"]); dtProc.running = true; }
+                        enabled: !dtPaneCol.ntpBusy
+                        onToggled: v => {
+                            dtPaneCol.ntpFailed = false;
+                            dtPaneCol.td = { timezone: dtPaneCol.td.timezone, ntp: v };
+                            ntpProc.command = ["timedatectl", "set-ntp", v ? "true" : "false"];
+                            ntpProc.running = true;
+                        }
                     }
                 }
                 SettingsControls.SRow {
@@ -943,12 +1008,12 @@ Loader {
                     readonly property bool on: !!root.bar && root.bar.iphoneControl
                     readonly property bool connected: st === "running" && info.link === "connected"
                     // badge: [text, color]
-                    readonly property var badge: !on ? (st === "unavailable" ? [I18n.tr("Not Available"), "#ff9f0a"] : [I18n.tr("Off"), pal.text2])
+                    readonly property var badge: !on ? (st === "unavailable" ? [I18n.tr("Not Available"), pal.warn] : [I18n.tr("Off"), pal.text2])
                         : st !== "running" ? [I18n.tr("Starting\u2026"), pal.text2]
-                        : info.passkey ? [I18n.tr("Pairing"), "#0a84ff"]
-                        : info.capture === "1" ? [I18n.tr("Controlling"), "#0a84ff"]
-                        : connected ? [I18n.tr("Connected"), "#30d158"]
-                        : [I18n.tr("Waiting for iPhone"), "#ff9f0a"]
+                        : info.passkey ? [I18n.tr("Pairing"), pal.info]
+                        : info.capture === "1" ? [I18n.tr("Controlling"), pal.info]
+                        : connected ? [I18n.tr("Connected"), pal.ok]
+                        : [I18n.tr("Waiting for iPhone"), pal.warn]
                     t: pal; title: I18n.tr("Control iPhone with Mouse and Keyboard")
                     subtitle: st === "unavailable" && !on && root.bar ? root.bar.hidNeedText(info.need)
                               : !on ? I18n.tr("The iPhone or iPad uses this computer as a Bluetooth mouse and keyboard")
@@ -1250,7 +1315,7 @@ Loader {
                 topPadding: 4
                 textFormat: Text.PlainText
                 text: I18n.tr("Designed by Rick.\nRebuilt on Linux by two people who could not afford the Mac.")
-                color: pal.text3; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
+                color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11
             }
 
             // (keep scrolling…)

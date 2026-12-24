@@ -32,7 +32,9 @@ QtObject {
         readonly property bool hasIcon: String(r.iconSource || "").trim() !== ""
         default property alias control: slot.data
         width: parent ? parent.width : 0
-        height: Math.max(40, textCol.height + 20, slot.height + 16)
+        // no room for the title beside a wide control: the control moves below the text
+        readonly property bool stacked: title !== "" && slot.width > 0 && width - textCol.x - slot.width - 28 < 110
+        height: stacked ? textCol.height + slot.height + 28 : Math.max(40, textCol.height + 20, slot.height + 16)
 
         // a settings-search hit just jumped here: a soft accent wash that fades out
         Rectangle {
@@ -68,7 +70,8 @@ QtObject {
             id: textCol
             x: r.hasIcon ? 54 : 14
             anchors.verticalCenter: parent.verticalCenter
-            width: Math.max(0, r.width - x - slot.width - 28)
+            anchors.verticalCenterOffset: r.stacked ? -(slot.height + 8) / 2 : 0
+            width: Math.max(0, r.stacked ? r.width - x - 14 : r.width - x - slot.width - 28)
             spacing: 2
             Text {
                 width: parent.width
@@ -96,6 +99,7 @@ QtObject {
             anchors.right: parent.right
             anchors.rightMargin: 14
             anchors.verticalCenter: parent.verticalCenter
+            anchors.verticalCenterOffset: r.stacked ? (textCol.height + 8) / 2 : 0
             width: childrenRect.width
             height: childrenRect.height
         }
@@ -269,7 +273,7 @@ QtObject {
             elide: Text.ElideMiddle
             textFormat: Text.PlainText
             text: f.placeholder
-            color: f.t.text3
+            color: f.t.text2
             font.family: f.t.dock.fontForWeight(Font.Normal, f.t.fam)
             font.pixelSize: 12
         }

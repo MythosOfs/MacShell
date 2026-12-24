@@ -189,9 +189,11 @@ Loader {
                 }
                 // preset tiles
                 Item {
-                    width: parent.width; height: 132
-                    Row {
+                    width: parent.width; height: Math.max(132, presetFlow.height + 18)
+                    Flow {
+                        id: presetFlow
                         anchors.centerIn: parent
+                        width: Math.max(1, Math.min(5, Math.floor((parent.width - 18) / 102))) * 102 - 10
                         spacing: 10
                         Repeater {
                             model: [
@@ -310,7 +312,7 @@ Loader {
                         Quickshell.execDetached(["sh", "-c", "MACLOCK_PREVIEW=1 MACLOCK_CLOCK=\"$1\" timeout 6 qs -c MacLock >/dev/null 2>&1", "sh", cfg]);
                     }
                 }
-                SettingsControls.SButton { t: pal; text: I18n.tr("Lock Screen Now"); onClicked: { prefsWindow.visible = false; Quickshell.execDetached(["sh", "-c", "pgrep -f -- \"-c [M]acLock\" >/dev/null 2>&1 || qs -c MacLock"]); } }
+                SettingsControls.SButton { t: pal; text: I18n.tr("Lock Screen Now"); onClicked: { prefsWindow.visible = false; Quickshell.execDetached(["sh", "-c", "exec sh \"$HOME/.config/quickshell/MacLock/lock-via-ipc.sh\""]); } }
             }
         }
     }

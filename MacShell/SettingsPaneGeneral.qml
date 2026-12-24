@@ -69,8 +69,8 @@ Column {
             subtitle: I18n.tr("Automatic follows the system language")
             SettingsControls.SSegmented {
                 t: pal
-                readonly property var codes: ["auto", "en", "ru", "es"]
-                model: ["Automatic", "English", "Русский", "Español"]
+                readonly property var codes: ["auto", "en", "ru", "es", "de"]
+                model: ["Automatic", "English", "Русский", "Español", "Deutsch"]
                 segWidth: 0
                 labelPad: 10
                 current: codes.indexOf(root.bar ? root.bar.language : "auto")

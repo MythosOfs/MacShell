@@ -21,7 +21,16 @@ Loader {
             id: wifiPane
             spacing: 10
             property string ethInfo: ""
-            Component.onCompleted: { if (root.bar) root.bar.scanWifi(); ethProc.running = true; }
+            property string joinSsid: ""        // the network whose password is being typed
+            property var nets: []               // held still while typing: a rescan would rebuild the rows and drop the text
+            Binding { target: wifiPane; property: "nets"; value: root.bar ? root.bar.wifiNets : []; when: wifiPane.joinSsid === ""; restoreMode: Binding.RestoreNone }
+            readonly property string busySsid: root.bar ? root.bar.wifiBusy : ""
+            function join(ssid, password) {
+                if (!root.bar || busySsid !== "") return;
+                joinSsid = "";
+                root.bar.connectWifi(ssid, password);
+            }
+            Component.onCompleted: { if (root.bar) { root.bar.wifiError = ""; root.bar.scanWifi(); } ethProc.running = true; }
             Timer { interval: 4000; repeat: true; running: prefsWindow.visible && prefsWindow.panes[prefsWindow.cur].id === "wifi"; onTriggered: if (!ethProc.running) ethProc.running = true }
             Process {
                 id: ethProc
@@ -58,24 +67,65 @@ Loader {
                 t: pal
                 visible: root.bar && root.bar.wifiOn
                 Repeater {
-                    model: root.bar ? root.bar.wifiNets : []
+                    model: wifiPane.nets
                     delegate: SettingsControls.SRow {
+                        id: netRow
                         required property var modelData
+                        readonly property bool busy: wifiPane.busySsid === modelData.ssid
+                        readonly property bool joining: wifiPane.joinSsid === modelData.ssid
                         t: pal
                         title: modelData.ssid + (modelData.inUse ? "  ✓" : "")
-                        subtitle: (modelData.secure ? I18n.tr("Secured") : I18n.tr("Open")) + (modelData.saved ? I18n.tr(" · Saved") : "") + " · " + modelData.signal + "%"
-                        SettingsControls.SButton {
-                            t: pal
-                            text: modelData.inUse ? I18n.tr("Connected") : (modelData.saved || !modelData.secure ? I18n.tr("Connect") : I18n.tr("Join…"))
-                            onClicked: {
-                                if (modelData.inUse) return;
-                                if (modelData.saved || !modelData.secure) root.bar.connectWifi(modelData.ssid, "");
-                                else { prefsWindow.visible = false; root.bar.wifiJoin ? root.bar.wifiJoin(modelData.ssid) : null; }
+                        subtitle: busy ? I18n.tr("Connecting\u2026") : (modelData.secure ? I18n.tr("Secured") : I18n.tr("Open")) + (modelData.saved ? I18n.tr(" · Saved") : "") + " · " + modelData.signal + "%"
+                        Row {
+                            spacing: 8
+                            Rectangle {
+                                visible: netRow.joining
+                                width: 160; height: 24; radius: 6
+                                color: pal.ctrl
+                                border.width: 1
+                                border.color: pwInput.activeFocus ? pal.accent : pal.cardBorder
+                                TextInput {
+                                    id: pwInput
+                                    anchors.fill: parent
+                                    anchors.leftMargin: 8; anchors.rightMargin: 8
+                                    verticalAlignment: TextInput.AlignVCenter
+                                    clip: true
+                                    echoMode: TextInput.Password
+                                    color: pal.text
+                                    selectionColor: pal.accent
+                                    font.family: root.fontForWeight(Font.Normal, pal.fam)
+                                    font.pixelSize: 12
+                                    onVisibleChanged: { clear(); if (visible) forceActiveFocus(); }
+                                    onAccepted: if (text !== "") wifiPane.join(netRow.modelData.ssid, text)
+                                    Keys.onEscapePressed: ev => { wifiPane.joinSsid = ""; pal.frame.forceActiveFocus(); ev.accepted = true; }
+                                }
+                                Text {
+                                    visible: pwInput.text === ""
+                                    x: 8; anchors.verticalCenter: parent.verticalCenter
+                                    textFormat: Text.PlainText
+                                    text: I18n.tr("Password")
+                                    color: pal.text2
+                                    font: pwInput.font
+                                }
+                            }
+                            SettingsControls.SButton { visible: netRow.joining; t: pal; text: I18n.tr("Cancel"); onClicked: { wifiPane.joinSsid = ""; pal.frame.forceActiveFocus(); } }
+                            SettingsControls.SButton { visible: netRow.joining; t: pal; text: I18n.tr("Join"); opacity: pwInput.text !== "" ? 1 : 0.45; onClicked: if (pwInput.text !== "") wifiPane.join(netRow.modelData.ssid, pwInput.text) }
+                            SettingsControls.SButton {
+                                visible: !netRow.joining
+                                t: pal
+                                opacity: wifiPane.busySsid !== "" && !modelData.inUse ? 0.45 : 1
+                                text: netRow.busy ? I18n.tr("Connecting\u2026") : modelData.inUse ? I18n.tr("Connected") : (modelData.saved || !modelData.secure ? I18n.tr("Connect") : I18n.tr("Join…"))
+                                onClicked: {
+                                    if (modelData.inUse || wifiPane.busySsid !== "") return;
+                                    if (modelData.saved || !modelData.secure) wifiPane.join(modelData.ssid, "");
+                                    else wifiPane.joinSsid = modelData.ssid;
+                                }
                             }
                         }
                     }
                 }
             }
+            SettingsControls.SLabel { t: pal; visible: text !== ""; text: root.bar ? root.bar.wifiError : ""; color: pal.danger }
             Row {
                 spacing: 8
                 SettingsControls.SButton { t: pal; text: I18n.tr("Scan Again"); onClicked: if (root.bar) root.bar.scanWifi() }

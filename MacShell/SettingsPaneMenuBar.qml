@@ -191,7 +191,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: "~/Pictures/logo.png"
-                        color: pal.text3
+                        color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, pal.fam)
                         font.pixelSize: 12
                     }
@@ -429,21 +429,23 @@ Column {
                 id: quickRow
                 required property int index
                 readonly property var entry: quickCard.lists[index] || { name: "", url: "" }
+                readonly property real fields: Math.max(120, Math.min(350, width - 28 - quickRemove.width - 16))
                 t: pal
                 Row {
                     spacing: 8
                     SettingsControls.SField {
-                        t: pal; width: 125
+                        t: pal; width: Math.round(quickRow.fields * 125 / 350)
                         value: quickRow.entry.name; placeholder: I18n.tr("Name")
                         onCommitted: v => quickCard.edit(quickRow.index, v, quickRow.entry.url)
                     }
                     SettingsControls.SField {
-                        t: pal; width: 225
+                        t: pal; width: Math.round(quickRow.fields * 225 / 350)
                         value: quickRow.entry.url; placeholder: "https://music.youtube.com/playlist?list=…"
                         border.color: value !== "" && MenuBar.webUrl(value) === "" ? pal.danger : pal.cardBorder
                         onCommitted: v => quickCard.edit(quickRow.index, quickRow.entry.name, MenuBar.webUrl(v) || v)
                     }
                     SettingsControls.SButton {
+                        id: quickRemove
                         t: pal; text: I18n.tr("Remove"); destructive: true
                         onClicked: root.bar.quickPlaylists = quickCard.lists.filter(function (e, i) { return i !== quickRow.index; })
                     }
@@ -779,7 +781,7 @@ Column {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: "~/Pictures/Screenshots"
-                        color: pal.text3
+                        color: pal.text2
                         font.family: root.fontForWeight(Font.Normal, pal.fam)
                         font.pixelSize: 12
                     }
