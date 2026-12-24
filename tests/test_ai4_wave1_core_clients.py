@@ -582,23 +582,25 @@ class ColdStart(unittest.TestCase):
             base_script = base / "minimal_ready.py"
             base_script.write_text(
                 'import sys\nsys.stdout.write(\'{"type":"ready"}\\n\')\nsys.stdout.flush()\n', encoding="utf-8")
-            baseline = statistics.median(self.measure(
-                [sys.executable, "-S", "-I", "-B", str(base_script)], env))
-            summary["baseline"] = round(baseline, 2)
+            base_cmd = [sys.executable, "-S", "-I", "-B", str(base_script)]
             for name in ("shell-ai", "writing-tools", "notif-ai"):
                 cmd = [sys.executable, "-S", "-I", "-B", str(SCRIPTS[name]), "client"]
                 best = None
                 for attempt in range(4):
-                    xs = self.measure(cmd, env)
+                    # baseline and helper take turns: a baseline from before a load spike says nothing about the spike
+                    pairs = [(self.measure(base_cmd, env, 1)[0], self.measure(cmd, env, 1)[0]) for _ in range(self.N)]
+                    baseline = statistics.median(b for b, _x in pairs)
+                    xs = sorted(x for _b, x in pairs)
                     med = statistics.median(xs)
                     p95 = xs[min(len(xs) - 1, int(0.95 * len(xs)))]
-                    if best is None or med < best[0]:
-                        best = (med, p95)
-                    if med < 12.0:
+                    if best is None or med / baseline < best[0] / best[2]:
+                        best = (med, p95, baseline)
+                    if med < 12.0 or med / baseline < 2.2:
+                        best = (med, p95, baseline)
                         break
                     time.sleep(0.2)
-                med, p95 = best
-                summary[name] = (round(med, 2), round(p95, 2))
+                med, p95, baseline = best
+                summary[name] = (round(med, 2), round(p95, 2), round(baseline, 2))
                 with self.subTest(helper=name):
                     # On a loaded host absolute wall time rises with the interpreter startup itself; require the
                     # absolute target when idle, or a bounded multiple of the minimal-ready baseline under load.
@@ -606,7 +608,7 @@ class ColdStart(unittest.TestCase):
                         med < 12.0 or (baseline > 0 and med / baseline < 2.2),
                         f"{name} cold start median {med:.2f} ms p95 {p95:.2f} "
                         f"(baseline {baseline:.2f}, ratio {med / baseline:.2f})")
-        sys.stdout.write("\nAI4-PERF-002 cold-start medians (ms, N=%d, -S -I -B): %s\n" % (self.N, summary))
+        sys.stdout.write("\nAI4-PERF-002 cold-start median, p95, baseline (ms, N=%d, -S -I -B): %s\n" % (self.N, summary))
 
 
 if __name__ == "__main__":
