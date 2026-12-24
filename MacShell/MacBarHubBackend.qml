@@ -891,8 +891,9 @@ Scope {
             barCtx.airdropActive = !barCtx.airdropActive;
             airdropRecheck.restart();
         } else if (barCtx.airdropTool === "warpinator") {
-            if (barCtx.airdropActive) { Quickshell.execDetached(["pkill", "-f", "warpinator"]); barCtx.airdropActive = false; }
+            if (barCtx.airdropActive) { Quickshell.execDetached(["pkill", "-f", barCtx.warpinatorRe]); barCtx.airdropActive = false; }
             else { Quickshell.execDetached(["warpinator"]); barCtx.airdropActive = true; }
+            airdropRecheck.restart();
         }
     }
     function setFocusMode(id, isAuto) {

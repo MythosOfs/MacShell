@@ -89,5 +89,32 @@ class RealStateTest(unittest.TestCase):
         self.assertEqual(len(self.box.calls("notify-send")), 1)
 
 
+class WarpinatorTest(unittest.TestCase):
+    PROBE = "bar.refreshAirDrop(); when(() => bar.airdropTool !== '', () => done({ tool: bar.airdropTool, on: bar.airdropActive }));"
+
+    def setUp(self):
+        self.box = Sandbox(self)
+        self.box.stub("warpinator", "sleep 1000")
+
+    def test_installed_but_not_started_is_off(self):
+        self.assertEqual(self.box.bar(self.PROBE), {"tool": "warpinator", "on": False})
+
+    def test_started_is_on(self):
+        self.assertEqual(self.box.bar(self.PROBE, before="warpinator &\nsleep 0.3"), {"tool": "warpinator", "on": True})
+
+    def test_python_app_is_on(self):
+        app = self.box.dir / "warpinator.py"
+        app.write_text("import time; time.sleep(1000)")
+        self.assertEqual(self.box.bar(self.PROBE, before=f"python3 {app} &\nsleep 0.3"), {"tool": "warpinator", "on": True})
+
+    def test_off_stops_only_the_app(self):
+        log = self.box.dir / "warpinator.log"
+        log.write_text("")
+        out = self.box.bar("""bar.refreshAirDrop(); when(() => bar.airdropActive, () => { bar.toggleAirDrop();
+            after(3500, () => sh("pgrep -c -r R,S -x tail; pgrep -c -r R,S -x warpinator", s => done({ on: bar.airdropActive, left: s }))); });""",
+                           before=f"warpinator &\ntail -f {log} &\nsleep 0.3")
+        self.assertEqual(out, {"on": False, "left": "1\n0"})
+
+
 if __name__ == "__main__":
     unittest.main()

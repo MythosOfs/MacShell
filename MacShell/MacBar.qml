@@ -2272,6 +2272,8 @@ Scope {
     }
     property string airdropTool: ""
     property bool airdropActive: false
+    // the app itself, started directly or through its interpreter, not every command line with the word in it (R13d-12)
+    readonly property string warpinatorRe: "^([^ ]*/)?((python[0-9.]*|sh|bash) (-[^ ]+ )*([^ ]*/)?)?warpinator(-launch)?(\\.py)?( |$)"
     function refreshAirDrop() { if (!airdropProbe.running) airdropProbe.running = true; }
     Process {
         id: airdropProbe
@@ -2279,8 +2281,8 @@ Scope {
             "t=''; for c in localsend localsend_app kdeconnect-cli warpinator; do command -v \"$c\" >/dev/null 2>&1 && { t=\"$c\"; break; }; done; " +
             "on=0; if [ \"$t\" = localsend ] || [ \"$t\" = localsend_app ]; then { pgrep -x localsend || pgrep -x localsend_app; } >/dev/null 2>&1 && on=1; " +
             "elif [ \"$t\" = kdeconnect-cli ]; then pgrep -x kdeconnectd >/dev/null 2>&1 && on=1; " +
-            "elif [ \"$t\" = warpinator ]; then pgrep -f warpinator >/dev/null 2>&1 && on=1; fi; " +
-            "printf '%s\\t%s\\n' \"$t\" \"$on\""]
+            "elif [ \"$t\" = warpinator ]; then pgrep -f \"$1\" >/dev/null 2>&1 && on=1; fi; " +
+            "printf '%s\\t%s\\n' \"$t\" \"$on\"", "sh", root.warpinatorRe]
         stdout: StdioCollector {
             onStreamFinished: {
                 var p = text.trim().split("\t");
