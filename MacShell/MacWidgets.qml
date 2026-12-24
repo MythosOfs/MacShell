@@ -19,6 +19,7 @@ import Quickshell.Services.Mpris
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
 import "DesktopWidgets.js" as DesktopWidgets
+import "MenuBar.js" as MenuBar
 
 Scope {
     id: root
@@ -504,14 +505,10 @@ Scope {
     function omValues(m) { return m ? m.values : []; }
 
     // ───────────── music player (MPRIS) ─────────────
-    // the player that is playing, otherwise the first one (same rule as the Menu Bar's media widget)
+    // the Menu Bar's player, so that both show and control the same one; the same rule by itself while there is no bar
     readonly property var player: {
-        var ps = omValues(Mpris.players), best = null;
-        for (var i = 0; i < ps.length; i++) {
-            if (ps[i].isPlaying) return ps[i];
-            if (!best) best = ps[i];
-        }
-        return best;
+        if (hub && hub.bar) return hub.bar.player;
+        return MenuBar.pickPlayer(MenuBar.mediaPlayers(omValues(Mpris.players)), null, MprisPlaybackState.Paused, { name: "" });
     }
     // gate MPRIS position polling on active playback AND at least one visible, unoccluded Player widget.
     function anyVisiblePlayerWidget(requireWide) {
@@ -571,8 +568,9 @@ Scope {
     property string lrcDur: ""
     readonly property string lyricsScript: decodeURIComponent(Qt.resolvedUrl("shared/lyrics_fetcher.py").toString().replace(/^file:\/\//, ""))
     readonly property string geniusScript: decodeURIComponent(Qt.resolvedUrl("shared/genius-lyrics.py").toString().replace(/^file:\/\//, ""))
+    readonly property real trackLength: player && player.lengthSupported ? MenuBar.mediaLength(player.length) : 0
     readonly property string trackKey: player ? (player.trackTitle + "|" + player.trackArtist + "|" + player.trackAlbum + "|"
-                                                  + Math.round(player.lengthSupported ? player.length : 0)) : ""
+                                                  + Math.round(trackLength)) : ""
     onTrackKeyChanged: {
         lyricsLines = []; lyricsSynced = false; lyricsState = "idle";
         if (lyricsWanted) lyricsSoon.restart();
@@ -587,7 +585,7 @@ Scope {
         lrcPending = false;
         lyricsReqKey = trackKey;
         lrcTitle = player.trackTitle; lrcArtist = player.trackArtist; lrcAlbum = player.trackAlbum;
-        lrcDur = String(Math.round(player.lengthSupported ? player.length : 0));
+        lrcDur = String(Math.round(root.trackLength));
         lyricsState = "loading";
         lrcProc.running = true;
     }
@@ -681,6 +679,7 @@ Scope {
     property real wxLat: 0
     property real wxLon: 0
     property bool wxHavePos: false
+    property double wxLocAt: 0             // when the automatic location was looked up (ms)
     property string wxPlace: ""
     property var wxHourly: []
     property var wxDaily: []
@@ -752,6 +751,10 @@ Scope {
         else if (wxHavePos) { startWxFetch(); }
         else { locProc.running = true; }
     }
+    // an automatic location is good for 6 h (laptop on the move, VPN switched); it stays in use until the new one is there
+    function wxLocationStale() {
+        return wxLocated && !(locMode === "city" && cityName.trim() !== "") && Math.abs(Date.now() - wxLocAt) > 6 * 3600 * 1000;
+    }
     function refreshSoon() { if (ready) refreshDebounce.restart(); }
     Timer { id: refreshDebounce; interval: 700; onTriggered: root.refresh() }
     Timer {
@@ -778,7 +781,7 @@ Scope {
         var u = (unit === "C" || unit === "F") ? unit : tempUnit;
         wxCache.setText(JSON.stringify({ city: wxCity, temp: wxTemp, hi: wxHi, lo: wxLo, code: wxCode, day: wxDay,
                                          unit: u, hourly: wxHourly, daily: wxDaily,
-                                         lat: wxLat, lon: wxLon, place: wxPlace, located: wxLocated, havePos: wxHavePos,
+                                         lat: wxLat, lon: wxLon, place: wxPlace, located: wxLocated, havePos: wxHavePos, locAt: root.wxLocAt,
                                          at: Date.now() }));
     }
     FileView {
@@ -796,6 +799,7 @@ Scope {
                     root.wxLat = Number(o.lat); root.wxLon = Number(o.lon); root.wxHavePos = true;
                     root.wxPlace = String(o.place || root.wxPlace);
                     root.wxLocated = o.located !== false;
+                    root.wxLocAt = Number(o.locAt) || 0;
                 }
                 root.wxReady = true;
             } catch (err) { }
@@ -818,8 +822,9 @@ Scope {
                     root.wxPlace = o.city || o.region || o.country || "Current Location";
                     root.wxLocated = true;
                     root.wxHavePos = true;
+                    root.wxLocAt = Date.now();
                     root.startWxFetch();
-                } catch (err) { root.wxFail("location lookup failed"); if (root.debugLog) console.log("[macwidgets] location:", err, text.substring(0, 120)); }
+                } catch (err) { if (!root.wxHavePos) root.wxFail("location lookup failed"); if (root.debugLog) console.log("[macwidgets] location:", err, text.substring(0, 120)); }
             }
         }
         onExited: root.flushWxRefresh()
@@ -887,6 +892,7 @@ Scope {
                     root.wxFails = 0;
                     wxRetry.stop();
                     root.wxSaveCache(reqUnit);
+                    if (root.wxLocationStale()) locProc.running = true;     // fetches the forecast again for the new position
                 } catch (err) { if (!root.wxRefreshPending) { root.wxFail("weather lookup failed"); if (root.debugLog) console.log("[macwidgets] forecast:", err, text.substring(0, 120)); } }
             }
         }

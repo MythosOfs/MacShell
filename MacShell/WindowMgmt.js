@@ -381,8 +381,11 @@ function buildStages(clients, monId, activeWsId, groupOverrides, parkedOrigin) {
 
         var addr = normAddr(c.address);
         if (!addr) continue;
-        if (isParked && monId !== undefined && monId !== null) {
-            var orig = origins ? origins[addr] : null;
+        var orig = isParked && origins ? origins[addr] : null;
+        if (orig && orig.ws !== undefined && orig.ws !== null) {
+            // parked on another workspace (which may have moved to another monitor meanwhile)
+            if (orig.ws !== activeWsId) continue;
+        } else if (isParked && monId !== undefined && monId !== null) {
             var parkedMon = (orig && orig.mon !== undefined && orig.mon !== null) ? orig.mon : c.monitor;
             if (parkedMon !== undefined && parkedMon !== null && parkedMon !== monId) continue;
         }
