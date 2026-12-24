@@ -99,8 +99,8 @@ PROBE_ROOT = r"""
         function open(name: string, x: int): void { root.r13Ui.open(name, x); }
         function dump(name: string): string { return root.r13Ui.dump(name); }
         function hold(name: string, on: bool): void { root.r13Ui.hold(root.r13Ui.target(name), on); }
-        function hide(): void { root.r13Ui.hide(); }
-        function show(): void { root.r13Ui.show(); }
+        function hideTexts(): void { root.r13Ui.hide(); }
+        function showTexts(): void { root.r13Ui.show(); }      // not `show`: qs reads that as its own subcommand
         function values(): void {
             root.hasTemp = true; root.hasGpu = true;
             root.cpuUsage = 70; root.cpuTemp = 85; root.ramUsage = 90; root.gpuUsage = 40; root.diskUsage = 79;
@@ -219,10 +219,10 @@ def inner(work: Path) -> int:
             x0, y0, x1, y1 = got["rect"] if name != "bar" else region
             box = (max(0, int(x0) - 24), max(0, int(y0) - 24), min(E.SW, int(x1) + 24), min(E.SH, int(y1) + 24))
             ctx.grab().crop(box).save(ctx.S / f"{tag}-{name}.png")
-            probe("hide")
+            probe("hideTexts")
             time.sleep(0.5)
             bare = ctx.grab()
-            probe("show")
+            probe("showTexts")
             rows = []
             for it in got["items"]:
                 c = contrast(it, bare)
@@ -300,7 +300,7 @@ def report(res: dict) -> list:
                     worst[r["role"]] = r
             print(f"{tag:15} {scene:10} " + "  ".join(f"{k} {v['p5']}/{v['median']} ({v['text'][:14]})" for k, v in worst.items()))
         # the light palette must hold on a bright and on a dark bar: the bar does not measure what is behind it
-        for r in (scenes.get("bar") or []) if tag.startswith("light") else []:
+        for r in (scenes.get("bar") or []) + (scenes.get("bar-saver") or []) if tag.startswith("light") else []:
             if r["role"] == "warn" and r["median"] < 2.95:
                 bad.append((tag, "bar", r))
     return bad
