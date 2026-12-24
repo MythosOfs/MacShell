@@ -514,6 +514,7 @@ Scope {
     property int reqSeq: 0
     property int activeReqId: 0
     property bool clientReady: false
+    property bool clientStopping: false
     property var pendingClientMsgs: []
     property double lastPrewarmMs: 0
     property double crashCooldownUntil: 0
@@ -646,6 +647,15 @@ Scope {
         }
     }
 
+    // `running` stays true until the process is gone: messages sent meanwhile wait for its successor (onExited)
+    function stopClient() {
+        pendingClientMsgs = [];
+        clientReady = false;
+        if (!aiClient.running) return;
+        clientStopping = true;
+        aiClient.running = false;
+    }
+
     function queueClientMsg(obj) {
         var q = pendingClientMsgs.slice();
         if (obj.op === "prewarm") {
@@ -671,6 +681,7 @@ Scope {
         try { msg = JSON.parse(s); } catch (e) { return; }
         if (!msg || typeof msg !== "object") return;
         if (msg.type === "ready") {
+            if (clientStopping) return;
             clientReady = true;
             crashCooldownUntil = 0;
             flushClientMsgs();
@@ -781,7 +792,7 @@ Scope {
             sc.askFor = sc.askQ;
             sc.clearStream();
             sc.asking = false;
-            if (aiClient.running) aiClient.running = false;
+            sc.stopClient();
         }
     }
     Process {
@@ -791,6 +802,11 @@ Scope {
         stdout: SplitParser { onRead: line => sc.handleClientLine(line) }
         onExited: (code) => {
             sc.clientReady = false;
+            if (sc.clientStopping) {
+                sc.clientStopping = false;
+                if (sc.pendingClientMsgs.length > 0) Qt.callLater(function () { aiClient.running = true; });
+                return;
+            }
             sc.pendingClientMsgs = [];
             if (code !== 0) sc.crashCooldownUntil = Date.now() + sc.crashBackoffMs;
             if (sc.asking) {
@@ -935,8 +951,7 @@ Scope {
             askTimeout.stop();
             asking = false;
             clearStream();
-            pendingClientMsgs = [];
-            if (aiClient.running) aiClient.running = false;
+            stopClient();
             Quickshell.execDetached(["python3", "-S", "-B", "-I", aiScript, "stop"]);
         }
     }

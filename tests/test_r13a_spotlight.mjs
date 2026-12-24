@@ -157,6 +157,36 @@ test("the semantic client is retried a minute after its fallback", () => {
     assert.deepEqual(query({}, false, 170000), [true, 0]);
 });
 
+// ── Shell AI: a question right after a timeout ──
+test("a question asked while the timed-out client is still ending gets answered", () => {
+    const sent = [], later = [];
+    let alive = true;
+    const sc = { asking: true, activeReqId: 1, askQ: "alt", clientReady: true, clientStopping: false, pendingClientMsgs: [],
+                 crashCooldownUntil: 0, crashBackoffMs: 500, clearStream() {} };
+    // like Quickshell's Process: `running` stays true until the process has really exited
+    const aiClient = { get running() { return alive; }, set running(v) { if (v) alive = true; }, write: (s) => sent.push(JSON.parse(s)) };
+    const world = new Proxy({ sc, aiClient, askTimeout: { stop() {} }, I18n: { tr: (s) => s }, Qt: { callLater: (f) => later.push(f) },
+                              Date, JSON, String, Number }, {
+        has: () => true,
+        get: (t, k) => (k === Symbol.unscopables ? undefined : k in t ? t[k] : k in sc ? sc[k] : globalThis[k]),
+        set: (t, k, v) => { sc[k] = v; return true; },
+    });
+    const fns = ["sendClient", "queueClientMsg", "flushClientMsgs", "handleClientLine", "stopClient"].filter((n) => fnText(content, n));
+    for (const n of fns) sc[n] = new Function("world", `with (world) { return (${fnText(content, n)}); }`)(world);
+    new Function("world", `with (world) { (function () ${handler(content, "askTimeout", "onTriggered")})(); }`)(world);
+    assert.equal(sc.reply.ok, false);
+    sc.asking = true; sc.activeReqId = 2;
+    sc.sendClient({ op: "ask", id: 2, q: "neu" });
+    assert.deepEqual(sent, [], "written to the process that is being stopped");
+    alive = false;
+    new Function("world", `with (world) { return (${handler(content, "aiClient", "onExited").trim()}); }`)(world)(15);
+    later.splice(0).forEach((f) => f());
+    assert.equal(alive, true, "client restarted");
+    assert.equal(sc.asking, true, "the new question is still open");
+    sc.handleClientLine('{"type":"ready"}');
+    assert.deepEqual(sent.map((m) => m.id), [2]);
+});
+
 //@@MORE@@
 
 let failed = 0;
