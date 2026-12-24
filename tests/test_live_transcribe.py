@@ -3,6 +3,7 @@ import importlib.util
 import os
 import shutil
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -235,6 +236,43 @@ class DaemonTests(unittest.TestCase):
         out2 = daemon2.summarize_last()
         self.assertEqual(out2["state"], "idle")
         self.assertIn("summary runner missing", out2["error"])
+
+    def test_summary_during_a_recording_keeps_the_recorder(self):
+        daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "Satz"}, summarize=lambda text: "S", streaming=False)
+        daemon.start(source="mic")
+        out = daemon.summarize_last("alter Text")
+        self.assertEqual(out["state"], "recording")
+        self.assertIn("stop the recording first", out["error"])
+        self.assertEqual(daemon.start(source="mic")["state"], "recording")
+        self.assertEqual(len(FakeRecorder.instances), 1)
+        self.assertEqual(daemon.stop()["transcript"], "Satz")
+        self.assertIsNone(daemon.recorder)
+
+    def _late_summary(self, result):
+        go, entered = threading.Event(), threading.Event()
+
+        def slow(_text):
+            entered.set()
+            go.wait(5)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "neu"}, summarize=slow, streaming=False)
+        daemon.transcript = "alt"
+        worker = threading.Thread(target=daemon.summarize_last)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        daemon.start(source="mic")
+        daemon.stop()
+        go.set()
+        worker.join(5)
+        return daemon.status()
+
+    def test_late_summary_never_lands_on_the_next_recording(self):
+        out = self._late_summary("Zusammenfassung vom alten Text")
+        self.assertEqual((out["transcript"], out["summary"], out["state"]), ("neu", "", "idle"))
+        self.assertEqual(self._late_summary(RuntimeError("kaputt"))["error"], "")
 
 
 class RecorderCleanupTests(unittest.TestCase):

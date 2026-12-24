@@ -3099,6 +3099,7 @@ class Daemon:
         self.state = "idle"
         self.recorder: Recorder | None = None
         self._transcribing: Recorder | None = None      # stopped, but its transcript is not saved yet
+        self.generation = 0         # counts recordings: a summary still running for an older one is dropped
         self.seconds = 0
         self.transcript = ""
         self.summary = ""
@@ -3192,7 +3193,7 @@ class Daemon:
         )
         monitor = system_monitor() if need_monitor else ""
         with self.lock:
-            if self.state in ("recording", "transcribing"):
+            if self.recorder or self.state in ("recording", "transcribing"):
                 return self.status()
             if not avail["available"]:
                 self.error = "Transcription backend missing: transcribe.cpp or the speech model is not installed"
@@ -3210,6 +3211,7 @@ class Daemon:
             self.device = device or ""
             self.auto_paste = bool(auto_paste)
             self.nano = bool(nano)
+            self.generation += 1
             self.transcript = ""
             self.summary = ""
             self.error = ""
@@ -3352,32 +3354,36 @@ class Daemon:
         with self.lock:
             if self.state in ("transcribing", "summarizing"):
                 return self.status()            # a background job owns the state; it would be reset under it
+            if self.state == "recording":       # leaving that state would orphan the recorder with the microphone open
+                self.error = "stop the recording first"
+                return self.status()
             body = str(text or self.transcript or "").strip()
             if not body:
                 self.error = "no transcript to summarize"
                 return self.status()
             self.state = "summarizing"
             self.error = ""
+            generation = self.generation
         self._notify_event()
         if background:
-            _threading().Thread(target=self._summarize, args=(body,), daemon=True).start()
+            _threading().Thread(target=self._summarize, args=(body, generation), daemon=True).start()
         else:
-            self._summarize(body)
+            self._summarize(body, generation)
         return self.status()
 
-    def _summarize(self, body: str) -> None:
+    def _summarize(self, body: str, generation: int) -> None:
+        summary = error = ""
         try:
-            result = self.summarize(body)
-            with self.lock:
-                self.summary = str(result).strip()
+            summary = str(self.summarize(body)).strip()
         except Exception as err:  # noqa: BLE001 - background summary thread surfaces any backend error via self.error
-            with self.lock:
-                self.error = _text(err)
-        finally:
-            with self.lock:
-                if self.state == "summarizing":     # a recording started meanwhile keeps its state
-                    self.state = "idle"
-            self._notify_event()
+            error = _text(err)
+        with self.lock:
+            if generation != self.generation:       # a new recording started meanwhile and owns every field
+                return
+            self.summary = summary or self.summary
+            self.error = error or self.error
+            self.state = "idle"
+        self._notify_event()
 
     def list_transcripts(self, limit: int = 12) -> list[dict[str, Any]]:
         tdir = _Path(TRANSCRIPT_DIR)
