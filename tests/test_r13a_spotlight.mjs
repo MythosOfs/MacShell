@@ -133,6 +133,18 @@ test("a semantic clipboard hit copies the whole entry", () => {
     assert.deepEqual(exec, [["wl-copy", "--", "Titel"]]);
 });
 
+// ── semantic scope states ──
+function semanticRow(state) {
+    const spotContent = Object.assign({ semResultsFor: "", semFailedFor: "", semanticItems: () => [] }, state);
+    return new Function("barCtx", "I18n", `return (${fnText(backend, "scopedItems")});`)({ spotContent }, { tr: (s) => s })("alte rechnung", "semantic")[0].title;
+}
+test("the semantic scope ends its search message", () => {
+    assert.equal(semanticRow({}), "Searching semantically…");
+    assert.equal(semanticRow({ semResultsFor: "alte rech" }), "Searching semantically…");
+    assert.equal(semanticRow({ semResultsFor: "alte rechnung" }), "No Results");
+    assert.equal(semanticRow({ semFailedFor: "alte rechnung" }), "Semantic search unavailable");
+});
+
 //@@MORE@@
 
 let failed = 0;

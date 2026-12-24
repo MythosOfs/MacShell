@@ -553,6 +553,11 @@ Scope {
         if (scope === "semantic") {
             var sem = (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent.semanticItems("~ " + q, []) : [];
             if (sem.length > 0) return sem;
+            var sq = String(q || "").trim(), sc = barCtx.spotContent;
+            if (sc && sc.semFailedFor !== "" && sc.semFailedFor === sq)
+                return [{ title: I18n.tr("Semantic search unavailable"), sub: I18n.tr("Semantic"), glyph: "search", hint: true, run: function () {} }];
+            if (sc && sc.semResultsFor === sq)
+                return [{ title: I18n.tr("No Results"), sub: I18n.tr("Semantic"), glyph: "search", hint: true, run: function () {} }];
             return [{ title: I18n.tr("Searching semantically…"), sub: I18n.tr("Semantic"), glyph: "search",
                       hint: true, run: function () {} }];
         }
