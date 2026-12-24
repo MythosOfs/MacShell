@@ -658,8 +658,15 @@ def write_transcript(text: str, when: float | None = None, mode: str = "note",
         f"- mode: {mode}\n"
         f"- language: {language}\n\n"
     )
-    path.write_text(header + text.strip() + "\n", encoding="utf-8")
-    return path
+    base, n = path, 1
+    while True:
+        try:
+            with open(path, "x", encoding="utf-8") as out:
+                out.write(header + text.strip() + "\n")
+            return path
+        except FileExistsError:         # another transcript of the same second
+            n += 1
+            path = base.with_name(f"{base.stem}-{n}.md")
 
 
 def keep_recording(path: str) -> str:

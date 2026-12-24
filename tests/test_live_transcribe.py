@@ -135,6 +135,11 @@ class TranscriptFileTests(unittest.TestCase):
         self.assertIn("source: mic", body)
         self.assertIn("language: de", body)
 
+    def test_transcripts_of_the_same_second_are_all_kept(self):
+        paths = [lt.write_transcript(t, 1765000000) for t in ("eins", "zwei", "drei")]
+        self.assertEqual(len(set(paths)), 3)
+        self.assertEqual([p.read_text(encoding="utf-8").split()[-1] for p in paths], ["eins", "zwei", "drei"])
+
 
 class FakeRecorder:
     instances = []
