@@ -1,5 +1,6 @@
 import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
@@ -258,6 +259,142 @@ class MacShellUpdateArchiveTest(unittest.TestCase):
         r = self._run(extra_env={"MACSHELL_REQUIRE_SHA256": "1"})
         self.assertNotEqual(r.returncode, 0)
         self.assertFalse(self.marker.exists())
+
+
+# Stub curl for the update channels. $STUB_HEAD is the newest commit of the branch ("" = the API does not answer),
+# $STUB_RELEASE the latest release tag ("" = no release). Every URL asked for is appended to $STUB_LOG.
+CHANNEL_CURL_STUB = """#!/bin/sh
+out=""; prev=""; url=""
+for a in "$@"; do
+    if [ "$prev" = "-o" ]; then out="$a"; fi
+    prev="$a"; url="$a"
+done
+printf '%s\\n' "$url" >> "$STUB_LOG"
+case "$url" in
+    */commits/main) [ -n "$STUB_HEAD" ] || exit 22; printf '%s' "$STUB_HEAD" ;;
+    */releases/latest) [ -n "$STUB_RELEASE" ] || exit 22; printf '{"tag_name": "%s"}\\n' "$STUB_RELEASE" ;;
+    */MacShell/VERSION) printf '0.5.3\\n' ;;
+    */archive/*.tar.gz) cp "$STUB_TARBALL" "$out" ;;
+    *) exit 22 ;;
+esac
+"""
+
+OLD_COMMIT = "c34ec15" + "a" * 33
+NEW_COMMIT = "f8f9425" + "b" * 33
+
+
+class MacShellUpdateChannelTest(unittest.TestCase):
+    """Item 967: channel_pref=main follows the commits of the branch, not the version number (which rarely changes)."""
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.tmp = Path(self._tmp.name)
+        (self.tmp / "bin").mkdir()
+        self.script = self.tmp / "bin" / "macshell-update"
+        shutil.copy(SCRIPT, self.script)
+        self.dest = self.tmp / "config" / "quickshell" / "MacShell"
+        self.dest.mkdir(parents=True)
+        (self.dest / "VERSION").write_text("0.5.3\n")
+        self.state = self.tmp / "data" / "macshell" / "state.env"
+        self.state.parent.mkdir(parents=True)
+        (self.tmp / "stub").mkdir()
+        curl = self.tmp / "stub" / "curl"
+        curl.write_text(CHANNEL_CURL_STUB)
+        curl.chmod(0o755)
+        self.log = self.tmp / "urls"
+        self.log.touch()
+        # the downloaded install.sh only records its arguments
+        self.install_args = self.tmp / "install-args"
+        install = f"#!/bin/sh\necho \"$@\" > '{self.install_args}'\n".encode()
+        with tarfile.open(self.tmp / "archive.tar.gz", "w:gz") as tf:
+            info = tarfile.TarInfo("MacShell-x/install.sh")
+            info.size = len(install)
+            tf.addfile(info, io.BytesIO(install))
+        self.env = {k: v for k, v in os.environ.items() if not k.startswith("MACSHELL_") and k != "GITHUB_TOKEN"}
+        self.env.update(PATH=f"{self.tmp / 'stub'}:{os.environ['PATH']}", HOME=str(self.tmp / "home"),
+                        XDG_CONFIG_HOME=str(self.tmp / "config"), XDG_DATA_HOME=str(self.tmp / "data"),
+                        STUB_LOG=str(self.log), STUB_TARBALL=str(self.tmp / "archive.tar.gz"))
+
+    def run_script(self, *args, installed=OLD_COMMIT, pref="main", head=NEW_COMMIT, release="", **env):
+        lines = ["repo=example/MacShell", "branch=main", "installed_version=0.5.3"]
+        if pref is not None:
+            lines.append(f"channel_pref={pref}")
+        if installed is not None:
+            lines.append(f"installed={installed}")
+        self.state.write_text("\n".join(lines) + "\n")
+        return subprocess.run(["bash", str(self.script), *args], stdin=subprocess.DEVNULL, capture_output=True, text=True,
+                              env={**self.env, "STUB_HEAD": head, "STUB_RELEASE": release, **env})
+
+    def test_main_offers_a_newer_commit_with_the_same_version(self):
+        r = self.run_script("check")
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+        self.assertIn("c34ec15 -> f8f9425", r.stdout)
+
+    def test_main_check_json_names_both_commits_and_downloads_nothing(self):
+        r = self.run_script("check", "--json")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertLessEqual({"status": "available", "installed": "c34ec15", "latest": "f8f9425", "type": "branch",
+                              "url": f"https://github.com/example/MacShell/commit/{NEW_COMMIT}"}.items(),
+                             json.loads(r.stdout).items())
+        self.assertNotIn("/archive/", self.log.read_text())
+        self.assertFalse(self.install_args.exists())
+
+    def test_main_ignores_releases(self):
+        r = self.run_script("check", release="v0.5.3")
+        self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+
+    def test_main_is_up_to_date_at_the_branch_head(self):
+        # install.sh records a 40 digit id, "--ref c34ec15" an abbreviated one
+        for installed in (NEW_COMMIT, NEW_COMMIT[:7]):
+            with self.subTest(installed=installed):
+                r = self.run_script("check", installed=installed)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("up to date (f8f9425)", r.stdout)
+                r = self.run_script("update", "--yes", installed=installed)
+                self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+                self.assertIn("Already up to date (f8f9425)", r.stdout)
+        self.assertFalse(self.install_args.exists())
+
+    def test_main_update_installs_the_branch_head(self):
+        r = self.run_script("update", "--yes")
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn(f"/archive/{NEW_COMMIT}.tar.gz", self.log.read_text())
+        self.assertIn(f"--resolved-id {NEW_COMMIT} --resolved-type branch", self.install_args.read_text())
+
+    def test_main_without_a_known_commit_offers_the_update(self):
+        for installed in (None, "", "unknown", "local", "0.5.3", "v0.5.3"):
+            with self.subTest(installed=installed):
+                r = self.run_script("check", installed=installed)
+                self.assertEqual(r.returncode, 10, r.stdout + r.stderr)
+                self.assertIn("Installed version unknown; latest is f8f9425", r.stdout)
+
+    def test_main_reports_an_error_when_the_commit_cannot_be_read(self):
+        # the version number would still be readable here: falling back to it is the bug
+        for head in ("", "<html>rate limit exceeded, try again later</html>"):
+            with self.subTest(head=head):
+                r = self.run_script("check", head=head)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+                self.assertIn("Could not reach GitHub", r.stdout)
+                self.assertEqual(json.loads(self.run_script("check", "--json", head=head).stdout)["status"], "error")
+                r = self.run_script("update", "--yes", head=head)
+                self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertFalse(self.install_args.exists())
+
+    def test_channel_from_the_environment_wins_like_in_install_sh(self):
+        self.assertEqual(self.run_script("check", pref="release", MACSHELL_CHANNEL="main").returncode, 10)
+        self.assertEqual(self.run_script("check", MACSHELL_CHANNEL="release").returncode, 0)
+
+    def test_other_channels_still_compare_versions(self):
+        for pref in ("release", "stable", "", None):
+            with self.subTest(pref=pref):
+                r = self.run_script("check", pref=pref, release="v0.5.3")
+                self.assertEqual((r.returncode, r.stdout), (0, "MacShell is up to date (0.5.3)\n"))
+                r = self.run_script("check", pref=pref)                         # no release: VERSION on the branch
+                self.assertEqual((r.returncode, r.stdout), (0, "MacShell is up to date (0.5.3)\n"))
+                r = self.run_script("check", pref=pref, release="v0.6.0")
+                self.assertEqual((r.returncode, r.stdout), (10, "Update available: 0.5.3 -> v0.6.0\n"))
+        self.assertNotIn("/commits/", self.log.read_text())
 
 
 if __name__ == "__main__":

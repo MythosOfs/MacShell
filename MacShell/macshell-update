@@ -7,6 +7,7 @@
 #   macshell-update status             what is installed
 #
 # The shell calls this itself (UpdateChecker.qml). Environment: MACSHELL_REPO, MACSHELL_BRANCH, GITHUB_TOKEN,
+# MACSHELL_CHANNEL (main = follow the commits of the branch, else releases; default: what install.sh --channel saved),
 # MACSHELL_SHA256 (pin) / MACSHELL_REQUIRE_SHA256=1 (fail closed when upstream publishes no checksum).
 
 set -uo pipefail
@@ -21,6 +22,7 @@ state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -n
 
 REPO="${MACSHELL_REPO:-$(state_get repo)}"; REPO="${REPO:-0-ss/MacShell}"
 BRANCH="${MACSHELL_BRANCH:-$(state_get branch)}"; BRANCH="${BRANCH:-main}"
+CHANNEL="${MACSHELL_CHANNEL:-$(state_get channel_pref)}"
 DEST="${MACSHELL_DEST:-$(state_get dest)}"; DEST="${DEST:-$CONFIG_HOME/quickshell/MacShell}"
 SELF_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 JSON=0 YES=0 FORCE=0 NOTIFY=0 REF=""
@@ -183,6 +185,16 @@ INSTALLED="${INSTALLED:-unknown}"
 LATEST="" LATEST_TYPE=""
 fetch_latest() {
     local rel sha
+    if [ "$CHANNEL" = main ]; then
+        # The version number stays the same over hundreds of commits: compare the installed commit with the branch head.
+        sha=$(branch_sha)
+        [[ "$sha" =~ ^[0-9a-f]{40}$ ]] || return 1
+        LATEST="$sha"; LATEST_TYPE="branch"
+        INSTALLED="$(state_get installed)"
+        [[ "$INSTALLED" =~ ^[0-9a-f]{7,40}$ ]] || INSTALLED="unknown"
+        [[ "$sha" != "$INSTALLED"* ]] || INSTALLED="$sha"          # an abbreviated id (--ref) of the same commit
+        return 0
+    fi
     rel=$(latest_release)
     if [ -n "$rel" ]; then LATEST="$rel"; LATEST_TYPE="release"; return 0; fi
     rel=$(branch_version)
