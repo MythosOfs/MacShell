@@ -4231,7 +4231,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
     wake_lock = _lazy("threading").Lock()
     wake_closed = [False]
     stop = _lazy("threading").Event()
-    active = [0]
+    in_flight = [0]                        # requests being answered; an open but silent connection is idleness
     active_lock = _lazy("threading").Lock()
     active_conns: set = set()
     conn_sem = _lazy("threading").BoundedSemaphore(32)
@@ -4330,10 +4330,17 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                                 resp = {"ok": True, "result": {"stopped": True}}
                                 shutdown = True
                             else:
+                                with active_lock:
+                                    in_flight[0] += 1
                                 try:
                                     resp = _daemon_dispatch(req)
                                 except Exception:
                                     resp = {"ok": False, "error": "internal error"}
+                                finally:
+                                    with active_lock:
+                                        in_flight[0] -= 1
+                                        last[0] = time.monotonic()
+                                    wake()
                         try:
                             wire = _json().dumps(resp, separators=(",", ":"), allow_nan=False).encode("utf-8") + b"\n"
                         except (TypeError, ValueError):
@@ -4360,8 +4367,6 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             finally:
                 with active_lock:
                     active_conns.discard(conn)
-                    active[0] -= 1
-                    last[0] = time.monotonic()
                 try:
                     conn.close()
                 except OSError:
@@ -4375,7 +4380,7 @@ def _serve_bound(path: str, select, signal, socket) -> int:
         while not stop.is_set() and not sig_guard.signalled:
             warmup = _background_warmup_active()
             with active_lock:
-                busy = active[0] > 0
+                busy = in_flight[0] > 0
                 activity = last[0]
             # a warmup in flight is work, not idleness: a short idle window must not kill the backfill after one batch.
             activity = max(activity, float(_STATE.get("bg_last") or 0.0))
@@ -4425,7 +4430,6 @@ def _serve_bound(path: str, select, signal, socket) -> int:
                 continue
             with active_lock:
                 active_conns.add(conn)
-                active[0] += 1
                 last[0] = time.monotonic()
             workers[:] = [w for w in workers if w.is_alive()]
             worker = _lazy("threading").Thread(target=handle, args=(conn,), daemon=True)
@@ -4434,7 +4438,6 @@ def _serve_bound(path: str, select, signal, socket) -> int:
             except Exception:
                 with active_lock:
                     active_conns.discard(conn)
-                    active[0] -= 1
                 try:
                     conn.close()
                 except OSError:

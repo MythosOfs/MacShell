@@ -440,7 +440,7 @@ class SearchSnapshotStalenessTests(unittest.TestCase):
                 target = self._edit_behind_snapshot(docs)
                 rg_calls = []
 
-                def fake_rg(q, scan_roots, limit, cap, results, seen):
+                def fake_rg(q, scan_roots, limit, cap, results, seen, live=None):
                     rg_calls.append(q)
                     results.append({"path": "rg-hit", "isDir": False, "snippet": "",
                                     "size": 0, "mtime": 0.0, "score": 60})

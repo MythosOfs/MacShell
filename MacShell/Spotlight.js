@@ -4,14 +4,14 @@
 // Compiled once per engine. The /g patterns below are only used with String.replace (which resets lastIndex
 // itself) or with an explicit lastIndex reset, so no state leaks between calls.
 var BARE_INT_RE = /^\d+$/;
-var CURRENCY_QUERY_RE = /^([$€£¥])?\s*(\d+(?:[.,]\d+)?)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i;
-var DECIMAL_COMMA_RE = /,(\d)/g;
+var CURRENCY_QUERY_RE = /^([$€£¥])?\s*(\d+(?:[.,]\d+)*)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i;
 var DIMENSION_RE = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i;
 var DIVIDE_SIGN_RE = /÷/g;
 var DURATION_MS_RE = /(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
 var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i;
 var LEADING_EQ_RE = /^=\s*/;
-var EU_NUMBER_RE = /\d{1,3}(?:\.\d{3})+,\d+/g;
+var SEPARATED_NUMBER_RE = /\d*(?:[.,]\d+)+/g;
+var THOUSANDS_RE = /^\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*$/;
 var MATH_CHARSET_RE = /^[0-9a-z+\-*/%^!.()\s]+$/;
 var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/;
 var MATH_OPERATOR_RE = /[+\-*/%^!()]/;
@@ -33,7 +33,7 @@ var QA_TIMER_RE = /^(?:timer|t)\s+(.+)$/i;
 var QA_WEATHER_RE = /^(?:weather|wetter)(?:\s+.*)?$/i;
 var QUICKLINK_RE = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/;
 var SNIPPET_RE = /^(?:snip|snippet)\s+(.+)$/i;
-var UNIT_CONVERT_RE = /^(-?\d+(?:[.,]\d+)?)\s*([a-z°]+)\s+(?:to|in|=)\s+([a-z°]+)$/i;
+var UNIT_CONVERT_RE = /^(-?\d+(?:[.,]\d+)*)\s*([a-z°]+)\s+(?:to|in|=)\s+([a-z°]+)$/i;
 var WS_TEST_RE = /\s/;
 
 var FALLBACK_RATES_USD = {
@@ -57,13 +57,26 @@ function normCurrency(tok) {
     return CURRENCY_SYMBOLS[k] || "";
 }
 
-function parseCurrencyQuery(q, liveRates) {
+// Rewrites every number with separators to plain digits with a decimal point. Only one separator followed by exactly
+// three digits is ambiguous ("1.000"); `decimal`, the locale's decimal separator, decides it. Not a number: unchanged.
+function plainNumbers(text, decimal) {
+    return String(text).replace(SEPARATED_NUMBER_RE, function (n) {
+        var last = Math.max(n.lastIndexOf("."), n.lastIndexOf(",")), sep = n[last];
+        var whole = n.substring(0, last), single = whole.search(/[.,]/) < 0;
+        if (THOUSANDS_RE.test(n) && !(single && (sep === (decimal || ".") || whole === "0"))) return n.replace(/[.,]/g, "");
+        if (single) return whole + "." + n.substring(last + 1);
+        if (whole.indexOf(sep) < 0 && THOUSANDS_RE.test(whole)) return whole.replace(/[.,]/g, "") + "." + n.substring(last + 1);
+        return n;
+    });
+}
+
+function parseCurrencyQuery(q, liveRates, decimal) {
     var s = String(q || "").trim();
     if (!s) return null;
     // Supports: "100 USD to EUR", "50€ in $", "$120 to eur", "42.5 gbp in chf"
     var m = CURRENCY_QUERY_RE.exec(s);
     if (!m) return null;
-    var amount = parseFloat(m[2].replace(",", "."));
+    var amount = Number(plainNumbers(m[2], decimal));
     if (isNaN(amount) || !isFinite(amount)) return null;
     var fromCode = normCurrency(m[1] || m[3]);
     var toCode = normCurrency(m[4]);
@@ -270,11 +283,11 @@ function parseDimension(q) {
     };
 }
 
-// Arithmetic on numbers with + - * / % ( ) and a leading =; × ÷ and a decimal comma are accepted.
-function evalMath(expr) {
+// Arithmetic on numbers with + - * / % ( ) and a leading =; × ÷, a decimal comma and thousands separators are accepted.
+function evalMath(expr, decimal) {
     var t = String(expr || "").replace(LEADING_EQ_RE, "").replace(MULTIPLY_SIGN_RE, "*").replace(MULTIPLY_X_RE, "$1*").replace(DIVIDE_SIGN_RE, "/").trim().toLowerCase();
     if (t.length > MATH_MAX_LENGTH) return null;
-    t = t.replace(EU_NUMBER_RE, function (n) { return n.replace(/\./g, "").replace(",", "."); }).replace(DECIMAL_COMMA_RE, ".$1");
+    t = plainNumbers(t, decimal);
     if (!MATH_CHARSET_RE.test(t)) return null;
     var i = 0, depth = 0;
     function ws() { while (i < t.length && WS_TEST_RE.test(t[i])) i++; }
@@ -412,20 +425,20 @@ function evalPercent(expr) {
 // The inline calculator card for a query, or null. Returns
 //   { kind, valueText, detail, copy }   copy = what Return puts on the clipboard
 // Order: currency (needs its own parser, network rates) → dimensions → unit conversion → percent → plain math.
-function parseCalculator(q, liveRates) {
+function parseCalculator(q, liveRates, decimal) {
     var s = String(q || "").trim();
     if (!s || s.length > 80) return null;
-    var fx = parseCurrencyQuery(s, liveRates);
-    if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
+    var fx = parseCurrencyQuery(s, liveRates, decimal);
+    if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.amount + " " + fx.from + " · " + fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
     var dim = parseDimension(s);
     if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: "Resolution", body: dim.detail } };
     var um = UNIT_CONVERT_RE.exec(s);
     if (um && unitFamily(um[2]) && unitFamily(um[3])) {
-        var val = parseFloat(um[1].replace(",", "."));
+        var val = Number(plainNumbers(um[1], decimal));
         var r = convertUnit(val, um[2], um[3]);
         if (r !== null && isFinite(r)) {
             var to = um[3].toLowerCase(), txt = fmtNumber(Number(r.toPrecision(8))) + " " + to;
-            return { kind: "unit", valueText: txt, detail: um[1] + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: um[1] + " " + um[2].toLowerCase() + " = " + txt } };
+            return { kind: "unit", valueText: txt, detail: val + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: val + " " + um[2].toLowerCase() + " = " + txt } };
         }
     }
     var hx = HEX_CONVERT_RE.exec(s);
@@ -438,12 +451,13 @@ function parseCalculator(q, liveRates) {
         else txt2 = "0b" + n.toString(2);
         return { kind: "number", valueText: txt2, detail: hx[1] + " → " + want, copy: txt2, card: { kind: "number", title: txt2, subtitle: "Base conversion", body: hx[1] + " = " + txt2 + "\nDec " + n + " · Hex 0x" + n.toString(16).toUpperCase() + " · Bin 0b" + n.toString(2) } };
     }
-    var pc = evalPercent(s);
+    var shown = plainNumbers(s, decimal).replace(LEADING_EQ_RE, "");       // the numbers as they were read
+    var pc = evalPercent(shown);
     if (pc) return { kind: "percent", valueText: fmtNumber(pc.value), detail: pc.label, copy: fmtNumber(pc.value), card: { kind: "percent", title: fmtNumber(pc.value), subtitle: pc.label, body: pc.label + " = " + fmtNumber(pc.value) } };
-    var v = evalMath(s);
+    var v = evalMath(shown, ".");
     if (v === null) return null;
     if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s) && !MATH_IMPLICIT_RE.test(s)) return null;      // a bare number is not a calculation
-    return { kind: "math", valueText: fmtNumber(v), detail: "= " + s.replace(LEADING_EQ_RE, ""), copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: s.replace(LEADING_EQ_RE, "") + " = " + fmtNumber(v) + "\nReturn copies the result" } };
+    return { kind: "math", valueText: fmtNumber(v), detail: "= " + shown, copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: shown + " = " + fmtNumber(v) + "\nReturn copies the result" } };
 }
 
 // ── Quicklinks / bangs: "<word> <query>" opens a site; configured ones win over the defaults ────────────────────────

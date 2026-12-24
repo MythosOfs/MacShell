@@ -751,7 +751,7 @@ finally:
             )
             self.assertEqual(proc.returncode, 0, proc.stderr.decode("utf-8", "replace"))
             parsed = [json.loads(line) for line in proc.stdout.splitlines() if line.strip()]
-            return [m["id"] for m in parsed if m.get("id") is not None]
+            return [m["id"] for m in parsed if m.get("id") is not None and not m.get("partial")]
 
         self.assertEqual(run_batch([
             {"id": 1, "op": "search", "query": "a", "root": str(r1)},

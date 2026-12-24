@@ -127,7 +127,7 @@ def _kill_pid(pid: int) -> None:
         pass
 
 
-def _collect_capture(pid: int, r_fd: int, deadline: float, *, read_output: bool = True) -> bytes:
+def _collect_capture(pid: int, r_fd: int, deadline: float, *, read_output: bool = True, live=None) -> bytes:
     chunks: list[bytes] = []
     try:
         if not read_output:
@@ -135,6 +135,8 @@ def _collect_capture(pid: int, r_fd: int, deadline: float, *, read_output: bool 
             return b""
         poller = select.poll()
         poller.register(r_fd, select.POLLIN)
+        if live is not None:
+            poller.register(live.stdin_fd, select.POLLIN)
         while True:
             rem = deadline - time.monotonic()
             if rem <= 0:
@@ -144,6 +146,9 @@ def _collect_capture(pid: int, r_fd: int, deadline: float, *, read_output: bool 
             if not ev:
                 _kill_pid(pid)
                 break
+            if live is not None and live.interrupted():
+                _kill_pid(pid)
+                return b""
             try:
                 data = os.read(r_fd, 65536)
             except BlockingIOError:
@@ -469,6 +474,22 @@ _ROOT_INDEXES: dict[str, dict] = {}
 _INDEX_BUILDING: set[str] = set()
 _INDEX_BUILD_EVENTS: dict[str, threading.Event] = {}
 _INDEX_STOP = False
+_INDEX_WAKE_FD = -1     # written after every index build, so the client can complete its last answer
+
+
+class _LiveSearch:
+    """One search of the running client: shows its first hits early and gives way to newer input."""
+
+    def __init__(self, stdin_fd: int, show) -> None:
+        self.stdin_fd = stdin_fd
+        self.show = show
+        self.index_pending = False
+        self.stopped = False
+
+    def interrupted(self) -> bool:
+        if not self.stopped:
+            self.stopped = bool(select.select([self.stdin_fd], [], [], 0)[0])
+        return self.stopped
 
 
 def _fallback_interval() -> float:
@@ -1270,8 +1291,20 @@ def _build_root_index(root: str) -> dict:
     skip_dirs = SKIP_DIRS
     text_exts = TEXT_EXTS
     getsizeof = sys.getsizeof
-    stack: list[tuple[str, int]] = [(base, 0) for base in reversed(scan_roots)]
-    while stack and not _INDEX_STOP:
+    # Each scan root gets a fair share of the entry cap first, so a huge ``src`` cannot push out Documents.
+    roots_left = list(reversed(scan_roots))
+    later: list[tuple[str, int]] = []
+    stack: list[tuple[str, int]] = []
+    share_end = 0
+    while not _INDEX_STOP:
+        if roots_left and (not stack or len(entries) >= share_end):
+            later.extend(stack)
+            share_end = len(entries) + (INDEX_MAX_ENTRIES - len(entries)) // len(roots_left)
+            stack = [(roots_left.pop(), 0)]
+        elif not stack:
+            if not later:
+                break
+            stack, later = later, []
         dirpath, depth = stack.pop()
         if inotify_fd >= 0 and dirpath != root:
             wd = _inotify_add_watch(inotify_fd, dirpath)
@@ -1386,11 +1419,12 @@ def _build_root_index(root: str) -> dict:
                     over_entry_cap = True
                     break
         if over_entry_cap:
+            stack.append((dirpath, depth))
             break
         if subdirs:
             stack.extend(reversed(subdirs))
 
-    if over_text_cap:
+    if over_text_cap or over_entry_cap:
         text_files = []
         text_by_path = {}
         trigrams = {}
@@ -1425,6 +1459,7 @@ def _build_root_index(root: str) -> dict:
         "posting_count": posting_count,
         "ram_bytes": ram_bytes,
         "over_entry_cap": over_entry_cap,
+        "unindexed": [(base, 0) for base in roots_left] + later + stack if over_entry_cap else [],
         "over_text_cap": over_text_cap,
         "text_capped": text_capped,
         "inotify_fd": inotify_fd,
@@ -1552,6 +1587,11 @@ def _start_index_build(root: str) -> threading.Event | None:
             with _INDEX_LOCK:
                 _INDEX_BUILDING.discard(root)
                 done_ev = _INDEX_BUILD_EVENTS.pop(root, None)
+                if _INDEX_WAKE_FD >= 0:
+                    try:
+                        os.write(_INDEX_WAKE_FD, b"x")
+                    except OSError:
+                        pass
             if done_ev is not None:
                 done_ev.set()
 
@@ -1669,11 +1709,22 @@ def _query_trigram_text(idx: dict, ql: str, results: list[dict], seen: set[str],
             "score": 60,
         })
 
+def _ranked(results: list[dict], limit: int) -> list[dict]:
+    return sorted(results, key=lambda r: (-int(r["score"]), -float(r["mtime"])))[:limit]
+
+
+def _existing(hits: list[dict]) -> list[dict]:
+    """Hits of an index that may lag behind the disk, without the files that are gone."""
+    return [h for h in hits if os.path.lexists(h["path"])]
+
+
 def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
-                     results: list[dict], seen: set[str]) -> None:
+                     results: list[dict], seen: set[str], live: _LiveSearch | None = None) -> None:
     rg = _which("rg")
     if not rg:
         return
+    if live is not None:
+        live.show(_ranked(results, limit))
     proc = _spawn_capture(
         [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
          "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
@@ -1681,7 +1732,7 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
     )
     if proc is None:
         return
-    raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0, read_output=True)
+    raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0, read_output=True, live=live)
     if not raw or len(results) >= limit:
         return
     out = raw.decode("utf-8", errors="replace")
@@ -1781,7 +1832,7 @@ def _verify_snapshot_text(idx: dict) -> None:
     idx.pop("_verify_applied", None)
 
 
-def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
+def _search_indexed(idx: dict, q: str, ql: str, limit: int, live: _LiveSearch | None = None) -> list[dict]:
     with _INDEX_LOCK:
         needs_verify = "unverified_text" in idx
     if needs_verify:
@@ -1849,18 +1900,17 @@ def _search_indexed(idx: dict, q: str, ql: str, limit: int) -> list[dict]:
                 "mtime": mt,
                 "score": sc,
             })
-        if len(q) >= 3 and len(results) < limit:
+        if len(q) >= 3 and len(results) < limit and not idx.get("over_entry_cap"):
             if not idx["over_text_cap"]:
                 _query_trigram_text(idx, ql, results, seen, cap)
             else:
                 rg_roots = list(idx["scan_roots"])
     if rg_roots is not None and len(results) < limit:
-        _collect_rg_hits(q, rg_roots, limit, cap, results, seen)
-    results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
-    return results[:limit]
+        _collect_rg_hits(q, rg_roots, limit, cap, results, seen, live)
+    return _ranked(results, limit)
 
 
-def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
+def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch | None = None) -> list[dict]:
     q = query.strip()
     if not q:
         return []
@@ -1870,11 +1920,13 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         return []
 
     build_pending = False
+    capped_idx = None
     if _INDEX_ENABLED and _INDEX_LOCK is not None:
         need_sync_rebuild = False
         active_entries = 0
         idx = None
         search_idx = None
+        lagging = False
         with _INDEX_LOCK:
             idx = _ROOT_INDEXES.get(root)
             if idx is not None:
@@ -1894,51 +1946,40 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
                 elif not _sync_root_inotify(idx):
                     need_sync_rebuild = True
                     active_entries = len(idx["entry_by_path"])
-                else:
-                    search_idx = idx
-        if search_idx is not None:
-            return _search_indexed(search_idx, q, ql, limit)
-
-        def _wait_build(ev: threading.Event | None) -> dict | None:
-            nonlocal build_pending
-            if ev is None:
-                return None
-            if not ev.wait(INDEX_BUILD_WAIT):
-                build_pending = True
-                return None
-            with _INDEX_LOCK:
-                ready = _ROOT_INDEXES.get(root)
-            if ready is not None and not ready["over_entry_cap"]:
-                return ready
-            return None
-
         if idx is None:
             with _INDEX_LOCK:
-                ready = _ROOT_INDEXES.get(root)
-            if ready is not None:
-                if not ready["over_entry_cap"]:
-                    return _search_indexed(ready, q, ql, limit)
-            else:
+                search_idx = _ROOT_INDEXES.get(root)
+            if search_idx is None:
                 build_ev = _start_index_build(root)
-                ready = _wait_build(build_ev)
-                if ready is not None:
-                    return _search_indexed(ready, q, ql, limit)
-        elif need_sync_rebuild:
-            if active_entries <= 2000:
-                new_idx = _build_root_index(root)
-                old_idx = None
-                with _INDEX_LOCK:
-                    old_idx = _ROOT_INDEXES.get(root)
-                    _ROOT_INDEXES[root] = new_idx
-                if old_idx is not None and old_idx is not new_idx:
-                    _close_root_inotify(old_idx)
-                if not new_idx["over_entry_cap"]:
-                    return _search_indexed(new_idx, q, ql, limit)
-            else:
-                build_ev = _start_index_build(root)
-                ready = _wait_build(build_ev)
-                if ready is not None:
-                    return _search_indexed(ready, q, ql, limit)
+                if build_ev is not None:
+                    if build_ev.wait(INDEX_BUILD_WAIT):
+                        with _INDEX_LOCK:
+                            search_idx = _ROOT_INDEXES.get(root)
+                    else:
+                        build_pending = True
+        elif need_sync_rebuild and active_entries <= 2000:
+            search_idx = _build_root_index(root)
+            with _INDEX_LOCK:
+                old_idx = _ROOT_INDEXES.get(root)
+                _ROOT_INDEXES[root] = search_idx
+            if old_idx is not None and old_idx is not search_idx:
+                _close_root_inotify(old_idx)
+        else:
+            build_ev = _start_index_build(root) if need_sync_rebuild else None
+            if build_ev is not None:
+                build_ev.wait(INDEX_BUILD_WAIT)
+            with _INDEX_LOCK:
+                search_idx = _ROOT_INDEXES.get(root, idx)
+                lagging = root in _INDEX_BUILDING
+        if live is not None:
+            live.index_pending = build_pending or lagging
+        if search_idx is not None:
+            hits = _search_indexed(search_idx, q, ql, limit, live)
+            if lagging or search_idx["over_entry_cap"]:
+                hits = _existing(hits)
+            if not search_idx["over_entry_cap"]:
+                return hits
+            capped_idx = search_idx
 
     results: list[dict] = []
     seen: set[str] = set()
@@ -1964,12 +2005,21 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
     deadline = time.monotonic() + (FALLBACK_BUILD_DEADLINE if build_pending else 1.5)
     max_entries = FALLBACK_BUILD_MAX_ENTRIES if build_pending else 0
     seen_entries = 0
-    stack = [(base, 0) for base in reversed(scan_roots)]
+    if capped_idx is not None:
+        results.extend(hits)
+        seen.update(h["path"] for h in hits)
+        stack = list(capped_idx["unindexed"])
+        if live is not None and len(results) < limit:
+            live.show(results)
+    else:
+        stack = [(base, 0) for base in reversed(scan_roots)]
     stack_pop = stack.pop
     stack_extend = stack.extend
     while stack and len(results) < cap and time.monotonic() <= deadline:
         if max_entries and seen_entries >= max_entries:
             break
+        if live is not None and live.interrupted():
+            return []
         dirpath, depth = stack_pop()
         dir_hits: list[tuple[str, str, int]] = []
         file_hits: list[tuple[str, str, int]] = []
@@ -2020,11 +2070,11 @@ def search_files(query: str, root_dir: str, limit: int = 40) -> list[dict]:
         if subdirs:
             stack_extend(reversed(subdirs))
 
-    if len(q) >= 3 and len(results) < limit and os.path.isdir(root):
-        _collect_rg_hits(q, scan_roots, limit, cap, results, seen)
+    # While the index is being built the client answers again afterwards, with the content hits.
+    if len(q) >= 3 and len(results) < limit and os.path.isdir(root) and not (build_pending and live is not None):
+        _collect_rg_hits(q, scan_roots, limit, cap, results, seen, live)
 
-    results.sort(key=lambda r: (-int(r["score"]), -float(r["mtime"])))
-    return results[:limit]
+    return _ranked(results, limit)
 
 
 def read_preview(path_str: str, max_chars: int = 2400) -> dict:
@@ -2090,7 +2140,7 @@ def _client_idle() -> float:
     return 600.0
 
 
-def _handle_client_request(req: dict) -> tuple[dict, bool]:
+def _handle_client_request(req: dict, live: _LiveSearch | None = None) -> tuple[dict, bool]:
     req_id = _safe_req_id(req["id"]) if "id" in req else None
     op = str(req.get("op") or req.get("cmd") or "").strip().lower()
     if op == "ping":
@@ -2105,7 +2155,7 @@ def _handle_client_request(req: dict) -> tuple[dict, bool]:
             limit = max(1, min(200, int(raw_limit)))
         except (TypeError, ValueError):
             limit = 40
-        return {"id": req_id, "ok": True, "op": "search", "result": search_files(query, root_dir, limit=limit)}, False
+        return {"id": req_id, "ok": True, "op": "search", "result": search_files(query, root_dir, limit=limit, live=live)}, False
     if op == "preview":
         path_str = str(req.get("path") or "")
         raw_max = req.get("maxChars", 2400)
@@ -2158,12 +2208,52 @@ def client_loop(*, already_ready: bool = False) -> int:
         return 0
     import json
     import threading
-    global _INDEX_ENABLED, _INDEX_LOCK, _INDEX_STOP
+    global _INDEX_ENABLED, _INDEX_LOCK, _INDEX_STOP, _INDEX_WAKE_FD
     _INDEX_ENABLED = True
     _INDEX_STOP = False
     if _INDEX_LOCK is None:
         _INDEX_LOCK = threading.Lock()
     stdin_fd = sys.stdin.fileno()
+    wake_fd, wake_w = os.pipe2(os.O_NONBLOCK | os.O_CLOEXEC)
+    with _INDEX_LOCK:
+        _INDEX_WAKE_FD = wake_w
+    # The last search, while its answer is incomplete: stopped by newer input, or the index was still being built.
+    open_search: dict | None = None
+    open_stopped = False
+    # Its early hits go out once: the panel answers them with a preview request, which stops the search again.
+    open_shown = False
+
+    def answer(req: dict, *, last: bool = False, whole: bool = False, resumed: bool = False) -> tuple[bool, bool]:
+        """Handle one request, ``whole``: a search in one go; returns (reader still there, stop requested)."""
+        nonlocal open_search, open_stopped, open_shown
+
+        def show(hits: list[dict]) -> None:
+            nonlocal open_shown
+            if not open_shown:
+                open_shown = True
+                write_line(dumps({"id": req_id, "ok": True, "op": "search", "partial": True, "result": hits}) + "\n")
+
+        req_id = _safe_req_id(req["id"]) if "id" in req else None
+        live = None
+        if str(req.get("op") or req.get("cmd") or "").strip().lower() == "search":
+            open_search = None
+            open_shown = open_shown and resumed
+            if not whole:
+                live = _LiveSearch(stdin_fd, show)
+        try:
+            resp, should_stop = _handle_client_request(req, live)
+        except Exception as err:  # noqa: BLE001 - NDJSON client loop isolates per-request failures into error responses
+            return write_line(dumps({"id": req_id, "ok": False, "error": str(err)}) + "\n"), False
+        if live is not None:
+            open_stopped = live.stopped
+            if live.stopped:
+                open_search = req
+                return True, False
+            if live.index_pending and not last:
+                open_search = req
+                resp["partial"] = True
+        return write_line(dumps(resp) + "\n"), should_stop
+
     idle = _client_idle()
     pending = b""
     dropping = False
@@ -2176,11 +2266,15 @@ def client_loop(*, already_ready: bool = False) -> int:
         _start_index_build(home_root)
     try:
         while True:
+            if open_search is not None and open_stopped and not select.select([stdin_fd], [], [], 0)[0]:
+                if not answer(open_search, resumed=True)[0]:
+                    return 0
+                continue
             rem = quiet_since + idle - time.monotonic()
             if rem <= 0:
                 return 0
             try:
-                ready, _, _ = select.select([stdin_fd], [], [], rem if trimmed else min(rem, _IDLE_TRIM_AFTER))
+                ready, _, _ = select.select([stdin_fd, wake_fd], [], [], rem if trimmed else min(rem, _IDLE_TRIM_AFTER))
             except InterruptedError:
                 continue
             except (OSError, ValueError):
@@ -2191,6 +2285,14 @@ def client_loop(*, already_ready: bool = False) -> int:
                 trimmed = True
                 _trim_heap()
                 continue
+            if stdin_fd not in ready:
+                _inotify_core().drain_nonblocking(wake_fd)
+                if open_search is not None:
+                    with _INDEX_LOCK:
+                        building = os.path.expanduser(str(open_search.get("root") or "") or home_root) in _INDEX_BUILDING
+                    if not building and not answer(open_search, last=True)[0]:
+                        return 0
+                continue
             quiet_since = time.monotonic()
             trimmed = False
             try:
@@ -2200,6 +2302,8 @@ def client_loop(*, already_ready: bool = False) -> int:
             except OSError:
                 return 0
             if not chunk:
+                if open_search is not None:
+                    answer(open_search, whole=True)
                 if dropping:
                     return 0
                 if pending.strip():
@@ -2247,6 +2351,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                     continue
                 decoded.append(("request", req))
             superseded_searches: set[int] = set()
+            last_search = -1
             prev_search = -1
             prev_root = None
             for i, (kind, req) in enumerate(decoded):
@@ -2257,7 +2362,7 @@ def client_loop(*, already_ready: bool = False) -> int:
                         root_key = os.path.normpath(os.path.expanduser(root_s))
                         if prev_search >= 0 and root_key == prev_root:
                             superseded_searches.add(prev_search)
-                        prev_search = i
+                        prev_search = last_search = i
                         prev_root = root_key
                         continue
                 prev_search = -1
@@ -2279,20 +2384,18 @@ def client_loop(*, already_ready: bool = False) -> int:
                 op = str(req.get("op") or req.get("cmd") or "").strip().lower()
                 if op == "search" and i in superseded_searches:
                     continue
-                try:
-                    resp, should_stop = _handle_client_request(req)
-                except Exception as err:  # noqa: BLE001 - NDJSON client loop isolates per-request failures into error responses
-                    err_id = _safe_req_id(req["id"]) if "id" in req else None
-                    resp, should_stop = {"id": err_id, "ok": False, "error": str(err)}, False
-                if not write_line(dumps(resp) + "\n"):
-                    return 0
-                if should_stop:
+                reader_there, should_stop = answer(req, whole=not chunk or i != last_search)
+                if should_stop or not reader_there:
                     return 0
             if not chunk:
                 return 0
     finally:
         _INDEX_STOP = True
         _INDEX_ENABLED = False
+        with _INDEX_LOCK:
+            _INDEX_WAKE_FD = -1
+        os.close(wake_fd)
+        os.close(wake_w)
         _close_all_root_indexes()
 
 

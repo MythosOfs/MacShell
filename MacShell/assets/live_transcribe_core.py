@@ -93,6 +93,7 @@ STREAM_OVERLAP_S = 0.45
 STREAM_VAD_FRAME_MS = 30
 STREAM_VAD_SILENCE_MS = 240
 STREAM_VAD_RMS_THRESHOLD = 350.0
+FINAL_QUIET_RMS_THRESHOLD = 130.0       # too quiet for a live partial, but the final model still gets it
 FINAL_VOICED_PAD_MS = 150
 STREAM_POLL_INTERVAL_S = _env_float("MACSHELL_STT_STREAM_POLL_S", 0.10, 0.02, 2.0)
 _L = {}
@@ -302,12 +303,21 @@ def parse_transcribe_output(stdout: str, allow_empty: bool = False) -> dict[str,
     return {"text": text, "realtime": realtime}
 
 
+def stt_timeout(wav_path: str = "", pcm: bytes | None = None) -> float:
+    """Time limit for one transcription: 300 s, for long recordings twice their length."""
+    try:
+        size = len(pcm) if pcm is not None else os.path.getsize(wav_path)
+    except OSError:
+        size = 0
+    return max(300.0, 2.0 * size / (SAMPLE_RATE * 2))
+
+
 def _run_transcribe_cli(
     wav_path: str,
     model: str = "",
     bin_path: str = "",
     language: str = "auto",
-    timeout: float = 300.0,
+    timeout: float | None = None,
     threads: int | None = None,
     nano: bool | None = None,
     allow_empty: bool = False,
@@ -326,7 +336,7 @@ def _run_transcribe_cli(
     is_nano = (str(weights) == str(TRANSCRIBE_NANO_MODEL)) if nano is None else bool(nano)
     cmd = build_transcribe_cmd(binary, weights, wav_path, language, nano=is_nano, threads=threads)
     try:
-        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout)
+        proc = _subprocess().run(cmd, capture_output=True, text=True, timeout=timeout or stt_timeout(wav_path))
     except FileNotFoundError as err:
         raise RuntimeError(f"transcribe.cpp could not start: {err}") from err
     except _subprocess().TimeoutExpired as err:
@@ -353,7 +363,7 @@ def transcribe_audio(
     model: str = "",
     bin_path: str = "",
     language: str = "auto",
-    timeout: float = 300.0,
+    timeout: float | None = None,
     threads: int | None = None,
     nano: bool | None = None,
     use_worker: bool = True,
@@ -658,8 +668,15 @@ def write_transcript(text: str, when: float | None = None, mode: str = "note",
         f"- mode: {mode}\n"
         f"- language: {language}\n\n"
     )
-    path.write_text(header + text.strip() + "\n", encoding="utf-8")
-    return path
+    base, n = path, 1
+    while True:
+        try:
+            with open(path, "x", encoding="utf-8") as out:
+                out.write(header + text.strip() + "\n")
+            return path
+        except FileExistsError:         # another transcript of the same second
+            n += 1
+            path = base.with_name(f"{base.stem}-{n}.md")
 
 
 def keep_recording(path: str) -> str:
@@ -699,12 +716,10 @@ def paste_text(text: str) -> bool:
         return False
     try:
         if _which("wtype"):
-            _subprocess().run(["wtype", "--", text], check=False, timeout=30)
-            return True
+            return _subprocess().run(["wtype", "--", text], check=False, timeout=30).returncode == 0
         if _which("ydotool"):
-            _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
-                           text=True, check=False, timeout=30)
-            return True
+            return _subprocess().run(["ydotool", "type", "--file", "-"], input=text,
+                                     text=True, check=False, timeout=30).returncode == 0
     except (OSError, _subprocess().SubprocessError):
         return False
     return False
@@ -2439,11 +2454,13 @@ class SttWorkerClient:
         language: str = "auto",
         nano: bool | None = None,
         threads: int | None = None,
-        timeout: float = 300.0,
+        timeout: float | None = None,
         allow_empty: bool = False,
         pcm: bytes | None = None,
     ) -> dict[str, Any] | None:
         """Transcribe a WAV path or in-memory 16 kHz mono s16le PCM (no chunk WAV on disk)."""
+        timeout = timeout or stt_timeout(wav_path, pcm)
+        started = time.monotonic()
         payload: dict[str, Any] = {
             "cmd": "transcribe",
             "model": str(model),
@@ -2470,10 +2487,32 @@ class SttWorkerClient:
                 payload["pcmB64"] = _encode_pcm_b64(raw_pcm)
                 resp = self.request(payload, timeout=timeout + 5.0)
         if resp is None:
+            if time.monotonic() - started >= timeout:
+                self._kill_worker()     # a native run cannot be interrupted; the caller's replacement must not run beside it
             return None
         if not resp.get("ok"):
             raise RuntimeError(str(resp.get("error") or "stt worker transcription failed"))
         return resp
+
+    def _kill_worker(self) -> None:
+        pid = int((self.ping() or {}).get("pid") or (self._proc.pid if self._proc is not None else 0))
+        self._close_sock()
+        if pid <= 0 or pid == os.getpid():
+            return
+        sig = _signal().SIGKILL
+        try:
+            if os.getpgid(pid) == pid:      # started by ensure_running(): its transcribe-cli goes too
+                os.killpg(pid, sig)
+            else:
+                os.kill(pid, sig)
+        except OSError:
+            return
+        if self._proc is not None and self._proc.pid == pid:
+            self._proc.wait()
+            self._proc = None
+        deadline = time.monotonic() + 5.0       # another process may have started it: gone when nobody answers any more
+        while self.ping() is not None and time.monotonic() < deadline:
+            time.sleep(0.01)
 
     def shutdown(self, timeout: float = 3.0) -> dict[str, Any] | None:
         try:
@@ -2700,6 +2739,9 @@ class StreamingTranscriber:
         self._append_new_pcm()
         return bytes(self._vad_buf)
 
+    def _quiet_speech(self, rms: list[float]) -> bool:
+        return pcm_has_speech(b"", sample_rate=self._sample_rate, threshold=FINAL_QUIET_RMS_THRESHOLD, rms=rms)
+
     def _collect_voiced_span(self, start_rel: int, end_rel: int) -> None:
         if not self._ensure_header():
             return
@@ -2827,6 +2869,8 @@ class StreamingTranscriber:
             frame_bytes = self._frame_samples() * 2
             if not pcm_has_speech(chunk_pcm, sample_rate=self._sample_rate, rms=self._vad_rms[:cut_bytes // frame_bytes]):
                 # Silence-skipped chunk: advance past it without touching the transcript.
+                if self.hybrid and self._quiet_speech(self._vad_rms[:cut_bytes // frame_bytes]):
+                    self._collect_voiced_span(self._cursor, self._cursor + cut_bytes)
                 self._advance_cursor(advance)
                 self._prev_overlap = need_overlap
                 self._chunk_retries = 0
@@ -2899,7 +2943,7 @@ class StreamingTranscriber:
             # Hybrid dual-model: Nano Q8 gave <50 ms live partials; Q4 renders the authoritative final text.
             if self.failed_chunks == 0:
                 tail = self._read_available_pcm()
-                if tail and pcm_has_speech(tail, sample_rate=self._sample_rate, rms=self._vad_rms):
+                if tail and self._quiet_speech(self._vad_rms):
                     self._collect_voiced_span(self._cursor, self._cursor + len(tail))
             voiced_pcm = bytes(self._final_pcm) if self.failed_chunks == 0 else b""
             if len(voiced_pcm) > MAX_WORKER_PCM_BYTES:
@@ -3099,6 +3143,7 @@ class Daemon:
         self.state = "idle"
         self.recorder: Recorder | None = None
         self._transcribing: Recorder | None = None      # stopped, but its transcript is not saved yet
+        self.generation = 0         # counts recordings: a summary still running for an older one is dropped
         self.seconds = 0
         self.transcript = ""
         self.summary = ""
@@ -3192,7 +3237,7 @@ class Daemon:
         )
         monitor = system_monitor() if need_monitor else ""
         with self.lock:
-            if self.state in ("recording", "transcribing"):
+            if self.recorder or self.state in ("recording", "transcribing"):
                 return self.status()
             if not avail["available"]:
                 self.error = "Transcription backend missing: transcribe.cpp or the speech model is not installed"
@@ -3210,6 +3255,7 @@ class Daemon:
             self.device = device or ""
             self.auto_paste = bool(auto_paste)
             self.nano = bool(nano)
+            self.generation += 1
             self.transcript = ""
             self.summary = ""
             self.error = ""
@@ -3316,9 +3362,10 @@ class Daemon:
                 ))
                 self._transcribing = None
             if self.mode == "dictation":        # typing takes up to 30 s, so not under the lock either
-                copy_to_clipboard(self.transcript)
-                if self.auto_paste:
-                    paste_text(self.transcript)
+                copied = copy_to_clipboard(self.transcript)
+                if self.auto_paste and not paste_text(self.transcript):
+                    with self.lock:
+                        self.error = "inserting the text failed" + (", it is in the clipboard" if copied else "")
         except Exception as err:  # noqa: BLE001 - status reports backend problems, never crashes
             with self.lock:
                 self.error = _text(err)
@@ -3352,32 +3399,36 @@ class Daemon:
         with self.lock:
             if self.state in ("transcribing", "summarizing"):
                 return self.status()            # a background job owns the state; it would be reset under it
+            if self.state == "recording":       # leaving that state would orphan the recorder with the microphone open
+                self.error = "stop the recording first"
+                return self.status()
             body = str(text or self.transcript or "").strip()
             if not body:
                 self.error = "no transcript to summarize"
                 return self.status()
             self.state = "summarizing"
             self.error = ""
+            generation = self.generation
         self._notify_event()
         if background:
-            _threading().Thread(target=self._summarize, args=(body,), daemon=True).start()
+            _threading().Thread(target=self._summarize, args=(body, generation), daemon=True).start()
         else:
-            self._summarize(body)
+            self._summarize(body, generation)
         return self.status()
 
-    def _summarize(self, body: str) -> None:
+    def _summarize(self, body: str, generation: int) -> None:
+        summary = error = ""
         try:
-            result = self.summarize(body)
-            with self.lock:
-                self.summary = str(result).strip()
+            summary = str(self.summarize(body)).strip()
         except Exception as err:  # noqa: BLE001 - background summary thread surfaces any backend error via self.error
-            with self.lock:
-                self.error = _text(err)
-        finally:
-            with self.lock:
-                if self.state == "summarizing":     # a recording started meanwhile keeps its state
-                    self.state = "idle"
-            self._notify_event()
+            error = _text(err)
+        with self.lock:
+            if generation != self.generation:       # a new recording started meanwhile and owns every field
+                return
+            self.summary = summary or self.summary
+            self.error = error or self.error
+            self.state = "idle"
+        self._notify_event()
 
     def list_transcripts(self, limit: int = 12) -> list[dict[str, Any]]:
         tdir = _Path(TRANSCRIPT_DIR)

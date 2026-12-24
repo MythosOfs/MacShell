@@ -1,8 +1,12 @@
+import array
 import importlib.machinery
 import importlib.util
 import os
 import shutil
+import subprocess
+import sys
 import tempfile
+import threading
 import time
 import unittest
 from pathlib import Path
@@ -134,6 +138,122 @@ class TranscriptFileTests(unittest.TestCase):
         self.assertIn("source: mic", body)
         self.assertIn("language: de", body)
 
+    def test_transcripts_of_the_same_second_are_all_kept(self):
+        paths = [lt.write_transcript(t, 1765000000) for t in ("eins", "zwei", "drei")]
+        self.assertEqual(len(set(paths)), 3)
+        self.assertEqual([p.read_text(encoding="utf-8").split()[-1] for p in paths], ["eins", "zwei", "drei"])
+
+
+class PasteTests(unittest.TestCase):
+    def _dictate(self, wtype_rc, copied):
+        with tempfile.TemporaryDirectory() as td:
+            tool = Path(td) / "wtype"
+            tool.write_text(f"#!/bin/sh\nexit {wtype_rc}\n")
+            tool.chmod(0o755)
+            with mock.patch.object(lt, "TRANSCRIPT_DIR", Path(td)), mock.patch.object(lt, "Recorder", FakeRecorder), \
+                    mock.patch.object(lt, "availability", return_value={"available": True}), \
+                    mock.patch.object(lt, "_which", lambda n: str(tool) if n == "wtype" else ""), \
+                    mock.patch.object(lt, "copy_to_clipboard", return_value=copied), \
+                    mock.patch.dict(os.environ, {"PATH": td + os.pathsep + os.environ["PATH"]}):
+                daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "Diktat"}, streaming=False)
+                daemon.start(mode="dictation", auto_paste=True)
+                daemon.stop()
+                return daemon.error
+
+    def test_failed_typing_is_reported(self):
+        self.assertEqual(self._dictate(0, True), "")
+        self.assertEqual(self._dictate(1, True), "inserting the text failed, it is in the clipboard")
+        self.assertEqual(self._dictate(1, False), "inserting the text failed")
+
+
+def _tone(seconds, rms):
+    half = array.array("h", [rms] * 40 + [-rms] * 40)
+    return (half * int(seconds * 16000 / 80)).tobytes()
+
+
+class QuietSpeechTests(unittest.TestCase):
+    def _final_pcm(self, pcm):
+        """What the hybrid final model is given for a recording: (pcm, wav_path)."""
+        with tempfile.TemporaryDirectory() as td:
+            wav = os.path.join(td, "rec.wav")
+            lt.write_pcm_wav(wav, pcm, sample_rate=16000, channels=1)
+            calls = []
+
+            def run(path, model="", pcm=None, **_kw):
+                calls.append((model, pcm, path))
+                return {"text": "x"}
+
+            st = lt.StreamingTranscriber(wav, td, run, model="q4", partial_model="nano", final_model="q4",
+                                         hybrid=True, min_chunk_s=0.5, max_chunk_s=1.0)
+            st._drain_ready_chunks()
+            partials = len(calls)
+            st.finalize()
+            return calls[-1][1], partials
+
+    def test_quiet_sentence_reaches_the_final_model(self):
+        gap = b"\0\0" * 8000
+        quiet = _tone(2.0, 150)
+        for pcm in (_tone(2.0, 4000) + gap + quiet + gap + _tone(2.0, 4000), _tone(2.0, 4000) + gap + quiet):
+            final, _ = self._final_pcm(pcm)
+            self.assertGreaterEqual(final.count(_tone(0.005, 150)), 390)
+
+    def test_silence_stays_out(self):
+        final, partials = self._final_pcm(_tone(2.0, 4000) + b"\0\0" * 16000 * 6)
+        self.assertLess(len(final), 32000 * 4)
+        final, partials = self._final_pcm(b"\0\0" * 16000 * 4)
+        self.assertEqual((final, partials), (None, 0))
+
+
+WORKER = """
+import importlib.util, sys, time
+spec = importlib.util.spec_from_file_location("lt_core", sys.argv[1])
+lt = importlib.util.module_from_spec(spec); spec.loader.exec_module(lt)
+class Hung(lt.SttModelSession):
+    def transcribe(self, *a, **k):
+        time.sleep(60)
+lt.worker_serve(sys.argv[2], 60, lt.SttWorker(Hung()))
+"""
+
+
+class HungWorkerTests(unittest.TestCase):
+    def test_replacement_starts_only_after_the_hung_worker_is_gone(self):
+        with tempfile.TemporaryDirectory() as td:
+            sock = os.path.join(td, "stt.sock")
+            core = os.path.join(ASSETS, "live_transcribe_core.py")
+            proc = subprocess.Popen([sys.executable, "-c", WORKER, core, sock], start_new_session=True)
+            self.addCleanup(proc.wait)
+            self.addCleanup(proc.kill)
+            client = lt.SttWorkerClient(socket_path=sock, idle_timeout=60)
+            deadline = time.monotonic() + 10
+            while client.ping() is None and time.monotonic() < deadline:
+                time.sleep(0.02)
+            alive = []
+
+            def replacement(*_a, **_k):
+                try:
+                    proc.wait(0.5)
+                    alive.append(False)
+                except subprocess.TimeoutExpired:
+                    alive.append(True)
+                return {"text": "Ersatz"}
+
+            wav = os.path.join(td, "rec.wav")
+            lt.write_pcm_wav(wav, _tone(1.0, 4000), sample_rate=16000, channels=1)
+            st = lt.StreamingTranscriber(wav, td, replacement, worker_client=client)
+            real = lt.SttWorkerClient.request
+            # the limit itself is 300 s; the socket wait is what gets shortened here
+            with mock.patch.object(lt, "stt_timeout", return_value=0.3, create=True), \
+                    mock.patch.object(lt.SttWorkerClient, "request",
+                                      lambda self, p, timeout=5.0, raw=None: real(self, p, min(timeout, 0.5), raw)):
+                self.assertEqual(st._call_stt(wav)["text"], "Ersatz")
+            self.assertEqual(alive, [False])
+
+    def test_limit_grows_with_the_recording(self):
+        self.assertEqual(lt.stt_timeout(pcm=b"\0" * 32000), 300)
+        with tempfile.NamedTemporaryFile() as f:
+            os.truncate(f.name, 32000 * 3600)
+            self.assertEqual(lt.stt_timeout(f.name), 7200)
+
 
 class FakeRecorder:
     instances = []
@@ -235,6 +355,43 @@ class DaemonTests(unittest.TestCase):
         out2 = daemon2.summarize_last()
         self.assertEqual(out2["state"], "idle")
         self.assertIn("summary runner missing", out2["error"])
+
+    def test_summary_during_a_recording_keeps_the_recorder(self):
+        daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "Satz"}, summarize=lambda text: "S", streaming=False)
+        daemon.start(source="mic")
+        out = daemon.summarize_last("alter Text")
+        self.assertEqual(out["state"], "recording")
+        self.assertIn("stop the recording first", out["error"])
+        self.assertEqual(daemon.start(source="mic")["state"], "recording")
+        self.assertEqual(len(FakeRecorder.instances), 1)
+        self.assertEqual(daemon.stop()["transcript"], "Satz")
+        self.assertIsNone(daemon.recorder)
+
+    def _late_summary(self, result):
+        go, entered = threading.Event(), threading.Event()
+
+        def slow(_text):
+            entered.set()
+            go.wait(5)
+            if isinstance(result, Exception):
+                raise result
+            return result
+
+        daemon = lt.Daemon(transcribe=lambda *a, **k: {"text": "neu"}, summarize=slow, streaming=False)
+        daemon.transcript = "alt"
+        worker = threading.Thread(target=daemon.summarize_last)
+        worker.start()
+        self.assertTrue(entered.wait(5))
+        daemon.start(source="mic")
+        daemon.stop()
+        go.set()
+        worker.join(5)
+        return daemon.status()
+
+    def test_late_summary_never_lands_on_the_next_recording(self):
+        out = self._late_summary("Zusammenfassung vom alten Text")
+        self.assertEqual((out["transcript"], out["summary"], out["state"]), ("neu", "", "idle"))
+        self.assertEqual(self._late_summary(RuntimeError("kaputt"))["error"], "")
 
 
 class RecorderCleanupTests(unittest.TestCase):

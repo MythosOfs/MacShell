@@ -836,18 +836,23 @@ class WarmLatencyBenchmarkTests(unittest.TestCase):
                     stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                     text=True, env=env, bufsize=1,
                 ) as proc:
+                    def answer():
+                        while (resp := json.loads(proc.stdout.readline())).get("partial"):
+                            pass
+                        return resp
+
                     try:
                         self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
                         for w in (warmup_reqs or [req]):
                             proc.stdin.write(json.dumps(w) + "\n")
                             proc.stdin.flush()
-                            json.loads(proc.stdout.readline())
+                            answer()
                         # Wait briefly for async index build to settle
                         time.sleep(0.15)
                         for _ in range(3):
                             proc.stdin.write(json.dumps(req) + "\n")
                             proc.stdin.flush()
-                            json.loads(proc.stdout.readline())
+                            answer()
                         samples = []
                         last_res = None
                         for i in range(1, n + 1):
@@ -855,7 +860,7 @@ class WarmLatencyBenchmarkTests(unittest.TestCase):
                             t0 = time.perf_counter()
                             proc.stdin.write(json.dumps(msg) + "\n")
                             proc.stdin.flush()
-                            resp = json.loads(proc.stdout.readline())
+                            resp = answer()
                             samples.append((time.perf_counter() - t0) * 1000.0)
                             self.assertTrue(resp["ok"], resp)
                             self.assertEqual(resp["id"], i)

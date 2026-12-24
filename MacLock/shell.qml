@@ -33,8 +33,14 @@ ShellRoot {
     // this so the stale timer no longer drops the new lock request (the old code cleared lockRequested unconditionally).
     property int unlockGen: 0
     function screenName(s) { return s ? s.name : ""; }
+    readonly property bool unlockPending: unlockTimer.running
+    readonly property bool retiring: relockTimer.running || quitTimer.running
     function requestLock() {
         if (preview) return;
+        // this instance's single-use lock is spent: only a fresh one can lock again
+        if (retiring) return relock();
+        // drop a request the compositor never granted, so that this one asks it again and gets its own time limit
+        if (lockTimedOut) lockRequested = false;
         // Re-read the user's settings on every lock: in daemon mode this process can live for
         // hours, so wallpaper/avatar/language/clock must not stay frozen at its start-up values.
         lockState.refreshSettings();
@@ -44,8 +50,6 @@ ShellRoot {
             unlockTimer.stop();
             lockState.unlocking = false;
         }
-        quitTimer.stop();
-        lockTimedOut = false;
         // the focused output may have changed while unlocked (dock, hotplug), so re-pick the primary
         pickPrimary();
         lockRequested = true;
@@ -55,12 +59,15 @@ ShellRoot {
     // fresh instance that requests the lock again.
     function relock() {
         if (preview || relockTimer.running) return;
+        quitTimer.stop();
         lockRequested = false;
         relockTimer.start();
     }
     IpcHandler {
         target: "lockscreen"
         function state(): string {
+            if (root.retiring) return "stopping";
+            if (root.unlockPending) return "ready";     // still locked, but about to open: lock() cancels that
             if (sessionLock.wasSecure) return sessionLock.secure ? "busy" : "stopping";
             if (root.lockRequested && !root.lockTimedOut) return "busy";
             return "ready";
@@ -161,6 +168,7 @@ ShellRoot {
             if (v === mediaSlot) return;
             mediaSlot = v;
             var data = lockSettings.readSettings();
+            if (!data) return;      // keep a file we could not read as it is
             data.mediaSlot = v;
             lockSettings.setText(JSON.stringify(data, null, 2));
         }
@@ -256,14 +264,23 @@ ShellRoot {
         preload: true
         printErrors: false
 
+        property bool readFailed: false
+        // {} for a missing or empty file, null when it has content we cannot read
         function readSettings() {
+            if (readFailed) return null;
+            var raw = text();
+            if (raw.trim() === "") return {};
             try {
-                var data = JSON.parse(text());
-                return data && typeof data === "object" && !Array.isArray(data) ? data : {};
-            } catch (e) { return {}; }
+                var data = JSON.parse(raw);
+                if (data && typeof data === "object" && !Array.isArray(data)) return data;
+            } catch (e) { }
+            return null;
         }
         onLoaded: {
+            readFailed = false;
             var data = readSettings();
+            if (!data) console.warn("[maclock] settings.json is not readable JSON, using the defaults and leaving the file alone");
+            data = data || {};
             lockState.mediaSlot = data.mediaSlot === "bottom" ? "bottom" : "top";
             lockState.canvasMode = typeof data.canvasMode === "string" ? data.canvasMode : "off";
             lockState.lyricsOnline = data.lyricsOnline === true;
@@ -271,7 +288,11 @@ ShellRoot {
             lockState.aerialRate = (typeof data.aerialRate === "number" && isFinite(data.aerialRate))
                 ? Math.max(0.25, Math.min(1.0, data.aerialRate)) : 0.75;
         }
-        onLoadFailed: { lockState.canvasMode = "off"; lockState.lyricsOnline = false; }
+        onLoadFailed: error => {
+            readFailed = error !== FileViewError.FileNotFound;
+            if (readFailed) console.warn("[maclock] cannot read settings.json, using the defaults and leaving the file alone");
+            lockState.canvasMode = "off"; lockState.lyricsOnline = false;
+        }
     }
     // Caps Lock indicator
     Process {
