@@ -2,6 +2,12 @@
 
 // German interface strings (TV Mode and shared On/Off labels); everything else falls back to English.
 var strings = {
+    "Save as Note": "Als Notiz speichern",
+    "Quick Key · Saved without an alarm": "Schnelltaste · Speichert ohne Erinnerung",
+    "Saved as Note": "Als Notiz gespeichert",
+    "Copy failed": "Kopieren fehlgeschlagen",
+    "The clipboard was not changed.": "Die Zwischenablage wurde nicht geändert.",
+    "Semantic search unavailable": "Semantische Suche nicht verfügbar",
     "Off": "Aus",
     "Disconnected": "Getrennt",
     "On": "An",

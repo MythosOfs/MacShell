@@ -2,6 +2,12 @@
 
 // Russian interface strings. Keys are the English texts exactly as written in the QML files.
 var strings = {
+    "Save as Note": "Сохранить как заметку",
+    "Quick Key · Saved without an alarm": "Быстрая клавиша · Сохраняется без напоминания",
+    "Saved as Note": "Сохранено как заметка",
+    "Copy failed": "Не удалось скопировать",
+    "The clipboard was not changed.": "Буфер обмена не изменён.",
+    "Semantic search unavailable": "Семантический поиск недоступен",
     "On Your Desktop": "На рабочем столе",
     "No widgets yet": "Виджетов пока нет",
     "Add one above and it appears on the desktop.": "Добавьте виджет выше, и он появится на рабочем столе.",

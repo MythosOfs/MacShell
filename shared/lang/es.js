@@ -2,6 +2,12 @@
 
 // Spanish interface strings. Keys are the English texts exactly as written in the QML files.
 var strings = {
+    "Save as Note": "Guardar como nota",
+    "Quick Key · Saved without an alarm": "Tecla rápida · Se guarda sin aviso",
+    "Saved as Note": "Guardado como nota",
+    "Copy failed": "Error al copiar",
+    "The clipboard was not changed.": "El portapapeles no ha cambiado.",
+    "Semantic search unavailable": "Búsqueda semántica no disponible",
     "On Your Desktop": "En tu escritorio",
     "No widgets yet": "Aún no hay widgets",
     "Add one above and it appears on the desktop.": "Añade uno arriba y aparecerá en el escritorio.",

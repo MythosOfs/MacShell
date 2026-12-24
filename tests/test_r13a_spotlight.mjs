@@ -187,7 +187,14 @@ test("a question asked while the timed-out client is still ending gets answered"
     assert.deepEqual(sent.map((m) => m.id), [2]);
 });
 
-//@@MORE@@
+test("\"remind …\" says that it only saves a note", () => {
+    const at = backend.indexOf('qa.kind === "remind"');
+    const row = backend.slice(at, backend.indexOf('qa.kind === "focus"', at));
+    assert.ok(row.includes('I18n.tr("Save as Note")') && row.includes("reminders.txt"));
+    assert.ok(!/Create Reminder|Reminder Saved/.test(row));
+    const de = new Function(`${readFileSync(new URL("../shared/lang/de.js", import.meta.url), "utf8").replace(".pragma library", "")}\nreturn strings;`)();
+    assert.equal(de["Save as Note"], "Als Notiz speichern");
+});
 
 let failed = 0;
 for (const [name, run] of tests) {

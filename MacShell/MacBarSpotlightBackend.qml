@@ -658,12 +658,12 @@ Scope {
                 });
             } else if (qa.kind === "remind") {
                 out.unshift({
-                    title: I18n.tr("Create Reminder") + ": " + qa.text,
-                    sub: I18n.tr("Quick Key \u00b7 Reminder"),
-                    glyph: "bell",
+                    title: I18n.tr("Save as Note") + ": " + qa.text,
+                    sub: I18n.tr("Quick Key \u00b7 Saved without an alarm"),
+                    glyph: "doc",
                     run: (function (txt) {
                         return function () {
-                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '%s  %s\\n' \"$(date '+%Y-%m-%d %H:%M')\" \"$1\" >> \"$HOME/.config/macbar/reminders.txt\" && notify-send -a macbar 'Reminder Saved' \"$1\"", "sh", txt]);
+                            Quickshell.execDetached(["sh", "-c", "mkdir -p \"$HOME/.config/macbar\" && printf '%s  %s\\n' \"$(date '+%Y-%m-%d %H:%M')\" \"$1\" >> \"$HOME/.config/macbar/reminders.txt\" && notify-send -a macbar \"$2\" \"$1\"", "sh", txt, I18n.tr("Saved as Note")]);
                         };
                     })(qa.text)
                 });
