@@ -280,6 +280,8 @@ test("R2-BUG-014 / R2-PERF-008: mergeSettings deduplicates startup load (1x) and
         barHeight: 28,
         accent: "#0a84ff",
         lastSavedSettings: "",
+        settingsBlocked: false,
+        saveWaiting: false,
         storeWritePending: "",
         storeWriteScheduled: false,
         storeWriteInFlight: false,
