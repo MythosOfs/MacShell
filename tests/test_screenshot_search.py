@@ -478,7 +478,13 @@ class ShotFinishScriptTest(unittest.TestCase):
         self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
         self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
 
-    def test_readonly_destination_preserves_tmp_capture_and_reports_real_path(self):
+    def assert_in_default_folder(self, saved, tmp):
+        self.assertEqual(saved.parent, self.home / "Pictures" / "Screenshots")
+        self.assertFalse(tmp.exists())
+        self.assertEqual(saved.read_bytes(), self.PAYLOAD)
+        self.assertIn(str(saved), self.notify.read_text(encoding="utf-8"))
+
+    def test_readonly_destination_saves_in_the_default_folder(self):
         dest = self.home / "ReadOnlyShots"
         dest.mkdir()
         dest.chmod(0o555)
@@ -486,25 +492,18 @@ class ShotFinishScriptTest(unittest.TestCase):
         tmp = self.root / "macshot-out-ro.png"
         tmp.write_bytes(self.PAYLOAD)
 
-        res = self.run_shot(dest, tmp)
-        saved = self.saved_path(res.stdout)
-        self.assertEqual(saved, tmp, f"expected SAVED:{tmp} (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
-        self.assertTrue(tmp.is_file())
-        self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
+        res = self.run_shot(dest, tmp, notify="0")
+        self.assert_in_default_folder(self.saved_path(res.stdout), tmp)
         self.assertEqual(self.clip.read_bytes(), self.PAYLOAD)
 
-    def test_mkdir_failure_preserves_tmp_capture_and_reports_real_path(self):
+    def test_mkdir_failure_saves_in_the_default_folder(self):
         blocker = self.home / "NotADir"
         blocker.write_text("file blocking mkdir", encoding="utf-8")
-        dest = blocker / "sub"
         tmp = self.root / "macshot-out-3.png"
         tmp.write_bytes(self.PAYLOAD)
 
-        res = self.run_shot(dest, tmp)
-        saved = self.saved_path(res.stdout)
-        self.assertEqual(saved, tmp, f"expected SAVED:{tmp} (rc={res.returncode}, out={res.stdout!r}, err={res.stderr!r})")
-        self.assertTrue(tmp.is_file())
-        self.assertEqual(tmp.read_bytes(), self.PAYLOAD)
+        res = self.run_shot(blocker / "sub", tmp, notify="0")
+        self.assert_in_default_folder(self.saved_path(res.stdout), tmp)
 
     def test_second_mv_failure_with_existing_target_reports_stage_not_old_target(self):
         dest = self.home / "Shots"
@@ -563,9 +562,7 @@ class ShotFinishScriptTest(unittest.TestCase):
         tmp_fail = self.root / "macshot-clip-fail.png"
         tmp_fail.write_bytes(self.PAYLOAD)
         res_fail = self.run_shot(self.home / "Unused", tmp_fail, save="0", clip="1")
-        self.assertEqual(self.saved_path(res_fail.stdout), tmp_fail)
-        self.assertTrue(tmp_fail.is_file())
-        self.assertEqual(tmp_fail.read_bytes(), self.PAYLOAD)
+        self.assert_in_default_folder(self.saved_path(res_fail.stdout), tmp_fail)
 
 
 class IndexGateDesktopTest(unittest.TestCase):

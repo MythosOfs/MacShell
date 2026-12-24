@@ -10,14 +10,11 @@ Scope {
     readonly property string shotFinishScript: [
         "d=\"$1\"; sv=\"$2\"; cl=\"$3\"; nt=\"$4\"; tmp=\"$5\"; g=\"$6\"; dk=\"$7\"; ss=\"$8\"; wm=\"$9\"; wa=\"${10}\"; wb=\"${11}\"; wc=\"${12}\"",
         "mkdir -p -m 700 -- \"$(dirname \"$tmp\")\" 2>/dev/null || true",
-        "if [ \"$g\" = '@' ]; then :; elif [ -n \"$g\" ]; then grim -g \"$g\" \"$tmp\"; else grim \"$tmp\"; fi || exit 1",
+        "if [ \"$g\" = '@' ]; then :; elif [ -n \"$g\" ]; then timeout 10 grim -g \"$g\" \"$tmp\"; else timeout 10 grim \"$tmp\"; fi || exit 1",
         "[ -s \"$tmp\" ] || exit 1",
         "f=\"$tmp\"",
-        "if [ \"$sv\" = 1 ]; then",
-        "  if [ \"$dk\" = 1 ]; then d=''; else [ -z \"$d\" ] && d=\"$HOME/Pictures/Screenshots\"; fi",
-        "  [ -z \"$d\" ] && d=\"$(xdg-user-dir DESKTOP 2>/dev/null)\"",
-        "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
-        "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
+        "store() {",
+        "  d=\"$1\"",
         "  b=\"$d/Screenshot-$(date +%F_%H-%M-%S)\"; n=\"$b.png\"; i=2",
         "  while [ -e \"$n\" ] && [ \"$i\" -lt 100 ]; do n=\"$b-$i.png\"; i=$((i + 1)); done",
         "  stage=\"$d/.macshot-$$.png.part\"",
@@ -41,15 +38,26 @@ Scope {
         "      fi",
         "    fi",
         "  fi",
+        "}",
+        "if [ \"$sv\" = 1 ]; then",
+        "  if [ \"$dk\" = 1 ]; then d=''; else [ -z \"$d\" ] && d=\"$HOME/Pictures/Screenshots\"; fi",
+        "  [ -z \"$d\" ] && d=\"$(xdg-user-dir DESKTOP 2>/dev/null)\"",
+        "  { [ -z \"$d\" ] || [ \"$d\" = \"$HOME\" ]; } && d=\"$HOME/Desktop\"",
+        "  case \"$d\" in '~') d=\"$HOME\";; '~/'*) d=\"$HOME/${d#'~/'}\";; esac",
+        "  store \"$d\"",
         "fi",
         "[ -s \"$f\" ] || exit 1",
         "copied=0",
-        "if [ \"$cl\" = 1 ] && wl-copy --type image/png < \"$f\"; then copied=1; fi",
+        "if [ \"$cl\" = 1 ] && timeout 10 wl-copy --type image/png < \"$f\"; then copied=1; fi",
         "if [ \"$sv\" != 1 ] && [ \"$copied\" = 1 ]; then",
         "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'",
         "  rm -f -- \"$tmp\"",
         "else",
-        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot saved' \"$f\"",
+        "  # tmp is gone after a logout: use the default folder instead, and never call a file in tmp saved",
+        "  if [ \"$f\" = \"$tmp\" ]; then nt=1; store \"$HOME/Pictures/Screenshots\"; fi",
+        "  if [ \"$f\" = \"$tmp\" ]; then notify-send -a macbar 'Screenshot failed' \"$f (only temporary, no folder is writable)\"",
+        "  elif [ \"$cl\" = 1 ] && [ \"$copied\" = 0 ]; then notify-send -a macbar 'Screenshot saved' \"$f (could not copy it to the clipboard)\"",
+        "  elif [ \"$nt\" = 1 ]; then notify-send -a macbar 'Screenshot saved' \"$f\"; fi",
         "  printf 'SAVED:%s\\n' \"$f\"",
         "fi",
         "true"
@@ -67,6 +75,8 @@ Scope {
                         barCtx.screenshotSearch.script, wm, wa, wb, wc]]);
         barCtx.shotRunNext();
     }
+    function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", "Screenshot failed", "The screen could not be captured"]); }
+    property var shotNames: []          // the outputs that delivered a snapshot
     function shotStart() {
         if (barCtx.shotOpen) { shotClose(); return; }
         if (barCtx.shotBusy) return;
@@ -76,8 +86,8 @@ Scope {
         barCtx.shotBusy = true;
         barCtx.shotId++;
         shotSnap.command = ["sh", "-c",
-            "d=\"$1\"; i=\"$2\"; shift 2; mkdir -p -m 700 -- \"$d\" || exit 1; for n in \"$@\"; do grim -t ppm -o \"$n\" \"$d/macshot-$i-$n.ppm\" & done; wait; "
-            + "for n in \"$@\"; do [ -s \"$d/macshot-$i-$n.ppm\" ] || exit 1; done", "sh", barCtx.shotTmp, String(barCtx.shotId)].concat(names);
+            "d=\"$1\"; i=\"$2\"; shift 2; mkdir -p -m 700 -- \"$d\" || exit 1; for n in \"$@\"; do timeout 10 grim -t ppm -o \"$n\" \"$d/macshot-$i-$n.ppm\" & done; wait; "
+            + "for n in \"$@\"; do [ ! -s \"$d/macshot-$i-$n.ppm\" ] || printf '%s\\n' \"$n\"; done", "sh", barCtx.shotTmp, String(barCtx.shotId)].concat(names);
         shotSnap.running = true;
     }
     function shotClose() {
@@ -86,15 +96,17 @@ Scope {
     }
     Process {
         id: shotSnap
-        onExited: (code, status) => {
+        stdout: StdioCollector { id: shotSnapOut }
+        onExited: {
             barCtx.shotBusy = false;
-            if (code === 0) barCtx.shotOpen = true;
-            else barCtx.shotClose();
+            shotNames = shotSnapOut.text.split("\n").filter(n => n !== "");
+            if (shotNames.length > 0) barCtx.shotOpen = true;
+            else { barCtx.shotClose(); shotFailed(); }
         }
     }
     // the region picker: every output frozen and dimmed, a drag selects the area
     Variants {
-        model: barCtx && barCtx.shotOpen ? Quickshell.screens : []
+        model: barCtx && barCtx.shotOpen ? Quickshell.screens.filter(s => shotNames.indexOf(s.name) >= 0) : []
         PanelWindow {
             id: shw
             required property var modelData
@@ -132,7 +144,7 @@ Scope {
                 interval: 40                         // let the cut-out settle at its final size before it is grabbed
                 onTriggered: {
                     if (frozen.status === Image.Loading) { grabTimer.restart(); return; }
-                    if (frozen.status !== Image.Ready || !cutLoader.item) { barCtx.shotClose(); return; }
+                    if (frozen.status !== Image.Ready || !cutLoader.item) { barCtx.shotClose(); shotFailed(); return; }
                     var out = barCtx.shotTmp + "/macshot-out-" + Date.now() + ".png";
                     var kk = shw.k;
                     var meta = {
@@ -145,8 +157,9 @@ Scope {
                         var saved = res.saveToFile(out);
                         barCtx.shotClose();
                         if (saved) barCtx.shotFinish("@", out, meta);
+                        else shotFailed();
                     }, Qt.size(Math.max(1, Math.round(shw.selW * kk)), Math.max(1, Math.round(shw.selH * kk))));
-                    if (!ok) barCtx.shotClose();
+                    if (!ok) { barCtx.shotClose(); shotFailed(); }
                 }
             }
 

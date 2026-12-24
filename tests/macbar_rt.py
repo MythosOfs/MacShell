@@ -81,6 +81,7 @@ class Sandbox:
         (self.dir / "cfg/MacShell/MacBarScreen.qml").write_text(SCREEN, encoding="utf-8")
         (self.dir / "bus.conf").write_text(BUS % (self.runtime / "bus"), encoding="utf-8")
         self.calls_file = self.dir / "calls"
+        self.platform = "offscreen"
         self.stub("hyprctl", "echo '[]'")
 
     @property
@@ -107,7 +108,7 @@ class Sandbox:
     def sh(self, script, timeout=60):
         """Run a shell script inside the sandbox."""
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.runtime),
-               "LANG": "C.UTF-8", "TZ": "UTC", "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software",
+               "LANG": "C.UTF-8", "TZ": "UTC", "QT_QPA_PLATFORM": self.platform, "QT_QUICK_BACKEND": "software",
                "DBUS_SESSION_BUS_ADDRESS": f"unix:path={self.runtime}/bus"}
         box = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp",
                "--tmpfs", "/home", "--bind", str(self.dir), str(self.dir), "--unshare-pid", "--unshare-net",

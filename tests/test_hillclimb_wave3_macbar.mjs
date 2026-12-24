@@ -101,7 +101,7 @@ has(dictExit, /onExited[\s\S]*dictDebounce\.restart\(\)/, "dictProc restarts the
 has(body("id: fxProc"), /onExited[^\n]*if \(!root\.fxRates\) root\.fxRequested = false/);
 
 // ── BUG-002/005: one screenshot save / one wallpaper apply at a time, later ones queue ──
-has(body("id: shotSaveProc"), /onExited: Qt\.callLater\(root\.shotRunNext\)/);
+has(body("id: shotSaveProc"), /onExited: [^\n]*Qt\.callLater\(root\.shotRunNext\)/);
 has(body("function shotRunNext("), /if \(shotSaveProc\.running[\s\S]*shotQueue/);
 const wpRunCalls = bar.match(/wpApplyProc\.command\s*=/g) || [];
 assert.equal(wpRunCalls.length, 1, "wpApplyProc is only ever started through wpRun");

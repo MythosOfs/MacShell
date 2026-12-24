@@ -223,6 +223,7 @@ Scope {
     function setTrayAllowed(id, on) { var b = root.hubBackend(); return b ? b.setTrayAllowed(id, on) : undefined; }
     function setVolume(v) { var b = root.hubBackend(); return b ? b.setVolume(v) : undefined; }
     function shotClose() { var b = root.screenshotBackend(); return b ? b.shotClose() : undefined; }
+    function shotFailed() { var b = root.screenshotBackend(); return b ? b.shotFailed() : undefined; }
     function shotFinish(geom, tmpPath, meta) { var b = root.screenshotBackend(); return b ? b.shotFinish(geom, tmpPath, meta) : undefined; }
     function shotStart() { var b = root.screenshotBackend(); return b ? b.shotStart() : undefined; }
     function shotWindow(aw) { var b = root.spotlightBackend(); return b ? b.shotWindow(aw) : undefined; }
@@ -3327,7 +3328,7 @@ Scope {
                 if (m && m[1] && root.hub && root.hub.capture) root.hub.capture.showThumbnail(m[1].trim());
             }
         }
-        onExited: Qt.callLater(root.shotRunNext)
+        onExited: code => { if (code !== 0) root.shotFailed(); Qt.callLater(root.shotRunNext); }
     }
     // geom: "" = whole screen, "x,y WxH" = that area, "@" = `tmpPath` already holds the finished PNG (from the picker)
     IpcHandler {
