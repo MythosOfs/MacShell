@@ -145,6 +145,18 @@ test("the semantic scope ends its search message", () => {
     assert.equal(semanticRow({ semFailedFor: "alte rechnung" }), "Semantic search unavailable");
 });
 
+test("the semantic client is retried a minute after its fallback", () => {
+    const query = (state, running, now) => {
+        const sc = Object.assign({ semQuery: "rechnung", semUseClient: false, semClientFailCount: 2, semFallbackMs: 100000 }, state);
+        new Function("sc", "clientIdleTimer", "semProc", "Date", `(${fnText(content, "dispatchSemanticQuery")})()`)(
+            sc, { restart() {} }, { running }, { now: () => now });
+        return [sc.semUseClient, sc.semClientFailCount];
+    };
+    assert.deepEqual(query({}, false, 130000), [false, 2]);
+    assert.deepEqual(query({}, true, 170000), [false, 2]);
+    assert.deepEqual(query({}, false, 170000), [true, 0]);
+});
+
 //@@MORE@@
 
 let failed = 0;

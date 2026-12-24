@@ -244,6 +244,8 @@ Scope {
     property bool semFailed: false
     property string semFailedFor: ""
     property bool semUseClient: true
+    property double semFallbackMs: 0
+    onSemUseClientChanged: if (!semUseClient) semFallbackMs = Date.now()
     property bool semClientReady: false
     property bool semStopping: false
     property int semClientFailCount: 0
@@ -311,6 +313,11 @@ Scope {
         if (sc.semQuery.length < 2) return;
         sc.semFailed = false;
         clientIdleTimer.restart();
+        // two crashes switched to one process per query: give the fast client another chance a minute later
+        if (!sc.semUseClient && !semProc.running && Date.now() - sc.semFallbackMs >= 60000) {
+            sc.semClientFailCount = 0;
+            sc.semUseClient = true;
+        }
         if (!sc.semUseClient) {
             if (!semProc.running) { sc.semFor = sc.semQuery; sc.semGotLine = false; semProc.running = true; }
             return;
