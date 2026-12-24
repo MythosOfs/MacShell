@@ -516,6 +516,18 @@ class VramDeclaration(Sandbox):
             self.assertLess(need * 1024, mib + 200)
         self.assertGreater(draft, one, "the MTP draft model counts too")
 
+    def test_gemma_e2b_declares_less_than_its_file(self):
+        """Its per-layer embeddings stay in RAM: 2766 MiB of GGUF (with MTP draft), 1633 / 1671 MiB of VRAM measured."""
+        gemma, draft = self.t / "gemma-4-E2B-it-Q4_0.gguf", self.t / "mtp-gemma-4-E2B-it-Q4_0.gguf"
+        for path, size in ((gemma, 2841481184), (draft, 59235872)):
+            with open(path, "wb") as f:
+                f.truncate(size)
+        with self.gpu(9):
+            for slots, mib in ((1, 1633), (3, 1671)):
+                need = self.declared(core.build_llama_cmd(str(gemma), 1, pathlib.Path("/k"), draft=str(draft), slots=slots))
+                self.assertGreaterEqual(need * 1024, mib)
+                self.assertLess(need * 1024, mib + 200)
+
     def test_an_override_or_the_cpu_vision_server_declares_nothing(self):
         with self.gpu(9):
             for cmd in (core.build_llama_cmd(str(self.model), 1, pathlib.Path("/k"), server="/fake/llama", draft=""),

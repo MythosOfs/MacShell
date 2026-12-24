@@ -774,6 +774,7 @@ GPU_WAIT_S = 3                      # gpu-job gives up after this; its own defau
 # 1 slot and 1088 MiB with 3, Qwen3VL-4B 800 MiB.
 CHAT_VRAM_GIB = {1: 0.5, 3: 1.1}
 VISION_VRAM_GIB = 0.8
+GEMMA_E2B_VRAM = 0.62               # of its files: 1671 of 2766 MiB with 3 slots, the per-layer embeddings stay in RAM
 GPU_REFUSED = {                     # gpu-job's own exit codes: no room, wait over, quarantine or another guard
     75: "Die GPU ist gerade belegt. Versuch es gleich noch einmal.",
     124: "Die GPU ist gerade belegt. Versuch es gleich noch einmal.",
@@ -815,6 +816,12 @@ def gpu_need_gib(overhead: float, *paths: str) -> float:
             except OSError:
                 pass
     return overhead + size / 1024 ** 3
+
+
+def chat_need_gib(model: str, draft: str, slots: int) -> float:
+    if "gemma-4-e2b" in os.path.basename(model).lower():
+        return GEMMA_E2B_VRAM * gpu_need_gib(0, model, draft)
+    return gpu_need_gib(CHAT_VRAM_GIB[slots], model, draft)
 
 
 def gpu_headroom(*paths: str) -> bool:
@@ -1002,7 +1009,7 @@ def build_llama_cmd(model: str, port: int, keyfile: Path,
         ctx=MULTISLOT_CTX if np_slots > 1 else None,
         cpu_only=False,
     )
-    prefix = resolve_llama_prefix(server, vram_gib=gpu_need_gib(CHAT_VRAM_GIB[np_slots], model, mtp))
+    prefix = resolve_llama_prefix(server, vram_gib=chat_need_gib(model, mtp, np_slots))
     cmd = [
         *prefix,
         "-m", model,
