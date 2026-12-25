@@ -107,11 +107,11 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     const bar = readBar();
     const lock = readFileSync(new URL("../MacLock/shell.qml", import.meta.url), "utf8");
     // MAC-041: one looping nvidia-smi (first GPU), not one per 2 s tick; restarts after exit while still wanted
-    const nv = bar.slice(bar.indexOf("id: nvidiaProc"), bar.indexOf("id: nvidiaRestart") + 200);
-    assert.match(nv, /"--id=0", "--loop-ms=2000"/, "nvidia-smi must loop itself");
+    // (when it runs and how fast: test_sysmon_pace.py)
+    const nv = bar.slice(bar.indexOf("onNvidiaMsChanged"), bar.indexOf("id: nvidiaRestart") + 200);
+    assert.match(nv, /"--id=0", "--loop-ms=" \+ nvidiaMs/, "nvidia-smi must loop itself");
     assert.match(nv, /SplitParser/, "nvidia-smi lines must be streamed");
-    assert.match(nv, /onExited: if \(root\.nvidiaWanted\) nvidiaRestart\.restart\(\)/, "nvidia-smi must restart after it exits");
-    assert.match(bar, /nvidiaWanted: barEnabled && barWidgetEnabled\("cpuRam"\) && !!_sysResSrc && _sysResSrc\.gpu === "NVIDIA"/);
+    assert.match(nv, /onExited: if \(root\.nvidiaMs > 0\) nvidiaRestart\.restart\(\)/, "nvidia-smi must restart after it exits");
     const readFn = fn("MacBar.qml", "readSysRes").toString();
     assert.doesNotMatch(readFn, /nvidiaProc\.running = true/, "the 2 s tick must not start nvidia-smi");
     // MAC-043: the calendar grid depends on the day, not on every clock tick

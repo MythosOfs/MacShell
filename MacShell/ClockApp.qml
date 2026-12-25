@@ -358,7 +358,9 @@ Scope {
             if (!ringProc.running || ringProc.command[ringProc.command.length - 1] !== wav) {
                 // SIGTERM (running = false) must reach only this loop and its pw-play: the loop shares qs's process
                 // group, which on a greetd login also holds Hyprland, so the trap kills $! and never the group.
-                ringProc.command = ["sh", "-c", "trap 'kill $! 2>/dev/null; exit 0' TERM INT; while :; do pw-play --volume=0.9 \"$1\" & wait $!; sleep 0.25 & wait $!; done",
+                // pw-play can hang (PipeWire gone): timeout ends each play after 10 s, or SIGKILLs it 2 s after a stop it
+                // ignored. The loop ends by itself once qs is gone.
+                ringProc.command = ["sh", "-c", "trap 'kill $! 2>/dev/null; exit 0' TERM INT; while kill -0 $PPID 2>/dev/null; do timeout -k 2 10 pw-play --volume=0.9 \"$1\" & wait $!; sleep 0.25 & wait $!; done",
                                     "sh", wav];
                 ringProc.running = false; ringProc.running = true;   // restarts once the old loop has exited
             }

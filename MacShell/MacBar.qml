@@ -1655,13 +1655,17 @@ Scope {
     property int _diskAge: 30      // seconds since the last df / sensor lookup, counted in timer steps
     property int _probeAge: 0
     property int sysOpenCount: 0   // screens with the System Monitor popover open
+    property int _sysReads: 0      // readings since the timer (re)started: CPU % and network speed need two
+
+    readonly property bool sysResWanted: barEnabled && barWidgetEnabled("cpuRam") && !gaming     // no CPU/RAM/GPU reads under a fullscreen game (PERF-014)
 
     Timer {
         id: sysResTimer
-        interval: root.sysOpenCount > 0 ? 2000 : 10000      // the bar item alone needs no 2 s pace
+        interval: root.sysOpenCount > 0 || root._sysReads < 2 ? 2000 : 10000      // the bar item alone needs no 2 s pace
         repeat: true
-        running: root.barEnabled && root.barWidgetEnabled("cpuRam") && !root.gaming     // no CPU/RAM reads under a fullscreen game (PERF-014)
+        running: root.sysResWanted
         triggeredOnStart: true
+        onRunningChanged: if (running) root._sysReads = 0
         onTriggered: {
             if (root._sysResSrc) root.readSysRes();
             else if (!sysResProbe.running) sysResProbe.running = true;
@@ -1703,6 +1707,7 @@ Scope {
         // sensors and GPUs can appear or vanish later (driver load, hotplug): look again every 60 s or after a failed read
         root._probeAge += sysResTimer.interval / 1000;
         if ((root._probeAge >= 60 || lost) && !sysResProbe.running) { root._probeAge = 0; sysResProbe.running = true; }
+        if (root._sysReads < 2) root._sysReads++;     // last: it changes the interval used above
     }
 
     FileView { id: statFile; path: "/proc/stat"; preload: false; blockAllReads: true; printErrors: false }
@@ -1753,15 +1758,21 @@ Scope {
     }
     // one long-running nvidia-smi (NVML init once) instead of a new one every 2 s; --id=0 keeps the first GPU like before,
     // stdbuf -oL so each sample reaches the pipe right away
-    readonly property bool nvidiaWanted: barEnabled && barWidgetEnabled("cpuRam") && !!_sysResSrc && _sysResSrc.gpu === "NVIDIA"
-    onNvidiaWantedChanged: nvidiaProc.running = nvidiaWanted
+    // Sample pace in ms, 0 = off: with the popover closed it only runs for the GPU value in the bar, at the bar's pace.
+    readonly property int nvidiaMs: !sysResWanted || !_sysResSrc || _sysResSrc.gpu !== "NVIDIA" ? 0
+                                    : sysOpenCount > 0 ? 2000 : showGpu ? 10000 : 0
+    onNvidiaMsChanged: {
+        nvidiaProc.running = false;
+        if (nvidiaMs === 0) return;
+        nvidiaProc.command = ["stdbuf", "-oL", "nvidia-smi", "--id=0", "--loop-ms=" + nvidiaMs, "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"];
+        nvidiaProc.running = true;      // starts once the old one has exited
+    }
     Process {
         id: nvidiaProc
-        command: ["stdbuf", "-oL", "nvidia-smi", "--id=0", "--loop-ms=2000", "--query-gpu=utilization.gpu", "--format=csv,noheader,nounits"]
         stdout: SplitParser { onRead: line => root.parseSysRes("BUSY:" + String(line || "").trim()) }
-        onExited: if (root.nvidiaWanted) nvidiaRestart.restart()
+        onExited: if (root.nvidiaMs > 0) nvidiaRestart.restart()
     }
-    Timer { id: nvidiaRestart; interval: 2000; onTriggered: if (root.nvidiaWanted && !nvidiaProc.running) nvidiaProc.running = true }
+    Timer { id: nvidiaRestart; interval: 2000; onTriggered: if (root.nvidiaMs > 0 && !nvidiaProc.running) nvidiaProc.running = true }
 
     // battery
     readonly property var bat: UPower.displayDevice

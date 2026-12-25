@@ -54,7 +54,7 @@ def wait_until(cond, timeout=5.0) -> bool:
 class RingLoopSandboxTest(unittest.TestCase):
     """BUG-101: stopping a ring must not signal the process group the loop shares with qs (and Hyprland)."""
 
-    def run_sandbox(self, loop: str, player: str):
+    def run_sandbox(self, loop: str, player: str, player_timeout=2):
         """Start parent stand-in (the session leader, like greetd's worker) + sibling + the ring loop, all in one new
         session and process group, then SIGTERM only the loop. Returns which processes are still alive."""
         with tempfile.TemporaryDirectory() as d:
@@ -92,7 +92,7 @@ class RingLoopSandboxTest(unittest.TestCase):
                 if loop == OLD_RING:
                     wait_until(lambda: not alive(sibling) and parent.poll() is not None, 2)
                 else:
-                    wait_until(lambda: not any(alive(x) for x in player_pids()), 2)
+                    wait_until(lambda: not any(alive(x) for x in player_pids()), player_timeout)
                 players = player_pids()
                 return {
                     "loop_gone": loop_gone,
@@ -114,6 +114,47 @@ class RingLoopSandboxTest(unittest.TestCase):
     def test_stop_between_plays_kills_only_loop(self):
         r = self.run_sandbox(ring_loop_script(), "exit 0")
         self.assertEqual(r, {"loop_gone": True, "sibling": True, "parent": True, "players": []})
+
+    def test_hung_player_dies_after_stop(self):
+        # Item 1227: a pw-play that ignores SIGTERM used to stay forever
+        r = self.run_sandbox(ring_loop_script(), "trap '' TERM; exec sleep 30", player_timeout=5)
+        self.assertEqual(r, {"loop_gone": True, "sibling": True, "parent": True, "players": []})
+
+    def test_hung_player_is_replaced_while_ringing(self):
+        script = ring_loop_script()
+        self.assertIn("timeout -k 2 10 pw-play", script)
+        with tempfile.TemporaryDirectory() as d:
+            pw = Path(d) / "pw-play"
+            pw.write_text(f"#!/bin/sh\necho $$ >> '{d}/players'\ntrap '' TERM\nexec sleep 30\n", encoding="utf-8")
+            pw.chmod(0o755)
+            loop = subprocess.Popen(["sh", "-c", script.replace("-k 2 10", "-k 0.2 0.5"), "sh", "x.wav"],
+                                    env={"PATH": f"{d}:/usr/bin:/bin"}, start_new_session=True)
+            try:
+                pids = lambda: [int(x) for x in (Path(d) / "players").read_text().split()] if (Path(d) / "players").exists() else []
+                self.assertTrue(wait_until(lambda: len(pids()) >= 2), "a hung play must not silence the ring")
+                self.assertFalse(alive(pids()[0]))
+            finally:
+                loop.terminate()
+                loop.wait(5)
+                self.assertTrue(wait_until(lambda: not any(alive(p) for p in pids())))
+
+    def test_loop_ends_when_its_parent_is_gone(self):
+        with tempfile.TemporaryDirectory() as d:
+            pw = Path(d) / "pw-play"
+            pw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            pw.chmod(0o755)
+            parent = subprocess.Popen(["sh", "-c", 'sh -c "$LOOP" sh x.wav & echo $!; wait'], stdout=subprocess.PIPE, text=True,
+                                      env={"PATH": f"{d}:/usr/bin:/bin", "LOOP": ring_loop_script()}, start_new_session=True)
+            loop = int(parent.stdout.readline())
+            try:
+                self.assertTrue(alive(loop))
+                parent.kill()       # qs crashed: no SIGTERM for the loop
+                parent.wait(5)
+                self.assertTrue(wait_until(lambda: not alive(loop), 3), "the ring must not outlive qs")
+            finally:
+                parent.stdout.close()
+                if alive(loop):
+                    os.kill(loop, signal.SIGKILL)
 
     def test_control_old_kill_group_loop_kills_the_sibling(self):
         # Proves the harness sees the bug: the old trap takes the whole group down, parent stand-in included.
