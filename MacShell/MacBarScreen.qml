@@ -779,10 +779,12 @@ Scope {
                     readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
                     onModalOpenChanged: if (modalOpen) win.cancelPointerRefocusPostCommit()
                     onAnyVisibleChanged: barRef.popCount = Math.max(0, barRef.popCount + (anyVisible ? 1 : -1))
-                    Component.onDestruction: { if (anyVisible) barRef.popCount = Math.max(0, barRef.popCount - 1); if (hubVisible) barRef.hubOpenCount = Math.max(0, barRef.hubOpenCount - 1); }
+                    Component.onDestruction: { if (anyVisible) barRef.popCount = Math.max(0, barRef.popCount - 1); if (hubVisible) barRef.hubOpenCount = Math.max(0, barRef.hubOpenCount - 1); if (sysOpen) barRef.sysOpenCount = Math.max(0, barRef.sysOpenCount - 1); }
                     // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll
                     readonly property bool hubVisible: !!barRef.loaderProp(hubPopL, "visible")
                     onHubVisibleChanged: barRef.hubOpenCount = Math.max(0, barRef.hubOpenCount + (hubVisible ? 1 : -1))
+                    readonly property bool sysOpen: pop === "sys"      // 2 s instead of 10 s system readings
+                    onSysOpenChanged: barRef.sysOpenCount = Math.max(0, barRef.sysOpenCount + (sysOpen ? 1 : -1))
                     onPopChanged: {
                         if (pop !== "") tipDismiss();
                         if (pop !== "") popOrigin = barRef.lastWindowAddr;

@@ -1652,11 +1652,13 @@ Scope {
 
     // /proc and /sys are read in-process: the old shell pipeline forked about 11 processes every 2 s
     property var _sysResSrc: null
-    property int _sysResTick: 0
+    property int _diskAge: 30      // seconds since the last df / sensor lookup, counted in timer steps
+    property int _probeAge: 0
+    property int sysOpenCount: 0   // screens with the System Monitor popover open
 
     Timer {
         id: sysResTimer
-        interval: 2000
+        interval: root.sysOpenCount > 0 ? 2000 : 10000      // the bar item alone needs no 2 s pace
         repeat: true
         running: root.barEnabled && root.barWidgetEnabled("cpuRam") && !root.gaming     // no CPU/RAM reads under a fullscreen game (PERF-014)
         triggeredOnStart: true
@@ -1665,6 +1667,8 @@ Scope {
             else if (!sysResProbe.running) sysResProbe.running = true;
         }
     }
+    // the popover opens with fresh values, disk included
+    onSysOpenCountChanged: if (sysOpenCount === 1 && sysResTimer.running) { _diskAge = 30; sysResTimer.restart(); }
 
     function readSysRes() {
         statFile.reload(); memFile.reload(); netFile.reload();
@@ -1693,10 +1697,12 @@ Scope {
         }
         else if (root._sysResSrc.gpu !== "NVIDIA") out.push("NONE");   // NVIDIA: nvidiaProc streams BUSY lines
         root.parseSysRes(out.join("\n"));
-        // disk usage moves slowly; df still runs, but every 30 s instead of every 2 s
-        if (root._sysResTick % 15 === 0 && !diskProc.running) diskProc.running = true;
+        // disk usage moves slowly: df runs every 30 s
+        if (root._diskAge >= 30 && !diskProc.running) { root._diskAge = 0; diskProc.running = true; }
+        root._diskAge += sysResTimer.interval / 1000;
         // sensors and GPUs can appear or vanish later (driver load, hotplug): look again every 60 s or after a failed read
-        if ((++root._sysResTick % 30 === 0 || lost) && !sysResProbe.running) sysResProbe.running = true;
+        root._probeAge += sysResTimer.interval / 1000;
+        if ((root._probeAge >= 60 || lost) && !sysResProbe.running) { root._probeAge = 0; sysResProbe.running = true; }
     }
 
     FileView { id: statFile; path: "/proc/stat"; preload: false; blockAllReads: true; printErrors: false }
@@ -3724,7 +3730,7 @@ Scope {
     readonly property var glassClients: hub ? hub.glassClients : []
     property int popCount: 0
     property int hubOpenCount: 0
-    onBarEnabledChanged: { if (!barEnabled) { popCount = 0; hubOpenCount = 0; } clipStart(); }
+    onBarEnabledChanged: { if (!barEnabled) { popCount = 0; hubOpenCount = 0; sysOpenCount = 0; } clipStart(); }
     Binding { target: root.hub; property: "barWantsGeo"; value: root.liquidActive }
     // window captures are admitted by the shared gate in shell.qml (hub.tlFor): 0.2 s after a window appears, one every 110 ms
 
