@@ -465,6 +465,30 @@ class TestRuntimeParity(unittest.TestCase):
         self.assertTrue(shipped.is_file(), "MacShell/assets/shell-ai.gbnf is missing")
         self.assertEqual(shipped.read_text(encoding="utf-8"), Path(GRAMMAR_PATH).read_text(encoding="utf-8"))
 
+    def test_commands_the_router_never_learned_go_to_the_chat_model(self):
+        new = {"close_window", "arrange_window", "switch_workspace", "move_to_workspace", "media_control", "set_wifi", "set_bluetooth"}
+        for it in eval_mod.load_eval(EVAL_SET):
+            tools = {a["tool"] for a in it["expect"].get("actions", [])}
+            if tools:
+                self.assertEqual(self.runtime.router_untrained(it["input"]), bool(tools & new), it["input"])
+
+    def test_new_tools_in_grammar_and_parser(self):
+        for good, action in [
+            ("close_window", {"tool": "close_window", "args": {}}),
+            ('close_window query="firefox"', {"tool": "close_window", "args": {"query": "firefox"}}),
+            ("arrange_window layout=maximize", {"tool": "arrange_window", "args": {"layout": "maximize"}}),
+            ("switch_workspace number=99", {"tool": "switch_workspace", "args": {"number": 99}}),
+            ("move_to_workspace number=1", {"tool": "move_to_workspace", "args": {"number": 1}}),
+            ("media_control action=play_pause", {"tool": "media_control", "args": {"action": "play_pause"}}),
+            ("set_wifi on=false", {"tool": "set_wifi", "args": {"on": False}}),
+            ("set_bluetooth on=true", {"tool": "set_bluetooth", "args": {"on": True}}),
+        ]:
+            self.assertTrue(self.grammar.accepts(good), good)
+            self.assertEqual(self.runtime.parse_wire(good)["actions"], [action], good)
+        for bad in ["arrange_window", "arrange_window layout=diagonal", "switch_workspace number=0", "switch_workspace number=100",
+                    "media_control action=stop", "set_wifi on=maybe", "close_window title=x"]:
+            self.assertFalse(self.grammar.accepts(bad), bad)
+
     def test_runtime_wire_parser_matches_pipeline(self):
         self.assertEqual(self.runtime.CHAT_TOKEN, wire.CHAT)
         for it in eval_mod.load_eval(EVAL_SET):

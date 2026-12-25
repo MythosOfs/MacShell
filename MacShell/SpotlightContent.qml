@@ -374,6 +374,7 @@ Scope {
         debounce.stop();
         semDebounce.stop();
         if (typeof sc.cancelAsk === "function") sc.cancelAsk();
+        if (typeof sc.voiceCancel === "function") sc.voiceCancel();
         sc.providerActiveReqId = ++sc.providerReqSeq;
         sc.providerPendingQuery = "";
         sc.semActiveReqId = ++sc.semReqSeq;
@@ -594,6 +595,7 @@ Scope {
     }
     // Escape in Spotlight: drop the running answer instead of waiting out the 160 s deadline.
     function cancelAsk() {
+        if (confirming) { pendingClose = []; reply = null; }
         if (!asking) return;
         askTimeout.stop();
         asking = false;
@@ -749,13 +751,20 @@ Scope {
         } else {
             title = I18n.tr("Ask Shell AI") + ": " + qq;
             sub = I18n.tr("Shell AI · Local model · Return to ask");
-            body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, focus windows, open apps, search your notes and start timers.");
+            body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps, search your notes and start timers.");
+        }
+        var closing = answered && confirming;
+        if (closing) {
+            title = I18n.tr("Close") + " " + pendingClose.map(function (w) { return "“" + w.title + "”"; }).join(", ") + "?";
+            sub = I18n.tr("Return to close · Esc to cancel");
+            body = title + "\n\n" + I18n.tr("Unsaved changes in the window may be lost.") + (feedback ? "\n\n" + feedback : "");
         }
         return [{
             title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: true,
             card: { kind: "ai", live: streaming, title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () {
-                if (sc.aiEnabled) sc.ask(qq, mode);
+                if (closing) sc.confirmClose();
+                else if (sc.aiEnabled) sc.ask(qq, mode);
                 else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("spotlight");
             }
         }];
@@ -766,6 +775,7 @@ Scope {
         qq = String(qq || "").slice(0, 2000);
         if (!qq) return;
         if (asking && askQ === qq && askContext === mode) return;   // same question already running
+        pendingClose = [];
         var fast = mode ? null : FastPath.parse(qq);
         if (fast) {
             if (asking) { askTimeout.stop(); asking = false; sendClient({ op: "cancel", id: 0 }); }   // a fast path answer supersedes a running request
@@ -824,6 +834,126 @@ Scope {
         if (typeof v !== "number" || !isFinite(n)) return null;
         return Math.max(lo, Math.min(hi, n));
     }
+    property var pendingClose: []     // [{ addr, title }] waiting for the confirming Return
+    readonly property bool confirming: pendingClose.length > 0
+    function windowInfo(t) {
+        var o = t.lastIpcObject || {}, addr = String(o.address || t.address || "");
+        if (addr === "") return null;
+        return { addr: addr.indexOf("0x") === 0 ? addr : "0x" + addr, title: String(t.title || o.title || o["class"] || "") };
+    }
+    // The window that had the keyboard before Spotlight took it. On an empty workspace the last focused window is
+    // somewhere else, out of sight: then there is none.
+    function activeWindow() {
+        var want = String(bar.lastWindowAddr || "").replace(/^0x/, ""), ts = Hyprland.toplevels.values, cur = Hyprland.focusedWorkspace;
+        for (var i = 0; want !== "" && i < ts.length; i++) {
+            var w = windowInfo(ts[i]);
+            if (!w || w.addr !== "0x" + want) continue;
+            var ws = ts[i].workspace;
+            return ws && cur && ws.id > 0 && ws.id !== cur.id ? null : w;
+        }
+        return null;
+    }
+    // an app name wins over a title that merely mentions it
+    function findWindow(query) {
+        var q = String(query || "").toLowerCase().trim(), ts = Hyprland.toplevels.values, byTitle = null;
+        for (var i = 0; q !== "" && i < ts.length; i++) {
+            var o = ts[i].lastIpcObject || {}, w = windowInfo(ts[i]);
+            if (!w) continue;
+            if (String(o["class"] || ts[i].appId || "").toLowerCase().indexOf(q) >= 0) return w;
+            if (!byTitle && w.title.toLowerCase().indexOf(q) >= 0) byTitle = w;
+        }
+        return byTitle;
+    }
+    function confirmClose() {
+        var open = Hyprland.toplevels.values.map(windowInfo), done = [];
+        pendingClose.forEach(function (p) {
+            if (!open.some(function (w) { return w && w.addr === p.addr; })) return;
+            Hyprland.dispatch('hl.dsp.window.close({ window = "address:' + p.addr + '" })');
+            done.push(p.title);
+        });
+        feedback = done.length > 0 ? "✓ " + I18n.tr("Closed") + " " + done.join(", ") : I18n.tr("The window is already closed");
+        pendingClose = [];
+    }
+
+    // ── voice: assets/live-transcribe.py ask (one process per question, apart from the transcription daemon) ──
+    property string voiceState: ""    // "" | starting | listening | transcribing | off | error
+    property string voiceText: ""     // live text while listening, the reason in "error"
+    property var voiceDone: null      // gets the finished text
+    property bool voiceStopQueued: false      // the key was released before the microphone was open
+    readonly property bool voiceBusy: voiceState === "starting" || voiceState === "listening" || voiceState === "transcribing"
+    function voiceStart(done) {
+        if (voiceBusy) return;
+        cancelAsk();
+        voiceDone = done; voiceText = ""; voiceStopQueued = false;
+        voiceState = "starting";
+        if (cfgLoaded) voiceBegin(); else loadConfig();
+    }
+    onCfgLoadedChanged: if (cfgLoaded && voiceState === "starting") voiceBegin()
+    function voiceBegin() {
+        if (!aiEnabled) { voiceState = "off"; return; }
+        if (voiceProc.running) voiceProc.again = true;      // the last one is still ending: onExited starts the next
+        else voiceProc.running = true;
+    }
+    function voiceStop() {
+        if (voiceState === "starting") voiceStopQueued = true;
+        else if (voiceState === "listening") voiceProc.write("stop\n");
+    }
+    function voiceCancel() {
+        if (voiceState === "") return;
+        voiceState = ""; voiceText = ""; voiceDone = null; voiceStopQueued = false;
+        if (voiceProc.running) { voiceProc.cancelled = true; voiceProc.write("cancel\n"); }
+    }
+    function handleVoiceLine(line) {
+        var m = null;
+        try { m = JSON.parse(line); } catch (e) { return; }
+        if (voiceProc.cancelled && m.type === "listening") voiceProc.write("cancel\n");     // cancelled while it was starting
+        if (voiceProc.cancelled || voiceProc.again || !voiceBusy) return;
+        if (m.type === "listening") {
+            voiceState = "listening";
+            if (voiceStopQueued) voiceStop();
+        } else if (m.type === "partial") voiceText = String(m.text || "");
+        else if (m.type === "transcribing") voiceState = "transcribing";
+        else if (m.type === "error") { voiceText = String(m.error || ""); voiceState = "error"; }
+        else if (m.type === "result") {
+            var done = voiceDone;
+            voiceState = ""; voiceText = ""; voiceDone = null;
+            if (done) done(String(m.text || ""));
+        }
+    }
+    Process {
+        id: voiceProc
+        property bool cancelled: false
+        property bool again: false
+        command: ["python3", "-S", "-B", "-I", sc.bar ? sc.bar.transcribeScript : "", "ask", "--language", sc.bar ? sc.bar.txLanguage : "auto"].concat(sc.bar && sc.bar.txNano ? ["--nano"] : [])
+        stdinEnabled: true
+        stdout: SplitParser { onRead: line => sc.handleVoiceLine(line) }
+        onExited: {
+            var ended = cancelled || again, next = again;
+            cancelled = false; again = false;
+            if (next && sc.voiceState === "starting") Qt.callLater(sc.voiceBegin);
+            else if (!ended && sc.voiceBusy) { sc.voiceText = ""; sc.voiceState = "error"; }
+        }
+    }
+    function voiceItems() {
+        if (voiceState === "") return [];
+        if (voiceState === "off") return askItems("?");
+        var heard = voiceState === "listening" && voiceText !== "";
+        var title = voiceState === "starting" ? I18n.tr("Starting the microphone…")
+                  : voiceState === "transcribing" ? I18n.tr("Transcribing…")
+                  : voiceState === "error" ? I18n.tr("Voice input failed")
+                  : heard ? voiceText : I18n.tr("Listening…");
+        var sub = voiceState === "error" ? I18n.tr("Return to try again")
+                : voiceState === "listening" ? I18n.tr("Return to send · Esc to cancel") : I18n.tr("Esc to cancel");
+        return [{
+            title: title, sub: sub, glyph: "mic", keepOpen: true,
+            card: { kind: "ai", live: false, title: I18n.tr("Shell AI"), subtitle: sub, body: voiceState === "error" && voiceText ? voiceText : title },
+            run: function () {
+                if (sc.voiceState === "error") sc.voiceStart(sc.voiceDone);
+                else sc.voiceStop();
+            }
+        }];
+    }
+
     // The model only ever reaches these fixed shell functions; every argument is checked again here.
     function runAction(a) {
         if (!a || typeof a.tool !== "string" || !a.args || typeof a.args !== "object" || !bar) return "";
@@ -873,6 +1003,45 @@ Scope {
         case "set_appearance":
             if (g.mode !== "dark" && g.mode !== "light") return "";
             bar.setAppearance(g.mode); return "✓ " + (g.mode === "dark" ? I18n.tr("Dark Mode") : I18n.tr("Light Mode"));
+        case "close_window": {
+            // nothing closes here: the card names the window and Return confirms (confirmClose)
+            var cw = g.query === undefined ? activeWindow() : findWindow(g.query);
+            if (!cw) return g.query === undefined ? I18n.tr("No active window") : I18n.tr("No open window matches") + " “" + g.query + "”";
+            if (!pendingClose.some(function (p) { return p.addr === cw.addr; })) pendingClose = pendingClose.concat([cw]);
+            return "";
+        }
+        case "arrange_window": {
+            var layouts = { left: "Left", right: "Right", top: "Top", bottom: "Bottom", center: "Center", maximize: "Maximize",
+                            restore: "Restore", fullscreen: "Full Screen", float: "Floating" };
+            if (typeof layouts[g.layout] !== "string") return "";
+            var aw = activeWindow(); if (!aw) return I18n.tr("No active window");
+            if (g.layout === "fullscreen") Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle", window = "address:' + aw.addr + '" })');
+            else if (g.layout === "float") Hyprland.dispatch('hl.dsp.window.float({ action = "toggle", window = "address:' + aw.addr + '" })');
+            else {
+                if (!bar.hub || !bar.hub.wm) return I18n.tr("Window tiling is still loading");
+                bar.hub.wm.tileWindow(g.layout === "maximize" ? "fill" : g.layout, aw.addr);
+            }
+            return "✓ " + I18n.tr(layouts[g.layout]) + ": " + aw.title;
+        }
+        case "switch_workspace":
+            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return "";
+            Hyprland.dispatch('hl.dsp.focus({ workspace = "' + v + '" })');
+            return "✓ " + I18n.tr("Workspace") + " " + v;
+        case "move_to_workspace": {
+            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return "";
+            var mw = activeWindow(); if (!mw) return I18n.tr("No active window");
+            Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + v + '", follow = false, window = "address:' + mw.addr + '" })');
+            return "✓ " + mw.title + " → " + I18n.tr("Workspace") + " " + v;
+        }
+        case "media_control": {
+            if (["play_pause", "play", "pause", "next", "previous"].indexOf(g.action) < 0) return "";
+            var pl = bar.player; if (!pl) return I18n.tr("Nothing is playing");
+            if (g.action === "next") { if (!pl.canGoNext) return I18n.tr("The player cannot skip"); pl.next(); return "✓ " + I18n.tr("Next"); }
+            if (g.action === "previous") { if (!pl.canGoPrevious) return I18n.tr("The player cannot skip"); pl.previous(); return "✓ " + I18n.tr("Previous"); }
+            var play = g.action === "play_pause" ? !pl.isPlaying : g.action === "play";
+            if (play !== pl.isPlaying) bar.toggleIslandPlayer();
+            return "✓ " + (play ? I18n.tr("Play") : I18n.tr("Pause"));
+        }
         case "focus_window": {
             var fq = String(g.query || "").toLowerCase().trim(); if (!fq) return "";
             var ts = Hyprland.toplevels.values;
@@ -913,8 +1082,8 @@ Scope {
             var c = null;
             try { c = JSON.parse(text); } catch (e) { c = null; }
             if (!c || typeof c !== "object") return;
-            sc.cfgLoaded = true;
             sc.aiEnabled = c.aiEnabled === true;
+            sc.cfgLoaded = true;        // after aiEnabled: a waiting voice input starts on this
             sc.aiModel = String(c.aiModel || "");
             sc.aiEndpoint = String(c.aiEndpoint || "");
             sc.aiVisionEnabled = c.aiVisionEnabled !== false;

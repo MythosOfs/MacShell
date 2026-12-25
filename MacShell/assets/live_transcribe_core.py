@@ -3250,7 +3250,7 @@ class Daemon:
                 self._notify_event()
                 return self.status()
             self.source = "system" if system else "mic"
-            self.mode = "dictation" if mode == "dictation" else "note"
+            self.mode = mode if mode in ("dictation", "ask") else "note"
             self.language = language or "auto"
             self.device = device or ""
             self.auto_paste = bool(auto_paste)
@@ -3299,7 +3299,8 @@ class Daemon:
                 streamer.start()
             if getattr(rec, "proc", None) is not None:
                 _threading().Thread(target=self._watch_recorder, args=(rec,), daemon=True).start()
-            _spawn_summary_prewarm()
+            if self.mode != "ask":
+                _spawn_summary_prewarm()
             self._notify_event()
             return self.status()
 
@@ -3357,9 +3358,12 @@ class Daemon:
                 raise RuntimeError("empty transcript")
             with self.lock:
                 self.transcript = str(text).strip()
-                self.last_path = str(write_transcript(
-                    self.transcript, mode=self.mode, source=self.source, language=self.language
-                ))
+                if self.mode == "ask":          # a spoken question is not a transcript to keep
+                    self.error = ""
+                else:
+                    self.last_path = str(write_transcript(
+                        self.transcript, mode=self.mode, source=self.source, language=self.language
+                    ))
                 self._transcribing = None
             if self.mode == "dictation":        # typing takes up to 30 s, so not under the lock either
                 copied = copy_to_clipboard(self.transcript)
@@ -3383,7 +3387,7 @@ class Daemon:
             kept = ""
             if self._transcribing is rec:
                 self._transcribing = None
-                kept = keep_recording(rec.path)
+                kept = keep_recording(rec.path) if self.mode != "ask" else ""
             if kept:
                 self.error = (self.error + ". " if self.error else "") + "Recording kept: " + kept
             if kept != rec.path:
@@ -3465,6 +3469,74 @@ class Daemon:
         if worker_client is not None and worker_client.spawned:
             worker_client.shutdown()
             worker_client.spawned = False
+
+
+ASK_MAX_SECONDS = 60
+
+
+def ask_session(language: str = "auto", nano: bool = False, *, daemon: Daemon | None = None,
+                stdin_fd: int = 0, max_seconds: float = ASK_MAX_SECONDS) -> int:
+    """One spoken question for Spotlight, in this process: a recording in the transcription daemon stays untouched.
+
+    stdout (NDJSON): listening, partial {text}, transcribing, then result {text} or error {error}.
+    stdin: "stop" transcribes, "cancel" or EOF drops the recording. Nothing is written to disk but the temporary WAV.
+    """
+    import select
+
+    def emit(kind: str, **fields: Any) -> None:
+        _print({"type": kind, **fields})
+        sys.stdout.flush()
+
+    d = daemon or Daemon()
+    wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_w, False)
+    d._wake = lambda: os.write(wake_w, b"x")
+    old_term = _signal().signal(_signal().SIGTERM, lambda *_: sys.exit(143))    # the microphone and the WAV must go
+    try:
+        st = d.start(mode="ask", language=language, nano=nano)
+        if st["state"] != "recording":
+            emit("error", error=st["error"] or "could not start recording")
+            return 1
+        emit("listening")
+        deadline = time.monotonic() + max_seconds
+        shown, pending, stopping = "", b"", False
+        while True:
+            ready, _, _ = select.select([wake_r, stdin_fd], [], [], max(0.0, deadline - time.monotonic()) if not stopping else None)
+            stop = not ready
+            if stdin_fd in ready:
+                chunk = os.read(stdin_fd, 4096)
+                pending += chunk
+                lines = pending.split(b"\n")
+                pending = lines.pop()
+                if not chunk or b"cancel" in lines:
+                    return 0
+                stop = stop or b"stop" in lines
+            if wake_r in ready:
+                os.read(wake_r, 4096)
+            if stop and not stopping:
+                d.stop(background=True)
+            st = d.status(avail={})
+            if st["state"] == "idle":
+                text = " ".join(st["transcript"].split())
+                if st["error"] or not text:
+                    emit("error", error=st["error"] or "empty transcript")
+                    return 1
+                emit("result", text=text)
+                return 0
+            if st["state"] == "transcribing" and not stopping:
+                stopping = True
+                emit("transcribing")
+            elif st["transcript"] != shown and not stopping:
+                shown = st["transcript"]
+                emit("partial", text=shown)
+    finally:
+        if d.worker_client is not None:
+            d.worker_client.spawned = False     # the warm speech worker stays for the next question; it exits when idle
+        d.cleanup()
+        d._wake = None
+        _signal().signal(_signal().SIGTERM, old_term)
+        os.close(wake_r)
+        os.close(wake_w)
 
 
 MAX_CLIENT_LINE = 1 << 20   # 1 MiB hard cap
@@ -4281,7 +4353,7 @@ def _print(payload: dict[str, Any]) -> None:
 def main(argv: list[str] | None = None) -> int:
     raw = list(sys.argv[1:] if argv is None else argv)
     if not raw:
-        sys.stderr.write("usage: live-transcribe.py <start|toggle|stop|status|list|summary|copy|paste|serve|client|shutdown>\n")
+        sys.stderr.write("usage: live-transcribe.py <start|toggle|ask|stop|status|list|summary|copy|paste|serve|client|shutdown>\n")
         return 2
     class _Args:
         pass
@@ -4319,6 +4391,18 @@ def main(argv: list[str] | None = None) -> int:
                 sys.stderr.write(f"unknown option: {tok}\n")
                 return 2
             i += 1
+    elif args.cmd == "ask":
+        i = 1
+        while i < len(raw):
+            if raw[i] == "--language" and i + 1 < len(raw):
+                args.language = raw[i + 1]
+                i += 1
+            elif raw[i] == "--nano":
+                args.nano = True
+            else:
+                sys.stderr.write(f"unknown option: {raw[i]}\n")
+                return 2
+            i += 1
     elif args.cmd in ("worker-serve", "worker-status", "worker-shutdown"):
         i = 1
         while i < len(raw):
@@ -4349,6 +4433,9 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.cmd == "client":
         return client_loop()
+
+    if args.cmd == "ask":
+        return ask_session(args.language, args.nano)
 
     if args.cmd == "serve":
         return serve()

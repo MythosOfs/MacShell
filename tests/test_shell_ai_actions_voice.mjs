@@ -1,0 +1,230 @@
+// Item 1171: Shell AI window/workspace/media/radio actions and the push-to-talk flow, run against mocks (no compositor).
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+
+const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
+const spot = read("MacShell/SpotlightContent.qml");
+const bar = read("MacShell/MacBar.qml");
+const screen = read("MacShell/MacBarScreen.qml");
+const main = read("MacShell/ShellMain.qml");
+const FastPath = new Function(`${read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { parse };`)();
+
+function qmlFunction(src, name) {
+    const start = src.indexOf(`function ${name}(`);
+    assert.ok(start >= 0, `function ${name} missing`);
+    let i = src.indexOf("{", start), depth = 0;
+    for (; i < src.length; i++) {
+        if (src[i] === "{") depth++;
+        else if (src[i] === "}" && --depth === 0) break;
+    }
+    return src.slice(start, i + 1);
+}
+// The functions see `scope` the way QML functions see the properties of their object.
+function bind(scope, src, names) {
+    for (const n of names) scope[n] = new Function("scope", `with (scope) { return (${qmlFunction(src, n)}); }`)(scope);
+    return scope;
+}
+
+function spotlight() {
+    const log = [];
+    const win = (address, cls, title, ws = 1) => ({ address, title, workspace: { id: ws }, lastIpcObject: { address: "0x" + address, class: cls, title } });
+    const player = { canGoNext: true, canGoPrevious: true, isPlaying: true, next: () => log.push("next"), previous: () => log.push("previous") };
+    const s = {
+        log, player, win,
+        Hyprland: { toplevels: { values: [win("a1", "kitty", "firefox docs"), win("b2", "firefox", "News"), win("c3", "mpv", "Film", 2)] },
+                    focusedWorkspace: { id: 1 }, dispatch: c => log.push(c) },
+        bar: { lastWindowAddr: "0xa1", player, btOn: false, wifiOn: true, volume: 0.5,
+               toggleBt: () => log.push("bt"), toggleWifi: () => log.push("wifi"),
+               toggleIslandPlayer: () => log.push("toggle"), hub: { wm: { tileWindow: (p, a) => log.push(`tile ${p} ${a}`) } } },
+        I18n: { tr: t => t }, FastPath,
+        askTimeout: { stop() {}, restart() {}, interval: 0 }, sendClient: m => log.push(m.op), clearStream() {},
+        asking: false, askQ: "", askContext: "", askFor: "", reply: null, feedback: "", reqSeq: 0, activeReqId: 0,
+        pendingClose: [], get confirming() { return this.pendingClose.length > 0; },
+        question: q => q.replace(/^\?\s*/, ""), contextMode: () => "", aiEnabled: true, streamActive: false, lastPrewarmMs: Date.now(),
+        Qt: { callLater: f => f() }, prewarm() {},
+    };
+    s.sc = s;
+    return bind(s, spot, ["clampNum", "windowInfo", "activeWindow", "findWindow", "confirmClose", "runAction", "cancelAsk", "ask", "askItems"]);
+}
+const act = (s, tool, args = {}) => s.runAction({ tool, args });
+
+// ── closing asks first ──
+{
+    const s = spotlight();
+    s.ask("schließe das Fenster", "");
+    assert.deepEqual(s.log, [], "asking closes nothing");
+    let [row] = s.askItems("? schließe das Fenster");
+    assert.match(row.title, /Close.*firefox docs/);
+    row.run();
+    assert.deepEqual(s.log, ['hl.dsp.window.close({ window = "address:0xa1" })'], "the second Return closes the named window");
+    assert.equal(s.confirming, false);
+    [row] = s.askItems("? schließe das Fenster");
+    assert.match(row.title, /Closed firefox docs/);
+}
+{
+    const s = spotlight();
+    act(s, "close_window", { query: "firefox" });
+    assert.deepEqual(s.pendingClose, [{ addr: "0xb2", title: "News" }], "the app name wins over a title that mentions it");
+    s.cancelAsk();
+    assert.equal(s.confirming, false, "Escape drops the request");
+    assert.deepEqual(s.log, []);
+    act(s, "close_window", { query: "firefox" });
+    s.ask("lautstärke pause bitte irgendwas", "");
+    assert.equal(s.confirming, false, "another question drops it too");
+}
+{
+    const s = spotlight();
+    act(s, "close_window", { query: "mpv" });
+    s.Hyprland.toplevels.values.pop();
+    s.confirmClose();
+    assert.deepEqual(s.log, [], "a window that is gone is not closed again");
+    assert.match(s.feedback, /already closed/);
+    assert.match(act(s, "close_window", { query: "gibtsnicht" }), /No open window matches/);
+    s.Hyprland.focusedWorkspace = { id: 5 };
+    assert.equal(act(s, "close_window"), "No active window", "a window on another workspace is not the active one");
+    assert.equal(act(s, "arrange_window", { layout: "left" }), "No active window");
+    assert.equal(s.confirming, false);
+}
+
+// ── layouts, workspaces ──
+for (const [layout, call] of [
+    ["left", "tile left 0xa1"], ["bottom", "tile bottom 0xa1"], ["center", "tile center 0xa1"], ["maximize", "tile fill 0xa1"], ["restore", "tile restore 0xa1"],
+    ["fullscreen", 'hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle", window = "address:0xa1" })'],
+    ["float", 'hl.dsp.window.float({ action = "toggle", window = "address:0xa1" })'],
+]) {
+    const s = spotlight();
+    assert.match(act(s, "arrange_window", { layout }), /^✓ .*firefox docs/);
+    assert.deepEqual(s.log, [call], layout);
+}
+{
+    const s = spotlight();
+    act(s, "switch_workspace", { number: 3 });
+    act(s, "move_to_workspace", { number: 4 });
+    assert.deepEqual(s.log, ['hl.dsp.focus({ workspace = "3" })', 'hl.dsp.window.move({ workspace = "4", follow = false, window = "address:0xa1" })']);
+}
+
+// ── media, radios ──
+{
+    const s = spotlight();
+    act(s, "media_control", { action: "next" }); act(s, "media_control", { action: "previous" });
+    act(s, "media_control", { action: "play" });        // already playing
+    act(s, "media_control", { action: "pause" }); act(s, "media_control", { action: "play_pause" });
+    assert.deepEqual(s.log, ["next", "previous", "toggle", "toggle"]);
+    s.player.canGoNext = false;
+    assert.match(act(s, "media_control", { action: "next" }), /cannot skip/);
+    s.bar.player = null;
+    assert.match(act(s, "media_control", { action: "pause" }), /Nothing is playing/);
+    s.log.length = 0;
+    act(s, "set_wifi", { on: true }); act(s, "set_bluetooth", { on: false });
+    assert.deepEqual(s.log, [], "already in that state");
+    act(s, "set_wifi", { on: false }); act(s, "set_bluetooth", { on: true });
+    assert.deepEqual(s.log, ["wifi", "bt"]);
+}
+
+// ── arguments the model must not get through ──
+{
+    const s = spotlight();
+    for (const [tool, args] of [
+        ["arrange_window", { layout: 'left" })' }], ["arrange_window", { layout: "constructor" }], ["arrange_window", {}],
+        ["switch_workspace", { number: "3" }], ["switch_workspace", { number: 0 }], ["switch_workspace", { number: 100 }], ["switch_workspace", { number: 1.5 }],
+        ["move_to_workspace", { number: NaN }], ["media_control", { action: "stop" }], ["set_wifi", { on: "false" }], ["set_bluetooth", {}],
+    ]) assert.equal(act(s, tool, args), "", `${tool} ${JSON.stringify(args)}`);
+    assert.deepEqual(s.log, []);
+}
+
+// ── voice ──
+function voice({ loaded = true, enabled = true } = {}) {
+    const sent = [], proc = { running: false, cancelled: false, again: false, write: t => sent.push(t.trim()) };
+    const v = {
+        sent, voiceProc: proc, cfgLoaded: loaded, aiEnabled: enabled, loadConfig() { sent.push("loadConfig"); }, cancelAsk() {},
+        voiceState: "", voiceText: "", voiceDone: null, voiceStopQueued: false, I18n: { tr: t => t }, askItems: () => ["off card"],
+        get voiceBusy() { return ["starting", "listening", "transcribing"].includes(this.voiceState); },
+        say(type, more) { this.handleVoiceLine(JSON.stringify({ type, ...more })); },
+    };
+    v.sc = v;
+    return bind(v, spot, ["voiceStart", "voiceBegin", "voiceStop", "voiceCancel", "handleVoiceLine", "voiceItems"]);
+}
+{
+    const v = voice(), got = [];
+    v.voiceStart(t => got.push(t));
+    assert.equal(v.voiceProc.running, true);
+    v.say("listening");
+    v.say("partial", { text: "schließe" });
+    assert.equal(v.voiceItems()[0].title, "schließe");
+    v.voiceItems()[0].run();                            // Return sends
+    assert.deepEqual(v.sent, ["stop"]);
+    v.say("transcribing");
+    v.say("result", { text: "schließe firefox" });
+    assert.deepEqual(got, ["schließe firefox"]);
+    assert.equal(v.voiceState, "");
+}
+{
+    const v = voice();
+    v.voiceStart(() => {});
+    v.voiceStop();                                      // key released before the microphone was open
+    assert.deepEqual(v.sent, []);
+    v.say("listening");
+    assert.deepEqual(v.sent, ["stop"]);
+}
+{
+    const v = voice(), got = [];
+    v.voiceStart(t => got.push(t));
+    v.voiceCancel();
+    v.say("listening");
+    v.say("result", { text: "zu spät" });
+    assert.deepEqual(got, [], "a cancelled recording asks nothing");
+    assert.deepEqual(v.sent, ["cancel", "cancel"]);
+    v.voiceStart(() => {});
+    assert.equal(v.voiceProc.again, true, "a new start waits for the old process to end");
+}
+{
+    const v = voice();
+    v.voiceStart(() => {});
+    v.say("error", { error: "no microphone" });
+    const [row] = v.voiceItems();
+    assert.match(row.title, /failed/);
+    assert.equal(row.card.body, "no microphone");
+}
+{
+    const v = voice({ enabled: false });
+    v.voiceStart(() => {});
+    assert.equal(v.voiceProc.running, false, "with Shell AI off the microphone stays off");
+    assert.deepEqual(v.voiceItems(), ["off card"]);
+    const w = voice({ loaded: false });
+    w.voiceStart(() => {});
+    assert.equal(w.voiceProc.running, false, "the microphone waits for the settings");
+    assert.deepEqual(w.sent, ["loadConfig"]);
+}
+
+// ── IPC and key actions: toggle, hold and release ──
+{
+    const log = [], b = { spotContent: { voiceBusy: false, voiceStop: () => log.push("stop") }, spotOpen: m => log.push(m) };
+    bind(b, bar, ["spotVoice"]);
+    b.spotVoice("stop"); assert.deepEqual(log, [], "a release without a recording opens nothing");
+    b.spotVoice("toggle"); b.spotContent.voiceBusy = true;
+    b.spotVoice("start"); b.spotVoice("toggle"); b.spotVoice("stop");
+    assert.deepEqual(log, ["voice", "stop", "stop"]);
+    for (const fn of ["ask", "voice", "voiceStart", "voiceStop"]) {
+        assert.match(bar, new RegExp(`function ${fn}\\(\\): void`));
+        assert.ok(main.includes(`"spotlight ${fn}": () => macBar.`), `key action spotlight ${fn}`);
+    }
+}
+// ── the spoken question is asked, unless Spotlight was closed in between ──
+{
+    const log = [];
+    const ui = { pop: "spot", spotPanel: () => panel };
+    const u = { ui, spMode: "home", spScope: "all", spQuery: "", spSetMode() {}, barRef: { spotContent: {
+        voiceStart(done) { this.done = done; }, question: q => q.replace(/^\?\s*/, ""), ask: (q, m) => log.push(["ask", q, m]) } } };
+    const panel = { setSearch: t => { u.spQuery = t; }, clearSearchInputs: () => { u.spQuery = ""; }, focusSearch() {} };
+    bind(u, screen, ["spAsk"]);
+    u.spAsk("ask");
+    assert.equal(u.spQuery, "? ");
+    u.spAsk("voice");
+    u.barRef.spotContent.done("wie spät ist es");
+    assert.deepEqual(log, [["ask", "wie spät ist es", ""]]);
+    assert.equal(u.spQuery, "? wie spät ist es");
+    ui.pop = "";
+    u.barRef.spotContent.done("zu spät");
+    assert.equal(log.length, 1);
+}
+console.log("shell ai actions and voice ok");

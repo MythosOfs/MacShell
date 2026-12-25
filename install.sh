@@ -2457,6 +2457,11 @@ hl.bind("SUPER + Z",          act("settings toggle"))
 hl.bind("SUPER + V",          act("spotlight clipboard"))
 hl.bind("SUPER + period",     act("spotlight emoji"))
 hl.bind("SUPER + Space",      act("spotlight toggle"))
+-- Talk to Shell AI: press, speak, press again (or Return) to send. Not bound by default; take a free key:
+-- hl.bind("SUPER + A",       act("spotlight voice"))
+-- Hold to talk needs a key without modifiers, so that the release always arrives:
+-- hl.bind("F9",              act("spotlight voiceStart"))
+-- hl.bind("F9",              act("spotlight voiceStop"), { release = true })
 hl.bind("ALT + TAB",          act("switcher next"))
 hl.bind("CTRL + ALT + W",     act("wallpapers toggle"))
 hl.bind("SUPER + ALT + W",    act("writingtools toggle"))

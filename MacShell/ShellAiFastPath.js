@@ -23,8 +23,8 @@ var APP_WORD_SUFFIX = /(?:\s*-\s*|\s+)(?:fenster|window|app|anwendung|applicatio
 var BRIGHTNESS_ABS_RE = /^(?:(?:stell(?:e)?|setz(?:e)?|mach(?:e)?|set)\s+)?(?:die\s+|the\s+)?(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:auf\s+|to\s+)?(\d{1,3})\s*(?:%|prozent|percent)?(?:\s+(?:stellen|setzen))?$/i;
 var BRIGHTNESS_DOWN_RE = /^(?:(?:mach(?:e)?\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?dunkler(?:\s+machen)?|(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:runter|niedriger|down|-)|(?:turn\s+)?brightness\s+down|dimmer)$/i;
 var BRIGHTNESS_UP_RE = /^(?:(?:mach(?:e)?\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?heller(?:\s+machen)?|(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:höher|rauf|hoch|up|\+)|(?:turn\s+)?brightness\s+up|brighter)$/i;
-var BT_PREFIX_RE = /^(?:(?:schalte|mach(?:e)?|turn)\s+)?(?:bluetooth|bt)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
-var BT_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:bluetooth|bt)$/i;
+var BT_PREFIX_RE = /^(?:(?:schalte|mach(?:e)?|turn)\s+)?(?:das\s+|the\s+)?(?:bluetooth|bt)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
+var BT_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:das\s+|the\s+)?(?:bluetooth|bt)$/i;
 var CLAUSE_BREAK = /(?:,|\s+(?:und|and)\s+)/i;
 var DND_PREFIX_RE = /^(?:(?:schalte|mach(?:e)?|turn)\s+)?(?:dnd|do\s+not\s+disturb|nicht\s+stören)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
 var DND_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:dnd|do\s+not\s+disturb|nicht\s+stören)$/i;
@@ -67,8 +67,69 @@ var VERB_ON_RE = /^(?:aktiviere|einschalten|enable|turn\s+on)$/i;
 var VOLUME_ABS_RE = /^(?:(?:stell(?:e)?|setz(?:e)?|mach(?:e)?|set)\s+)?(?:die\s+|den\s+|the\s+)?(?:lautstärke|ton|audio|volume|vol)\s+(?:auf\s+|to\s+)?(\d{1,3})\s*(?:%|prozent|percent)?(?:\s+(?:stellen|setzen))?$/i;
 var VOLUME_DOWN_RE = /^(?:(?:mach(?:e)?\s+)?(?:es\s+|den\s+ton\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?leiser(?:\s+machen)?|(?:lautstärke|ton|volume|vol)\s+(?:runter|niedriger|leiser|down|-)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:down|quieter|lower|softer)|quieter|volume\s+down)$/i;
 var VOLUME_UP_RE = /^(?:(?:mach(?:e)?\s+)?(?:es\s+|den\s+ton\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?lauter(?:\s+machen)?|(?:lautstärke|ton|volume|vol)\s+(?:höher|rauf|hoch|lauter|up|\+)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:up|louder|higher)|louder|volume\s+up)$/i;
-var WIFI_PREFIX_RE = /^(?:(?:schalte|mach(?:e)?|turn)\s+)?(?:wlan|wi-?fi)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
-var WIFI_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:wlan|wi-?fi)$/i;
+var WIFI_PREFIX_RE = /^(?:(?:schalte|mach(?:e)?|turn)\s+)?(?:das\s+|the\s+)?(?:w-?lan|wi-?fi)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
+var WIFI_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:das\s+|the\s+)?(?:w-?lan|wi-?fi)$/i;
+
+// ── window, workspace and media commands ──
+var WIN = "(?:(?:das|dieses|mein|the|this|my)\\s+)?(?:(?:aktive|aktuelle|active|current)\\s+)?(?:fenster|window)";
+var SPACE_NUM = "(?:(?:den|die|the)\\s+)?(?:workspace|arbeitsfl\u00e4che|arbeitsbereich|desktop|schreibtisch)\\s+(?:nummer\\s+|number\\s+)?([a-z\u00fc\u00f6]+|\\d{1,2})";
+var TRACK = "(?:lied|song|track|titel|st\u00fcck|video)";
+var SOUND = "(?:(?:die|das|den|the)\\s+)?(?:musik|music|wiedergabe|playback|media|medien|lied|song|video)";
+function rx(src) { return new RegExp("^(?:" + src + ")$", "i"); }
+var CLOSE_ACTIVE_RE = rx("(?:schlie(?:\u00df|ss)e?|close)\\s+" + WIN + "|" + WIN + "\\s+(?:schlie(?:\u00df|ss)en|zumachen)|mach(?:e)?\\s+" + WIN + "\\s+zu");
+var CLOSE_NAMED_RE = rx("(?:schlie(?:\u00df|ss)e?|close)\\s+(?:(?:den|das|die|the|my)\\s+)?(.+)|mach(?:e)?\\s+(?:(?:den|das|die)\\s+)?(.+?)\\s+zu");
+var CLOSE_BLOCKED = /^(?:all\w*|every\w*|jede\w*|both|beide\w*|tabs?|datei\w*|files?|ordner|folders?|programme?|apps?)(?:\s|$)/i;
+var SIDE_RE = rx("(?:(?:schieb(?:e)?|setz(?:e)?|pack(?:e)?|mach(?:e)?|tile|snap|move|put)\\s+)?" + WIN
+    + "\\s+(?:nach\\s+|to\\s+the\\s+|on\\s+the\\s+|(?:auf|in)\\s+die\\s+)?(links|rechts|oben|unten|left|right|top|bottom|linke|rechte|obere|untere)(?:\\s+(?:h\u00e4lfte|half|seite|side))?(?:\\s+(?:schieben|setzen))?");
+var SIDES = ({ links: "left", linke: "left", left: "left", rechts: "right", rechte: "right", right: "right",
+               oben: "top", obere: "top", top: "top", unten: "bottom", untere: "bottom", bottom: "bottom" });
+var LAYOUT_RES = [
+    ["center", rx("(?:zentriere|center)\\s+" + WIN + "|" + WIN + "\\s+zentrieren")],
+    ["maximize", rx("(?:maximiere|maximize)(?:\\s+" + WIN + ")?|(?:" + WIN + "\\s+)?maximieren")],
+    ["restore", rx("restore\\s+" + WIN + "|" + WIN + "\\s+wiederherstellen")],
+    ["fullscreen", rx("vollbild|full\\s?screen|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:(?:im|in|als|auf)\\s+)?(?:vollbild|full\\s?screen)")],
+    ["float", rx("float\\s+" + WIN + "|toggle\\s+float(?:ing)?|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:schwebend|float|floating)")]
+];
+var SPACE_GO_RE = rx("(?:(?:wechsel[en]?|wechsle|geh(?:e)?|spring(?:e)?|switch|go|jump)\\s+)?(?:(?:zu[mr]?|auf|in|to)\\s+)?" + SPACE_NUM);
+var SPACE_MOVE_RE = rx("(?:(?:ver)?schieb(?:e)?|beweg(?:e)?|schick(?:e)?|move|send)\\s+" + WIN + "\\s+(?:zu[mr]?|auf|in|to)\\s+" + SPACE_NUM);
+var NUMBER_WORDS = ({ eins: 1, one: 1, zwei: 2, two: 2, drei: 3, three: 3, vier: 4, four: 4, "f\u00fcnf": 5, five: 5, sechs: 6, six: 6,
+                      sieben: 7, seven: 7, acht: 8, eight: 8, neun: 9, nine: 9, zehn: 10, ten: 10 });
+var MEDIA_RES = [
+    ["pause", rx("pause|pausieren|(?:pausiere|pause|stopp?(?:e)?)\\s+" + SOUND + "|" + SOUND + "\\s+(?:pause|pausieren|stopp(?:en)?|anhalten)")],
+    ["play", rx("play|resume|weiterspielen|(?:resume|play)\\s+" + SOUND + "|spiel(?:e)?\\s+" + SOUND + "(?:\\s+(?:ab|weiter))?|" + SOUND + "\\s+(?:fortsetzen|abspielen|weiterspielen)")],
+    ["next", rx("(?:(?:spiel(?:e)?|play|skip\\s+to)\\s+)?(?:(?:das|den|der|the)\\s+)?(?:n\u00e4chste[rsn]?|next)\\s+" + TRACK + "|skip(?:\\s+(?:the|this)\\s+" + TRACK + ")?|(?:das\\s+)?" + TRACK + "\\s+\u00fcberspringen")],
+    ["previous", rx("(?:(?:spiel(?:e)?|play|go\\s+back\\s+to)\\s+)?(?:(?:das|den|der|the)\\s+)?(?:vorherige[rsn]?|previous)\\s+" + TRACK)]
+];
+
+// Every phrase above holds one of these stems: anything else skips the whole block.
+var WINDOW_OR_MEDIA_HINT = /schlie|close|fenster|window|\szu$|workspace|arbeits|desktop|schreibtisch|maxim|voll|full|float|paus|play|resume|weiter|stop|skip|spiel|lied|song|track|titel|stück|video|musi|media|medien|wiedergabe/i;
+
+function parseNumber(tok) {
+    var t = String(tok || "").toLowerCase(), n = NUMBER_WORDS.hasOwnProperty(t) ? NUMBER_WORDS[t] : Number(t);
+    return n >= 1 && n <= 99 ? n : 0;
+}
+
+function parseWindowOrMedia(s) {
+    if (!WINDOW_OR_MEDIA_HINT.test(s)) return null;
+    var m, n, i;
+    if (CLOSE_ACTIVE_RE.test(s)) return { tool: "close_window", args: {} };
+    m = SPACE_MOVE_RE.exec(s);
+    if (m && (n = parseNumber(m[1]))) return { tool: "move_to_workspace", args: { number: n } };
+    m = SPACE_GO_RE.exec(s);
+    if (m && (n = parseNumber(m[1]))) return { tool: "switch_workspace", args: { number: n } };
+    m = SIDE_RE.exec(s);
+    if (m) return { tool: "arrange_window", args: { layout: SIDES[m[1].toLowerCase()] } };
+    for (i = 0; i < LAYOUT_RES.length; i++)
+        if (LAYOUT_RES[i][1].test(s)) return { tool: "arrange_window", args: { layout: LAYOUT_RES[i][0] } };
+    for (i = 0; i < MEDIA_RES.length; i++)
+        if (MEDIA_RES[i][1].test(s)) return { tool: "media_control", args: { action: MEDIA_RES[i][0] } };
+    m = CLOSE_NAMED_RE.exec(s);
+    if (m) {
+        n = validSlot(stripAppWord(m[1] || m[2]), 4);
+        if (n && !CLOSE_BLOCKED.test(n)) return { tool: "close_window", args: { query: n } };
+    }
+    return null;
+}
 
 function norm(q) {
     var s = String(q || "").trim();
@@ -295,6 +356,10 @@ function parse(q) {
         onOff = VERB_ON_RE.test(m[1]);
         return { tool: "set_wifi", args: { on: onOff } };
     }
+
+    // Windows, workspaces and media (before open/focus: "wechsle zu Workspace 3" is not a window title)
+    m = parseWindowOrMedia(s);
+    if (m) return m;
 
     // 11. open_app / focus_window. Only actions with a real runAction handler in
     // SpotlightContent.qml are fast-pathed client-side; list_reminders/search_files run server-side.

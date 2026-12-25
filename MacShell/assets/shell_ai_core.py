@@ -196,6 +196,19 @@ TOOLS = {
     "start_timer": {"description": "Start a countdown timer.",
                     "params": {"minutes": ("num", 0.1, 1440), "label": ("str?", 60)}},
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
+    "close_window": {"description": "Close an open window. Leave query out for the active window; otherwise its title or "
+                                    "app name. The user confirms before anything closes.",
+                     "params": {"query": ("str?", 80)}},
+    "arrange_window": {"description": "Tile, center, maximize, restore, fullscreen or float the active window.",
+                       "params": {"layout": ("enum", "left", "right", "top", "bottom", "center", "maximize",
+                                             "restore", "fullscreen", "float")}},
+    "switch_workspace": {"description": "Go to a workspace by number.", "params": {"number": ("int", 1, 99)}},
+    "move_to_workspace": {"description": "Move the active window to a workspace by number.",
+                          "params": {"number": ("int", 1, 99)}},
+    "media_control": {"description": "Control the playing music or video: play/pause, next or previous track.",
+                      "params": {"action": ("enum", "play_pause", "next", "previous")}},
+    "set_wifi": {"description": "Turn Wi-Fi on or off.", "params": {"on": ("bool",)}},
+    "set_bluetooth": {"description": "Turn Bluetooth on or off.", "params": {"on": ("bool",)}},
 }
 
 # Multi-slot shared GPU server: 3 concurrent KV slots when free VRAM >= 6 GiB, else 1 slot.
@@ -370,6 +383,23 @@ def server_fast_path(question: str) -> dict | None:
         q = _clean_search_slot(m.group(1), rx, bare=True)
         return validate_action("search_files", {"query": q}) if q else None
     return None
+
+
+# The tiny router was trained before the window, workspace, media and radio tools existed: it answers "schließe firefox"
+# with focus_window. Commands with these words go to the chat model, which gets the full tool list.
+_ROUTER_UNTRAINED = (
+    r"\b(?:close|schlie(?:ß|ss)\w*|maximi[ez]\w*|zentrier\w*|vollbild\w*|full[ -]?screen|floating|schwebend\w*|"
+    r"workspaces?|arbeitsfläche\w*|w-?lan|wi-?fi|bluetooth|pausier\w*|playback|wiedergabe|"
+    r"(?:pause|play|stop|resume|skip|spiel\w*|stopp\w*|next|previous|nächste\w*|vorherige\w*)\s+(?:\w+\s+){0,2}"
+    r"(?:musik|music|lied|song|track|titel|video)|(?:musik|music|lied|song|track|video)\s+(?:\w+\s+)?"
+    r"(?:pause|stopp\w*|anhalten|weiter|überspringen)|"
+    r"(?:move|tile|snap|center|schieb\w*|verschieb\w*|bewege?)\s+(?:\w+\s+){0,2}(?:fenster|window)|"
+    r"(?:fenster|window)\s+(?:\w+\s+){0,3}(?:zu|links|rechts|oben|unten|left|right|top|bottom))\b"
+)
+
+
+def router_untrained(question: str) -> bool:
+    return bool(_re().search(_ROUTER_UNTRAINED, question, _re().IGNORECASE))
 
 
 def _fold(s: str) -> str:
@@ -614,6 +644,8 @@ def _parse_wire_line(line: str) -> dict:
     if not params:
         if sep:
             raise WireError(f"{tool} takes no arguments")
+        return {"tool": tool, "args": {}}
+    if not sep and all(t[0].endswith("?") for t in params.values()):
         return {"tool": tool, "args": {}}
     if not sep or not rest:
         raise WireError(f"{tool} needs arguments")
@@ -2086,7 +2118,7 @@ class Daemon(LlamaSlot):
 
     def _spawn_chat_prefix_warmup(self) -> None:
         """wait for the async chat server's /health (no spawn!) and run a 1-token
-        KV-prefix warmup for SYSTEM_PROMPT + 9 tools so the first chat question hits ~17 ms TTFT instead of 172 ms."""
+        KV-prefix warmup for SYSTEM_PROMPT + tools so the first chat question hits ~17 ms TTFT instead of 172 ms."""
         proc = self.proc
         if proc is None or proc.poll() is not None or self.tiny or self.warmed or self._warm_for_proc is proc:
             return
@@ -2211,7 +2243,7 @@ class Daemon(LlamaSlot):
                              "messages": [{"role": "system", "content": TINY_SYSTEM_PROMPT},
                                           {"role": "user", "content": "hallo"}]}
             else:
-                # 1-token prefix-cache warmup so SYSTEM_PROMPT + 9 tools stay hot in KV slot 0
+                # 1-token prefix-cache warmup so SYSTEM_PROMPT + tools stay hot in KV slot 0
                 warm_body = self._chat_warm_body()
             try:
                 status, _ = _h("http_json")(host, port, "POST", "/v1/chat/completions", warm_body, key, 15.0)
@@ -2434,7 +2466,7 @@ class Daemon(LlamaSlot):
             res = self.finish({"actions": [fast], "answer": ""})
             res["fastPath"] = True
             return res
-        err_reply, backend = self._prepare_backend()
+        err_reply, backend = self._prepare_backend(force_chat=_h("router_untrained")(question))
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend

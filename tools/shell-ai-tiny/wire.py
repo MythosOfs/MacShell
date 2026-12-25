@@ -150,6 +150,8 @@ def _parse_action_line(line: str) -> dict:
         if sep:
             raise WireError(f"{tool} takes no arguments")
         return {"tool": tool, "args": _validate(tool, {})}
+    if not sep and all(t[0].endswith("?") for t in params.values()):
+        return {"tool": tool, "args": {}}
     if not sep or not rest:
         raise WireError(f"{tool} needs arguments")
     raw_args: dict[str, Val] = {}

@@ -17,6 +17,7 @@ const handlerTools = new Set([...raBody.matchAll(/^\s*case\s+"([a-z_]+)":/gm)].m
 const EXPECTED_HANDLERS = [
     "set_volume", "adjust_volume", "set_mute", "set_brightness", "adjust_brightness",
     "set_bluetooth", "set_wifi", "set_dnd", "set_appearance", "focus_window", "open_app", "start_timer",
+    "close_window", "arrange_window", "switch_workspace", "move_to_workspace", "media_control",
 ];
 assert.deepEqual([...handlerTools].sort(), [...EXPECTED_HANDLERS].sort(), "runAction handlers changed");
 assert.ok(!handlerTools.has("list_reminders"), "list_reminders has no client-side runAction handler");
@@ -228,7 +229,7 @@ const negatives = [
     "starte mal einen screensaver",
     "starte einen download von ubuntu",
     "installiere blender",
-    "schließe firefox",
+    "schließe alles",
     "Mach das Licht an",
     "mach das Licht an",
     "öffne Spotify?",

@@ -39,6 +39,9 @@ e2e S18-settings-network-populated.png
 e2e S18-wallpapers-content.png
 e2e S19-clipboard-html-plain.png
 e2e S1-desktop.png
+e2e S20-spotlight-ask-confirm-close.png
+e2e S20-spotlight-voice-confirm-close.png
+e2e S20-spotlight-voice-listening.png
 e2e S2-after-click-outside.png
 e2e S2-apple-menu.png
 e2e S2-app-menu.png

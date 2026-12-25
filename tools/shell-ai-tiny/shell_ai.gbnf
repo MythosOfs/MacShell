@@ -21,7 +21,7 @@ chat ::= "chat" nl?
 action-seq ::= action (nl action){0,2} nl?
 nl ::= "\n"
 
-action ::= set-volume | set-brightness | set-dnd | set-appearance | focus-window | open-app | search-files | start-timer | list-reminders
+action ::= set-volume | set-brightness | set-dnd | set-appearance | focus-window | open-app | search-files | start-timer | list-reminders | close-window | arrange-window | switch-workspace | move-to-workspace | media-control | set-wifi | set-bluetooth
 
 set-volume ::= "set_volume" sp "percent=" int100
 set-brightness ::= "set_brightness" sp "percent=" int1to100
@@ -32,12 +32,22 @@ open-app ::= "open_app" sp "name=" string
 search-files ::= "search_files" sp "query=" string
 start-timer ::= "start_timer" sp "minutes=" number ("," sp "label=" string)?
 list-reminders ::= "list_reminders"
+close-window ::= "close_window" (sp "query=" string)?
+arrange-window ::= "arrange_window" sp "layout=" layout
+switch-workspace ::= "switch_workspace" sp "number=" int1to99
+move-to-workspace ::= "move_to_workspace" sp "number=" int1to99
+media-control ::= "media_control" sp "action=" media-action
+set-wifi ::= "set_wifi" sp "on=" boolean
+set-bluetooth ::= "set_bluetooth" sp "on=" boolean
 
 sp ::= " "
 int100 ::= [0-9] | [1-9][0-9] | "100"
 int1to100 ::= [1-9] | [1-9][0-9] | "100"
+int1to99 ::= [1-9] | [1-9][0-9]
 number ::= [0-9]{1,4} ("." [0-9]{1,3})?
 boolean ::= "true" | "false"
 mode ::= "dark" | "light"
+layout ::= "left" | "right" | "top" | "bottom" | "center" | "maximize" | "restore" | "fullscreen" | "float"
+media-action ::= "play_pause" | "next" | "previous"
 string ::= "\"" schar* "\""
 schar ::= [^"\\\x00-\x1f\x7f] | "\\\"" | "\\\\"

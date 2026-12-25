@@ -20,6 +20,7 @@ Item {
                         readonly property Item spotItem: spot
                         function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; }
                         function focusSearch() { spFocusTimer.restart(); }
+                        function setSearch(t) { spInput.text = t; spInput.cursorPosition = t.length; }
                         function searchTextEmpty() { return spInput.text === ""; }
                         // scope chip picked (click or Ctrl+Left/Right): the active chip again clears the filter; a typed "file " prefix
                         // is dropped, since the chip now says what is searched

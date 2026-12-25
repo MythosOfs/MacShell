@@ -38,6 +38,19 @@ TOOLS: dict[str, dict] = {
     "start_timer": {"description": "Start a countdown timer.",
                     "params": {"minutes": ("num", 0.1, 1440), "label": ("str?", 60)}},
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
+    "close_window": {"description": "Close an open window. Leave query out for the active window; otherwise its title or "
+                                    "app name. The user confirms before anything closes.",
+                     "params": {"query": ("str?", 80)}},
+    "arrange_window": {"description": "Tile, center, maximize, restore, fullscreen or float the active window.",
+                       "params": {"layout": ("enum", "left", "right", "top", "bottom", "center", "maximize",
+                                             "restore", "fullscreen", "float")}},
+    "switch_workspace": {"description": "Go to a workspace by number.", "params": {"number": ("int", 1, 99)}},
+    "move_to_workspace": {"description": "Move the active window to a workspace by number.",
+                          "params": {"number": ("int", 1, 99)}},
+    "media_control": {"description": "Control the playing music or video: play/pause, next or previous track.",
+                      "params": {"action": ("enum", "play_pause", "next", "previous")}},
+    "set_wifi": {"description": "Turn Wi-Fi on or off.", "params": {"on": ("bool",)}},
+    "set_bluetooth": {"description": "Turn Bluetooth on or off.", "params": {"on": ("bool",)}},
 }
 
 CHAT_TOKEN = "chat"

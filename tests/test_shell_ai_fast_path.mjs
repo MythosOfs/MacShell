@@ -61,6 +61,35 @@ const hits = [
     ["timer halbe stunde", { tool: "start_timer", args: { minutes: 30 } }],
     ["15 min timer Pasta", { tool: "start_timer", args: { minutes: 15, label: "Pasta" } }],
     ["set a timer for 30 seconds", { tool: "start_timer", args: { minutes: 0.5 } }],
+
+    ["Mach das WLAN aus.", { tool: "set_wifi", args: { on: false } }],
+    ["turn off the bluetooth", { tool: "set_bluetooth", args: { on: false } }],
+
+    ["Schließe das Fenster.", { tool: "close_window", args: {} }],
+    ["close this window", { tool: "close_window", args: {} }],
+    ["mach das aktive Fenster zu", { tool: "close_window", args: {} }],
+    ["schließe firefox", { tool: "close_window", args: { query: "firefox" } }],
+    ["close the Spotify window", { tool: "close_window", args: { query: "Spotify" } }],
+    ["Fenster links", { tool: "arrange_window", args: { layout: "left" } }],
+    ["Schieb das Fenster auf die rechte Hälfte", { tool: "arrange_window", args: { layout: "right" } }],
+    ["tile window to the left half", { tool: "arrange_window", args: { layout: "left" } }],
+    ["Fenster maximieren", { tool: "arrange_window", args: { layout: "maximize" } }],
+    ["maximize this window", { tool: "arrange_window", args: { layout: "maximize" } }],
+    ["Vollbild", { tool: "arrange_window", args: { layout: "fullscreen" } }],
+    ["make the window full screen", { tool: "arrange_window", args: { layout: "fullscreen" } }],
+    ["toggle floating", { tool: "arrange_window", args: { layout: "float" } }],
+    ["zentriere das Fenster", { tool: "arrange_window", args: { layout: "center" } }],
+    ["Wechsle zu Workspace 3", { tool: "switch_workspace", args: { number: 3 } }],
+    ["Geh auf Arbeitsfläche drei.", { tool: "switch_workspace", args: { number: 3 } }],
+    ["switch to workspace 10", { tool: "switch_workspace", args: { number: 10 } }],
+    ["Verschiebe das Fenster auf Workspace vier", { tool: "move_to_workspace", args: { number: 4 } }],
+    ["move this window to workspace 5", { tool: "move_to_workspace", args: { number: 5 } }],
+    ["Pause", { tool: "media_control", args: { action: "pause" } }],
+    ["pausiere die Musik", { tool: "media_control", args: { action: "pause" } }],
+    ["play music", { tool: "media_control", args: { action: "play" } }],
+    ["Nächstes Lied bitte", { tool: "media_control", args: { action: "next" } }],
+    ["skip this song", { tool: "media_control", args: { action: "next" } }],
+    ["previous track", { tool: "media_control", args: { action: "previous" } }],
 ];
 
 for (const [q, expected] of hits) {
@@ -96,6 +125,17 @@ const misses = [
     "Ist Bluetooth an",
     "Mach das Licht an",
     "Timer stoppen",
+    "Schließe alle Fenster",
+    "Schließe das Fenster und öffne Firefox",
+    "close all apps",
+    "close the door",
+    "schließe den tab",
+    "Wechsle zu Workspace 0",
+    "Workspace 120",
+    "Workspace einrichten",
+    "Vollbild aus",
+    "Spiel Musik von Queen",
+    "mach das Fenster kleiner",
 ];
 
 for (const q of misses) {

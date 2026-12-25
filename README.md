@@ -329,6 +329,11 @@ local function act(a) return hl.dsp.event("macshell " .. a) end
 hl.bind("SUPER + V",          act("spotlight clipboard"))
 hl.bind("SUPER + period",     act("spotlight emoji"))
 hl.bind("SUPER + Space",      act("spotlight toggle"))
+-- Talk to Shell AI: press, speak, press again (or Return) to send. Not bound by default; take a free key:
+-- hl.bind("SUPER + A",       act("spotlight voice"))
+-- Hold to talk needs a key without modifiers, so that the release always arrives:
+-- hl.bind("F9",              act("spotlight voiceStart"))
+-- hl.bind("F9",              act("spotlight voiceStop"), { release = true })
 hl.bind("ALT + TAB",          act("switcher next"))
 hl.bind("CTRL + ALT + W",     act("wallpapers toggle"))
 hl.bind("SUPER + ALT + W",    act("writingtools toggle"))
@@ -349,7 +354,7 @@ Also make sure **blur is enabled** in your Hyprland `decoration` settings, or th
 
 | Target | Functions |
 |---|---|
-| `spotlight` | `toggle`, `clipboard`, `emoji`, `apps` |
+| `spotlight` | `toggle`, `clipboard`, `emoji`, `apps`, `ask` (opens with `? ` typed), `voice` (press to talk to Shell AI, press again to send), `voiceStart`, `voiceStop` (hold to talk) |
 | `screenshot` | `region`, `screen`, `window` |
 | `wallpapers` | `toggle`, `open`, `close` |
 | `switcher` | `next`, `prev`, `commit`, `cancel` |

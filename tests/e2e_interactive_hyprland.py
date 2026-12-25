@@ -3933,6 +3933,102 @@ PARTS = {
 LIVE_DOCK = ("S7b", "S7c")      # alone in their stack: its shell starts with the live Dock
 
 
+# Stands in for the microphone and the speech model: hears one fixed sentence once it is told to stop.
+FAKE_TRANSCRIBE = """import json, os, sys
+if sys.argv[1:2] != ["ask"]:
+    os.execv(sys.executable, [sys.executable, "-S", "-B", os.path.join(os.path.dirname(os.path.abspath(__file__)), "live-transcribe-real.py"), *sys.argv[1:]])
+def say(**m):
+    print(json.dumps(m), flush=True)
+    with open(%(log)r, "a") as f: f.write(m["type"] + "\\n")
+say(type="listening")
+for line in sys.stdin:
+    if line.strip() == "cancel":
+        say(type="cancelled"); break
+    if line.strip() == "stop":
+        say(type="transcribing"); say(type="result", text="schließe das Fenster"); break
+"""
+
+
+def s20_spotlight_voice(ctx: Ctx, sc: Scenario):
+    """S20: Spotlight ask/voice over IPC: first use after a start, spoken command, confirm before a window closes, Escape."""
+    heard = ctx.L / "fake-transcribe.log"
+    heard.write_text("")
+    assets = Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/assets"
+    script, real = assets / "live-transcribe.py", assets / "live-transcribe-real.py"
+    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/spotlight-content.json"
+    old_cfg = cfg.read_text() if cfg.exists() else None
+    script.rename(real)
+    script.write_text(FAKE_TRANSCRIBE % {"log": str(heard)})
+    cfg.parent.mkdir(parents=True, exist_ok=True)
+    cfg.write_text(json.dumps({**json.loads(old_cfg or "{}"), "aiEnabled": True}))
+    says = lambda word, t=6.0: ctx.wait(lambda: word in heard.read_text().split(), t, 0.02)[0]
+    is_open = lambda: ctx.layer("macspot") is not None
+    try:
+        reload_shell_config(ctx)
+        m = ctx.log_mark()
+        victim = ctx.window("V", "fw-voice", "E2E Voice Victim", "8040C0", (200, 500), (400, 260))
+        ctx.focus("fw-voice")
+        ctx.wait(lambda: ctx.active_class() == "fw-voice", 2.0, 0.01)
+        time.sleep(0.4)
+        # the very first use after the start: Spotlight content and its settings still load
+        sc.check("spotlight voice IPC answers", ctx.ipc("spotlight", "voice")[0] == 0)
+        sc.check("voice opens Spotlight", ctx.wait(is_open, 5.0)[0])
+        sc.check("voice starts the microphone on first use", says("listening"), heard.read_text())
+        time.sleep(0.5)
+        sc.shot("spotlight-voice-listening", SPOT_BOX)
+        ctx.ipc("spotlight", "voice")
+        sc.check("the second press sends the recording", says("result"), heard.read_text())
+        time.sleep(0.8)
+        sc.shot("spotlight-voice-confirm-close", SPOT_BOX)
+        sc.check("a spoken close does not close the window yet", victim.alive() and ctx.client("fw-voice") is not None)
+        ctx.inp.key("Escape")
+        time.sleep(0.4)
+        if is_open():
+            ctx.inp.key("Escape")
+        ctx.wait(lambda: not is_open(), 3.0)
+        sc.check("Escape keeps the window", ctx.client("fw-voice") is not None)
+        # typed: spotlight ask, Return asks, Return confirms
+        ctx.focus("fw-voice")
+        time.sleep(0.4)
+        ctx.ipc("spotlight", "ask")
+        ctx.wait(is_open, 3.0)
+        time.sleep(0.6)
+        ctx.inp.type("close window", 12)
+        time.sleep(0.6)
+        ctx.inp.key("Return")
+        time.sleep(0.6)
+        sc.shot("spotlight-ask-confirm-close", SPOT_BOX)
+        sc.check("Return on the question only asks", ctx.client("fw-voice") is not None)
+        ctx.inp.key("Return")
+        sc.check("Return on the confirmation closes the window", ctx.wait(lambda: ctx.client("fw-voice") is None, 4.0)[0])
+        sc.check("no other window closed", ctx.client(WIN["A"][0]) is not None)
+        time.sleep(0.4)
+        # Escape while listening drops the recording
+        heard.write_text("")
+        ctx.ipc("spotlight", "voiceStart")
+        sc.check("voiceStart listens in the open Spotlight", says("listening"), heard.read_text())
+        ctx.inp.key("Escape")
+        sc.check("Escape cancels the recording", says("cancelled"), heard.read_text())
+        for _ in range(3):
+            if is_open():
+                ctx.inp.key("Escape")
+                time.sleep(0.4)
+        sc.check("Spotlight closes after voice", ctx.wait(lambda: not is_open(), 3.0)[0])
+        heard.write_text("")
+        ctx.ipc("spotlight", "voiceStop")
+        time.sleep(0.4)
+        sc.check("a stray voiceStop opens nothing", not is_open() and heard.read_text() == "")
+        new = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
+        sc.check("no runtime errors during voice input", not new, new[:3])
+    finally:
+        real.replace(script)
+        if old_cfg is None:
+            cfg.unlink(missing_ok=True)
+        else:
+            cfg.write_text(old_cfg)
+        reload_shell_config(ctx)
+
+
 def s7_all(ctx: Ctx, sc: Scenario):
     s7_mission_control(ctx, sc)
     dock_close_capture_safety(ctx, sc)
@@ -3958,6 +4054,7 @@ SCENARIOS = [
     ("S17", "Media island: MPRIS pill, popover, playlists & idle", s17_media_island),
     ("S18", "Seeded clipboard history, wallpaper picker & Network empty state", s18_live_content),
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
+    ("S20", "Spotlight ask & voice over IPC, confirm before closing", s20_spotlight_voice),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 # Stacks of a full run, balanced by measured duration. S9 stops the shell, so it is last in its stack; it follows every scenario
@@ -3966,7 +4063,7 @@ SCENARIOS = [
 SHARDS = [
     ["S1", "S5", "S11", "S12", "S9"],
     ["S2", "S18", "S19", "S9"],
-    ["S3", "S4"],
+    ["S3", "S4", "S20"],
     ["S6", "S8"],
     ["S7a", "S8b"],
     ["S7b"],

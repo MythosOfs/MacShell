@@ -2628,6 +2628,11 @@ Scope {
         function semanticItems(q, taken) { return []; }
         function askItems(q) { return []; }
         function isAsk(q) { return false; }
+        readonly property string voiceState: ""
+        readonly property bool voiceBusy: false
+        function voiceItems() { return []; }
+        function voiceStop() { }
+        function voiceCancel() { }
     }
     QtObject {
         id: screenshotSearchStub
@@ -2761,6 +2766,11 @@ Scope {
         else { loadSpotlight(); spotRequest++; }  // every bar window listens and the focused screen opens Spotlight
     }
     function spotOpen(mode) { if (!spotlightEnabled) return; loadSpotlight(); spotWant = mode; spotRequest++; }
+    // Talk to Shell AI: toggle (press to talk, press again to send) | start | stop (bind press and release of one key)
+    function spotVoice(action) {
+        if (action !== "start" && spotContent.voiceBusy) spotContent.voiceStop();
+        else if (action !== "stop" && !spotContent.voiceBusy) spotOpen("voice");
+    }
     // qs -c MacShell ipc call controlcenter toggle | open | close   (works with the menu bar switched off too)
     signal ccRequest(bool open)
     IpcHandler {
@@ -2799,6 +2809,10 @@ Scope {
         function clipboard(): void { root.spotOpen("clip"); }
         function emoji(): void { root.spotOpen("emoji"); }
         function apps(): void { root.spotOpen("apps"); }
+        function ask(): void { root.spotOpen("ask"); }
+        function voice(): void { root.spotVoice("toggle"); }
+        function voiceStart(): void { root.spotVoice("start"); }
+        function voiceStop(): void { root.spotVoice("stop"); }
     }
 
     // ═════════════ CLIPBOARD HISTORY + EMOJI (Spotlight panels) ═════════════

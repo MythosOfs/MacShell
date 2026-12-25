@@ -523,7 +523,7 @@ Scope {
                                             : spMode === "files" ? barRef.homeItems("file " + spQuery)
                                             : (spMode === "clip" ? barRef.clipFiltered(spQuery)
                                             : (spMode === "emoji" ? barRef.emojiItems(spQuery, emCat)
-                                            : (spQuery.trim() === "" ? [] : barRef.scopedItems(spQuery, spScope))))
+                                            : (spQuery.trim() === "" ? barRef.spotContent.voiceItems() : barRef.scopedItems(spQuery, spScope))))
                     // the row the user moved to keeps the selection while providers add rows above it; "" = nothing chosen, stay on the top hit
                     property string spSelKey: ""
                     property bool spFollowing: false
@@ -549,6 +549,7 @@ Scope {
                     onSpQueryChanged: {
                         spSelKey = "";
                         if (spActionOpen) spCloseActions();
+                        if (spQuery !== "" && barRef.spotContent && barRef.spotContent.voiceState) barRef.spotContent.voiceCancel();     // typing instead
                         barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope));
                         if (spMode === "home") {
                             barScreenshotSearch.request = barRef.isScreenshotQuery(spQuery) ? spQuery : "";
@@ -583,8 +584,9 @@ Scope {
                         if (su) su.clearSearchInputs();
                     }
                     function spEscape() {
-                        if (typeof barRef.spotContent !== "undefined" && barRef.spotContent && barRef.spotContent.asking) barRef.spotContent.cancelAsk();
+                        if (typeof barRef.spotContent !== "undefined" && barRef.spotContent && (barRef.spotContent.asking || barRef.spotContent.confirming)) barRef.spotContent.cancelAsk();
                         if (spActionOpen) { spCloseActions(); return; }
+                        if (barRef.spotContent && barRef.spotContent.voiceState) { barRef.spotContent.voiceCancel(); return; }
                         if (spDirect) pop = "";      // keep the mode: the panel fades out as it is (spResetClosed resets it afterwards)
                         else if (clipMenu) clipMenu = false;
                         else if (spQuery !== "") { var su = ui.spotPanel(); if (su) su.clearSearchInputs(); spQuery = ""; }
@@ -629,6 +631,19 @@ Scope {
                         spActionSel = 0; spActionArmed = ""; spActionOpen = true;
                     }
                     function spCloseActions() { spActionOpen = false; spActionTarget = null; spActionSel = 0; spActionArmed = ""; }
+                    // "ask": the search field with "? " typed; "voice": the microphone, then the spoken question is asked
+                    function spAsk(want) {
+                        if (spMode !== "home") spSetMode("home");
+                        spScope = "all";
+                        var su = ui.spotPanel();
+                        if (su) { if (want === "ask") su.setSearch("? "); else su.clearSearchInputs(); su.focusSearch(); }
+                        if (want === "voice") barRef.spotContent.voiceStart(function (text) {
+                            var panel = ui.spotPanel();
+                            if (ui.pop !== "spot" || !panel) return;
+                            panel.setSearch("? " + text);
+                            barRef.spotContent.ask(barRef.spotContent.question(spQuery), "");
+                        });
+                    }
                     function spToggleActions() { if (spActionOpen) spCloseActions(); else spOpenActions(); }
                     function spMoveAction(d) {
                         var n = spActionItems.length;
@@ -686,6 +701,7 @@ Scope {
                             if (n > 0) barRef.clipDelete(spResults[Math.min(spSel, n - 1)]);
                             ev.accepted = true;
                         }
+                        else if (ev.isAutoRepeat && (k === Qt.Key_Return || k === Qt.Key_Enter)) ev.accepted = true;      // a held key must not confirm
                         else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
                             if (spMode === "clip" && (ev.modifiers & Qt.ShiftModifier) && n > 0) {
                                 var it = spResults[Math.min(spSel, n - 1)];
@@ -811,12 +827,14 @@ Scope {
                             if (!(!fm || fm.name === (win.modelData ? win.modelData.name : "") || Quickshell.screens.length === 1)) return;
                             var want = barRef.spotWant;
                             if (ui.pop === "spot") {
-                                if (want === "home" || want === ui.spMode) ui.pop = "";    // same key again closes it
+                                if (want === "ask" || want === "voice") ui.spAsk(want);
+                                else if (want === "home" || want === ui.spMode) ui.pop = "";    // same key again closes it
                                 else ui.spSetMode(want);
                             } else {
                                 ui.spReqCalm = (want === "clip" || want === "emoji");
                                 ui.openPop("spot", 0);
-                                if (want !== "home") ui.spSetMode(want);
+                                if (want === "ask" || want === "voice") ui.spAsk(want);
+                                else if (want !== "home") ui.spSetMode(want);
                                 ui.spDirect = want === "emoji" || want === "clip";
                             }
                         }

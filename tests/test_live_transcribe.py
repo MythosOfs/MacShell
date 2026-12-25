@@ -1,6 +1,9 @@
 import array
+import contextlib
 import importlib.machinery
 import importlib.util
+import io
+import json
 import os
 import shutil
 import subprocess
@@ -314,6 +317,60 @@ class DaemonTests(unittest.TestCase):
         self.assertTrue(Path(stopped["file"]).exists())
         self.assertIn("Bitte die Logs prüfen.", Path(stopped["file"]).read_text(encoding="utf-8"))
         self.assertFalse(Path(rec.tmpdir).exists())
+
+    # ── ask: one spoken question for Spotlight ──
+    def ask(self, daemon, say="", close=False, **kw):
+        r, w = os.pipe()
+        self.addCleanup(os.close, r)
+        os.write(w, say.encode())
+        if close:
+            os.close(w)
+        else:
+            self.addCleanup(os.close, w)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            rc = lt.ask_session("de", daemon=daemon, stdin_fd=r, **kw)
+        return rc, [json.loads(line) for line in out.getvalue().splitlines()]
+
+    def assert_no_trace(self):
+        self.assertFalse(Path(FakeRecorder.instances[-1].tmpdir).exists(), "the recording must go")
+        self.assertEqual(list(Path(self.tmp.name).rglob("*.*")), [], "a question leaves no transcript")
+
+    def test_ask_stop_returns_the_text_and_keeps_nothing(self):
+        rc, out = self.ask(lt.Daemon(transcribe=lambda path, **k: {"text": " schließe\nfirefox "}), "stop\n")
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[0], {"type": "listening"})
+        self.assertEqual(out[-1], {"type": "result", "text": "schließe firefox"})
+        self.assert_no_trace()
+
+    def test_ask_cancel_and_eof_transcribe_nothing(self):
+        for say, close in (("cancel\n", False), ("", True)):
+            transcribe = mock.Mock()
+            rc, out = self.ask(lt.Daemon(transcribe=transcribe), say, close)
+            self.assertEqual((rc, out), (0, [{"type": "listening"}]))
+            transcribe.assert_not_called()
+            self.assert_no_trace()
+
+    def test_ask_stops_on_its_own_at_the_time_limit(self):
+        rc, out = self.ask(lt.Daemon(transcribe=lambda path, **k: {"text": "hallo"}), max_seconds=0.05)
+        self.assertEqual(rc, 0)
+        self.assertEqual(out[-1], {"type": "result", "text": "hallo"})
+
+    def test_ask_reports_a_failed_transcription_without_keeping_the_recording(self):
+        def fail(path, **k):
+            raise RuntimeError("engine broke")
+        rc, out = self.ask(lt.Daemon(transcribe=fail), "stop\n")
+        self.assertEqual(rc, 1)
+        self.assertEqual(out[-1]["type"], "error")
+        self.assertIn("engine broke", out[-1]["error"])
+        self.assertNotIn("kept", out[-1]["error"])
+        self.assert_no_trace()
+
+    def test_ask_reports_a_missing_speech_model(self):
+        with mock.patch.object(lt, "availability", return_value={"available": False, "bin": "/missing", "model": "/missing"}):
+            rc, out = self.ask(lt.Daemon())
+        self.assertEqual(rc, 1)
+        self.assertEqual([m["type"] for m in out], ["error"])
 
     def test_stop_without_recording_is_not_a_crash(self):
         daemon = lt.Daemon()
