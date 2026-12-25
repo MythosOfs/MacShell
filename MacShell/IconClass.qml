@@ -4,7 +4,9 @@ Canvas {
     property Image icon: null
     readonly property bool ready: icon !== null && icon.status === Image.Ready
     property real art: 1
-    property color dom: Qt.rgba(0.22, 0.22, 0.24, 1)
+    // the tile behind the icon: neutral, for a picture that is a tile itself the colour of its edge
+    readonly property color neutral: Qt.rgba(0.22, 0.22, 0.24, 1)
+    property color dom: neutral
     property bool proper: false
     property bool square: false
     property real aspect: 1
@@ -50,7 +52,7 @@ Canvas {
             paintedKey = "";
             pendingKey = "";
             art = 1;
-            dom = Qt.rgba(0.22, 0.22, 0.24, 1);
+            dom = neutral;
             proper = false;
             square = false;
             aspect = 1;
@@ -104,7 +106,8 @@ Canvas {
             .every(function(q) { return d[(q[1] * N + q[0]) * 4 + 3] >= 64; });
         proper = squareish && fill >= 0.90 && fill <= 0.985 && corner < 100 && straight;
         square = squareish && fill > 0.985 && corner >= 100 && bw >= 0.9 * N;
-        var useEdge = fill >= 0.7;
+        // a folder on a tile of its own blue would vanish
+        if (!proper && !square) { dom = neutral; return; }
         var cnt = {};
         var best = 0;
         var bestKey = "";
@@ -112,11 +115,9 @@ Canvas {
             for (var i = 0; i < N; i++) {
                 var p = (j * N + i) * 4;
                 if (d[p + 3] < 200) continue;
-                if (useEdge) {
-                    var edge = i === 0 || j === 0 || i === N - 1 || j === N - 1
-                        || d[p - 4 + 3] < 128 || d[p + 4 + 3] < 128 || d[p - N * 4 + 3] < 128 || d[p + N * 4 + 3] < 128;
-                    if (!edge) continue;
-                }
+                var edge = i === 0 || j === 0 || i === N - 1 || j === N - 1
+                    || d[p - 4 + 3] < 128 || d[p + 4 + 3] < 128 || d[p - N * 4 + 3] < 128 || d[p + N * 4 + 3] < 128;
+                if (!edge) continue;
                 var key = "" + (d[p] >> 4) + "," + (d[p + 1] >> 4) + "," + (d[p + 2] >> 4);
                 var e = cnt[key];
                 if (!e) { e = { n: 0, r: 0, g: 0, b: 0 }; cnt[key] = e; }

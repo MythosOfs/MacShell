@@ -373,7 +373,8 @@ Item {
       assert.ok(!/duration of < 0|negative duration/i.test(combined), `${label} logged negative duration: ${combined}`);
     }
 
-    // IconClass must analyse the loaded picture: an app tile is "proper", a tapered shape (the Trash) is not, both have a colour.
+    // IconClass must analyse the loaded picture: an app tile is "proper", a tapered shape (the Trash) is not and
+    // gets the neutral tile, not one of its own colour.
     // Served over HTTP because the Canvas loads that asynchronously, like the Dock's image://icon; a local file is there at once
     const shapes = {
       "/tile.svg": '<rect x="8" y="8" width="112" height="112" rx="26" fill="#d02020"/>',
@@ -400,7 +401,7 @@ Window {
         property int n: 0
         interval: 50; running: true; repeat: true
         onTriggered: {
-            if (a.dom.r > 0.7 && b.dom.r > 0.7 && a.proper && a.art < 1 && !b.proper) Qt.quit();
+            if (a.proper && a.art < 1 && a.dom.r > 0.7 && !b.proper && b.art < 1 && b.dom.r < 0.3) Qt.quit();
             else if (++n > 100) { console.warn("tile", a.proper, a.art, a.dom, "bin", b.proper, b.art, b.dom); Qt.exit(3); }
         }
     }
