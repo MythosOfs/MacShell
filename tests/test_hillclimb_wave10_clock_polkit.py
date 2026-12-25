@@ -38,7 +38,7 @@ def alive(pid: int) -> bool:
     try:
         with open(f"/proc/{pid}/stat", encoding="utf-8") as f:
             return f.read().rsplit(")", 1)[1].split()[0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):     # the second: gone between open and read
         return False
 
 
@@ -141,12 +141,13 @@ class RingLoopSandboxTest(unittest.TestCase):
     def test_loop_ends_when_its_parent_is_gone(self):
         with tempfile.TemporaryDirectory() as d:
             pw = Path(d) / "pw-play"
-            pw.write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+            pw.write_text(f"#!/bin/sh\n: > '{d}/played'\n", encoding="utf-8")
             pw.chmod(0o755)
             parent = subprocess.Popen(["sh", "-c", 'sh -c "$LOOP" sh x.wav & echo $!; wait'], stdout=subprocess.PIPE, text=True,
                                       env={"PATH": f"{d}:/usr/bin:/bin", "LOOP": ring_loop_script()}, start_new_session=True)
             loop = int(parent.stdout.readline())
             try:
+                self.assertTrue(wait_until((Path(d) / "played").exists))     # the loop is up and knows its parent
                 self.assertTrue(alive(loop))
                 parent.kill()       # qs crashed: no SIGTERM for the loop
                 parent.wait(5)
