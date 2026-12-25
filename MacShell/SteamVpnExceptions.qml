@@ -17,6 +17,7 @@ Column {
     property var info: ({})                 // appid -> game, always current
     property string error: ""
     property string detail: ""
+    property bool switchFailed: false       // `error` is the answer to a switch, not to a refresh
     property var queue: []                  // switches flipped while the helper was busy: [[appid, on], …]
     readonly property int activeCount: { var n = 0; for (var k in info) if (info[k].enabled) n++; return n; }
     readonly property bool usable: error !== "no-steam" && error !== "no-bypass" && error !== "helper"
@@ -67,9 +68,11 @@ Column {
         info = byId;
         if (!same) games = d.games;
         // a failed switch stays readable until the next one; the refresh in between would report no error
-        if (d.error !== "" || proc.command.indexOf("set") >= 0 || (error !== "service" && error !== "unknown-game")) {
+        var isSwitch = proc.command.indexOf("set") >= 0;
+        if (isSwitch || d.error !== "" || !switchFailed) {
             error = d.error;
             detail = d.detail;
+            switchFailed = isSwitch && d.error !== "";
         }
     }
 
