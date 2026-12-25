@@ -5,6 +5,19 @@ function normalizePosition(pos) {
     return (p === "left" || p === "right") ? p : "bottom";
 }
 
+// The window classes (lower case) a launched desktop entry is expected to open with. A Steam shortcut's window is
+// "steam_app_<id>", never the entry's own id or StartupWMClass.
+function launchClasses(entry) {
+    var cmd = entry && entry.command ? Array.prototype.slice.call(entry.command) : [];
+    for (var i = 0; i < cmd.length; i++) {
+        var m = /^steam:\/\/rungameid\/(\d+)/.exec(String(cmd[i]));
+        if (!m && cmd[i] === "-applaunch") m = /^(\d+)$/.exec(String(cmd[i + 1]));
+        if (m) return ["steam_app_" + m[1]];
+    }
+    var c = String((entry && entry.startupClass) || "").toLowerCase();
+    return c ? [c] : [];
+}
+
 function isVerticalPosition(pos) {
     var p = normalizePosition(pos);
     return p === "left" || p === "right";

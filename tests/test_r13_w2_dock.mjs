@@ -117,3 +117,48 @@ test("Show Dock on: every monitor by name, a disconnected pin stays visible, one
     assert.equal(lostPin("DP-1", ["DP-1"]), "");
     assert.equal(lostPin("DP-2", ["DP-1"]), "DP-2");
 });
+
+// the shipped bounce functions on a fake window list; keyOf stands in for the desktop database
+function launcher(entries, classes, keys = {}) {
+    const ctx = {
+        DockLogic, Date, launching: {}, launchWant: new Map(), pruneTimer: { restart() {} },
+        ToplevelManager: { toplevels: { values: classes.map((appId) => ({ appId })) } },
+        appOf: (tl) => tl.appId, keyOf: (id) => keys[id] || id.toLowerCase(), lookup: (id) => entries[id] || null,
+    };
+    for (const [name, params] of [["notifyLaunching", "appId"], ["launchOpen", "key"], ["startBounce", "key, entry"]])
+        ctx[name] = run(ctx, block(dock, `function ${name}(${params})`), params);
+    return ctx;
+}
+const game = { command: ["steam", "steam://rungameid/460790"], startupClass: "" };
+
+test("an app that already has a window does not bounce, one without does", () => {
+    const l = launcher({}, ["firefox"]);
+    l.notifyLaunching("Firefox.desktop");
+    l.notifyLaunching("gimp");
+    assert.deepEqual(Object.keys(l.launching), ["gimp"]);
+});
+
+test("a Steam game's bounce waits for steam_app_<id>, not for Steam or another game", () => {
+    for (const command of [game.command, ["xdg-open", "steam://rungameid/460790"], ["steam", "-applaunch", "460790"]]) {
+        const l = launcher({ Game: { command } }, ["steam", "steam_app_1"]);
+        l.notifyLaunching("Game");
+        assert.ok(l.launching.game, command.join(" "));
+        assert.equal(l.launchOpen("game"), false);
+        l.ToplevelManager.toplevels.values.push({ appId: "steam_app_460790" });
+        assert.equal(l.launchOpen("game"), true);
+    }
+    const running = launcher({ Game: game }, ["steam_app_460790"]);
+    running.notifyLaunching("Game");
+    assert.deepEqual(Object.keys(running.launching), []);
+});
+
+test("StartupWMClass ends the bounce even when the window resolves to another entry", () => {
+    const l = launcher({ "eden": { command: ["eden"], startupClass: "Orchid" } }, [], { orchid: "orchid" });
+    l.notifyLaunching("eden");
+    assert.equal(l.launchOpen("eden"), false);
+    l.ToplevelManager.toplevels.values.push({ appId: "orchid" });
+    assert.equal(l.launchOpen("eden"), true);
+    const orca = launcher({}, ["orca-ide"], { "orca-ide": "orca" });
+    orca.notifyLaunching("orca");
+    assert.deepEqual(Object.keys(orca.launching), []);
+});

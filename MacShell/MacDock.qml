@@ -845,16 +845,13 @@ Scope {
             return;
         }
         if (item.entry || item.key) {
-            var L = {};
-            for (var k in launching) L[k] = launching[k];
-            L[item.key] = Date.now();
-            launching = L;
             // resolve the desktop entry again at click time: the one stored in the dock model can be a stale object
             // (after the app database reloads it turned into "TypeError ... execute is not a function", and Files never opened)
             var ent = null;
             var rid = item.appId || item.key;
             try { ent = DesktopEntries.byId(rid); } catch (err) { ent = null; }
             if (!ent) { try { ent = DesktopEntries.heuristicLookup ? DesktopEntries.heuristicLookup(item.key) : null; } catch (err2) { ent = null; } }
+            startBounce(item.key, ent);
             var ok = false;
             if (ent && typeof ent.execute === "function") { try { ent.execute(); ok = true; } catch (err3) { ok = false; } }
             if (!ok) {
@@ -868,14 +865,30 @@ Scope {
                     + 'for f in "$d/$1" "$d/$1.desktop"; do [ -f "$f" ] && exec gio launch "$f"; done; done; exit 1; }',
                     "sh", id]);
             }
-            pruneTimer.restart();
         }
     }
 
     // Trigger Dock launch-bounce for apps started outside the Dock (e.g. Spotlight / menu)
     function notifyLaunching(appId) {
-        var key = String(appId || "").replace(/\.desktop$/i, "").toLowerCase().trim();
-        if (!key) return;
+        var id = String(appId || "").replace(/\.desktop$/i, "").trim();
+        if (id) startBounce(id.toLowerCase(), lookup(id));
+    }
+
+    // window classes each launch waits for, beyond its own dock key (Steam games, StartupWMClass shared by two entries)
+    property var launchWant: new Map()
+    function launchOpen(key) {
+        var want = launchWant.get(key) || [];
+        var tls = ToplevelManager.toplevels.values;
+        for (var i = 0; i < tls.length; i++) {
+            var id = appOf(tls[i]);
+            if (id && (keyOf(id) === key || want.indexOf(String(id).toLowerCase()) >= 0)) return true;
+        }
+        return false;
+    }
+    // no bounce for an app that already has a window: the start only brings that window up again
+    function startBounce(key, entry) {
+        launchWant.set(key, DockLogic.launchClasses(entry));
+        if (launchOpen(key)) return;
         var L = {};
         for (var k in launching) L[k] = launching[k];
         L[key] = Date.now();
@@ -923,7 +936,7 @@ Scope {
 
         var L = {}, now = Date.now(), changed = false;
         for (var lk in launching) {
-            if (!running[lk] && now - launching[lk] < 8000) L[lk] = launching[lk];
+            if (!launchOpen(lk) && now - launching[lk] < 8000) L[lk] = launching[lk];
             else changed = true;
         }
         if (changed) launching = L;

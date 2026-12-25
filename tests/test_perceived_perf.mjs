@@ -163,14 +163,15 @@ function extractFn(src, name) {
     assert.match(bar, /hub\.dock\.notifyLaunching\(e\.id \|\| e\.name\)/);
 
     // Behavioral test: MacDock.notifyLaunching normalizes .desktop suffix & case and restarts pruneTimer
-    const nlSpec = extractFn(dock, "notifyLaunching");
+    const nlSpec = extractFn(dock, "notifyLaunching"), sbSpec = extractFn(dock, "startBounce");
     const dState = { launching: {} };
     let pruned = 0;
-    const notifyLaunching = new Function(
-        ...nlSpec.params,
-        "pruneTimer", "s",
-        nlSpec.body.replace(/\blaunching\b/g, "s.launching"),
-    );
+    const own = (spec) => spec.body.replace(/\blaunching\b/g, "s.launching");
+    const notifyLaunching = (appId, pruneTimer, s) => {
+        const startBounce = new Function(...sbSpec.params, "pruneTimer", "s", "DockLogic", "launchWant", "launchOpen", own(sbSpec));
+        new Function(...nlSpec.params, "startBounce", "lookup", own(nlSpec))(
+            appId, (k, e) => startBounce(k, e, pruneTimer, s, { launchClasses: () => [] }, new Map(), () => false), () => null);
+    };
     notifyLaunching("Firefox.desktop", { restart() { pruned++; } }, dState);
     assert.ok(typeof dState.launching["firefox"] === "number", "notifyLaunching must normalize key to lowercase without .desktop");
     assert.equal(pruned, 1, "notifyLaunching must restart pruneTimer");
