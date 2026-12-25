@@ -6,10 +6,12 @@ import io
 import os
 import pathlib
 import shutil
+import signal
 import stat
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 import unittest
 from unittest import mock
@@ -145,16 +147,25 @@ class AppmenuBridgeSignalTests(unittest.TestCase):
         dbus = shutil.which("dbus-run-session")
         self.assertIsNotNone(dbus, "dbus-run-session is required for this test")
         with tempfile.TemporaryDirectory() as tmp:
-            proc = subprocess.run(
+            with open(os.path.join(tmp, "stderr"), "w+", encoding="utf-8") as err, subprocess.Popen(
                 [dbus, "--", sys.executable, "-B", "-W", "always",
                  str(ASSETS / "appmenu-bridge.py"), "watch"],
-                stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=30, cwd=tmp,
-                env={**os.environ, "HOME": tmp},
-            )
-        self.assertEqual(proc.returncode, 0, proc.stderr)
-        self.assertIn('"ready"', proc.stdout)
-        self.assertNotIn("PyGIDeprecationWarning", proc.stderr)
-        self.assertNotIn("unix_signal_add", proc.stderr)
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err, text=True, cwd=tmp,
+                env={**os.environ, "HOME": tmp}, start_new_session=True,
+            ) as proc:
+                killer = threading.Timer(30, os.killpg, (proc.pid, signal.SIGKILL))
+                killer.start()
+                try:
+                    ready = proc.stdout.readline()      # EOF on stdin ends the bridge, so close it only after this
+                    proc.communicate()
+                finally:
+                    killer.cancel()
+                err.seek(0)
+                stderr = err.read()
+        self.assertEqual(proc.returncode, 0, stderr)
+        self.assertIn('"ready"', ready)
+        self.assertNotIn("PyGIDeprecationWarning", stderr)
+        self.assertNotIn("unix_signal_add", stderr)
 
 
 if __name__ == "__main__":
