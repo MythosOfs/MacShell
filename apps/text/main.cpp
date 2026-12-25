@@ -353,10 +353,10 @@ protected:
     }
     void closeEvent(QCloseEvent *e) override {
         for (Pane *p : std::as_const(panes_)) {
-            if (!p->modified() || discarded_.contains(p)) continue;
+            if (!p->modified() || discarded_.value(p, -1) == p->edit->document()->revision()) continue;
             e->ignore();
             if (asking_) return;
-            confirm(p, [this, p] { if (p->modified()) discarded_ << p; close(); });
+            confirm(p, [this, p] { if (p->modified()) discarded_[p] = p->edit->document()->revision(); close(); });
             return;
         }
         e->accept();
@@ -370,7 +370,7 @@ protected:
     }
     void save(Pane *p, bool as, std::function<void()> then = {}) {
         if (p->file.path.isEmpty() || as || !p->file.readOnly.isEmpty()) {
-            if (!p->file.readOnly.isEmpty() && p->file.readOnly.startsWith("Large")) return toast(i18n(p->file.readOnly.toUtf8()));
+            if (!p->file.readOnly.isEmpty() && p->file.readOnly.startsWith("Large")) { discarded_.clear(); return toast(i18n(p->file.readOnly.toUtf8())); }
             const QString start = p->file.path.isEmpty() ? QDir::homePath() + "/" + i18n("Untitled") + ".txt" : p->file.path;
             QPointer<Pane> alive = p;
             pickFiles(this, true, i18n("Save As"), start, [this, alive, then](QStringList f) {
@@ -752,7 +752,7 @@ private:
     qint64 words_ = 0, characters_ = 0;
     bool mono_ = true, wrap_ = true, numbers_ = true, asking_ = false, dropping_ = false;
     QJsonObject prefs_;
-    QSet<Pane *> discarded_;  // "Don't Save" while the window closes
+    QHash<Pane *, int> discarded_;  // "Don't Save" while the window closes, for exactly this revision of the text
     QList<QPair<int, int>> matches_;
     Strip *title_, *status_;
     Tabs *tabs_;

@@ -195,6 +195,41 @@ class MacTextFiles(DeskTests):
         self.assertTrue(self.d.alive(), "a.txt still has unsaved changes")
         self.assert_title("• a.txt — MacText")
 
+    def test_text_typed_after_dont_save_is_asked_about_again(self):
+        close = lambda: (self.d.msg('[title=".*"] kill'), time.sleep(0.6))
+        with self.subTest("typed while the file dialog is open"):
+            p = self.file("s1.txt", b"a\n")
+            self.open(p)
+            self.d.type("x")
+            self.d.key("ctrl+n")
+            self.d.type("y")
+            close()
+            self.d.key("Tab", "Tab", "Return")      # s1.txt: Don't Save
+            time.sleep(0.6)
+            self.d.key("Return")                    # Untitled: Save
+            self.assertTrue(until(self.d.dialog, 3))
+            self.d.key("ctrl+shift+Tab")
+            self.d.type("neu")
+            self.d.pick(self.d.files / "s1b.txt")
+            time.sleep(0.6)
+            self.assertTrue(self.d.alive())
+            self.assert_title("• s1.txt — MacText")
+        with self.subTest("the next file cannot be saved"):
+            p, big = self.file("s2.txt", b"a\n"), self.file("big.log", b"0123456789abcde\n" * ((21 << 20) // 16))
+            self.open(p, big)
+            self.d.key("ctrl+shift+Tab")
+            self.d.type("x")
+            big.unlink()
+            time.sleep(0.6)
+            close()
+            self.d.key("Tab", "Tab", "Return")      # s2.txt: Don't Save
+            time.sleep(0.6)
+            self.d.key("Return")                    # big.log: Save is refused
+            time.sleep(0.6)
+            self.assert_title("• big.log — MacText")
+            close()
+            self.assert_title("• s2.txt — MacText")
+
     def test_large_files_show_their_start_and_are_never_written(self):
         line = b"0123456789abcde\n"
         p = self.file("gross.log", line * ((21 << 20) // len(line)))
