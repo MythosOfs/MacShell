@@ -18,7 +18,7 @@
 #                                                                   plus the standalone Hyprland session config, hypridle / hyprlock files;
 #                                                                   your own custom/ folder is never overwritten)
 #      app launchers to        ~/.local/share/applications          (Finder, Photos, Clock ... entries for macshell-*.desktop)
-#      MacPreview + MacText to ~/.local/share/macshell              (launchers: mac-preview, mac-text in ~/.local/bin)
+#      mac-preview + mac-text  ~/.local/share/macshell/bin          (image viewer and text editor, built from apps/; links in ~/.local/bin)
 #      icons to                ~/.local/share/icons/hicolor/scalable/apps
 #      the Apple emoji font rule to ~/.config/fontconfig/conf.d
 #      sounds to               ~/.local/share/sounds/macshell       (shipped ones, plus the rest synthesized by macshell-make-sounds.py)
@@ -56,7 +56,7 @@
 #       --no-verify       start MacShell without waiting to see whether it stays up
 #       --low-power       settings for older computers (no live window capture, no magnification, plain blur)
 #       --no-autostart    do not touch the Hyprland config
-#       --set-default-apps  open images in MacPreview and text files in MacText (xdg-mime defaults; never done without this option)
+#       --set-default-apps  open images in mac-preview and text files in mac-text (xdg-mime defaults; never done without this option)
 #       --no-rules        do not add the Liquid Glass layer rules to the Hyprland config
 #       --no-float        do not make all windows float by default (saved, so updates keep it)
 #       --terminal-glass  Liquid Glass look for the terminal (kitty), no blur: see-through kitty, rounded edge, hairline, faint rim
@@ -553,7 +553,7 @@ do_uninstall() {
         warn "the login screen is still set up: run  macshell-install --remove-login-screen  first if you want your old login screen back"
     fi
     rm -rf "$GREETER_DEST"; rm -f "$LINK_DIR/macshell-greeter-sync" "$BIN_DIR/macshell-greeter-sync"
-    rm -rf "$STATE_DIR/MacPreview" "$STATE_DIR/MacText"
+    rm -rf "$STATE_DIR/MacPreview" "$STATE_DIR/MacText" "$STATE_DIR/mac-apps.stamp"
     rm -f "$LINK_DIR/mac-preview" "$LINK_DIR/mac-text" "$BIN_DIR/mac-preview" "$BIN_DIR/mac-text" "$APPS_DIR/macshell-preview.desktop" "$APPS_DIR/macshell-text.desktop" "$ICONS_DIR/macshell-preview.svg" "$ICONS_DIR/macshell-text.svg"
     rm -rf "$GUI_DEST"; rm -f "$LINK_DIR/macshell-installer" "$BIN_DIR/macshell-installer" "$APPS_DIR/macshell-installer.desktop"
     rm -f "$LINK_DIR/macshell-update" "$LINK_DIR/macshell-start" "$BIN_DIR/macshell-update" "$BIN_DIR/macshell-start" "$STATE_DIR/state.env"
@@ -604,6 +604,8 @@ OPTIONAL=(
     "jq:jq:wallpaper helpers (reading the dock / shell settings)"
     "kitty:kitty:the default terminal"
     "hypridle:hypridle:lock on idle (optional)"
+    "cmake:cmake:building mac-preview and mac-text"
+    "g++:gcc:building mac-preview and mac-text"
     "wtype:wtype:menu bar keyboard shortcuts in browsers and apps"
 )
 # libraries / fonts / packages without a command to test: arch-package:what-for   (a|b = first one the repositories have)
@@ -611,6 +613,7 @@ LIBS=(
     "qt6-declarative:Qt Quick (QML)"
     "qt6-wayland:Qt Wayland support"
     "qt6-svg:SVG app icons"
+    "qt6-base:Qt headers (building mac-preview and mac-text)"
     "qt6-shadertools:shader tools"
     "qt6-multimedia-ffmpeg|qt6-multimedia:QtMultimedia (video wallpapers; MacShell and MacLock fail to load without it)"
     "upower:battery and power status (Quickshell UPower)"
@@ -661,7 +664,7 @@ pkg_for() {
                 pipewire) echo pipewire-utils ;; pipewire-pulse) echo pipewire-pulseaudio ;;
                 qt6-shadertools) echo qt6-qtshadertools ;; qt6-declarative) echo qt6-qtdeclarative ;;
                 "qt6-multimedia-ffmpeg|qt6-multimedia") echo qt6-qtmultimedia ;;
-                qt6-wayland) echo qt6-qtwayland ;; qt6-svg) echo qt6-qtsvg ;; networkmanager) echo NetworkManager ;;
+                qt6-wayland) echo qt6-qtwayland ;; qt6-svg) echo qt6-qtsvg ;; qt6-base) echo qt6-qtbase-devel ;; gcc) echo gcc-c++ ;; networkmanager) echo NetworkManager ;;
                 bluez-utils) echo bluez ;; "inter-font|ttf-inter") echo rsms-inter-fonts ;;
                 noto-fonts) echo google-noto-sans-fonts ;; noto-fonts-emoji) echo "google-noto-color-emoji-fonts|google-noto-emoji-fonts" ;;
                 imagemagick) echo ImageMagick ;; python) echo python3 ;; awww|mpvpaper|cliphist) echo "$p" ;; *) printf '%s' "${p%%|*}" ;;
@@ -671,7 +674,7 @@ pkg_for() {
                 "qt6-multimedia-ffmpeg|qt6-multimedia") echo qml6-module-qtmultimedia ;;
                 networkmanager) echo network-manager ;; bluez-utils) echo bluez ;; libnotify) echo libnotify-bin ;;
                 "inter-font|ttf-inter") echo fonts-inter ;; noto-fonts) echo fonts-noto-core ;;
-                noto-fonts-emoji) echo fonts-noto-color-emoji ;; python) echo python3 ;; qt6-declarative|qt6-wayland|qt6-svg) echo "" ;;
+                noto-fonts-emoji) echo fonts-noto-color-emoji ;; python) echo python3 ;; qt6-base) echo qt6-base-dev ;; gcc) echo g++ ;; qt6-declarative|qt6-wayland|qt6-svg) echo "" ;;
                 *) printf '%s' "${p%%|*}" ;;
              esac ;;
     esac
@@ -2526,7 +2529,7 @@ hl.config({
         shadow = { enabled = true, range = 36, render_power = 3, offset = "0 12",
             color = "rgba(0000008c)", color_inactive = "rgba(00000026)" } },
 })
--- MacPreview and MacText (own Quickshell windows, matched by title): always floating, Dock radius
+-- mac-preview and mac-text (matched by title): always floating, Dock radius
 hl.window_rule({ name = "macshell-preview", match = { title = "^Preview$" }, float = true, rounding = 18 })
 hl.window_rule({ name = "macshell-text", match = { title = "^.* \u{2014} MacText$" }, float = true, rounding = 18 })
 WINLOOK_LUA
@@ -2709,50 +2712,31 @@ DESK
     return 0
 }
 
-# one launcher: POSIX sh, hands the file to the app through <envvar> (never through a shell string), more files = more windows
-write_mac_launcher() { # write_mac_launcher <command name> <env var> <app dir>
-    local cmd="$1" envvar="$2" app="$3" q
-    q=$(printf '%s' "$app" | sed "s/'/'\\\\''/g")
-    cat > "$BIN_DIR/.$cmd.new" <<LAUNCH
-#!/bin/sh
-# $cmd: opens files in the MacShell app at $app (written by install.sh)
-APP_DEST='$q'
-case "\${1-}" in
-    -h|--help) printf 'usage: $cmd [FILE...]\n  every FILE opens in its own window; without FILE an empty window opens\n'; exit 0 ;;
-    --) shift ;;
-esac
-command -v qs >/dev/null 2>&1 || { echo "$cmd: qs (quickshell) not found" >&2; exit 127; }
-[ -f "\$APP_DEST/shell.qml" ] || { echo "$cmd: \$APP_DEST is missing, run macshell-install" >&2; exit 1; }
-if [ \$# -eq 0 ]; then
-    unset $envvar
-    exec qs -p "\$APP_DEST"
-fi
-first=\$1; shift
-for f do
-    $envvar=\$f qs -p "\$APP_DEST" >/dev/null 2>&1 &
-done
-$envvar=\$first; export $envvar
-exec qs -p "\$APP_DEST"
-LAUNCH
-    chmod +x "$BIN_DIR/.$cmd.new" && mv -f "$BIN_DIR/.$cmd.new" "$BIN_DIR/$cmd" && ln -sf "$BIN_DIR/$cmd" "$LINK_DIR/$cmd"
-}
-
-# MacPreview (image viewer) + MacText (text editor): own Quickshell configs next to MacInstaller, launchers, desktop entries, icons
+# mac-preview (image viewer) + mac-text (text editor): native Qt programs, built here from apps/ into $BIN_DIR, plus desktop entries and icons.
+# An unchanged source is not built again. Without build tools whatever is installed stays.
 install_mac_apps() { # install_mac_apps <source root>
-    local src="$1" name root dest cmd envvar n=0 f
-    mkdir -p "$BIN_DIR" "$LINK_DIR"
-    for name in MacPreview MacText; do
-        root=$(find_component_root "$src" "$name" || true)
-        if [ -z "$root" ]; then warn "$name was not found in the source: skipped"; continue; fi
-        dest=$(safe_dest "$STATE_DIR/$name" "$name destination" "$DATA_HOME/macshell") || continue
-        sync_files "$root" "$dest" .git shared || { warn "could not copy $name"; continue; }
-        sync_shared "$root" "$dest" || warn "could not install shared/ for $name"
-        case "$name" in MacPreview) cmd=mac-preview; envvar=MACPREVIEW_FILE ;; *) cmd=mac-text; envvar=MACTEXT_FILE ;; esac
-        write_mac_launcher "$cmd" "$envvar" "$dest" && ok "$name -> $dest  (open with: $cmd [file])"
-        n=$((n+1))
-    done
-    [ "$n" -gt 0 ] || return 0
-    mkdir -p "$APPS_DIR" "$ICONS_DIR"
+    local src="$1" stamp="$STATE_DIR/mac-apps.stamp" hash work f
+    [ -f "$src/apps/CMakeLists.txt" ] || { warn "no apps/ in the source: mac-preview and mac-text skipped"; return 0; }
+    mkdir -p "$BIN_DIR" "$LINK_DIR" "$APPS_DIR" "$ICONS_DIR"
+    hash=$(cd "$src" && find apps shared/fonts shared/lang -type f | LC_ALL=C sort | while IFS= read -r f; do cksum "$f"; done | cksum)
+    if [ "$(cat "$stamp" 2>/dev/null)" != "$hash" ] || ! "$BIN_DIR/mac-preview" --help >/dev/null 2>&1 || ! "$BIN_DIR/mac-text" --help >/dev/null 2>&1; then
+        say "building mac-preview and mac-text ..."
+        mkdir -p "${XDG_CACHE_HOME:-$HOME/.cache}"
+        work=$(mktemp -d "${XDG_CACHE_HOME:-$HOME/.cache}/macshell-apps.XXXXXX") || return 1
+        if cmake -S "$src/apps" -B "$work" >"$work/log" 2>&1 && cmake --build "$work" --parallel >>"$work/log" 2>&1; then
+            for f in mac-preview mac-text; do
+                install -m 755 "$work/$f" "$BIN_DIR/.$f.new" && mv -f "$BIN_DIR/.$f.new" "$BIN_DIR/$f" && ln -sf "$BIN_DIR/$f" "$LINK_DIR/$f" || { rm -rf "$work"; warn "could not install $f"; return 1; }
+            done
+            printf '%s\n' "$hash" > "$stamp"
+            rm -rf "$work" "${STATE_DIR:?}/MacPreview" "${STATE_DIR:?}/MacText"  # the two folders are the former Quickshell versions
+        else
+            tail -n 5 "$work/log" 2>/dev/null | sed 's/^/      /'
+            rm -rf "$work"
+            warn "mac-preview and mac-text could not be built (needs cmake, a C++ compiler and the Qt 6 base headers): nothing changed for them"
+            return 0
+        fi
+    fi
+    ok "image viewer and text editor -> $BIN_DIR  (open with: mac-preview [file], mac-text [file])"
     for f in macshell-preview macshell-text; do
         [ -f "$src/applications/$f.desktop" ] && cp -f "$src/applications/$f.desktop" "$APPS_DIR/"
         [ -f "$src/icons/$f.svg" ] && cp -f "$src/icons/$f.svg" "$ICONS_DIR/"
@@ -2762,7 +2746,7 @@ install_mac_apps() { # install_mac_apps <source root>
     return 0
 }
 
-# opt-in (--set-default-apps): the MIME types listed in the desktop entries open in MacPreview / MacText.
+# opt-in (--set-default-apps): the MIME types listed in the desktop entries open in mac-preview / mac-text.
 # The default is never touched otherwise: it replaces the browser / editor that handles these types today.
 set_default_apps() {
     have xdg-mime || { warn "xdg-mime is missing: default apps not set"; return 0; }
@@ -2773,7 +2757,7 @@ set_default_apps() {
             xdg-mime default "$d.desktop" "$m" && n=$((n+1))
         done
     done
-    ok "$n file type(s) now open in MacPreview / MacText (undo: xdg-mime default <app>.desktop <type>)"
+    ok "$n file type(s) now open in mac-preview / mac-text (undo: xdg-mime default <app>.desktop <type>)"
     say "  WebP, AVIF, HEIC and JPEG XL images need the optional packages: qt6-imageformats kimageformats"
     return 0
 }

@@ -1,4 +1,4 @@
-"""Clock, Finder, Capture, Writing Tools and MacText run headless in quickshell with a private home and stub programs."""
+"""Clock, Finder, Capture and Writing Tools run headless in quickshell with a private home and stub programs."""
 from __future__ import annotations
 
 import json
@@ -16,7 +16,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from test_r4_e2e_headless import _base_env, _copy_tree, _filter_qml_warnings, _make_sandbox, transform_panels  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
-QMLLINT = Path("/usr/lib/qt6/bin/qmllint")
 
 SHELL = """import QtQuick
 import QtTest
@@ -379,46 +378,6 @@ for f in *; do [ "$(head -n1 $f)" = "$3" ] && {{ tail -n +2 $f; exit; }}; done; 
         self.assertEqual(self.replace({"text/plain": "old"}, hypr="Invalid dispatcher")[0], {"text/plain": "new"})
         after, pasted = self.replace({"text/plain": "old"}, owner="exec sleep 8")      # the clipboard's owner hangs
         self.assertEqual((after, pasted), ({"text/plain": "new"}, "text/plain\nnew"))
-
-
-EDITOR = """import QtQuick
-import QtTest
-import "%s"
-Item {
-    width: 400; height: 300
-    Editor { id: ed; anchors.fill: parent; pal: ({ text: "#000000", text3: "#000000", accent: "#0000ff", selection: "#0000ff" }) }
-    TestCase {
-        name: "Return"; when: windowShown
-        function test_return_data() { return [
-            { tag: "indent", text: "    foo", from: 7, to: 7, out: "    foo\\n    ", pos: 12 },
-            { tag: "plain", text: "foo", from: 3, to: 3, out: "foo\\n", pos: 4 },
-            { tag: "middle", text: "ab", from: 1, to: 1, out: "a\\nb", pos: 2 },
-            { tag: "selection", text: "  abcd", from: 3, to: 5, out: "  a\\n  d", pos: 6 },
-            { tag: "all", text: "abcd", from: 0, to: 4, out: "\\n", pos: 1 } ]; }
-        function test_return(d) {
-            ed.text = d.text; ed.selectRange(d.from, d.from); ed.focusEditor();
-            for (var i = d.from; i < d.to; i++) keyClick(Qt.Key_Right, Qt.ShiftModifier);
-            keyClick(Qt.Key_Return);
-            compare(ed.text, d.out); compare(ed.cursorPosition, d.pos); compare(ed.selectedText, "");
-        }
-    }
-}
-"""
-
-
-class MacTextTests(unittest.TestCase):
-    def test_return_inserts_one_line_break(self) -> None:
-        with tempfile.TemporaryDirectory() as td:
-            p = Path(td) / "tst_return.qml"
-            p.write_text(EDITOR % (ROOT / "MacText").as_uri(), "utf-8")
-            r = subprocess.run(["/usr/lib/qt6/bin/qmltestrunner", "-input", str(p)], capture_output=True, text=True, timeout=30,
-                               env={**os.environ, "QT_QPA_PLATFORM": "offscreen", "QT_QUICK_BACKEND": "software"})
-        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
-
-    def test_no_write_to_a_read_only_property(self) -> None:
-        r = subprocess.run([str(QMLLINT), "-I", "/usr/lib/qt6/qml", *map(str, sorted((ROOT / "MacText").glob("*.qml")))],
-                           capture_output=True, text=True, timeout=60)
-        self.assertNotIn("[read-only-property]", r.stdout + r.stderr)
 
 
 if __name__ == "__main__":

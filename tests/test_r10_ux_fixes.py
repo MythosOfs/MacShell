@@ -1,14 +1,11 @@
 #!/usr/bin/env python3
-"""Desktop-experience round 10: the five open desktop findings, as source and behaviour checks.
+"""Desktop-experience round 10: open desktop findings, as source and behaviour checks.
 
 1  windows opened from the apple menu take focus once mapped
-2  MacText: a CRLF file is not dirty on load and is saved back as CRLF (LF stays LF)
-3  foreign text (EXIF, file names) is PlainText everywhere in MacPreview and MacText
 4  desktop robustness: Escape closes the background menu, monitor removal does not dereference null,
    renaming onto an existing name says so, New Folder starts in rename mode
 5  Control Center: the matte backplate keeps a margin to the right screen edge
 """
-import json
 import re
 import subprocess
 import tempfile
@@ -17,8 +14,6 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "MacShell"
-MACTEXT = ROOT / "MacText"
-MACPREVIEW = ROOT / "MacPreview"
 
 
 def read(path: Path) -> str:
@@ -68,92 +63,6 @@ class FocusAfterMenuActionTest(unittest.TestCase):
         self.assertRegex(body, r"if \(wasVisible\) Hyprland\.dispatch\('hl\.dsp\.focus\(\{ window = \"title:\^\(")
         # the first open goes through SettingsWindow's own float pass, which now ends with the focus dispatch
         self.assertLess(body.index("prefsWindow.visible = true"), body.index("hl.dsp.focus"))
-
-
-class MacTextEolTest(unittest.TestCase):
-    """P2: the editor normalises CRLF to LF, so the raw file text must not be the dirty-state reference."""
-
-    def test_saved_text_is_the_editor_buffer_not_the_raw_file_text(self):
-        src = read(MACTEXT / "shell.qml")
-        at = src.index("root.savedText = ")
-        load = src[max(0, at - 1600):at + 300]
-        self.assertIn('ed.text = Doc.normalizeEol(o.content || "", "LF")', load)
-        self.assertIn("root.savedText = ed.text", load, "savedText must be the normalised buffer the editor holds")
-        self.assertNotIn('root.savedText = o.content', load)
-        self.assertIn("root.eol = o.eol || \"LF\"", load, "the original EOL style has to be remembered for saving")
-
-    def _node_eol(self, content: str) -> str:
-        code = ("const d = require(process.argv[1]);"
-                "process.stdout.write(d.normalizeEol(process.argv[2], 'LF'));")
-        out = subprocess.run(["node", "-e", code, str(MACTEXT / "docmodel.js"), content],
-                             capture_output=True, text=True, check=True)
-        return out.stdout
-
-    def _file_io(self, *args, stdin: str = "") -> dict:
-        out = subprocess.run(["python3", "-B", "-I", str(MACTEXT / "file-io.py"), *args],
-                             input=stdin, capture_output=True, text=True, check=True)
-        return json.loads(out.stdout.strip().splitlines()[-1])
-
-    def test_crlf_round_trip_through_the_real_reader_and_writer(self):
-        with tempfile.TemporaryDirectory() as td:
-            crlf = Path(td) / "crlf.txt"
-            crlf.write_bytes(b"a\r\nb\r\nc\r\n")
-            loaded = self._file_io("read", str(crlf))
-            self.assertTrue(loaded["ok"], loaded)
-            self.assertEqual(loaded["eol"], "CRLF")
-            self.assertIn("\r\n", loaded["content"])
-            # what the editor holds after the load (the reference savedText is set from)
-            buffer = self._node_eol(loaded["content"])
-            self.assertNotIn("\r", buffer, "the editor buffer must be LF-normalised")
-            self.assertEqual(buffer, "a\nb\nc\n")
-            # opened and not touched: the buffer equals savedText, so nothing is dirty
-            self.assertEqual(buffer, self._node_eol(loaded["content"]))
-            # save that untouched buffer back: the file stays CRLF, byte for byte
-            saved = self._file_io("write", str(crlf),
-                                  stdin=json.dumps({"content": buffer + "d\n", "encoding": "UTF-8", "eol": loaded["eol"]}))
-            self.assertTrue(saved["ok"], saved)
-            self.assertEqual(crlf.read_bytes(), b"a\r\nb\r\nc\r\nd\r\n")
-            # LF counter-probe: an LF file stays LF
-            lf = Path(td) / "lf.txt"
-            lf.write_bytes(b"a\nb\n")
-            loaded_lf = self._file_io("read", str(lf))
-            self.assertEqual(loaded_lf["eol"], "LF")
-            saved_lf = self._file_io("write", str(lf),
-                                     stdin=json.dumps({"content": self._node_eol(loaded_lf["content"]),
-                                                       "encoding": "UTF-8", "eol": loaded_lf["eol"]}))
-            self.assertTrue(saved_lf["ok"], saved_lf)
-            self.assertEqual(lf.read_bytes(), b"a\nb\n")
-
-
-class ForeignTextIsPlainTextTest(unittest.TestCase):
-    """P3: EXIF values and file names are data, never markup (also enforced tree-wide by test_r8_untrusted_text.mjs)."""
-
-    def test_info_popover_values_are_plain_text(self):
-        src = read(MACPREVIEW / "InfoPopover.qml")
-        for needle in ("text: pop.fileName", "text: rowItem.modelData[0]", "text: rowItem.modelData[1]",
-                       "text: pop.errorText"):
-            at = src.index(needle)
-            near = src[max(0, at - 400):at]
-            self.assertIn("textFormat: Text.PlainText", near, f"InfoPopover: {needle} is parsed as rich text")
-
-    def test_gate_report_lines_carry_plain_text(self):
-        expected = {
-            "MacPreview/shell.qml": ("text: root.fileName", "text: root.errorMsg", "text: root.toast"),
-            "MacPreview/PreviewToolbar.qml": ("text: btn.label !== \"\" ? btn.label : btn.glyph",),
-            "MacText/shell.qml": ("text: root.docName", "text: root.tipText"),
-        }
-        for rel, needles in expected.items():
-            src = read(ROOT / rel)
-            for needle in needles:
-                at = src.find(needle)
-                self.assertGreaterEqual(at, 0, f"{rel}: missing {needle}")
-                near = src[max(0, at - 500):at]
-                self.assertIn("textFormat: Text.PlainText", near, f"{rel}: {needle} is not PlainText")
-
-    def test_untrusted_text_gate_covers_preview_and_text_apps(self):
-        gate = read(ROOT / "tests" / "test_r8_untrusted_text.mjs")
-        for d in ("MacPreview", "MacText"):
-            self.assertIn(f'"{d}"', gate, f"the untrusted-text gate must scan {d}")
 
 
 class DesktopRobustnessTest(unittest.TestCase):

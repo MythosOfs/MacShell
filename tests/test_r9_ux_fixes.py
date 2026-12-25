@@ -46,17 +46,6 @@ class UxFixesRegressionTest(unittest.TestCase):
             self.assertIn(TM_ERROR, strings, f"{code}.js misses the Time Machine error message")
             self.assertNotEqual(strings[TM_ERROR], TM_ERROR, f"{code}.js leaves the Time Machine error in English")
 
-    def test_macpreview_default_size_is_shared_by_window_and_float_resize(self):
-        src = (ROOT / "MacPreview" / "shell.qml").read_text(encoding="utf-8")
-        self.assertRegex(src, r"readonly property int defaultWidth:\s*1100\b")
-        self.assertRegex(src, r"readonly property int defaultHeight:\s*700\b")
-        self.assertRegex(src, r"Window \{[^}]*width: root\.defaultWidth\s*\n\s*height: root\.defaultHeight", re.S)
-        resize = src[src.index("hl.dsp.window.resize"):]
-        line = resize.splitlines()[0]
-        self.assertIn("root.defaultWidth", line)
-        self.assertIn("root.defaultHeight", line)
-        self.assertNotIn("win.width", line)
-
     def test_about_window_declares_no_transient_parent(self):
         src = (SHELL / "AboutApp.qml").read_text(encoding="utf-8")
         self.assertRegex(src, r"Window \{[^}]*transientParent:\s*null", re.S)

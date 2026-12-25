@@ -179,6 +179,7 @@ and more files...
 | Emoji search keywords | `emoji-test.txt` from the `unicode-emoji` package (otherwise `EmojiData.js` is used) |
 | Setting the wallpaper | `awww` (recommended; its daemon is started for you). Fallbacks: `swww`, Noctalia, `hyprpaper`, `swaybg` — or set a command yourself (see [Wallpaper](#wallpaper)) |
 | Animated (video) wallpapers | `mpvpaper`, `ffmpeg` (thumbnails and previews) |
+| Building `mac-preview` and `mac-text` | `cmake`, `gcc` (`g++`), Qt 6 base headers (`qt6-base`; Debian `qt6-base-dev`, Fedora `qt6-qtbase-devel`) |
 | Installer extras | `rsync` (faster file sync), `systemd` (daily automatic updates) |
 | Default apps | terminal `kitty`, file opener `xdg-open` — change `terminal`, `launcher`, `filesCmd`, `clipboardCmd` in `~/.config/macbar/settings.json` |
 
@@ -424,9 +425,9 @@ llama-server -m ~/models/macshell-ai-bench/vision/Qwen3VL-2B-Instruct-Q4_K_M.ggu
 
 Set `MACSHELL_SCREENSHOT_VISION_PORT=18193` in the environment that starts MacShell, then start a new shell process. Only point this at a server that runs inference on your machine. MacShell sends screenshots only to `127.0.0.1`, does not download models, and does not need a server for text search. The local index stores recognized text, descriptions and tags under `${XDG_CACHE_HOME:-$HOME/.cache}/macbar/screenshot-search/`. To remove the index, turn off screenshot search before deleting that directory.
 
-## MacPreview and MacText
+## mac-preview and mac-text
 
-`install.sh` also installs two standalone apps (own `qs` process each) to `~/.local/share/macshell/{MacPreview,MacText}`, with launchers `mac-preview <image>` and `mac-text <file>`, `.desktop` entries and icons. Both float with rounded corners via window rules in `macshell.lua`.
+`install.sh` also builds two small native programs from `apps/` (C++ and Qt Widgets, no Quickshell) into `~/.local/share/macshell/bin`: `mac-preview [image or folder ...]`, an image viewer, and `mac-text [file ...]`, a text editor (`-` reads standard input). They come with links in `~/.local/bin`, `.desktop` entries and icons, follow the shell's dark or light mode and accent colour, and float with rounded corners via window rules in `macshell.lua`. Building needs `cmake`, a C++ compiler and the Qt 6 base headers; without them the installer says so and leaves both programs as they are.
 
 The installer never changes your default apps. Add `--set-default-apps` to register them for image and plain-text/JSON types through `xdg-mime`. Optional packages for more image formats: `qt6-imageformats` (WebP, TIFF, ...) and `kimageformats` (AVIF, HEIC, JXL, ...).
 

@@ -11,10 +11,12 @@ e2e S13-notif-hover-held.png
 e2e S14-gamemode-fullscreen.png
 e2e S15-empty-desktop-menu.png
 e2e S15-new-folder-rename-sheet.png
-e2e S16-macpreview-400-dark.png
-e2e S16-macpreview-400-light.png
-e2e S16-macpreview.png
-e2e S16-mactext.png
+e2e S16-mac-preview-dark.png
+e2e S16-mac-preview-light.png
+e2e S16-mac-preview-zoom-dark.png
+e2e S16-mac-preview-zoom-light.png
+e2e S16-mac-text-dark.png
+e2e S16-mac-text-light.png
 e2e S17-compact-dark.png
 e2e S17-compact-light-long.png
 e2e S17-compact-light.png

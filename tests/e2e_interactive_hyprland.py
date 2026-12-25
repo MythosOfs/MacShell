@@ -49,6 +49,9 @@ import threading
 import time
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import mac_apps  # noqa: E402
+
 ROOT = Path(__file__).resolve().parents[1]
 E2E = ROOT / "tests" / "e2e"
 PREFIX = "msh-e2e."
@@ -379,9 +382,7 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     shutil.copytree(src, cfg / "quickshell/MacShell", symlinks=True)
     if (src.parent / "shared").is_dir():
         shutil.copytree(src.parent / "shared", cfg / "quickshell/shared", symlinks=True)
-    for app in ("MacPreview", "MacText"):
-        if (src.parent / app).is_dir():
-            shutil.copytree(src.parent / app, cfg / "quickshell" / app, symlinks=True)
+    shutil.copytree(mac_apps.binaries(), work / "apps")
     wall = work / "wall.png"
     shutil.copyfile(gradient, work / "cover.png")
     wall_light = work / "wall-light.png"
@@ -422,7 +423,7 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     (docs / "term-alpha-notes.txt").write_text("Terminal alpha notes for Spotlight preview verification.\nLine two alpha.\n")
     (docs / "term-beta-report.txt").write_text("Terminal beta quarterly report for Spotlight preview diff.\nLine two beta.\n")
     write_stubs(work, cgroup)
-    (work / "hypr.lua").write_text(HYPR_LUA % {"W": SW, "H": SH})
+    (work / "hypr.lua").write_text("\n".join([HYPR_LUA, *re.findall(r"^hl\.window_rule.*macshell-(?:preview|text)\".*$", (ROOT / "install.sh").read_text(), re.M)]) % {"W": SW, "H": SH})
     (work / "bus.conf").write_text(
         '<!DOCTYPE busconfig PUBLIC "-//freedesktop//DTD D-Bus Bus Configuration 1.0//EN" '
         '"http://www.freedesktop.org/standards/dbus/1.0/busconfig.dtd">\n'
@@ -3771,33 +3772,30 @@ def s14_gamemode_fullscreen(ctx: Ctx, sc: Scenario):
     verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Game Mode S14")
 
 
-def preview_zoom_labels(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
-    """MacPreview names the zoom twice, in the title bar and in the zoom bar: both must follow every way to zoom, in dark and light,
-    and stay readable (WCAG 4.5:1) on the glass."""
+ZOOM_LABEL = (-123, -57, 54, 24)     # x from the middle, y from the bottom of the window, size
+
+
+def preview_zoom_label(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
+    """The zoom level in the floating bar follows every way to zoom, in dark and light, and stays readable
+    (WCAG 4.5:1) on the glass."""
     import numpy as np
-    pct = (x + (w - 363) // 2 + 326, y + h - 34)
-    spots = {"title": (x + w - 190, y + 20, 66, 24), "bar": (pct[0] - 24, pct[1] - 9, 48, 18)}
+    spot = (x + w // 2 + ZOOM_LABEL[0], y + h + ZOOM_LABEL[1], ZOOM_LABEL[2], ZOOM_LABEL[3])
     settings = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
     orig = settings.read_text()
 
-    def lum(region):
-        c = np.asarray(ctx.grab(region), dtype=np.float64) / 255
+    def lum():
+        c = np.asarray(ctx.grab(spot), dtype=np.float64) / 255
         return np.where(c <= 0.03928, c / 12.92, ((c + 0.055) / 1.055) ** 2.4) @ (0.2126, 0.7152, 0.0722)
 
-    def labels():
-        got, end = None, now() + 4
-        while now() < end:              # the zoom glides to its level
-            last, got = got, {k: lum(v) for k, v in spots.items()}
-            if last and all(np.array_equal(last[k], got[k]) for k in spots):
-                break
-            time.sleep(0.4)
-        return got
+    def label(key):
+        ctx.inp.move(x + w // 2 + 1, y + h // 2)            # the bar shows while the pointer moves
+        ctx.inp.key(key)
+        ctx.inp.move(x + w // 2, y + h // 2)
+        time.sleep(0.8)                                     # the zoom glides to its level
+        return lum()
 
-    def text(a):            # pixels that belong to the letters
-        return np.abs(a - np.median(a)) > 0.12
-
-    def changed(a, b, k):
-        return int((text(a[k]) != text(b[k])).sum())
+    def text(a):            # pixels that belong to the digits
+        return np.abs(a - np.median(a)) > 0.2
 
     def contrast(a):
         back, ink = np.median(a), a.flat[np.abs(a - np.median(a)).argmax()]
@@ -3807,34 +3805,25 @@ def preview_zoom_labels(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
         for mode in ("dark", "light"):
             settings.write_text(json.dumps(dict(json.loads(orig), darkMode=mode == "dark")) + "\n")
             time.sleep(1.0)
-            ctx.inp.move(x + w // 2, y + h // 2)
-            seen = {}
-            for name, key in (("Fit", "0"), ("100 %", "1"), ("200 %", "2")):
-                ctx.inp.key(key)
-                seen[name] = labels()
-            ctx.inp.click(*pct)
-            time.sleep(0.4)
-            ctx.inp.click(x + (w - 363) // 2 + 297, y + h - 86)      # 400 % in the preset menu
-            ctx.inp.move(x + w // 2, y + h // 2)
-            seen["400 %"] = labels()
-            sc.shot(f"macpreview-400-{mode}", (x, y, w, h))
+            seen = {name: label(key) for name, key in (("Fit", "0"), ("200 %", "2"), ("250 %", "plus"))}
+            sc.shot(f"mac-preview-zoom-{mode}", (x, y, w, h))
             names = list(seen)
-            same = [(a, b, k) for k in spots for i, a in enumerate(names) for b in names[i + 1:]
-                    if changed(seen[a], seen[b], k) < 10 and not (k == "bar" and (a, b) == ("Fit", "100 %"))]   # the picture fits at 100 %
-            sc.check(f"MacPreview shows every zoom level in the title and the zoom bar ({mode})", not same, same)
-            low = {f"{n} {k}": round(contrast(v[k]), 1) for n, v in seen.items() for k in spots if contrast(v[k]) < 4.5}
-            sc.check(f"MacPreview zoom labels have a contrast of 4.5:1 or more ({mode})", not low, low)
-            ctx.inp.click(x + w - 150, y + 32)
-            ctx.inp.move(x + w // 2, y + h // 2)
-            back = labels()
-            off = {k: changed(seen["Fit"], back, k) for k in spots}
-            sc.check(f"the zoom label in the title bar goes back to Fit ({mode})", max(off.values()) < 10, off)
+            same = [(a, b) for i, a in enumerate(names) for b in names[i + 1:] if int((text(seen[a]) != text(seen[b])).sum()) < 10]
+            sc.check(f"mac-preview shows every zoom level in the bar ({mode})", not same, same)
+            low = {n: round(contrast(v), 1) for n, v in seen.items() if contrast(v) < 4.5}
+            sc.check(f"mac-preview zoom label has a contrast of 4.5:1 or more ({mode})", not low, low)
+            off = int((text(seen["Fit"]) != text(label("0"))).sum())
+            sc.check(f"the zoom label goes back with the zoom ({mode})", off < 10, off)
+            ctx.inp.key("i")
+            time.sleep(0.8)
+            sc.shot(f"mac-preview-{mode}", (x, y, w, h))
+            ctx.inp.key("i")
     finally:
         settings.write_text(orig)
 
 
 def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
-    """MacPreview and MacText start on a real file, float at a sane size, log no faults and exit with their window."""
+    """mac-preview and mac-text start on a real file, float at a sane size, log no faults and exit with their window."""
     from PIL import Image
     docs = ctx.W / "home/Documents"
     img = docs / "e2e-preview.png"
@@ -3843,12 +3832,12 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
     note.write_bytes(b"# E2E notes\r\n\r\n- alpha\r\n- beta\r\n\r\n```json\r\n{\"k\": [1, 2, 3]}\r\n```\r\n")
     mon = next((m for m in ctx.hypr("j/monitors") or [] if m.get("name") == "DP-1"), {})
     mw, mh = int(mon.get("width", SW)), int(mon.get("height", SH))
-    apps = (("MacPreview", "MACPREVIEW_FILE", img, lambda t: t == "Preview", "q", (520, 380)),
-            ("MacText", "MACTEXT_FILE", note, lambda t: t == "e2e-notes.md \u2014 MacText", "ctrl+w", (420, 300)))
-    for app, var, path, title_ok, quit_key, (min_w, min_h) in apps:
-        log = ctx.L / f"{app.lower()}.log"
-        proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell" / app)], stdout=open(log, "ab"),
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, **{var: str(path)}))
+    apps = (("mac-preview", img, lambda t: t == "Preview", "q", (520, 380)),
+            ("mac-text", note, lambda t: t == "e2e-notes.md \u2014 MacText", "ctrl+w", (420, 300)))
+    for app, path, title_ok, quit_key, (min_w, min_h) in apps:
+        log = ctx.L / f"{app}.log"
+        with open(log, "ab") as out:
+            proc = subprocess.Popen([str(ctx.W / "apps" / app), str(path)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         ctx.children.append(proc)
         cl, ms = ctx.wait(lambda: next((c for c in ctx.clients() if real_window(c, 200, 150)
                                         and title_ok(c.get("title", ""))), None), 20, 0.05)
@@ -3857,22 +3846,28 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
                         cl and {k: cl.get(k) for k in ("title", "at", "size", "mapped")}):
             proc.kill()
             continue
-        time.sleep(1.5)       # the app floats, sizes and centres itself over ~0.7 s
+        time.sleep(0.8)
         cl = next((c for c in ctx.clients() if title_ok(c.get("title", ""))), cl)
         (x, y), (w, h) = cl["at"], cl["size"]
         sc.info[f"{app}_geometry"] = [x, y, w, h]
         sc.check(f"{app} window is floating", cl.get("floating") is True)
         sc.check(f"{app} window has a sensible size and sits on screen",
                  min_w <= w <= mw and min_h <= h <= mh and 0 <= x and 0 <= y and x + w <= mw and y + h <= mh, f"{w}x{h}@{x},{y}")
-        ctx.inp.move(x + w // 2, y + h // 2)
-        time.sleep(0.6)
-        sc.shot(app.lower(), (x, y, w, h))
-        if app == "MacPreview":
-            preview_zoom_labels(ctx, sc, x, y, w, h)
-        faults = classify_log_warnings([ln for ln in log.read_text(errors="replace").splitlines()
-                                        if "Quickshell was built against Qt" not in ln])
-        sc.check(f"{app} logs no runtime faults or QML warnings", not faults["faults"] and not faults["qml_warnings"],
-                 (faults["faults"] + faults["qml_warnings"])[:3])
+        if app == "mac-preview":
+            preview_zoom_label(ctx, sc, x, y, w, h)
+        else:
+            settings = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
+            orig = settings.read_text()
+            ctx.inp.key("ctrl+f")
+            ctx.inp.type("alpha")
+            for mode in ("light", "dark"):
+                settings.write_text(json.dumps(dict(json.loads(orig), darkMode=mode == "dark")) + "\n")
+                time.sleep(1.0)
+                sc.shot(f"mac-text-{mode}", (x, y, w, h))
+            settings.write_text(orig)
+            ctx.inp.key("Escape")
+        said = log.read_text(errors="replace").splitlines()
+        sc.check(f"{app} logs nothing", not said, said[:3])
         ctx.inp.key(quit_key)
         try:
             proc.wait(6)
@@ -3882,7 +3877,7 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
             proc.wait(5)
             gone = False
         sc.check(f"{app} exits with its window ({quit_key})", gone)
-        if app == "MacText":
+        if app == "mac-text":
             # a CRLF file opened without edits must not be dirty: Ctrl+W above closes the window instead of asking
             raw = path.read_bytes()
             sc.check("untouched CRLF note is still CRLF on disk", b"\r\n" in raw and raw.replace(b"\r\n", b"").count(b"\n") == 0)
@@ -3891,9 +3886,9 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
     for eol, raw, want_crlf in (("CRLF", b"# saved\r\n- line\r\n", True), ("LF", b"# saved\n- line\n", False)):
         f = docs / f"e2e-eol-{eol}.txt"
         f.write_bytes(raw)
-        log = ctx.L / f"mactext-eol-{eol.lower()}.log"
-        proc = subprocess.Popen(["qs", "-p", str(ctx.W / "home/.config/quickshell/MacText")], stdout=open(log, "ab"),
-                                stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=dict(os.environ, MACTEXT_FILE=str(f)))
+        log = ctx.L / f"mac-text-eol-{eol.lower()}.log"
+        with open(log, "ab") as out:
+            proc = subprocess.Popen([str(ctx.W / "apps/mac-text"), str(f)], stdout=out, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL)
         ctx.children.append(proc)
         cl, _ = ctx.wait(lambda: next((c for c in ctx.clients() if real_window(c, 200, 150)
                                        and str(c.get("title", "")).startswith(f"e2e-eol-{eol}.txt")), None), 20, 0.05)
@@ -3909,10 +3904,10 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
             data = f.read_bytes()
             ok = (b"\r\n" in data and data.replace(b"\r\n", b"").count(b"\n") == 0) if want_crlf \
                  else (b"\n" in data and b"\r\n" not in data)
-            sc.check(f"MacText saves an edited {eol} file back as {eol}", ok, data[:120])
+            sc.check(f"mac-text saves an edited {eol} file back as {eol}", ok, data[:120])
             ctx.inp.key("ctrl+w")
         else:
-            sc.check(f"MacText opens e2e-eol-{eol}.txt", False)
+            sc.check(f"mac-text opens e2e-eol-{eol}.txt", False)
         try:
             proc.wait(4)
         except subprocess.TimeoutExpired:
@@ -4050,7 +4045,7 @@ SCENARIOS = [
     ("S13", "Notifications urgency, cap 4, hover pause & action log", s13_notifications_priority),
     ("S14", "Game Mode fullscreen focus, zero-jank & restore", s14_gamemode_fullscreen),
     ("S15", "Empty-desktop right click (non-consuming bind)", s15_empty_desktop_rightclick),
-    ("S16", "MacPreview & MacText on real files: float, size, no faults, clean exit", s16_preview_text_apps),
+    ("S16", "mac-preview & mac-text on real files: float, size, no faults, clean exit", s16_preview_text_apps),
     ("S17", "Media island: MPRIS pill, popover, playlists & idle", s17_media_island),
     ("S18", "Seeded clipboard history, wallpaper picker & Network empty state", s18_live_content),
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
@@ -4751,7 +4746,7 @@ def outer(a) -> int:
 
 # ───────────────────────────── baseline cache ─────────────────────────────
 BASELINE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell-gate-baselines"
-SRC_DIRS = ("MacShell", "shared", "MacPreview", "MacText")    # what prepare() copies
+SRC_DIRS = ("MacShell", "shared")    # what prepare() copies
 # Drift of the control run: more than 10 % and more than 20 ms. Frame pacing alone moved medians of the same commit on a
 # quiet host by up to 18.5 ms (30-45 % on the 30 ms metrics). The Apple menu's layer lands on very different frames: its
 # medians for one commit ranged from 15 to 51 ms.
