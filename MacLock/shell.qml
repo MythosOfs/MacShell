@@ -159,7 +159,7 @@ ShellRoot {
         property bool artBg: true           // blurred album art behind everything while the cover is enlarged (MacShell setting)
         property bool sounds: false         // MacShell's "Play user interface sound effects" (and not in Game Mode)
         function sound(name) {
-            if (sounds) Quickshell.execDetached(["pw-play", "--volume=0.7", Quickshell.env("HOME") + "/.local/share/sounds/macshell/" + name + ".wav"]);
+            if (sounds) Quickshell.execDetached(["timeout", "-k", "2", "10", "pw-play", "--volume=0.7", Quickshell.env("HOME") + "/.local/share/sounds/macshell/" + name + ".wav"]);
         }
         // Now Playing presentation: "" (bubble), "art" (cover floats out, tap the cover) or "lyrics" (lyrics button)
         property string npMode: Quickshell.env("MACLOCK_NP") || (Quickshell.env("MACLOCK_ART") === "1" ? "art" : "")

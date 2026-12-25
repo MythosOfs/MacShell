@@ -1481,7 +1481,7 @@ Scope {
         var now = Date.now(), last = soundLast.get(name) || 0;
         if (now - last < 90) return;                 // a burst of volume steps → one pop per step, not a buzz
         soundLast.set(name, now);
-        Quickshell.execDetached(["pw-play", "--volume=" + (vol === undefined ? 0.8 : vol), soundDir + "/" + name + ".wav"]);
+        Quickshell.execDetached(["timeout", "-k", "2", "10", "pw-play", "--volume=" + (vol === undefined ? 0.8 : vol), soundDir + "/" + name + ".wav"]);
     }
     onChargingChanged: if (charging && osdReady) playSound("charge")
     // kinds: volume / brightness / kbd (level bar), caps / input / micmute / copy (compact capsule), see OsdKinds.js
@@ -3214,7 +3214,7 @@ Scope {
             root.gamingApplied = root.gaming;
             root.gamingRetries = 5;
             root.runGaming();
-            if (root.uiSounds) Quickshell.execDetached(["pw-play", "--volume=0.6", root.soundDir + "/tink.wav"]);
+            if (root.uiSounds) Quickshell.execDetached(["timeout", "-k", "2", "10", "pw-play", "--volume=0.6", root.soundDir + "/tink.wav"]);
         }
     }
     property int gamingRetries: 5
