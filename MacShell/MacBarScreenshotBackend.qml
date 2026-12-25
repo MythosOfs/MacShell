@@ -92,7 +92,7 @@ Scope {
         shotHold = false;
         shotNames = [];
         for (var i = 0; i < scr.length; i++)
-            snaps.push(shotSnap.createObject(barCtx, { output: scr[i].name, file: barCtx.shotTmp + "/macshot-" + barCtx.shotId + "-" + scr[i].name + ".ppm" }));
+            snaps.push(shotSnap.createObject(barCtx, { output: scr[i].name, shot: barCtx.shotId }));
         shotSnaps = snaps;
     }
     function shotClose() {
@@ -106,7 +106,7 @@ Scope {
     }
     function shotSnapDone(p, ok) {
         if (shotSnaps.indexOf(p) < 0) {  // closed meanwhile: it may have written its file after shotClose cleaned up
-            Quickshell.execDetached(["rm", "-f", "--", p.file]);
+            Quickshell.execDetached(["rm", "-f", "--", p.ppm]);
             return;
         }
         shotSnaps = shotSnaps.filter(o => o !== p);
@@ -122,10 +122,11 @@ Scope {
         Process {
             id: snapProc
             property string output
-            property string file
+            property int shot
+            readonly property string ppm: barCtx.shotTmp + "/macshot-" + shot + "-" + output + ".ppm"
             // the rm drops what a crashed shell left behind for this output; exec, so that stopping it reaches timeout and grim
             command: ["sh", "-c", "mkdir -p -m 700 -- \"$1\" && rm -f -- \"$1\"/macshot-[0-9]*-\"$2\".ppm; exec timeout -k 1 2 grim -t ppm -o \"$2\" \"$3\"",
-                "sh", barCtx.shotTmp, output, file]
+                "sh", barCtx.shotTmp, output, ppm]
             running: true
             onExited: code => { shotSnapDone(snapProc, code === 0); snapProc.destroy(); }
         }
