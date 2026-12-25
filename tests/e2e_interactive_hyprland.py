@@ -50,6 +50,7 @@ import time
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.dont_write_bytecode = True  # -I ignores PYTHONDONTWRITEBYTECODE
 import mac_apps  # noqa: E402
 
 ROOT = Path(__file__).resolve().parents[1]
