@@ -205,7 +205,7 @@
     "property": "source",
     "expr_sha256": "4564c42983c8be4c0994d06b7e44b4675b54da649009017841137e7a622db12e",
     "rhs_deps_sha256": "none",
-    "expected_count": 1,
+    "expected_count": 2,
     "expr_preview": "img.source",
     "reason": "UI/data Image.source binding in MacDock.qml (bind:source)"
   },
