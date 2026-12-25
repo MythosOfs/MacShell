@@ -322,6 +322,11 @@ protected:
         countWords();
         if (find_ && find_->revealed()) search(false);
         refresh();
+        if (shown_ == p) return;
+        hideToast();  // its button was meant for the other tab
+        if (shown_) shown_->seenStamp = 0;
+        shown_ = p;
+        checkDisk();
     }
     void closeTab(int i) {
         if (i < 0 || i >= panes_.size()) return;
@@ -424,10 +429,10 @@ protected:
             }
             watch(p);
             if (p->modified()) {
-                if (p->seenStamp == now) continue;
+                if (p != pane() || p->seenStamp == now) continue;  // a hidden tab is told about when it is shown
                 p->seenStamp = now;
                 QPointer<Pane> alive = p;
-                toast(i18n("File changed on disk"), i18n("Reload"), [this, alive] { if (alive) reload(alive); });
+                toast(i18n("“%1” changed on disk").arg(p->name()), i18n("Reload"), [this, alive] { if (alive) reload(alive); });
             } else {
                 reload(p);
             }
@@ -438,8 +443,9 @@ protected:
     void reload(Pane *p) {
         const FileData f = readFile(p->file.path);
         if (!f.exists) return orphan(p);
-        if (!f.error.isEmpty()) return toast(i18n(f.error.toUtf8()));
-        p->load(f);
+        const QString problem = !f.error.isEmpty() ? f.error : p->modified() ? f.readOnly : QString();  // edits stay where they can be saved
+        if (!problem.isEmpty()) return toast(p->name() + ": " + i18n(problem.toUtf8()));
+        p->load(f, p->modified());
         if (p == pane()) { countWords(); if (find_ && find_->revealed()) search(false); }
         refresh();
     }
@@ -753,6 +759,7 @@ private:
     bool mono_ = true, wrap_ = true, numbers_ = true, asking_ = false, dropping_ = false;
     QJsonObject prefs_;
     QHash<Pane *, int> discarded_;  // "Don't Save" while the window closes, for exactly this revision of the text
+    QPointer<Pane> shown_;
     QList<QPair<int, int>> matches_;
     Strip *title_, *status_;
     Tabs *tabs_;

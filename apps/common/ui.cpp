@@ -30,7 +30,7 @@ static const QHash<QByteArray, QString> &german() {
         {"Lens", "Objektiv"}, {"Exposure", "Belichtung"}, {"Date", "Datum"}, {"Location", "Ort"}, {"Modified", "Geändert"}, {"Folder", "Ordner"}, {"with alpha", "mit Alpha"},
         {"“%1” has unsaved changes.", "„%1“ hat ungesicherte Änderungen."}, {"Save changes?", "Änderungen sichern?"},
         {"Your changes are lost if you don't save them.", "Ohne Sichern gehen deine Änderungen verloren."},
-        {"Edited", "Bearbeitet"}, {"Untitled", "Unbenannt"}, {"Reload", "Neu laden"}, {"Keep", "Behalten"}, {"File changed on disk", "Datei wurde außerhalb geändert"},
+        {"Edited", "Bearbeitet"}, {"Untitled", "Unbenannt"}, {"Reload", "Neu laden"}, {"Keep", "Behalten"}, {"File changed on disk", "Datei wurde außerhalb geändert"}, {"“%1” changed on disk", "„%1“ wurde außerhalb geändert"},
         {"Binary file – can't be shown as text.", "Binärdatei – nicht als Text darstellbar."}, {"File is larger than 200 MiB.", "Datei ist größer als 200 MiB."},
         {"Can't open file", "Datei kann nicht geöffnet werden"}, {"Couldn't read the file.", "Datei konnte nicht gelesen werden."}, {"This is not a regular file.", "Das ist keine normale Datei."},
         {"Large file – first 256 KiB, read-only", "Große Datei – erste 256 KiB, schreibgeschützt"}, {"Read-only", "Schreibgeschützt"},
@@ -581,8 +581,17 @@ void Window::minimize() {
 
 void Window::resizeEvent(QResizeEvent *) { if (toast_) toast_->place(size(), toastBottom); hideTip(); }
 
+void Window::hideToast() {
+    if (!toast_) return;
+    remove(toast_);
+    for (auto *b : toast_->findChildren<QAbstractButton *>()) remove(static_cast<Button *>(b));
+    toast_->hide();
+    toast_->deleteLater();
+    toast_ = nullptr;
+}
+
 void Window::toast(const QString &text, const QString &action, std::function<void()> act) {
-    if (toast_) { remove(toast_); for (auto *b : toast_->findChildren<QAbstractButton *>()) remove(static_cast<Button *>(b)); toast_->hide(); toast_->deleteLater(); }
+    hideToast();
     toast_ = new Toast(this, text, action, std::move(act));
     toast_->place(size(), toastBottom);
     toast_->reveal(true);

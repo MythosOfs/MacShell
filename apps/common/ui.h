@@ -94,6 +94,7 @@ public:
     bool filled() const { return isFullScreen() || isMaximized(); }
     double corner() const { return filled() ? 0 : 18; }
     void toast(const QString &text, const QString &action = {}, std::function<void()> act = {});
+    void hideToast();
     void showTip(QWidget *of, const QString &text);
     void hideTip();
     // What is below `r` (window coordinates), drawn into an image that is `scale` times smaller.

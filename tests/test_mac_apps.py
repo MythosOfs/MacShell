@@ -167,6 +167,56 @@ class MacTextFiles(DeskTests):
         self.assert_title("• weg.txt — MacText")
         self.assert_saved_new(p, b"meins alt\n")
 
+    def test_reload_is_offered_only_for_the_visible_tab(self):
+        a, b = self.file("eins.txt", b"alt\n"), self.file("zwei.txt", b"b\n")
+        self.open(a, b)
+        self.d.type("B")
+        self.d.key("ctrl+shift+Tab")
+        self.d.type("A")
+        self.d.key("ctrl+Tab")
+        a.write_bytes(b"fremd\n")
+        time.sleep(0.6)
+        self.click_message(46 + 18, lambda: False)      # nothing there: eins.txt is hidden
+        self.assert_title("• zwei.txt — MacText")
+        self.d.key("ctrl+shift+Tab")
+        self.assert_title("• eins.txt — MacText")
+        self.d.key("ctrl+Tab")                          # the offer goes away with its tab
+        time.sleep(0.3)
+        self.click_message(46 + 18, lambda: False)
+        self.d.key("ctrl+shift+Tab")
+        self.assert_title("• eins.txt — MacText")
+        time.sleep(0.4)
+        self.click_message(46 + 18, lambda: self.d.title == "eins.txt — MacText")
+        self.assert_title("eins.txt — MacText")
+
+    def test_reload_can_be_undone(self):
+        p = self.file("zurueck.txt", b"alt\n")
+        self.open(p)
+        self.d.type("meins ")
+        p.write_bytes(b"fremd\n")
+        time.sleep(0.6)
+        self.click_message(46 + 18, lambda: self.d.title == "zurueck.txt — MacText")
+        self.assert_title("zurueck.txt — MacText")
+        self.d.key("ctrl+z")
+        self.assert_title("• zurueck.txt — MacText")
+        self.assert_saved(p, b"meins alt\n")
+
+    def test_reload_never_traps_edits_in_a_read_only_tab(self):
+        p = self.file("wuchs.log", b"alt\n")
+        self.open(p)
+        self.d.type("meins ")
+        p.write_bytes(b"0123456789abcde\n" * ((21 << 20) // 16))
+        time.sleep(0.6)
+        self.click_message(46 + 18, lambda: False)
+        self.assert_title("• wuchs.log — MacText")
+        p.write_bytes(b"fremd\n")
+        time.sleep(0.6)
+        self.d.key("ctrl+s")
+        time.sleep(0.6)
+        self.d.key("Return")                            # Overwrite
+        until(lambda: p.read_bytes() == b"meins alt\n", 3)
+        self.assertEqual(p.read_bytes(), b"meins alt\n")
+
     def assert_saved_new(self, path: Path, data: bytes):
         self.d.key("ctrl+s")
         self.assertTrue(until(path.exists, 3))

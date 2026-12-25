@@ -381,13 +381,19 @@ QString Pane::name() const { return file.path.isEmpty() ? i18n("Untitled") : QFi
 // toPlainText() would turn no-break spaces into normal ones
 QString Pane::plainText() const { return edit->document()->toRawText().replace(QChar(0x2029), '\n'); }
 
-void Pane::load(const FileData &f) {
+void Pane::load(const FileData &f, bool undoable) {
     const int line = edit->textCursor().blockNumber(), column = edit->textCursor().positionInBlock();
     const double at = pos_.x;
     file = f;
     file.text.clear();
     highlighter->setDocument(nullptr);
-    edit->setPlainText(f.text);
+    if (undoable) {
+        QTextCursor all(edit->document());
+        all.select(QTextCursor::Document);
+        all.insertText(f.text);
+    } else {
+        edit->setPlainText(f.text);
+    }
     edit->setReadOnly(!f.readOnly.isEmpty());
     edit->document()->setModified(false);
     // the file's own indentation

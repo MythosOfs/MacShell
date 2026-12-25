@@ -52,7 +52,7 @@ public:
     QString name() const;
     bool modified() const { return edit->document()->isModified(); }
     QString plainText() const;
-    void load(const FileData &file);  // replaces the text, keeps the place
+    void load(const FileData &file, bool undoable = false);  // replaces the text, keeps the place
     void applyLook(int fontSize, bool mono, bool wrap, bool numbers);
     void refreshLanguage();
 
