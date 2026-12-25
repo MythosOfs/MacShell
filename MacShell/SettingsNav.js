@@ -148,6 +148,7 @@ var INDEX = [
     {"p":"bluetooth","t":"Bluetooth"},
     {"p":"bluetooth","t":"My Devices"},
     {"p":"network","t":"No network devices found","s":"Connect Ethernet, join Wi-Fi or start a VPN, then check again"},
+    {"p":"network","t":"VPN exceptions for Steam games"},
     {"p":"battery","t":"Battery Level"},
     {"p":"battery","t":"Energy Mode","s":"Power profile used by the system"},
     {"p":"battery","t":"Game Mode"},

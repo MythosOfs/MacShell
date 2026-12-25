@@ -245,6 +245,8 @@ Loader {
                     SettingsControls.SButton { t: pal; text: I18n.tr("Check Again"); onClicked: if (!netProc.running) netProc.running = true }
                 }
             }
+            SettingsControls.SLabel { t: pal; header: true; text: I18n.tr("VPN exceptions for Steam games") }
+            SteamVpnExceptions { t: pal; width: parent.width }
         }
     }
 

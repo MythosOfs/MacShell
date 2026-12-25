@@ -540,6 +540,11 @@ do_uninstall() {
         mv "$LOCK_DEST" "$BACKUP_DIR/$ts/$LOCK_NAME"; ok "moved $LOCK_DEST to $BACKUP_DIR/$ts/"
     fi
     remove_auto_update quiet
+    # the watcher for the VPN exceptions of Steam games (assets/steam-vpn.py writes this unit)
+    if [ -f "$UNIT_DIR/macshell-steam-vpn.service" ]; then
+        systemctl --user disable --now macshell-steam-vpn.service >/dev/null 2>&1 || true
+        rm -f "$UNIT_DIR/macshell-steam-vpn.service"
+    fi
     remove_hypr_blocks
     remove_sleep_lock_hook
     TERM_GLASS=0 terminal_glass_kitty
