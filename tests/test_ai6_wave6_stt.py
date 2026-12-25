@@ -178,7 +178,15 @@ class AtomicBindTests(unittest.TestCase):
             self.assertEqual([e for e in errors if not isinstance(e, BlockingIOError)], [],
                              f"unexpected connect errors: {errors}")
             self.assertGreaterEqual(ok[0], 50, f"only {ok[0]}/100 parallel connects succeeded")
-            c = _connect(sock_path)
+            deadline = time.monotonic() + 5.0
+            while True:                      # the burst may still fill the backlog; the daemon has to drain it
+                try:
+                    c = _connect(sock_path)
+                    break
+                except BlockingIOError:
+                    if time.monotonic() >= deadline:
+                        raise
+                    time.sleep(0.005)
             try:
                 c.sendall(b'{"cmd":"ping"}\n')
                 self.assertTrue(_read_json_line(c).get("ok"))
