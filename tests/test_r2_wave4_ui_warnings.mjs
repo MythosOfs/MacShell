@@ -9,8 +9,9 @@
 // R2-PERF-009 (IconClass redundant Canvas paint guard / key dedup)
 
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync, spawn, spawnSync } from "node:child_process";
 import fs from "node:fs";
+import http from "node:http";
 import os from "node:os";
 import path from "node:path";
 import vm from "node:vm";
@@ -370,6 +371,52 @@ Item {
       const combined = `${res.stdout || ""}\n${res.stderr || ""}`;
       assert.ok(!/usedbeforedeclared|used before/i.test(combined), `${label} logged used-before-declared: ${combined}`);
       assert.ok(!/duration of < 0|negative duration/i.test(combined), `${label} logged negative duration: ${combined}`);
+    }
+
+    // IconClass must analyse the loaded picture: an app tile is "proper", a tapered shape (the Trash) is not, both have a colour.
+    // Served over HTTP because the Canvas loads that asynchronously, like the Dock's image://icon; a local file is there at once
+    const shapes = {
+      "/tile.svg": '<rect x="8" y="8" width="112" height="112" rx="26" fill="#d02020"/>',
+      "/bin.svg": '<path d="M28 16H100Q112 16 112 28V45L104 80V112H24V80L16 45V28Q16 16 28 16Z" fill="#d02020"/>',
+    };
+    const server = http.createServer((req, res) => {
+      res.setHeader("Content-Type", "image/svg+xml");
+      res.end(`<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128">${shapes[req.url]}</svg>`);
+    });
+    await new Promise((done) => server.listen(0, "127.0.0.1", done));
+    const base = `http://127.0.0.1:${server.address().port}`;
+    fs.copyFileSync("MacShell/IconClass.qml", path.join(tmp, "IconClass.qml"));
+    const iconFile = path.join(tmp, "icon.qml");
+    fs.writeFileSync(
+      iconFile,
+      `import QtQuick
+Window {
+    visible: true; width: 200; height: 200
+    Image { id: tile; source: "${base}/tile.svg"; cache: false }
+    Image { id: bin; source: "${base}/bin.svg"; cache: false }
+    IconClass { id: a; icon: tile }
+    IconClass { id: b; icon: bin }
+    Timer {
+        property int n: 0
+        interval: 50; running: true; repeat: true
+        onTriggered: {
+            if (a.dom.r > 0.7 && b.dom.r > 0.7 && a.proper && a.art < 1 && !b.proper) Qt.quit();
+            else if (++n > 100) { console.warn("tile", a.proper, a.art, a.dom, "bin", b.proper, b.art, b.dom); Qt.exit(3); }
+        }
+    }
+}
+`
+    );
+    try {
+      const { code, log } = await new Promise((done) => {
+        const p = spawn("qml6", [iconFile], { env: cleanEnv });
+        let log = "";
+        p.stderr.on("data", (d) => { log += d; });
+        p.on("close", (code) => done({ code, log }));
+      });
+      assert.equal(code, 0, `IconClass analysis exited ${code}: ${log}`);
+    } finally {
+      server.close();
     }
   } finally {
     fs.rmSync(tmp, { recursive: true, force: true });

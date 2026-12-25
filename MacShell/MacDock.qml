@@ -2402,18 +2402,28 @@ Scope {
                                        ? Math.round((parent.height - height) / 2)
                                        : (parent.height - height - Math.round(lift + armLift) - Math.round((full - width) / 2))
                                     source: cell.isSep ? "" : root.cellIconSrc(cell.modelData)
-                                    sourceSize: Qt.size(Math.ceil(root.iconSize * root.magnification * 1.25),
-                                                        Math.ceil(root.iconSize * root.magnification * 1.25))
+                                    sourceSize: cell.fboTexBase
+                                    fillMode: Image.PreserveAspectFit
+                                    asynchronous: true
+                                }
+                                // The picture iconFx draws. MultiEffect grabs an aspect-fitted Image at that Image's item size, so grabbing
+                                // `img` (51 px at rest) threw most of the decoded icon away. This one has the full render size (same decode).
+                                Image {
+                                    id: art
+                                    visible: false
+                                    width: cell.fboBase
+                                    height: width
+                                    source: img.source
+                                    sourceSize: img.sourceSize
                                     fillMode: Image.PreserveAspectFit
                                     smooth: true
-                                    mipmap: true
                                     asynchronous: true
                                 }
                                 MultiEffect {
                                     id: iconFx
                                     visible: !cell.isSep && !cell.thumbReady
                                     z: 1
-                                        source: img
+                                        source: art
                                         // fixed render size + scale transform instead of a size that follows the
                                         // magnification (renders at the sharpest size the icon ever needs)
                                         width: cell.fboBase

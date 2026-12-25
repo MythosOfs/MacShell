@@ -61,9 +61,16 @@ Canvas {
     onWidthChanged: scheduleAnalysis()
     onHeightChanged: scheduleAnalysis()
     Component.onCompleted: scheduleAnalysis()
+    // drawImage() draws nothing until the Canvas has loaded its own copy of the picture (asynchronously, even though `icon` is
+    // Ready): analyse only then, otherwise every icon keeps the defaults (small, on a grey tile)
+    onImageLoaded: { pendingKey = ""; scheduleAnalysis(); }
     onPaint: {
         if (!visible || !available || !ready || width <= 0 || height <= 0) return;
         if (iconKey !== "" && paintedKey === iconKey) return;
+        if (!isImageLoaded(icon.source)) {
+            loadImage(icon.source);
+            if (!isImageLoaded(icon.source)) return;
+        }
         paintedKey = iconKey;
         pendingKey = "";
         var N = 32;
@@ -90,7 +97,12 @@ Canvas {
         var squareish = Math.abs(bw - bh) <= 2;
         art = Math.max(bw, bh) / N;
         aspect = Math.min(bw, bh) / Math.max(bw, bh);
-        proper = squareish && fill >= 0.90 && fill <= 0.985 && corner < 100;
+        // a real tile has straight sides: a quarter in from each corner it still reaches the edge. A tapered picture (the Trash) does not
+        var qx = bw >> 2, qy = bh >> 2;
+        var straight = [[x0 + 1, y0 + qy], [x1 - 1, y0 + qy], [x0 + 1, y1 - qy], [x1 - 1, y1 - qy],
+                        [x0 + qx, y0 + 1], [x1 - qx, y0 + 1], [x0 + qx, y1 - 1], [x1 - qx, y1 - 1]]
+            .every(function(q) { return d[(q[1] * N + q[0]) * 4 + 3] >= 64; });
+        proper = squareish && fill >= 0.90 && fill <= 0.985 && corner < 100 && straight;
         square = squareish && fill > 0.985 && corner >= 100 && bw >= 0.9 * N;
         var useEdge = fill >= 0.7;
         var cnt = {};

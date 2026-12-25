@@ -40,7 +40,8 @@ void main()
     float w = 1.2 * max(soft, 0.1);
     float m = 1.0 - smoothstep(-(w + 0.4) * px, -0.4 * px, d);
     if (m <= 0.0) { fragColor = vec4(0.0); return; }
-    vec4 c = texture(source, qt_TexCoord0);
+    // half a mip level sharper: at rest the icon is shown at about half its texture size, where plain trilinear looks soft
+    vec4 c = texture(source, qt_TexCoord0, -0.5);
     if (fillCorner > 0.5 && c.a < 0.999) {
         vec4 f = texture(source, qt_TexCoord0 + (vec2(0.5) - qt_TexCoord0) * 0.2);
         if (f.a > 0.9) c = c + (1.0 - c.a) * vec4(f.rgb / f.a, 1.0);

@@ -313,6 +313,9 @@ t("PERF-003 the icon cell's offscreen buffers no longer follow the magnification
     const iconFx = block(cell, "MultiEffect {\n                                    id: iconFx");
     assert.match(iconFx, /width: cell\.fboBase/, "fixed render size");
     assert.match(iconFx, /height: cell\.fboBase/);
+    // MultiEffect grabs its source at the source item's size: `img` (51 px at rest) would be blown up to fboBase and look blurred
+    assert.match(iconFx, /source: art\b/, "drawn from the full-size copy");
+    assert.match(block(cell, "Image {\n                                    id: art"), /width: cell\.fboBase/);
     assert.match(iconFx, /scale: img\.width \/ Math\.max\(1, cell\.fboBase\)/, "magnified with a scale transform");
     assert.doesNotMatch(iconFx, /anchors\.fill: img/, "no longer sized by the icon");
     assert.doesNotMatch(cell, /id: tileMask/);
