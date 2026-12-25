@@ -76,7 +76,10 @@ Scope {
         barCtx.shotRunNext();
     }
     function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", "Screenshot failed", "The screen could not be captured"]); }
-    property var shotNames: []          // the outputs whose snapshot is ready: each gets its picker on its own
+    property var shotReady: []          // the outputs whose snapshot is ready
+    property var shotNames: []          // the outputs that show their picker, each as soon as its own snapshot is ready
+    property bool shotHold: false       // an area is being selected: a new picker would take the pointer and end the drag
+    onShotHoldChanged: if (!shotHold) shotNames = shotReady
     property var shotSnaps: []          // the grims still running, one per output
     function shotStart() {
         if (barCtx.shotOpen) { shotClose(); return; }
@@ -85,6 +88,8 @@ Scope {
         if (scr.length === 0) return;
         barCtx.shotBusy = true;
         barCtx.shotId++;
+        shotReady = [];
+        shotHold = false;
         shotNames = [];
         for (var i = 0; i < scr.length; i++)
             snaps.push(shotSnap.createObject(barCtx, { output: scr[i].name, file: barCtx.shotTmp + "/macshot-" + barCtx.shotId + "-" + scr[i].name + ".ppm" }));
@@ -106,7 +111,8 @@ Scope {
         }
         shotSnaps = shotSnaps.filter(o => o !== p);
         if (ok) {
-            shotNames = shotNames.concat([p.output]);
+            shotReady = shotReady.concat([p.output]);
+            if (!shotHold) shotNames = shotReady;
             barCtx.shotBusy = false;
             barCtx.shotOpen = true;
         } else if (shotSnaps.length === 0 && !barCtx.shotOpen) { shotClose(); shotFailed(); }
@@ -152,6 +158,8 @@ Scope {
             property bool dragging: false
             property bool grabbing: false
             readonly property bool hasSel: selW > 1 && selH > 1
+            readonly property bool selecting: dragging || grabbing
+            onSelectingChanged: shotHold = selecting
 
             function capture(x, y, w, h) {
                 if (grabbing) return;
@@ -289,9 +297,9 @@ Scope {
                     }
                     onReleased: m => {
                         if (!shw.dragging) return;
-                        shw.dragging = false;
                         if (shw.selW >= 4 && shw.selH >= 4) shw.capture(shw.selX, shw.selY, shw.selW, shw.selH);
                         else { shw.selW = 0; shw.selH = 0; }
+                        shw.dragging = false;
                     }
                 }
             }

@@ -142,6 +142,14 @@ class PickerTest(ShotCase):
         self.assertIn("macshot-2-DP-1.ppm", self.ppms())
         self.assertFalse([p for p in self.ppms() if p.startswith("macshot-1-")])
 
+    def test_late_picker_waits_until_the_selection_ends(self):
+        self.two_screens()
+        self.box.stub("grim", 'case "$*" in *DP-2*) sleep 0.8;; esac; for f; do :; done; printf PPM > "$f"')
+        out = self.box.bar("var b = bar.screenshotBackend(); bar.shotStart(); when(() => bar.shotOpen, () => { b.shotHold = true;"
+                           " when(() => b.shotSnaps.length === 0, () => { var held = b.shotNames; b.shotHold = false;"
+                           " done({ held: held, after: b.shotNames }); }); });")
+        self.assertEqual(out, {"held": ["DP-1"], "after": ["DP-1", "DP-2"]})
+
     def test_leftovers_of_a_crashed_shell_are_removed(self):
         self.two_screens()
         (self.box.runtime / "macshot-7-DP-1.ppm").write_text("old")
