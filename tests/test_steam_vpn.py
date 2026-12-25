@@ -17,6 +17,22 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "MacShell" / "assets" / "steam-vpn.py"
 
+PANE = ROOT / "MacShell" / "SteamVpnExceptions.qml"
+# Runs the pane's own apply() on a list of helper answers [[command, stdout], …] and prints [error, usable] after each
+PANE_JS = r"""
+const src = require("fs").readFileSync(process.argv[1], "utf8");
+const usable = src.match(/property bool usable: (.*)/)[1];
+const body = src.match(/function apply\(text\) \{\n([\s\S]*?)\n    \}\n/)[1];
+const pane = { queue: [], games: [], info: {}, error: "", detail: "", switchFailed: false, loaded: false, proc: {} };
+Object.defineProperty(pane, "usable", { get: new Function("with (this) { return " + usable + " }") });
+const apply = new Function("text", "with (this) {" + body + "}");
+console.log(JSON.stringify(JSON.parse(process.argv[2]).map(([cmd, text]) => {
+    pane.proc.command = ["helper", cmd];
+    apply.call(pane, text);
+    return [pane.error, pane.usable];
+})));
+"""
+
 SYSTEMCTL = """#!/bin/sh
 echo "$*" >> "$FAKE/systemctl.log"
 case "$2" in
@@ -86,6 +102,26 @@ class SteamVpn(unittest.TestCase):
     @staticmethod
     def enabled(d):
         return [g["appid"] for g in d["games"] if g["enabled"]]
+
+    # ── error line of the settings pane ──
+    @unittest.skipUnless(shutil.which("node"), "node missing")
+    def test_pane_keeps_a_failed_switch_readable_but_never_gets_stuck(self):
+        def answers(*steps):
+            texts = [[cmd, "" if err is None else json.dumps({"error": err, "detail": "", "games": []})] for cmd, err in steps]
+            r = subprocess.run(["node", "-e", PANE_JS, str(PANE), json.dumps(texts)], capture_output=True, text=True, timeout=30)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            return json.loads(r.stdout)[-1]
+        ok = ("list", "")
+        for err in ("service", "unknown-game"):
+            self.assertEqual(answers(("set", err), ok, ok), [err, True])
+            self.assertEqual(answers(("set", err), ok, ("set", "")), ["", True])
+            self.assertEqual(answers(("list", err), ok), ["", True])
+            for cmd in ("list", "set"):         # None: the helper died without an answer
+                self.assertEqual(answers(("set", err), (cmd, None)), ["helper", False])
+                self.assertEqual(answers(("set", err), (cmd, None), ok), ["", True])
+        for err in ("no-steam", "no-bypass"):
+            self.assertEqual(answers(("set", err)), [err, False])
+            self.assertEqual(answers(("set", err), ok), ["", True])
 
     # ── library ──
     def test_lists_games_of_all_libraries_without_tools(self):

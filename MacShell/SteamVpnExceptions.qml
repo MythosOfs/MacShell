@@ -61,7 +61,7 @@ Column {
         var d = null;
         try { d = JSON.parse(text); } catch (e) {}
         loaded = true;
-        if (!d || !Array.isArray(d.games)) { error = "helper"; return; }
+        if (!d || !Array.isArray(d.games)) { error = "helper"; switchFailed = false; return; }
         var byId = {};
         d.games.forEach(function (g) { byId[g.appid] = g; });
         var same = d.games.length === games.length && games.every(function (g) { return byId[g.appid] !== undefined; });
@@ -72,7 +72,7 @@ Column {
         if (isSwitch || d.error !== "" || !switchFailed) {
             error = d.error;
             detail = d.detail;
-            switchFailed = isSwitch && d.error !== "";
+            switchFailed = isSwitch && d.error !== "" && usable;    // the others hide the switches, so a good refresh must clear them
         }
     }
 
