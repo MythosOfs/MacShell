@@ -28,7 +28,7 @@ Item {
         clockWinVisible: !!(clk && clk.winVisible),
         discordInCall: !!(barRef.discordState && barRef.discordState.inCall),
         discordMuted: !!(barRef.discordState && barRef.discordState.muted),
-        discordDeaf: !!(barRef.discordState && barRef.discordState.deaf)
+        discordDeaf: !!(barRef.discordState && barRef.discordState.deafened)
     }) : []
     ListModel { id: liveActModel }
     onActivitiesChanged: barRef.syncLiveActs(liveActModel, activities)
@@ -36,6 +36,16 @@ Item {
     readonly property bool shown: activities.length > 0
     width: shown ? (liveActRow.implicitWidth + 6) : 0
     height: 28
+
+    // One slow beat for every pill: a running QML animation would draw the whole bar at the monitor's refresh rate.
+    // Only while a pulsing pill is on screen (not hidden, not auto-hidden, not tucked in a closed overflow shelf, not
+    // behind a fullscreen window, not in Game Mode).
+    readonly property int beatMs: 175
+    property int beat: 0
+    readonly property bool beating: visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && !barRef.reduceMotion && !barRef.gaming && !(win.modelData ? barRef.screenFullscreen[win.modelData.name] : false) && activities.some(a => a.pulse)
+    Timer { interval: liveActBtn.beatMs; repeat: true; running: liveActBtn.beating; onTriggered: liveActBtn.beat++ }
+    // 0 → 1 → 0 over periodMs
+    function swing(periodMs, phase) { return 1 - Math.abs(2 * ((beat * beatMs / periodMs + phase) % 1) - 1); }
 
     Row {
         id: liveActRow
@@ -51,9 +61,7 @@ Item {
                 required property bool actPulse
                 required property string actAction
                 required property string actStop
-                // Only animate while this pill is actually visible on screen (not hidden,
-                // not auto-hidden, not tucked in a closed overflow shelf, not in Game Mode).
-                readonly property bool animActive: visible && liveActBtn.visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && actPulse && !barRef.reduceMotion && !barRef.gaming
+                readonly property bool animActive: liveActBtn.beating && actPulse
                 height: 20; radius: 10
                 width: actContent.implicitWidth + 14
                 color: Qt.rgba(Qt.color(actColor).r, Qt.color(actColor).g, Qt.color(actColor).b, 0.24)
@@ -63,27 +71,21 @@ Item {
                     id: actContent
                     anchors.centerIn: parent
                     spacing: 5
-                    Row {
+                    Item {       // no Row: laying it out again on every beat would cost a second frame
                         id: actWaveRow
                         visible: actPill.actKind === "wave"
                         anchors.verticalCenter: parent.verticalCenter
-                        spacing: 2
+                        width: 10; height: 12
                         Repeater {
                             model: [7, 12, 8]
                             Rectangle {
                                 id: actWaveBar
                                 required property int modelData
                                 required property int index
-                                width: 2; radius: 1
-                                height: modelData
+                                x: index * 4; width: 2; radius: 1
+                                height: actPill.animActive ? 4 + Math.round(8 * liveActBtn.swing(800 + index * 160, index * 0.3)) : modelData
                                 anchors.verticalCenter: parent.verticalCenter
                                 color: barBpal.fg       // the pill is already tinted in actColor; bars in it would vanish
-                                SequentialAnimation on height {
-                                    running: actWaveBar.visible && actWaveRow.visible && actPill.animActive
-                                    loops: Animation.Infinite
-                                    NumberAnimation { from: 4; to: 12; duration: 380 + index * 90 }
-                                    NumberAnimation { from: 12; to: 5; duration: 420 + index * 70 }
-                                }
                             }
                         }
                     }
@@ -93,12 +95,7 @@ Item {
                         width: 6; height: 6; radius: 3
                         anchors.verticalCenter: parent.verticalCenter
                         color: actPill.actColor
-                        SequentialAnimation on opacity {
-                            running: actPulseDot.visible && actPill.animActive
-                            loops: Animation.Infinite
-                            NumberAnimation { from: 1.0; to: 0.35; duration: 700 }
-                            NumberAnimation { from: 0.35; to: 1.0; duration: 700 }
-                        }
+                        opacity: actPill.animActive ? 1 - 0.65 * liveActBtn.swing(1400, 0) : 1
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter

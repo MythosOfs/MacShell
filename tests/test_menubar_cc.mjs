@@ -139,6 +139,13 @@ assert.equal(acts[1].text, "2:05");
 assert.equal(acts[2].text, "0:42");
 assert.equal(acts[3].text, "Muted");
 assert.equal(MB.buildLiveActivities({}).length, 0);
+// the pill reads the field names that MacBar's discordState really has
+const pillSrc = readFileSync(new URL("../MacShell/BarLiveActivities.qml", import.meta.url), "utf8");
+const discordOpts = pillSrc.match(/discordInCall:[\s\S]*?(?=\n\s*\}\) : \[\])/)[0];
+const discordPill = (st) => MB.buildLiveActivities(new Function("barRef", `return { ${discordOpts} };`)({ discordState: st }))[0];
+const callState = { running: true, inCall: true, muted: false, deafened: false };
+assert.deepEqual([discordPill(callState).text, discordPill(callState).pulse], ["Call", true]);
+assert.deepEqual([discordPill({ ...callState, deafened: true }).text, discordPill({ ...callState, deafened: true }).pulse], ["Deaf", false]);
 
 // ── In-process screen coverage (replaces hyprctl shell polling) ──
 const cov = MB.computeScreenCoverage(

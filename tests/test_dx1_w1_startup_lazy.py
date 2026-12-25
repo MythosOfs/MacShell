@@ -218,18 +218,89 @@ class DockGlassCountTests(unittest.TestCase):
 
 
 
-def run_qml(src: str, tag: str) -> str:
-    """Run a QtQml harness offscreen (no window, no compositor) and return what it logged after `tag `."""
+def run_qml(src: str, tag: str, app: str = "gui") -> str:
+    """Run a QML harness offscreen (no compositor) and return what it logged after `tag `."""
     with tempfile.TemporaryDirectory() as td:
         qml = Path(td) / "harness.qml"
         qml.write_text(src, encoding="utf-8")
         env = {"PATH": "/usr/bin:/bin", "HOME": td, "QT_QPA_PLATFORM": "offscreen", "QML_DISABLE_DISK_CACHE": "1",
-               "QT_FORCE_STDERR_LOGGING": "1"}
-        r = subprocess.run([str(QML_TOOL), "-a", "gui", str(qml)], capture_output=True, text=True, timeout=60, env=env)
+               "QT_FORCE_STDERR_LOGGING": "1", "QT_QUICK_BACKEND": "software"}
+        r = subprocess.run([str(QML_TOOL), "-a", app, str(qml)], capture_output=True, text=True, timeout=60, env=env)
     found = re.search(r"%s ([^\n]*)" % tag, r.stderr)
     if not found:
         raise AssertionError(f"harness printed no {tag} line (rc={r.returncode}): {r.stderr[-2000:]}")
     return found.group(1).strip()
+
+
+# The shipped pill in an offscreen window; `ACT` logs, per state, the frames drawn in 2 s and the pill's text.
+LIVE_ACT_HARNESS = """import QtQuick
+import QtQuick.Window
+import "%(macshell)s"
+Window {
+    id: win
+    visible: true; width: 300; height: 40
+    property int frames: 0
+    onFrameSwapped: frames++
+    property bool barShown: true
+    property var modelData: ({ name: "DP-1" })
+    Item { id: uiItem; property string pop: "" }
+    Item { id: right; property var over: ({}) }
+    QtObject {
+        id: bar
+        property var hub: null
+        property bool liveActivities: true
+        property bool recording: false
+        property bool recRun: false
+        property int recSecs: 0
+        property bool txRecording: false
+        property bool txBusy: false
+        property string txState: ""
+        property int txSecs: 0
+        property string txSource: ""
+        property bool txEnabled: false
+        property bool reduceMotion: false
+        property bool gaming: false
+        property var screenFullscreen: ({})
+        property var discordState: ({ running: true, inCall: true, muted: false, deafened: false })
+        function fontForWeight(w, f) { return f; }
+        function syncLiveActs(model, list) {
+            model.clear();
+            for (const a of list) model.append({ actKind: a.kind, actText: a.text, actColor: a.color, actPulse: !!a.pulse,
+                                                 actAction: a.action, actStop: a.stopAction || "" });
+        }
+    }
+    BarLiveActivities { id: pill; barRef: bar; ui: uiItem; rightRow: right; win: win; barBpal: ({ fg: "#ffffff", fam: "Sans" }) }
+    property var log: []
+    property int at: -1
+    readonly property var states: [
+        ["call", () => {}],
+        ["fullscreen", () => { bar.screenFullscreen = { "DP-1": true }; }],
+        ["other-fullscreen", () => { bar.screenFullscreen = { "DP-2": true }; }],
+        ["wave", () => { bar.discordState = {}; bar.txRecording = true; }],
+        ["deaf", () => { bar.txRecording = false; bar.discordState = { running: true, inCall: true, muted: false, deafened: true }; }],
+    ]
+    function next() {
+        if (at >= 0) log.push(states[at][0] + "=" + frames + "=" + pill.activities[0].text);
+        if (++at >= states.length) { console.log("ACT " + log.join(" ")); Qt.quit(); return; }
+        states[at][1]();
+        settle.restart();
+    }
+    Timer { id: settle; interval: 300; running: true; onTriggered: { if (win.at < 0) { win.next(); return; } win.frames = 0; count.restart(); } }
+    Timer { id: count; interval: 2000; onTriggered: win.next() }
+}
+"""
+
+
+class LiveActivityFrameRateTests(unittest.TestCase):
+    def test_pulsing_pill_draws_at_most_8_frames_a_second_and_none_in_fullscreen_or_deafened(self):
+        out = run_qml(LIVE_ACT_HARNESS % {"macshell": QML.as_uri()}, "ACT", "widget")
+        got = {name: (int(frames), text) for name, frames, text in (e.split("=") for e in out.split())}
+        for state in ("call", "other-fullscreen", "wave"):
+            self.assertGreaterEqual(got[state][0], 6, f"{state}: the pill no longer pulses: {out}")
+            self.assertLessEqual(got[state][0], 16, f"{state}: more than 8 frames/s: {out}")
+        self.assertEqual(got["call"][1], "Call")
+        self.assertEqual(got["fullscreen"][0], 0, out)
+        self.assertEqual(got["deaf"], (0, "Deaf"), out)
 
 
 def block(src: str, start: str, file: str) -> str:

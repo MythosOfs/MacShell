@@ -427,9 +427,7 @@ test("R2-PERF-005: MacBar connects to shell.qml central hub (0 idle screencast w
 test("R2-PERF-004: all infinite animations in MacBar.qml and LiveTranscribePopover.qml are strictly gated on visibility & activity", () => {
     // Extract every SequentialAnimation block with loops: Animation.Infinite in both files
     for (const [label, src] of [["MacBar.qml", barSrc], ["LiveTranscribePopover.qml", txSrc]]) {
-        const matches = [...src.matchAll(/SequentialAnimation\s+on\s+\w+\s*\{([\s\S]*?)\n\s*\}/g)];
-        assert.ok(matches.length > 0, `${label}: expected SequentialAnimation blocks`);
-        for (const m of matches) {
+        for (const m of src.matchAll(/SequentialAnimation\s+on\s+\w+\s*\{([\s\S]*?)\n\s*\}/g)) {
             if (!m[1].includes("Animation.Infinite")) continue;
             const runLine = m[1].match(/running:\s*([^\n]+)/);
             assert.ok(runLine, `${label}: infinite animation must declare running:`);
@@ -437,57 +435,53 @@ test("R2-PERF-004: all infinite animations in MacBar.qml and LiveTranscribePopov
         }
     }
 
-    // Evaluate real actPill.animActive + wave/dot running expressions from MacBar.qml
-    const animActiveExpr = barSrc.match(/readonly property bool animActive:\s*([^\n]+)/)?.[1];
-    assert.ok(animActiveExpr, "MacBar.qml actPill must define animActive");
-    const waveRunExpr = barSrc.match(/id:\s*actWaveBar[\s\S]*?SequentialAnimation on height \{\s*\n\s*running:\s*([^\n]+)/)?.[1];
-    const dotRunExpr = barSrc.match(/id:\s*actPulseDot[\s\S]*?SequentialAnimation on opacity \{\s*\n\s*running:\s*([^\n]+)/)?.[1];
-    assert.ok(waveRunExpr && dotRunExpr, "MacBar.qml actPill wave/dot running expressions found");
+    // The Live Activities pills share one slow Timer: any QML animation there draws the bar at the monitor's refresh rate
+    const actSrc = readFileSync(new URL("../MacShell/BarLiveActivities.qml", import.meta.url), "utf8");
+    assert.doesNotMatch(actSrc, /\bBehavior\b|Animation\b|Animator\b/, "BarLiveActivities.qml must not animate");
+    assert.match(actSrc, /Timer \{ interval: liveActBtn\.beatMs; repeat: true; running: liveActBtn\.beating;/);
+    assert.ok(Number(actSrc.match(/property int beatMs:\s*(\d+)/)?.[1]) >= 125, "at most 8 beats a second");
+    const beatingExpr = actSrc.match(/readonly property bool beating:\s*([^\n]+)/)?.[1];
+    const animActiveExpr = actSrc.match(/readonly property bool animActive:\s*([^\n]+)/)?.[1];
+    assert.ok(beatingExpr && animActiveExpr, "beating and animActive found");
 
     const evalAct = (over = {}) => {
         const st = {
             visible: true,
-            actKind: "wave",
+            activities: [{ pulse: false }, { pulse: true }],
             actPulse: true,
-            liveActBtn: { visible: true },
-            win: { visible: true, barShown: true },
+            win: { visible: true, barShown: true, modelData: { name: "DP-1" } },
             rightRow: { over: { liveActivity: false } },
-            overflowPop: { shown: false },
-            root: { reduceMotion: false, gaming: false },
+            ui: { pop: "" },
+            barRef: { reduceMotion: false, gaming: false, screenFullscreen: {} },
             ...over,
         };
-        const actWaveRow = { visible: st.actKind === "wave" && st.visible };
-        const actWaveBar = { visible: actWaveRow.visible };
-        const actPulseDot = { visible: st.actKind !== "wave" && st.visible };
-        const ui = { pop: st.overflowPop.shown ? "overflow" : "" };
-        const animActive = new Function("visible", "actPulse", "liveActBtn", "win", "rightRow", "overflowPop", "root", "barRef", "ui",
-            `return !!(${animActiveExpr});`)(st.visible, st.actPulse, st.liveActBtn, st.win, st.rightRow, st.overflowPop, st.root, st.root, ui);
-        const actPill = { animActive };
-        const wave = new Function("actWaveBar", "actWaveRow", "actPill", `return !!(${waveRunExpr});`)(actWaveBar, actWaveRow, actPill);
-        const dot = new Function("actPulseDot", "actPill", `return !!(${dotRunExpr});`)(actPulseDot, actPill);
-        return { animActive, wave, dot };
+        const beating = new Function("visible", "activities", "win", "rightRow", "barRef", "ui",
+            `return !!(${beatingExpr});`)(st.visible, st.activities, st.win, st.rightRow, st.barRef, st.ui);
+        const animActive = new Function("liveActBtn", "actPulse", `return !!(${animActiveExpr});`)({ beating }, st.actPulse);
+        return { beating, animActive };
     };
+    const on = { beating: true, animActive: true }, off = { beating: false, animActive: false };
+    const bar = { reduceMotion: false, gaming: false, screenFullscreen: {} };
 
-    // Active wave pill: only wave animates, dot stays off
-    assert.deepEqual(evalAct({ actKind: "wave" }), { animActive: true, wave: true, dot: false });
-    // Active non-wave pulsing pill: only dot animates, wave stays off
-    assert.deepEqual(evalAct({ actKind: "record" }), { animActive: true, wave: false, dot: true });
-    // Idle / hidden / occluded / overflowed-closed / reduceMotion / gaming -> 0 animations running
+    assert.deepEqual(evalAct(), on);
+    // a pill that does not pulse stays still next to one that does
+    assert.deepEqual(evalAct({ actPulse: false }), { beating: true, animActive: false });
+    // Idle / hidden / occluded / overflowed-closed / reduceMotion / gaming / fullscreen -> no beat
     for (const [desc, over] of [
-        ["idle (actPulse=false)", { actPulse: false }],
-        ["pill invisible", { visible: false }],
-        ["liveActBtn invisible", { liveActBtn: { visible: false } }],
-        ["window invisible", { win: { visible: false, barShown: true } }],
-        ["bar auto-hidden", { win: { visible: true, barShown: false } }],
-        ["overflowed with closed overflowPop", { rightRow: { over: { liveActivity: true } }, overflowPop: { shown: false } }],
-        ["reduceMotion", { root: { reduceMotion: true, gaming: false } }],
-        ["gaming mode", { root: { reduceMotion: false, gaming: true } }],
+        ["idle (no pulsing activity)", { activities: [{ pulse: false }], actPulse: false }],
+        ["liveActBtn invisible", { visible: false }],
+        ["window invisible", { win: { visible: false, barShown: true, modelData: { name: "DP-1" } } }],
+        ["bar auto-hidden", { win: { visible: true, barShown: false, modelData: { name: "DP-1" } } }],
+        ["overflowed with closed overflowPop", { rightRow: { over: { liveActivity: true } } }],
+        ["reduceMotion", { barRef: { ...bar, reduceMotion: true } }],
+        ["gaming mode", { barRef: { ...bar, gaming: true } }],
+        ["fullscreen window on this screen", { barRef: { ...bar, screenFullscreen: { "DP-1": true } } }],
     ]) {
-        const r = evalAct(over);
-        assert.deepEqual(r, { animActive: false, wave: false, dot: false }, `MacBar ${desc}: 0 animations must run`);
+        assert.deepEqual(evalAct(over), off, `MacBar ${desc}: the pill must stand still`);
     }
-    // Overflowed with open overflowPop -> allowed to animate
-    assert.equal(evalAct({ rightRow: { over: { liveActivity: true } }, overflowPop: { shown: true } }).wave, true);
+    // Overflowed with open overflowPop, or fullscreen on another screen only -> allowed to pulse
+    assert.deepEqual(evalAct({ rightRow: { over: { liveActivity: true } }, ui: { pop: "overflow" } }), on);
+    assert.deepEqual(evalAct({ barRef: { ...bar, screenFullscreen: { "DP-1": false, "DP-2": true } } }), on);
 
     // Evaluate real LiveTranscribePopover.qml running expression
     const txRunExpr = txSrc.match(/id:\s*txBar[\s\S]*?SequentialAnimation on height \{\s*\n\s*running:\s*([^\n]+)/)?.[1];
