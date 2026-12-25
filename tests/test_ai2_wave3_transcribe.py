@@ -757,8 +757,11 @@ class NativeSttFallbackTests(unittest.TestCase):
                 "@transcribe-cpp" / "linux-x64-cpu-vulkan" / "libtranscribe.so"
             foreign.parent.mkdir(parents=True)
             foreign.write_bytes(b"ELF")
+            # HOME is read at import: without this a library installed in the real ~/.local/lib/macshell-stt is found
+            fake_home = mock.patch.dict(lt.discover_transcribe_lib.__globals__, {"HOME": str(root)})
             with (
-                mock.patch.dict(os.environ, {"HOME": str(root), "MACSHELL_TRANSCRIBE_LIB": ""}),
+                fake_home,
+                mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": ""}),
                 mock.patch("ctypes.util.find_library", return_value=None),
             ):
                 self.assertEqual(lt.discover_transcribe_lib(str(cli)), "")
@@ -767,6 +770,7 @@ class NativeSttFallbackTests(unittest.TestCase):
             beside = lib_dir / "libtranscribe.so"
             beside.write_bytes(b"ELF")
             with (
+                fake_home,
                 mock.patch.dict(os.environ, {"MACSHELL_TRANSCRIBE_LIB": ""}),
                 mock.patch("ctypes.util.find_library", return_value=None),
             ):
