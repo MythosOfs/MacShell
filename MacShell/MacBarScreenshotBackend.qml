@@ -76,32 +76,52 @@ Scope {
         barCtx.shotRunNext();
     }
     function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", "Screenshot failed", "The screen could not be captured"]); }
-    property var shotNames: []          // the outputs that delivered a snapshot
+    property var shotNames: []          // the outputs whose snapshot is ready: each gets its picker on its own
+    property var shotSnaps: []          // the grims still running, one per output
     function shotStart() {
         if (barCtx.shotOpen) { shotClose(); return; }
         if (barCtx.shotBusy) return;
-        var scr = Quickshell.screens, names = [];
-        for (var i = 0; i < scr.length; i++) names.push(scr[i].name);
-        if (names.length === 0) return;
+        var scr = Quickshell.screens, snaps = [];
+        if (scr.length === 0) return;
         barCtx.shotBusy = true;
         barCtx.shotId++;
-        shotSnap.command = ["sh", "-c",
-            "d=\"$1\"; i=\"$2\"; shift 2; mkdir -p -m 700 -- \"$d\" || exit 1; for n in \"$@\"; do timeout 10 grim -t ppm -o \"$n\" \"$d/macshot-$i-$n.ppm\" & done; wait; "
-            + "for n in \"$@\"; do [ ! -s \"$d/macshot-$i-$n.ppm\" ] || printf '%s\\n' \"$n\"; done", "sh", barCtx.shotTmp, String(barCtx.shotId)].concat(names);
-        shotSnap.running = true;
+        shotNames = [];
+        for (var i = 0; i < scr.length; i++)
+            snaps.push(shotSnap.createObject(barCtx, { output: scr[i].name, file: barCtx.shotTmp + "/macshot-" + barCtx.shotId + "-" + scr[i].name + ".ppm" }));
+        shotSnaps = snaps;
     }
     function shotClose() {
+        var late = shotSnaps;
+        shotSnaps = [];                  // whatever these still report is stale
+        late.forEach(p => p.running = false);
         barCtx.shotOpen = false;
-        Quickshell.execDetached(["sh", "-c", "rm -f \"$1\"/macshot-*.ppm", "sh", barCtx.shotTmp]);
+        barCtx.shotBusy = false;
+        // only this shot's files: the next one may already be writing its own
+        Quickshell.execDetached(["sh", "-c", "rm -f -- \"$1/macshot-$2-\"*.ppm", "sh", barCtx.shotTmp, String(barCtx.shotId)]);
     }
-    Process {
-        id: shotSnap
-        stdout: StdioCollector { id: shotSnapOut }
-        onExited: {
+    function shotSnapDone(p, ok) {
+        if (shotSnaps.indexOf(p) < 0) {  // closed meanwhile: it may have written its file after shotClose cleaned up
+            Quickshell.execDetached(["rm", "-f", "--", p.file]);
+            return;
+        }
+        shotSnaps = shotSnaps.filter(o => o !== p);
+        if (ok) {
+            shotNames = shotNames.concat([p.output]);
             barCtx.shotBusy = false;
-            shotNames = shotSnapOut.text.split("\n").filter(n => n !== "");
-            if (shotNames.length > 0) barCtx.shotOpen = true;
-            else { barCtx.shotClose(); shotFailed(); }
+            barCtx.shotOpen = true;
+        } else if (shotSnaps.length === 0 && !barCtx.shotOpen) { shotClose(); shotFailed(); }
+    }
+    Component {
+        id: shotSnap
+        Process {
+            id: snapProc
+            property string output
+            property string file
+            // the rm drops what a crashed shell left behind for this output; exec, so that stopping it reaches timeout and grim
+            command: ["sh", "-c", "mkdir -p -m 700 -- \"$1\" && rm -f -- \"$1\"/macshot-[0-9]*-\"$2\".ppm; exec timeout -k 1 2 grim -t ppm -o \"$2\" \"$3\"",
+                "sh", barCtx.shotTmp, output, file]
+            running: true
+            onExited: code => { shotSnapDone(snapProc, code === 0); snapProc.destroy(); }
         }
     }
     // the region picker: every output frozen and dimmed, a drag selects the area

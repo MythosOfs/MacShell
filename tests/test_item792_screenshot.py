@@ -103,6 +103,51 @@ class PickerTest(ShotCase):
         self.assertEqual(len(told), 1, told)
         self.assertIn("Screenshot failed", told[0])
 
+    # DP-2 hangs for 10 s; stopped, it still delivers its file 0.3 s later, like a grim that was just finishing
+    SLOW = ('case "$*" in *DP-2*) trap \'sleep 0.3; for f; do :; done; printf LATE > "$f"; echo late >> "$0.late"; exit 0\' TERM;'
+            ' sleep 10 & wait;; esac; for f; do :; done; printf PPM > "$f"')
+    STATE = "({ open: bar.shotOpen, busy: bar.shotBusy, names: bar.screenshotBackend().shotNames })"
+
+    def ppms(self):
+        return sorted(p.name for p in self.box.runtime.glob("macshot-*.ppm"))
+
+    def test_hanging_output_does_not_delay_the_other_and_is_given_up(self):
+        self.two_screens()
+        self.box.stub("grim", 'case "$*" in *DP-2*) exec sleep 10;; esac; for f; do :; done; printf PPM > "$f"')
+        out = self.box.bar("var t0 = Date.now(); bar.shotStart(); when(() => bar.shotOpen, () => { var ms = Date.now() - t0;"
+                           f" after(3500, () => {{ var s = {self.STATE}; s.ms = ms;"
+                           " s.running = bar.screenshotBackend().shotSnaps.length; done(s); }); });")
+        self.assertLess(out.pop("ms"), 1000)
+        self.assertEqual(out, {"open": True, "busy": False, "names": ["DP-1"], "running": 0})
+
+    def test_close_while_an_output_hangs_stays_closed_and_leaves_no_file(self):
+        self.two_screens()
+        self.box.stub("grim", self.SLOW)
+        out = self.box.bar("bar.shotStart(); when(() => bar.shotOpen, () => { bar.shotClose(); var reopened = false;"
+                           " bar.shotOpenChanged.connect(() => { reopened = true; });"
+                           f" after(3000, () => {{ var s = {self.STATE}; s.reopened = reopened; done(s); }}); }});")
+        self.assertEqual((out["open"], out["busy"], out["reopened"]), (False, False, False))
+        self.assertTrue((self.box.bin / "grim.late").exists(), "the hanging grim must have written its file after the close")
+        self.assertEqual(self.ppms(), [])
+        self.assertEqual(self.box.calls("notify-send"), [])
+
+    def test_next_press_after_closing_starts_at_once_and_keeps_its_files(self):
+        self.two_screens()
+        self.box.stub("grim", self.SLOW)
+        out = self.box.bar("bar.shotStart(); when(() => bar.shotOpen, () => { bar.shotStart(); var t0 = Date.now(); bar.shotStart();"
+                           " when(() => bar.shotOpen, () => { var ms = Date.now() - t0;"
+                           f" after(1000, () => {{ var s = {self.STATE}; s.ms = ms; done(s); }}); }}); }});")
+        self.assertLess(out.pop("ms"), 1000)
+        self.assertEqual(out, {"open": True, "busy": False, "names": ["DP-1"]})
+        self.assertIn("macshot-2-DP-1.ppm", self.ppms())
+        self.assertFalse([p for p in self.ppms() if p.startswith("macshot-1-")])
+
+    def test_leftovers_of_a_crashed_shell_are_removed(self):
+        self.two_screens()
+        (self.box.runtime / "macshot-7-DP-1.ppm").write_text("old")
+        self.start()
+        self.assertEqual(self.ppms(), ["macshot-1-DP-1.ppm", "macshot-1-DP-2.ppm"])
+
 
 if __name__ == "__main__":
     unittest.main()
