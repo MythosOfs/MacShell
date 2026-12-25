@@ -2736,7 +2736,7 @@ def s8_settings(ctx: Ctx, sc: Scenario):
         closed, _ = ctx.wait(lambda: ctx.layer(ns) is None, 4.0, 0.02)
         sc.check(f"the key bind event '{action}' opens and closes its panel", opened and closed, (bool(opened), bool(closed)))
     binds = set(re.findall(r'\bact\("([^"]+)"\)', (ROOT / "MacShell/macshell.lua").read_text() + (ROOT / "install.sh").read_text()))
-    known = set(re.findall(r'^        "([a-z]+ [a-z]+)": \(\) =>', (ROOT / "MacShell/ShellMain.qml").read_text(), re.M))
+    known = set(re.findall(r'^        "([a-z]+ [a-zA-Z]+)": \(\) =>', (ROOT / "MacShell/ShellMain.qml").read_text(), re.M))
     sc.check("the shell knows every key bind event", len(binds) >= 8 and binds <= known, sorted(binds - known))
 
 

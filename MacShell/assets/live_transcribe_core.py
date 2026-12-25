@@ -3483,12 +3483,15 @@ def ask_session(language: str = "auto", nano: bool = False, *, daemon: Daemon | 
     """
     import select
 
+    ac = _load("ai_core")
+
     def emit(kind: str, **fields: Any) -> None:
         _print({"type": kind, **fields})
         sys.stdout.flush()
 
     d = daemon or Daemon()
     wake_r, wake_w = os.pipe()
+    os.set_blocking(wake_r, False)
     os.set_blocking(wake_w, False)
     d._wake = lambda: os.write(wake_w, b"x")
     old_term = _signal().signal(_signal().SIGTERM, lambda *_: sys.exit(143))    # the microphone and the WAV must go
@@ -3512,7 +3515,7 @@ def ask_session(language: str = "auto", nano: bool = False, *, daemon: Daemon | 
                     return 0
                 stop = stop or b"stop" in lines
             if wake_r in ready:
-                os.read(wake_r, 4096)
+                ac.drain_nonblocking(wake_r)
             if stop and not stopping:
                 d.stop(background=True)
             st = d.status(avail={})
