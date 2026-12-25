@@ -1719,7 +1719,14 @@ Scope {
                     if (Math.abs(t - menuIconTop) > 0.05) menuIconTop = t;
                     if (menuTailX < 0) updateMenuTail();
                 }
-                FrameAnimation { running: ui.menuOpen && ui.menuCell !== null; onTriggered: ui.syncMenu() }
+                // every position and size between that icon and `ui`: re-read only when one of them changes, so an open menu over a
+                // resting Dock runs no code
+                function cellGeom(c) {
+                    var i = cellIcon(c);
+                    return i ? [i.x, i.y, c.x, c.y, c.dx, c.width, c.height, row.x, row.y, dock.x, dock.y, dock.width, dock.height, dock.scale] : null;
+                }
+                readonly property var menuGeom: cellGeom(menuOpen ? menuCell : null)
+                onMenuGeomChanged: syncMenu()
                 property real menuCx: 0
                 // the menu is as wide as its longest entry (measured here whenever a menu is built)
                 property real menuTextW: 0

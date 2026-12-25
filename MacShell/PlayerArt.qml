@@ -6,6 +6,9 @@ Item {
     id: art
     required property var wd
     property real r: 7
+    property int texSize: 400              // decoded cover size in px; tiny covers pass their own
+    property bool placeholder: true        // false: the owner draws its own while `ready` is false
+    readonly property bool ready: artImg.status === Image.Ready
 
     // ── idle placeholder look (the embossed music note, drawn live: no image file) ──
     property color idleBgTop: "#3b3b40"
@@ -24,13 +27,13 @@ Item {
         anchors.fill: parent
         radius: art.r
         visible: false
-        layer.enabled: art.visible && (idle.visible || artImg.status === Image.Ready)
+        layer.enabled: art.visible && (idle.visible || art.ready)
     }
     // placeholder (nothing playing / no artwork): the embossed music note on gray, built from a vector path + 3D shading
     Item {
         id: idle
         anchors.fill: parent
-        visible: artImg.status !== Image.Ready
+        visible: art.placeholder && !art.ready
         layer.enabled: visible
         layer.effect: MultiEffect { maskEnabled: true; maskSource: artMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
 
@@ -122,9 +125,9 @@ Item {
         source: art.wd.artSrc
         fillMode: Image.PreserveAspectCrop
         asynchronous: true
-        sourceSize.width: 400
-        sourceSize.height: 400
-        visible: status === Image.Ready
+        sourceSize.width: art.texSize
+        sourceSize.height: art.texSize
+        visible: art.ready
         layer.enabled: visible               // built together with the mask layer: a MultiEffect does not notice one that is switched on later
         layer.effect: MultiEffect { maskEnabled: true; maskSource: artMask; maskThresholdMin: 0.5; maskSpreadAtMin: 1.0 }
     }

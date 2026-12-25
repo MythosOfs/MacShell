@@ -1,6 +1,9 @@
 // Now-playing island: player choice, bar layout, playlist and link parsing, timer gates, translations.   node tests/test_media_island.mjs
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const read = (f) => readFileSync(new URL(`../${f}`, import.meta.url), "utf8");
 const lib = (f, names) => new Function(`${read(f).replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { ${names} };`)();
@@ -98,5 +101,57 @@ for (const t of ["Now Playing island", "Playlist links", "Quick Playlists"]) tex
 for (const l of ["de", "es", "ru"]) {
     const src = read(`shared/lang/${l}.js`);
     for (const t of texts) assert.ok(src.includes(`${JSON.stringify(t)}:`), `${l}: ${t}`);
+}
+// ── the real pill, offscreen: seeded changes of title, artist, width and font, no binding loop; a short artist is never cut ──
+const QML = ["/usr/lib/qt6/bin/qml", "/usr/bin/qml6"].find(existsSync);
+if (!QML) console.log("skipped: Qt qml runtime not installed (binding loops of the pill)");
+else {
+    const dir = mkdtempSync(join(tmpdir(), "media-island-"));
+    try {
+        writeFileSync(join(dir, "t.qml"), `
+import QtQuick
+import "${new URL("../MacShell", import.meta.url)}"
+Window {
+    id: w; visible: true; width: 600; height: 60
+    property bool barShown: true
+    property var modelData: ({ name: "x" })
+    FontLoader { id: runde; source: "${new URL("../shared/fonts/OpenRunde-Regular.otf", import.meta.url)}" }
+    QtObject { id: pl; property bool isPlaying: true; property string trackTitle; property string trackArtist; property string identity: "Player"; property string trackArtUrl; property bool canGoPrevious: true; property bool canTogglePlaying: true; property bool canGoNext: true }
+    QtObject { id: bar; property var islandPlayer: pl; property bool reduceMotion: true; property bool showBorders: false; property bool gaming: true; property var screenFullscreen: ({}); function fontForWeight(a, f) { return f; } }
+    QtObject { id: u; property string pop: "" }
+    QtObject { id: pal; property bool dark: true; property string fam: "Inter"; property color fg: "white"; property color fg2: "gray" }
+    QtObject { id: h; property bool wanted: true; property int status: Loader.Ready; property var fit: ({ w: 300 }); property real s: 1 }
+    Component { id: comp; BarMediaIsland { barRef: bar; ui: u; barBpal: pal; win: w; host: h } }
+    property var isl: null
+    property var words: ["", "Me", "Band", "Die Ärzte", "日本語の歌手", "An equally long artist name that has to be elided too", "العربية", "Tom & Jerry <b>", "x ", "S01E02 – Title of the episode", "AVAVAV", "fi ffi"]
+    property int seed: 7
+    property int n: 0
+    function rnd(k) { seed = (seed * 1103515245 + 12345) % 2147483648; return Math.floor(seed / 65536) % k; }
+    function find(it, t) { for (var c of it.children) { if (c.truncated !== undefined && c.text === t) return c; var r = find(c, t); if (r) return r; } return null; }
+    Timer { interval: 1; running: true; repeat: true; onTriggered: {
+        if (n++ >= 150) {
+            stop(); pal.fam = runde.name; h.fit = { w: 300 }; pl.trackTitle = words[5] + words[5];
+            var cut = ["Air", "Blur", "Jeff", "Elif", "Hozier", "Casper", "Die Ärzte"].filter(function (a) { pl.trackArtist = a; return find(isl, a).truncated; });
+            console.log("RESULT " + JSON.stringify(cut) + " " + find(isl, pl.trackTitle).truncated); Qt.quit();
+            return;
+        }
+        for (var i = 0; i < 20; i++) change();
+    } }
+    function change() {
+        var op = rnd(6), a = words[rnd(words.length)], b = words[rnd(words.length)];
+        if (op === 0 || !isl) { if (isl) isl.destroy(); pl.trackTitle = a; pl.trackArtist = b; isl = comp.createObject(w.contentItem); }
+        else if (op === 1) pl.trackTitle = a;
+        else if (op === 2) pl.trackArtist = b;
+        else if (op === 3) h.fit = { w: [0, 190, 191.5, 214, 233.3, 260, 300][rnd(7)] };
+        else if (op === 4) { pl.trackArtist = b; pl.trackTitle = a; }
+        else pal.fam = ["Inter", "Open Runde", "Noto Sans"][rnd(3)];
+    }
+}
+`);
+        const r = spawnSync(QML, [join(dir, "t.qml")], { env: { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_FORCE_STDERR_LOGGING: "1" }, encoding: "utf8", timeout: 50000 });
+        const out = r.stdout + r.stderr;
+        assert.match(out, /RESULT \[\] true/, `short artists stay whole, the long title is cut:\n${out.slice(-1500)}`);
+        assert.equal(out.split("Binding loop").length - 1, 0, "binding loops of the pill");
+    } finally { rmSync(dir, { recursive: true, force: true }); }
 }
 console.log("ok media island");

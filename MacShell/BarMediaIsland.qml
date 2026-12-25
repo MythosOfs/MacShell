@@ -52,21 +52,32 @@ Item {
         Rectangle {
             anchors.fill: parent
             radius: 5
-            visible: cover.src === ""
+            visible: !coverArt.ready
             color: isl.dark ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.10)
             Glyph { anchors.centerIn: parent; width: 11; height: 11; kind: "note"; color: barBpal.fg }
         }
-        PlayerArt { anchors.fill: parent; r: 5; visible: cover.src !== ""; wd: ({ artSrc: cover.src }) }
+        PlayerArt {
+            id: coverArt
+            anchors.fill: parent
+            r: 5
+            visible: ready
+            placeholder: false               // the plain note above stands in: the embossed one takes two 512 px layers
+            texSize: Math.ceil(cover.width * isl.host.s * Math.max(1, isl.win.devicePixelRatio || 1))
+            wd: ({ artSrc: cover.src })
+        }
     }
 
     Item {
         id: label
         x: 28; height: parent.height
         width: Math.max(0, isl.fullW - x - tail.width - 9)
+        // not artistT.implicitWidth: a Text works that out while it is being read, which re-triggers artistW (binding loop).
+        // + 1: a Text can need up to a pixel more than the advance width before it stops eliding
+        TextMetrics { id: artistM; font: artistT.font; text: artistT.text }
         Text {
             id: titleT
             anchors.verticalCenter: parent.verticalCenter
-            readonly property real artistW: artistT.text === "" ? 0 : Math.min(artistT.implicitWidth, label.width * 0.4) + 6
+            readonly property real artistW: artistT.text === "" ? 0 : Math.min(Math.ceil(artistM.advanceWidth) + 1, label.width * 0.4) + 6
             width: Math.min(implicitWidth, label.width - artistW)
             elide: Text.ElideRight
             textFormat: Text.PlainText

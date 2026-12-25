@@ -72,6 +72,10 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     const pa = read("MacShell/PlayerArt.qml");
     assert.match(pa, /id:\s*noteSrc[\s\S]*?layer\.enabled:\s*idle\.visible/);
     assert.match(pa, /id:\s*rimSrc[\s\S]*?layer\.enabled:\s*idle\.visible/);
+    // the 18 px cover in the bar: decoded at its own size, never builds the two 512 px placeholder layers
+    assert.match(pa, /id:\s*idle\s[\s\S]*?visible:\s*art\.placeholder\s*&&\s*!art\.ready/);
+    assert.match(pa, /sourceSize\.width:\s*art\.texSize\s*sourceSize\.height:\s*art\.texSize/);
+    assert.match(read("MacShell/BarMediaIsland.qml"), /PlayerArt\s*\{[^}]*placeholder:\s*false[^}]*texSize:\s*Math\.ceil\(cover\.width/);
 
     const dk = read("MacShell/Desktop.qml");
     assert.match(dk, /id:\s*desktopGlassBackdrop[\s\S]*?sourceSize\.width:\s*Math\.max\(1,\s*Math\.round\(width\s*\*\s*0\.5\s*\*\s*Math\.max\(1,\s*w\.devicePixelRatio\s*\|\|\s*1\)\)\)[\s\S]*?source:\s*w\.glassNeeded\s*&&/);
@@ -81,6 +85,8 @@ const read = (rel) => fs.readFileSync(path.join(root, rel), "utf8");
     assert.match(md, /id:\s*gsv[\s\S]*?layer\.enabled:\s*gsv\.visible/);
     assert.match(md, /id:\s*wpNext[\s\S]*?source:\s*bd\.targetPath\s*!==\s*bd\.shownPath\s*\?\s*FileUrl\.fromPath\(bd\.targetPath\)\s*:\s*""/);
     assert.doesNotMatch(md, /id:\s*tileMask/);
+    assert.doesNotMatch(md, /FrameAnimation\s*\{[^}]*syncMenu/, "an open Dock menu must not poll its icon every frame");
+    assert.match(md, /onMenuGeomChanged:\s*syncMenu\(\)/);
     assert.match(md, /id:\s*tileFill[\s\S]*?width:\s*1\s*height:\s*1/);
     assert.match(md, /id:\s*fillTex[\s\S]*?textureSize:\s*Qt\.size\(1,\s*1\)[\s\S]*?live:\s*false/);
     assert.match(md, /id:\s*badge[\s\S]*?asynchronous:\s*true/);
