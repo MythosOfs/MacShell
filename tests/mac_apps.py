@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 E2E = ROOT / "tests/e2e"
 CACHE = Path(os.environ.get("MACSHELL_CACHE_DIR") or Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell-check")
 BUILD_TOOLS = ("cmake", "g++")
-DESK_TOOLS = (*BUILD_TOOLS, "sway", "swaymsg", "grim", "gcc", "wayland-scanner", "pkg-config")
+DESK_TOOLS = (*BUILD_TOOLS, "sway", "swaymsg", "grim", "gcc", "wayland-scanner", "pkg-config", "wl-copy", "wl-paste")
 
 
 def missing(tools) -> list:
@@ -85,13 +85,18 @@ class Desk:
         self.files = self.home / "files"
         self.files.mkdir()
         self.theme(dark)
+        zenity = self.home / "bin/zenity"       # the file dialog: open until pick() answers
+        zenity.parent.mkdir()
+        zenity.write_text('#!/bin/sh\ntouch "$HOME/dialog"\nuntil [ -e "$HOME/answer" ]; do sleep 0.05; done\n'
+                          'cat "$HOME/answer"\n[ -s "$HOME/answer" ]; r=$?\nrm "$HOME/answer" "$HOME/dialog"\nexit $r\n')
+        zenity.chmod(0o755)
         (self.dir / "sway.conf").write_text(
             f"output HEADLESS-1 resolution {size[0]}x{size[1]} scale {scale}\ndefault_border none\nxwayland disable\n"
             'for_window [title=".*"] floating enable\n')
         live = ("DISPLAY", "WAYLAND_DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK", "DBUS_SESSION_BUS_ADDRESS")
         self.env = {k: v for k, v in os.environ.items() if k not in live} | {
             "XDG_RUNTIME_DIR": str(self.dir), "WLR_BACKENDS": "headless", "WLR_LIBINPUT_NO_DEVICES": "1", "WLR_RENDERER": "pixman",
-            "SWAYSOCK": str(self.dir / "sway.sock"), "QT_QPA_PLATFORM": "wayland", "HOME": str(self.home), "LANG": lang, "LC_ALL": lang,
+            "SWAYSOCK": str(self.dir / "sway.sock"), "QT_QPA_PLATFORM": "wayland", "HOME": str(self.home), "PATH": f"{zenity.parent}:{os.environ['PATH']}", "LANG": lang, "LC_ALL": lang,
             "XDG_CONFIG_HOME": str(self.home / ".config"), "XDG_DATA_HOME": str(self.home / ".local/share"),
             "XDG_CACHE_HOME": str(self.home / ".cache"), "VINPUT_ROOT": str(self.dir)}
         self.proc = None
@@ -175,6 +180,19 @@ class Desk:
 
     def output(self) -> str:
         return (self.dir / "app.log").read_text()
+
+    def dialog(self) -> bool:
+        return (self.home / "dialog").exists()
+
+    def pick(self, path=""):
+        """Answers the open file dialog; nothing means cancel."""
+        if not until(self.dialog, 3):
+            raise RuntimeError("no file dialog is open")
+        tmp = self.home / "answer.new"
+        tmp.write_text(f"{path}\n" if path else "")
+        tmp.rename(self.home / "answer")
+        until(lambda: not self.dialog(), 3)
+        time.sleep(0.3)
 
     # ---- input ----
     def send(self, line: str):

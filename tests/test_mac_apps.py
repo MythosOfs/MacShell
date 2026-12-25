@@ -2,6 +2,7 @@
 files, pixels, clipboard and window titles out."""
 import io
 import os
+import random
 import re
 import subprocess
 import time
@@ -37,6 +38,14 @@ class DeskTests(unittest.TestCase):
 
     def open(self, *args, **kw):
         self.d.start(self.app, *args, **kw)
+
+    def click_message(self, bottom: int, done):
+        """Presses the button in the message above the lower window edge."""
+        r = self.d.window()["rect"]
+        for x in range(r["width"] // 2 + 20, r["width"] // 2 + 180, 20):
+            self.d.click(x, r["height"] - bottom)
+            if until(done, 0.15):
+                return
 
 
 class MacTextFiles(DeskTests):
@@ -125,6 +134,113 @@ class MacTextFiles(DeskTests):
         self.assertEqual(p.read_bytes(), b"fremd\n")
         self.d.key("Escape")
         self.assert_title("• ext.txt — MacText")
+
+    def test_a_file_that_appeared_meanwhile_is_not_overwritten(self):
+        for name, before in (("nie-da.txt", None), ("geloescht.txt", b"alt\n")):
+            with self.subTest(name):
+                p = self.d.files / name
+                if before is not None:
+                    p.write_bytes(before)
+                self.open(p)
+                self.d.type("meins")
+                if before is not None:
+                    p.unlink()
+                    time.sleep(0.6)
+                p.write_bytes(b"fremd\n")
+                time.sleep(0.6)
+                self.d.key("ctrl+s")
+                time.sleep(0.6)
+                self.assertEqual(p.read_bytes(), b"fremd\n")
+                self.d.key("Return")            # Overwrite
+                until(lambda: p.read_bytes() != b"fremd\n", 3)
+                self.assertTrue(p.read_bytes().startswith(b"meins"))
+
+    def test_reload_of_a_deleted_file_keeps_the_text(self):
+        p = self.file("weg.txt", b"alt\n")
+        self.open(p)
+        self.d.type("meins ")
+        p.write_bytes(b"fremd\n")
+        time.sleep(0.6)
+        p.unlink()
+        time.sleep(0.3)
+        self.click_message(46 + 18, lambda: False)      # Reload
+        self.assert_title("• weg.txt — MacText")
+        self.assert_saved_new(p, b"meins alt\n")
+
+    def assert_saved_new(self, path: Path, data: bytes):
+        self.d.key("ctrl+s")
+        self.assertTrue(until(path.exists, 3))
+        self.assertEqual(path.read_bytes(), data)
+
+    def test_dont_save_counts_only_for_the_close_it_was_said_in(self):
+        p = self.file("a.txt", b"alt\n")
+        close = lambda: (self.d.msg('[title=".*"] kill'), time.sleep(0.6))
+        self.open(p)
+        self.d.type("x")
+        self.d.key("ctrl+n")
+        self.d.type("y")
+        self.d.key("ctrl+o")
+        self.assertTrue(until(self.d.dialog, 3))
+        close()
+        self.d.key("Tab", "Tab", "Return")      # a.txt: Don't Save
+        time.sleep(0.6)
+        self.d.key("Return")                    # Untitled: Save, but a file dialog is open already
+        time.sleep(0.4)
+        self.d.pick()
+        self.assert_title("• Untitled — MacText")
+        self.d.key("ctrl+s")
+        self.d.pick(self.d.files / "b.txt")
+        self.assertEqual((self.d.files / "b.txt").read_bytes(), b"y")
+        close()
+        self.assertTrue(self.d.alive(), "a.txt still has unsaved changes")
+        self.assert_title("• a.txt — MacText")
+
+    def test_large_files_show_their_start_and_are_never_written(self):
+        line = b"0123456789abcde\n"
+        p = self.file("gross.log", line * ((21 << 20) // len(line)))
+        before = p.stat()
+        self.open(p)
+        self.assert_title("gross.log — MacText")
+        self.d.type("X")
+        self.d.key("ctrl+s", "ctrl+shift+s")
+        time.sleep(0.5)
+        self.assertFalse(self.d.dialog())
+        after = p.stat()
+        self.assertEqual((after.st_size, after.st_mtime_ns, after.st_ino), (before.st_size, before.st_mtime_ns, before.st_ino))
+        self.d.key("ctrl+a", "ctrl+c")
+        time.sleep(0.5)
+        text = subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout
+        self.assertEqual(text, line * ((256 << 10) // len(line)))
+
+    def test_too_large_and_special_files_are_refused(self):
+        huge = self.file("riesig.log", b"")
+        os.truncate(huge, (200 << 20) + 1)
+        fifo = self.d.files / "rohr"
+        os.mkfifo(fifo)
+        for p in (huge, fifo, self.d.files):
+            with self.subTest(p):
+                self.open(p)
+                self.assert_title("Untitled — MacText")
+        self.assertEqual(huge.stat().st_size, (200 << 20) + 1)
+
+    def test_a_failed_save_keeps_the_text_and_leaves_nothing_behind(self):
+        d = self.d.files / "zu"
+        d.mkdir()
+        p = d / "a.txt"
+        p.write_bytes(b"alt\n")
+        self.open(p)
+        self.d.type("neu ")
+        d.chmod(0o555)
+        try:
+            self.d.key("ctrl+s")
+            time.sleep(0.6)
+            self.assert_title("• a.txt — MacText")
+            self.assertEqual(([f.name for f in d.iterdir()], p.read_bytes()), (["a.txt"], b"alt\n"))
+        finally:
+            d.chmod(0o755)
+        self.d.key("Return")
+        time.sleep(0.4)
+        self.assert_saved(p, b"neu alt\n")
 
     def test_stdin_becomes_an_unsaved_document(self):
         r, w = os.pipe()
@@ -338,8 +454,6 @@ class MacPreview(DeskTests):
         self.assert_corners("GRYB")
         self.d.key("shift+r", "shift+r")
         self.assert_corners("BYRG")
-        if missing(["wl-paste"]):
-            return
         self.d.key("ctrl+c")
         self.assertTrue(until(lambda: self.clipboard()[1], 3))
         types, im = self.clipboard()
@@ -350,8 +464,6 @@ class MacPreview(DeskTests):
         self.assertNotIn("text/uri-list", types)        # the file on disk looks different
 
     def test_copy_of_an_untouched_picture_offers_the_file_too(self):
-        if missing(["wl-paste"]):
-            self.skipTest("wl-paste is missing")
         self.open(self.save("kopie.png"))
         self.d.key("ctrl+c")
         self.assertTrue(until(lambda: "text/uri-list" in self.clipboard()[0], 3))
@@ -403,13 +515,69 @@ class MacPreview(DeskTests):
         trash = self.d.home / ".local/share/Trash"
         self.assertTrue((trash / "files/a.png").exists() and (trash / "info/a.png.trashinfo").exists())
         time.sleep(0.5)
-        r = self.d.window()["rect"]
-        for x in range(r["width"] // 2 + 20, r["width"] // 2 + 140, 20):     # the Undo button of the message
-            self.d.click(x, r["height"] - 94)
-            if p.exists():
-                break
+        self.click_message(94, p.exists)
         self.assertTrue(until(p.exists, 2))
         self.assertFalse((trash / "info/a.png.trashinfo").exists())
+        time.sleep(0.3)
+        self.d.key("Delete")
+        self.assertTrue(until(lambda: not p.exists(), 3))
+        p.write_bytes(b"ein anderes Bild")
+        time.sleep(0.5)
+        self.click_message(94, lambda: False)
+        self.assertEqual(p.read_bytes(), b"ein anderes Bild")
+        self.assertTrue((trash / "files/a.png").exists())
+
+    def test_holding_delete_trashes_one_picture(self):
+        for i in range(8):
+            self.save(f"halten/{i}.png")
+        self.open(self.d.files / "halten")
+        self.d.send("hold 1200 Delete")
+        time.sleep(0.3)
+        self.assertEqual(len(list((self.d.files / "halten").iterdir())), 7)
+
+    def test_nothing_of_the_old_picture_is_left_in_an_empty_folder(self):
+        (self.d.files / "nichts").mkdir()
+        self.open(self.save("film.gif", save_all=True, append_images=[self.quads.rotate(180)], duration=80, loop=0))
+        self.d.key("ctrl+o")
+        self.d.pick(self.d.files / "nichts")
+        self.assertEqual(self.corners(), "????")
+        subprocess.run(["wl-copy", "vorher"], env=self.d.env, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.d.key("ctrl+c")
+        time.sleep(0.5)
+        self.assertNotIn("image/png", self.clipboard()[0])
+
+    def test_info_panel_shows_exif_and_survives_broken_exif(self):
+        ex = self.Image.Exif()
+        ex[0x010F], ex[0x0110] = "Kamerawerk", "K 1"
+        ex[0x8769] = {0xA434: "35mm F2", 0x920A: 35.0, 0x829D: 2.0, 0x829A: 0.004, 0x8827: 200, 0x9003: "2026:12:24 18:00:00"}
+        ex[0x8825] = {1: "N", 2: (52.0, 30.0, 0.0), 3: "E", 4: (13.0, 24.0, 0.0)}
+
+        def panel_top(p: Path) -> int:
+            from PIL import ImageChops
+            self.open(p)
+            before = self.d.shot()
+            self.d.key("i")
+            time.sleep(0.9)
+            im = self.d.shot()
+            area = (im.width - 300, 44, im.width - 40, im.height - 80)
+            return ImageChops.difference(before.crop(area), im.crop(area)).getbbox()[1]
+        plain, full = self.save("exif/ohne.jpg", quality=95), self.save("exif/mit.jpg", exif=ex, quality=95)
+        self.assertAlmostEqual(panel_top(plain) - panel_top(full), 4 * 24, delta=3)     # camera, lens, exposure, place
+        raw = full.read_bytes()
+        at = raw.index(b"Exif\0\0") + 6
+        end = at + len(ex.tobytes()) - 6
+        rng = random.Random(1190)
+        for i in range(30):
+            bad = bytearray(raw)
+            for _ in range(1 + i % 6):
+                bad[rng.randrange(at + 4, end)] = rng.choice((0, 1, 0x7F, 0x80, 0xFF))
+            self.file(f"exif/x{i}.jpg", bytes(bad))
+        self.open(self.d.files / "exif")
+        self.d.key("i")
+        for _ in range(32):
+            self.d.key("Right")
+            time.sleep(0.05)
+        self.assertTrue(self.d.alive())
 
     def test_broken_missing_and_empty_input(self):
         (self.d.files / "leer").mkdir()

@@ -88,7 +88,8 @@ public:
         key({Qt::Key_I}, [this] { toggleInfo(); });
         key({Qt::Key_F, Qt::Key_F11}, [this] { toggleFullscreen(); });
         key({Qt::Key_Space}, [this] { playPause(); });
-        key({Qt::Key_Delete}, [this] { trash(); });
+        auto *del = new QShortcut(Qt::Key_Delete, this, [this] { trash(); });
+        del->setAutoRepeat(false);  // holding the key must not empty the folder
         key({QKeySequence::Copy}, [this] { copy(); });
         key({QKeySequence::Open}, [this] { openDialog(); });
         idle_.setSingleShot(true);
@@ -117,7 +118,7 @@ private:
         }
         files_ = found;
         index_ = 0;
-        if (files_.isEmpty()) { pic_ = {}; pic_.error = "There are no images in this folder."; fit_ = full_ = sharp_ = {}; updateBar(); update(); return; }
+        if (files_.isEmpty()) return clear("There are no images in this folder.");
         load();
         if (single) QTimer::singleShot(0, this, [this, path = files_[0]] {  // the neighbours are not needed for the first frame
             if (files_ != QStringList{path}) return;
@@ -129,6 +130,19 @@ private:
             update();
             prefetch();
         });
+    }
+
+    void clear(const QString &error) {
+        generation_++;
+        movie_.reset();
+        fit_ = full_ = sharp_ = frame_ = {};
+        pic_ = {};
+        pic_.error = error;
+        loading_ = ring_ = false;
+        info_->reveal(false);
+        infoButton_->setOn(false);
+        updateBar();
+        update();
     }
 
     void load() {
@@ -382,7 +396,7 @@ private:
         const int at = index_;
         files_.removeAt(at);
         cache_.remove(path);
-        if (files_.isEmpty()) { generation_++; movie_.reset(); fit_ = full_ = sharp_ = frame_ = {}; pic_ = {}; info_->reveal(false); updateBar(); update(); }
+        if (files_.isEmpty()) clear({});
         else { index_ = std::min(at, int(files_.size()) - 1); load(); }
         toast(i18n("Moved to Trash"), i18n("Undo"), [this, path, there, at] {
             if (there.isEmpty() || QFileInfo::exists(path) || !QFile::rename(there, path)) { toast(i18n("Restore failed")); return; }

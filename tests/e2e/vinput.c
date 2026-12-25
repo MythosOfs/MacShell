@@ -4,7 +4,7 @@
    $VINPUT_ROOT so a mis-set environment cannot reach the live desktop.
    Usage: vinput <layout_w> <layout_h>   then one command per line on stdin, "ok <ms>" (or "err ...") per command:
      move X Y | down [l|r|m] | up [l|r|m] | click [l|r|m] | scroll N | scrollpx DY
-     key SPEC     SPEC = [ctrl+][shift+][alt+][super+]<keysym name>, e.g. Escape, Down, super+space, ctrl+a
+     hold MS SPEC | key SPEC     SPEC = [ctrl+][shift+][alt+][super+]<keysym name>, e.g. Escape, Down, super+space, ctrl+a
      type TEXT    UTF-8 text; every character gets its own keycode in a generated keymap (like wtype)
      delay MS     gap between typed characters (default 12)
      sync         roundtrip only */
@@ -103,7 +103,7 @@ static int upload_keymap(void) {
 static void key_ev(int idx, int down) { zwp_virtual_keyboard_v1_key(kb, now_ms(), codes[idx], down); }
 static uint32_t modmask(int m) { return (m & 1 ? 1u : 0) | (m & 2 ? 4u : 0) | (m & 4 ? 8u : 0) | (m & 8 ? 64u : 0); }
 
-static int do_key(char *spec) {
+static int do_key(char *spec, int hold_ms) {
     int mods = 0; char *p = spec, *plus;
     while ((plus = strchr(p, '+')) && plus[1]) {
         *plus = 0;
@@ -123,7 +123,7 @@ static int do_key(char *spec) {
     for (int b = 0; b < 4; b++) if (mods & (1 << b)) key_ev(order[b], 1);
     if (mods) zwp_virtual_keyboard_v1_modifiers(kb, modmask(mods), 0, 0, 0);
     wl_display_roundtrip(dpy); usleep(15000);
-    key_ev(idx, 1); wl_display_roundtrip(dpy); usleep(25000);
+    key_ev(idx, 1); wl_display_roundtrip(dpy); usleep(hold_ms * 1000);
     key_ev(idx, 0); wl_display_roundtrip(dpy);
     for (int b = 3; b >= 0; b--) if (mods & (1 << b)) key_ev(order[b], 0);
     if (mods) zwp_virtual_keyboard_v1_modifiers(kb, 0, 0, 0, 0);
@@ -168,7 +168,7 @@ int main(int c, char **v) {
         return 3;
     }
     unsigned w = (unsigned)atoi(v[1]), h = (unsigned)atoi(v[2]), x = 0, y = 0;
-    int dy, gap = 12;
+    int dy, at = 0, gap = 12;
     dpy = wl_display_connect(NULL); if (!dpy) { fprintf(stderr, "vinput: cannot connect\n"); return 1; }
     struct wl_registry *r = wl_display_get_registry(dpy); wl_registry_add_listener(r, &rl, NULL); wl_display_roundtrip(dpy);
     if (!pmgr || !kmgr || !seat) { fprintf(stderr, "vinput: missing virtual pointer/keyboard manager or seat\n"); return 1; }
@@ -203,7 +203,9 @@ int main(int c, char **v) {
             zwlr_virtual_pointer_v1_axis_discrete(p, now_ms(), WL_POINTER_AXIS_VERTICAL_SCROLL, wl_fixed_from_int(dy * 15), dy);
             zwlr_virtual_pointer_v1_frame(p);
         } else if (!strncmp(line, "key ", 4)) {
-            rc = do_key(line + 4);
+            rc = do_key(line + 4, 25);
+        } else if (sscanf(line, "hold %d %n", &dy, &at) == 1) {
+            rc = do_key(line + at, dy);
         } else if (!strncmp(line, "type ", 5)) {
             rc = do_type(line + 5, gap);
         } else if (sscanf(line, "delay %d", &gap) == 1) {

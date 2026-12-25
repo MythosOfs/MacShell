@@ -790,7 +790,7 @@ void contextMenu(QWidget *parent, QPoint global, const QList<MenuItem> &items) {
 }
 
 void pickFiles(Window *window, bool save, const QString &title, const QString &start, std::function<void(QStringList)> done) {
-    if (window->findChild<QProcess *>("picker")) return;
+    if (window->findChild<QProcess *>("picker")) return done({});
     auto *p = new QProcess(window);
     p->setObjectName("picker");
     QStringList args{"--file-selection", "--title", title, "--filename", start};

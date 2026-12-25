@@ -347,7 +347,7 @@ protected:
         });
     }
     void question(const QString &title, const QString &text, const QStringList &buttons, std::function<void(int)> done) {
-        if (asking_) return;
+        if (asking_) { discarded_.clear(); return; }
         asking_ = true;
         ask(this, title, text, buttons, [this, done = std::move(done)](int i) { asking_ = false; done(i); });
     }
@@ -379,7 +379,7 @@ protected:
             });
             return;
         }
-        if (p->file.exists && fileStamp(p->file.path) != p->file.stamp && QFileInfo::exists(p->file.path)) {
+        if (const qint64 now = fileStamp(p->file.path); now && now != p->file.stamp) {  // also a file that appeared after opening
             question(i18n("File changed on disk"), i18n("Another program changed “%1” since you opened it.").arg(p->name()), {i18n("Overwrite"), i18n("Cancel")}, [this, p, then](int i) {
                 if (i == 0) write(p, p->file.path, p->file.encoding, then); else discarded_.clear();
             });
@@ -405,7 +405,6 @@ protected:
         p->file.path = path;
         p->file.encoding = encoding;
         p->file.readOnly.clear();
-        p->file.exists = true;
         p->file.stamp = fileStamp(path);
         p->edit->setReadOnly(false);
         p->edit->document()->setModified(false);
@@ -419,10 +418,8 @@ protected:
             if (p->file.path.isEmpty()) continue;
             const qint64 now = fileStamp(p->file.path);
             if (now == p->file.stamp) { watch(p); continue; }
-            if (now == 0) {  // deleted: the text here is the only copy left
-                p->file.stamp = 0;
-                p->file.exists = false;
-                p->edit->document()->setModified(true);
+            if (now == 0) {
+                orphan(p);
                 continue;
             }
             watch(p);
@@ -436,8 +433,11 @@ protected:
             }
         }
     }
+    // The file is gone: the text here is the only copy left.
+    void orphan(Pane *p) { p->file.stamp = 0; p->edit->document()->setModified(true); }
     void reload(Pane *p) {
         const FileData f = readFile(p->file.path);
+        if (!f.exists) return orphan(p);
         if (!f.error.isEmpty()) return toast(i18n(f.error.toUtf8()));
         p->load(f);
         if (p == pane()) { countWords(); if (find_ && find_->revealed()) search(false); }
