@@ -66,8 +66,11 @@ Column {
         var same = d.games.length === games.length && games.every(function (g) { return byId[g.appid] !== undefined; });
         info = byId;
         if (!same) games = d.games;
-        error = d.error;
-        detail = d.detail;
+        // a failed switch stays readable until the next one; the refresh in between would report no error
+        if (d.error !== "" || proc.command.indexOf("set") >= 0 || (error !== "service" && error !== "unknown-game")) {
+            error = d.error;
+            detail = d.detail;
+        }
     }
 
     Component.onCompleted: refresh()

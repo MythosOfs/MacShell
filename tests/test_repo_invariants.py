@@ -2692,6 +2692,12 @@ static QVariantMap initialPropsForComponent(QQmlEngine &engine, const QString &f
         props.insert(QStringLiteral("t"), evalObj(QStringLiteral(
             "{ text: '#ffffff', text2: '#aaaaaa', accent: '#007aff', bg: '#222222', border: '#444444', dark: true, fam: 'sans-serif', hover: '#333333' }"
         )));
+    } else if (fileName == QLatin1String("SteamVpnExceptions.qml")) {
+        props.insert(QStringLiteral("t"), evalObj(QStringLiteral(
+            "{ text: '#ffffff', text2: '#aaaaaa', accent: '#007aff', ctrl: '#333333', card: '#222222', cardBorder: '#444444', "
+            "danger: '#ff453a', dark: true, fam: 'sans-serif', win: { visible: false }, frame: null, "
+            "dock: { fontForWeight: function(w, f) { return f; } } }"
+        )));
     } else if (fileName == QLatin1String("SettingsWindow.qml")) {
         props.insert(QStringLiteral("dock"), evalObj(QStringLiteral(
             "{ darkMode: true, appearanceMode: 'dark', accent: '#007aff', fontFamily: 'sans-serif', "

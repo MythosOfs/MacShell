@@ -241,12 +241,15 @@ def in_slice(pid):
 
 def outside_slice(roots):
     """The processes of these trees that are not in the slice yet; never the Steam client or anything below it."""
-    children, comm = {}, {}
+    children, comm, dead = {}, {}, set()
     for pid in pids():
         head, _, tail = read_proc(pid, "stat").rpartition(")")
         if tail:
             comm[pid] = head.partition("(")[2]
-            children.setdefault(int(tail.split()[1]), []).append(pid)
+            state, parent = tail.split()[:2]
+            children.setdefault(int(parent), []).append(pid)
+            if state in "ZX":
+                dead.add(pid)           # a zombie cannot be moved
     out, todo, done = [], list(roots), set()
     while todo:
         pid = todo.pop()
@@ -254,7 +257,7 @@ def outside_slice(roots):
             continue
         done.add(pid)
         todo += children.get(pid, [])
-        if not in_slice(pid):
+        if not in_slice(pid) and pid not in dead:
             out.append(pid)
     return sorted(out)
 
@@ -351,7 +354,9 @@ def listing(error="", detail=""):
 
 def set_game(appid, on):
     STORE.parent.mkdir(parents=True, exist_ok=True)
-    with open(STORE.parent / "steam-vpn.lock", "w") as lock:
+    sys.path.insert(0, os.path.dirname(os.path.realpath(__file__)))
+    from inotify_core import open_lock_file
+    with open_lock_file(STORE.parent / "steam-vpn.lock") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
         before = load()
         after = dict(before)
