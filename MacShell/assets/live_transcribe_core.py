@@ -1809,7 +1809,9 @@ class SttModelSession:
                     "Cohere Transcribe model not found. Set MACSHELL_TRANSCRIBE_MODEL to a GGUF file."
                 )
             native = None
-            native_threads = threads if threads is not None else _adaptive_stt_threads(is_nano, native=True)
+            # ggml threads spin at barriers: more threads than CPUs we may run on (taskset, worker-job) make a chunk ~5x slower.
+            native_threads = threads if threads is not None else min(
+                _adaptive_stt_threads(is_nano, native=True), len(os.sched_getaffinity(0)))
             if os.environ.get("MACSHELL_TRANSCRIBE_NATIVE", "1") != "0":
                 try:
                     native = open_native_transcribe_session(
