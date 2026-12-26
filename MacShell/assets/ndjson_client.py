@@ -371,7 +371,13 @@ class NdjsonClient:
         import math
         import select
         import time
-        idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or idle)
+        default_idle = float(idle)
+        try:
+            idle = float(os.environ.get("MACSHELL_CLIENT_IDLE") or default_idle)
+        except (TypeError, ValueError):
+            idle = default_idle
+        if not math.isfinite(idle):
+            idle = default_idle if math.isfinite(default_idle) else CLIENT_IDLE
         pending = bytearray()
         quiet_since = time.monotonic()
         poller = None

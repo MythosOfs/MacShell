@@ -42,10 +42,10 @@ function capsFromDevices(json) {
     var ks;
     try { ks = JSON.parse(json).keyboards; } catch (e) { return null; }
     if (!ks || !ks.length) return null;
-    for (var i = 0; i < ks.length; i++) if (ks[i].main && ks[i].capsLock !== undefined) return !!ks[i].capsLock;
+    for (var i = 0; i < ks.length; i++) if (ks[i] && ks[i].main && ks[i].capsLock !== undefined) return !!ks[i].capsLock;
     var known = false;
     for (var j = 0; j < ks.length; j++) {
-        if (ks[j].capsLock === undefined) continue;
+        if (!ks[j] || ks[j].capsLock === undefined) continue;
         known = true;
         if (ks[j].capsLock) return true;
     }

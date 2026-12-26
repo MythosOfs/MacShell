@@ -201,7 +201,7 @@ def parse_triage(text: str) -> str:
     re = _lazy("re")
     low = str(text or "").strip().lower()
     head = re.sub(r"[^a-zäöüß\s]", " ", low)[:48]
-    if re.search(r"\b(?:not|nicht|kein|keine|un)\s*(?:so\s*)?urgent\b", head):
+    if re.search(r"\b(?:not|non|nicht|kein|keine)\s+(?:so\s+)?(?:urgent|critical|dringend|wichtig|kritisch|asap|sofort)\b", head):
         return "normal"
     if re.search(r"\b(?:urgent|critical|time[- ]sensitive|dringend|wichtig|asap|sofort)\b", head):
         return "urgent"
@@ -220,7 +220,7 @@ def parse_replies(text: str, max_n: int = 3, limit: int = 80) -> list[str]:
         line = bullet.sub("", raw)
         line = re.sub(r"^\s*(?:reply|antwort)\s*\d*\s*[:：-]\s*", "", line, flags=re.IGNORECASE)
         line = _clean_inline(line)
-        if not line or len(line) < 2:
+        if not line or (len(line) == 1 and line.isascii()):
             continue
         low = line.lower()
         if low in ("replies", "antworten", "here are some replies:", "sure"):

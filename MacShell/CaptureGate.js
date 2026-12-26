@@ -10,6 +10,7 @@
 
 var _fails = [];
 var _nextSlot = 0;
+var _lastSlotNow = 0;
 var _stormUntil = 0;
 var SLOT_MS = 45;
 var STORM_WINDOW_MS = 2000;
@@ -57,6 +58,8 @@ function isStorm() {
 // how long a capture that wants a context NOW has to wait so that contexts are created at least SLOT_MS apart
 function slotDelay() {
     var n = Date.now();
+    if (n < _lastSlotNow) _nextSlot = n;
+    _lastSlotNow = n;
     var at = Math.max(n, _nextSlot);
     _nextSlot = at + SLOT_MS;
     return at - n;
