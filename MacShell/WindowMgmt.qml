@@ -1173,12 +1173,27 @@ Scope {
     property string quickNoteError: ""             // shown in the note: it could not be read or saved
     property var quickNotePending: []              // lines that wait until the note has been read
 
-    function openQuickNote() { quickNoteOpen = true; }
+    property var quickNoteScreen: null
+    function focusedScreen() {
+        var fm = Hyprland.focusedMonitor;
+        if (fm) {
+            for (var i = 0; i < Quickshell.screens.length; i++)
+                if (Quickshell.screens[i].name === fm.name) return Quickshell.screens[i];
+        }
+        return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
+    }
+    // an unplugged monitor takes its windows along: show an open note on one that is left
+    // (the compositor has closed the window by then: `visible` reads the screen too, so the new one shows it again)
+    Connections {
+        target: Quickshell
+        function onScreensChanged() { if (Quickshell.screens.indexOf(root.quickNoteScreen) < 0) root.quickNoteScreen = root.focusedScreen(); }
+    }
+    function openQuickNote() { if (!quickNoteOpen) quickNoteScreen = focusedScreen(); quickNoteOpen = true; }
     function closeQuickNote() { quickNoteOpen = false; }
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
     onQuickNoteOpenChanged: if (!quickNoteOpen) { flushQuickNote(); qnKeep.restart(); } else if (!quickNoteLoaded && quickNoteError !== "") quickNoteFile.reload();
     Timer { id: qnKeep; interval: 400 }
-    function toggleQuickNote() { quickNoteOpen = !quickNoteOpen; }
+    function toggleQuickNote() { if (quickNoteOpen) closeQuickNote(); else openQuickNote(); }
 
     FileView {
         id: quickNoteFile
@@ -1261,7 +1276,8 @@ Scope {
         active: root.quickNoteOpen || qnKeep.running
         sourceComponent: PanelWindow {
             id: qnWin
-            visible: root.quickNoteOpen
+            visible: root.quickNoteOpen && root.quickNoteScreen !== null
+            screen: root.quickNoteScreen
             contentItem.opacity: qnGlass.ready ? 1 : 0
             anchors { bottom: true; right: true }
             Binding { target: qnWin; property: "margins.bottom"; value: 96 }

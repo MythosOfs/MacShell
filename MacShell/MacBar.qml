@@ -3139,7 +3139,8 @@ Scope {
     onVideoWallChanged: { wallPaused = ({}); if (videoWall) coverDelay.restart(); }
     function handleCoverHyprEvent(name) {
         if (name === "openwindow" || name === "closewindow" || name === "movewindowv2" || name === "workspacev2" || name === "fullscreen"
-            || name === "changefloatingmode" || name === "focusedmonv2" || name === "activespecialv2") coverDelay.restart();
+            || name === "changefloatingmode" || name === "focusedmonv2" || name === "activespecialv2"
+            || name === "moveworkspacev2") coverDelay.restart();
     }
     Connections {
         target: root.hasHyprHub ? root.hub : null

@@ -532,15 +532,16 @@ function computeScreenCoverage(monitors, clients) {
         var m = monitors[i];
         if (!m || !m.name) continue;
         var ws = m.activeWorkspace ? m.activeWorkspace.id : -999;
+        var special = m.specialWorkspace ? m.specialWorkspace.name : "";     // an open one lies above ws; by name: newer Hyprland sends no id for it
         var scale = m.scale || 1;
         var mw = (m.width || 0) / scale;
         var mh = (m.height || 0) / scale;
         var area = 0, full = false;
         for (var j = 0; j < clients.length; j++) {
             var c = clients[j];
-            if (!c || !c.mapped || c.hidden || c.monitor !== m.id || !c.workspace || c.workspace.id !== ws) continue;
+            if (!c || !c.mapped || c.hidden || c.monitor !== m.id || !c.workspace || (c.workspace.id !== ws && !(special && c.workspace.name === special))) continue;
             if (isFullscreenState(c.fullscreen)) { full = true; break; }
-            if (!c.floating && c.size) area += Math.min(c.size[0], mw) * Math.min(c.size[1], mh);
+            if (!c.floating && c.size && c.workspace.id === ws) area += Math.min(c.size[0], mw) * Math.min(c.size[1], mh);
         }
         covered[m.name] = full || (mw > 0 && mh > 0 && area >= mw * mh * 0.86);
         fullscreen[m.name] = full;

@@ -137,4 +137,15 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
     assert.match(settingsQml, /Nav\.escapeAction\(/, "SettingsWindow frame Escape delegates to Nav.escapeAction");
 }
 
+// ── Minimize target without a Dock icon on that monitor (Dock pinned elsewhere): bottom centre in logical pixels ──
+{
+    const shell = read("MacShell/ShellMain.qml");
+    const body = shell.slice(shell.indexOf("function dockTargetRect("), shell.indexOf("// the focused window's address"));
+    const target = new Function("dock", `${body}\nreturn dockTargetRect;`)({ iconRectFor: () => null });
+    const mon = { name: "DP-2", x: 2560, y: 200, width: 1920, height: 1200, scale: 1, transform: 0 };
+    assert.deepEqual(target(mon, "a", ""), { x: 3494, y: 1336, width: 52, height: 52 });
+    assert.deepEqual(target({ ...mon, scale: 1.25 }, "a", ""), { x: 3302, y: 1096, width: 52, height: 52 });
+    assert.deepEqual(target({ ...mon, transform: 1 }, "a", ""), { x: 3134, y: 2056, width: 52, height: 52 });
+}
+
 console.log("test_hotplug_escape.mjs: OK");

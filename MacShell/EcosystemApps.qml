@@ -30,6 +30,19 @@ Scope {
         }
         return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
     }
+    // an unplugged monitor takes its windows along: show an open app on one that is left
+    // (the compositor has closed the window by then: `visible` reads the screen too, so the new one shows it again)
+    Connections {
+        target: Quickshell
+        function onScreensChanged() {
+            if (Quickshell.screens.indexOf(root.contScreen) < 0) root.contScreen = root.focusedScreen();
+            if (Quickshell.screens.indexOf(root.tmScreen) < 0) root.tmScreen = root.focusedScreen();
+            if (Quickshell.screens.indexOf(root.finderScreen) < 0) {
+                root.finderScreen = null;            // hides it for a moment: showing it again makes a new window
+                Qt.callLater(function () { root.finderScreen = root.focusedScreen(); });
+            }
+        }
+    }
 
     // ═════════════ 1. CONTINUITY / AIRDROP / PHONE MIRRORING ═════════════
     property bool continuityOpen: false
@@ -79,7 +92,7 @@ Scope {
         active: root.continuityOpen || contKeep.running
         sourceComponent: PanelWindow {
             id: contWin
-            visible: root.continuityOpen
+            visible: root.continuityOpen && root.contScreen !== null
             screen: root.contScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -392,7 +405,7 @@ Scope {
         active: root.timeMachineOpen || tmKeep.running
         sourceComponent: PanelWindow {
             id: tmWin
-            visible: root.timeMachineOpen
+            visible: root.timeMachineOpen && root.tmScreen !== null
             screen: root.tmScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -699,6 +712,7 @@ Scope {
         active: root.finderOpen
         sourceComponent: PanelWindow {
             id: fnWin
+            visible: root.finderScreen !== null
             screen: root.finderScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore

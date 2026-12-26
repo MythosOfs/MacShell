@@ -153,6 +153,7 @@ try {
         const env = {
             Quickshell, FileViewError: { FileNotFound: 1, PermissionDenied: 2 }, I18n: { tr: (s) => s }, home,
             quickNoteText: "", quickNoteLoaded: false, quickNoteOpen: false, quickNoteError: "", quickNotePending: [], quickNoteModeSet: false,
+            quickNoteScreen: null, focusedScreen: () => null,
             quickNoteSaveT: { running: false, restart() { this.running = true; }, stop() { this.running = false; } },
         };
         env.quickNoteFile = fileFor(notePath, "quickNoteFile");

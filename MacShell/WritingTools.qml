@@ -74,6 +74,12 @@ Scope {
         }
         return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
     }
+    // an unplugged monitor takes its windows along: show an open panel on one that is left
+    // (the compositor has closed the window by then: `visible` reads the screen too, so the new one shows it again)
+    Connections {
+        target: Quickshell
+        function onScreensChanged() { if (Quickshell.screens.indexOf(root.openScreen) < 0) root.openScreen = root.focusedScreen(); }
+    }
     function focusInstruction() { instrFocusRequest++; }
 
     Timer {

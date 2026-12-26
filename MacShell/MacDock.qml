@@ -1606,10 +1606,12 @@ Scope {
                 Timer { id: genieRectsTimer; interval: 300; onTriggered: ui.genieWriteRects() }
                 Connections { target: row; function onWidthChanged() { genieRectsTimer.restart(); } function onXChanged() { genieRectsTimer.restart(); } }
                 Connections { target: root; function onItemsChanged() { genieRectsTimer.restart(); } }
+                // global position of the Dock panel: it touches the right edge when the Dock is there, else the left one
+                readonly property real panelX: win.modelData ? win.modelData.x + (root.dockPosition === "right" ? win.modelData.width - win.width : 0) : 0
+                readonly property real panelY: win.modelData ? win.modelData.y + win.modelData.height - win.height : 0
                 function iconRect(appId) {
                     var want = String(appId || "").toLowerCase();
                     var wantKey = want !== "" ? root.keyOf(appId) : "";
-                    var top = win.modelData.y + win.modelData.height - win.height;
                     for (var i = 0; i < rep.count; i++) {
                         var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
@@ -1618,7 +1620,7 @@ Scope {
                         if ((want !== "" && (k === want || aid === want)) || (wantKey !== "" && k === wantKey)) {
                             var icon = c.iconImg;
                             var p = icon.mapToItem(null, 0, 0);
-                            return { x: Math.round(win.modelData.x + p.x), y: Math.round(top + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
+                            return { x: Math.round(panelX + p.x), y: Math.round(panelY + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
                         }
                     }
                     return null;
@@ -1626,8 +1628,7 @@ Scope {
                 function cellRect(c) {
                     var icon = c.iconImg;
                     var p = icon.mapToItem(null, 0, 0);
-                    var top = win.modelData.y + win.modelData.height - win.height;
-                    return { x: Math.round(win.modelData.x + p.x), y: Math.round(top + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
+                    return { x: Math.round(panelX + p.x), y: Math.round(panelY + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
                 }
                 function winRect(addr) {
                     var want = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
@@ -1656,13 +1657,12 @@ Scope {
                 function genieWriteRects() {
                     if (!genieProbe.loaded) return;
                     var map = {};
-                    var top = win.modelData.y + win.modelData.height - win.height;
                     for (var i = 0; i < rep.count; i++) {
                         var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
                         var icon = c.iconImg;
                         var p = icon.mapToItem(null, 0, 0);
-                        var r = [Math.round(win.modelData.x + p.x), Math.round(top + p.y), Math.round(icon.width), Math.round(icon.height)];
+                        var r = [Math.round(panelX + p.x), Math.round(panelY + p.y), Math.round(icon.width), Math.round(icon.height)];
                         if (c.modelData.key) map[String(c.modelData.key).toLowerCase()] = r;
                         if (c.modelData.appId) map[String(c.modelData.appId).toLowerCase()] = r;
                     }

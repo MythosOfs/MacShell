@@ -174,7 +174,7 @@ class ClockTests(AppCase):
 
 class CaptureTests(AppCase):
     app = "CaptureSuite"
-    expose = ("countdownPill", "mkCanvas", "thumbLoader", "thumbCard", "mkSaveBtn")
+    expose = ("countdownPill", "mkCanvas", "mkCard", "mkShot", "thumbLoader", "thumbCard", "mkSaveBtn")
 
     def setUp(self) -> None:
         super().setUp()
@@ -202,6 +202,27 @@ class CaptureTests(AppCase):
             o.loop = app.markupShapes.length;          // a stroke that ends where it began is a drawing
             done(o);""")
         self.assertEqual(r, {"arrow": 0, "rect": 0, "pen": 0, "redact": 0, "text": 1, "loop": 1})
+
+    def test_a_drawing_stays_on_the_picture_when_the_editor_changes_size(self) -> None:
+        """The editor moves to a smaller monitor when its own is unplugged: a redaction must still hide the same part."""
+        from PIL import Image
+        Image.new("RGB", (640, 400), (224, 32, 32)).save(self.shot)
+        self.qml(self.open % f"""
+            const save = (name, then) => app.ids.mkShot.grabToImage(r => {{ r.saveToFile({json.dumps(str(self.base))} + "/" + name); then(); }}, Qt.size(1280, 800));
+            var w = c.width, h = c.height;
+            app.markupTool = "redact";
+            ev.mousePress(c, w * 0.25, h * 0.8, Qt.LeftButton, Qt.NoModifier, 0);
+            ev.mouseMove(c, w * 0.75, h * 0.9, 0, Qt.LeftButton, Qt.NoModifier);
+            ev.mouseRelease(c, w * 0.75, h * 0.9, Qt.LeftButton, Qt.NoModifier, 0);
+            after(300, () => save("before.png", () => {{
+                app.ids.mkCard.height = 300;
+                when(() => c.height < h * 0.7, () => after(300, () => save("after.png", () => done({{}}))));
+            }}));""")
+        for name in ("before.png", "after.png"):
+            black = Image.open(self.base / name).convert("L").point(lambda v: 255 if v < 20 else 0).getbbox()
+            self.assertIsNotNone(black, name)
+            for got, want in zip(black, (320, 640, 960, 720)):
+                self.assertAlmostEqual(got, want, delta=8, msg=f"{name}: {black}")
 
     def test_escape_asks_before_a_drawing_is_lost(self) -> None:
         r = self.qml(self.open % """

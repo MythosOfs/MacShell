@@ -196,6 +196,10 @@ ShellRoot {
             var r = (dock && dock.iconRectFor && name !== "") ? dock.iconRectFor(name, appId, addr) : null;
             if (r && r.width > 0 && r.height > 0) return r;
             var mx = mon ? mon.x : 0, my = mon ? mon.y : 0, mw = mon ? mon.width : 1920, mh = mon ? mon.height : 1080;
+            // width / height are the mode's pixels; x, y and windows are logical: turned with the output and divided by its scale
+            var s = mon && mon.scale > 0 ? mon.scale : 1;
+            if (mon && mon.transform % 2 === 1) { var t = mw; mw = mh; mh = t; }
+            mw /= s; mh /= s;
             return { x: mx + mw / 2 - 26, y: my + mh - 64, width: 52, height: 52 };
         }
         // the focused window's address ("" when none): Hyprland's own active toplevel, else the last activewindowv2 event
@@ -852,7 +856,7 @@ ShellRoot {
             for (j = 0; j < mo.length; j++) {
                 m = mo[j];
                 key += m.name + "," + m.x + "," + m.y + "," + m.width + "," + m.height + "," + m.scale + ","
-                     + (m.activeWorkspace ? m.activeWorkspace.id : 0) + "," + (m.specialWorkspace ? m.specialWorkspace.id : 0) + ";";
+                     + (m.activeWorkspace ? m.activeWorkspace.id : 0) + "," + (m.specialWorkspace ? m.specialWorkspace.name : "") + ";";
             }
             key += "|";
             for (j = 0; j < cl.length; j++) {

@@ -45,7 +45,7 @@ Scope {
     property string markupText: "Note"
     property string markupFreePath: ""    // first free "<name>-markup.png" / "<name>-markup-2.png" …, read when the editor opens
     property bool markupAsk: false        // "discard the drawing?" is showing
-    property var markupShapes: []         // [{ tool, color, x0, y0, x1, y1, pts, text }]
+    property var markupShapes: []         // [{ tool, color, w, h (size of the canvas it was drawn on), x0, y0, x1, y1, pts, text }]
     property var markupSave: null         // pending grab callback after the save folder exists
 
     function openToolbar() { toolbarScreen = focusedScreen(); toolbarOpen = true; }
@@ -251,12 +251,30 @@ Scope {
         }
         return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
     }
+    // an unplugged monitor takes its windows along: show an open tool on one that is left
+    // (the compositor has closed the window by then: hide it for a moment, showing it again makes a new one)
+    property bool screenGone: false
+    Connections {
+        target: Quickshell
+        function onScreensChanged() {
+            var gone = function (s) { return Quickshell.screens.indexOf(s) < 0; };
+            if ((root.toolbarOpen || root.countdown > 0) && gone(root.toolbarScreen) || root.thumbOpen && gone(root.thumbScreen)
+                || root.markupOpen && gone(root.markupScreen)) {
+                root.screenGone = true;
+                Qt.callLater(function () { root.screenGone = false; });
+            }
+            if (gone(root.toolbarScreen)) root.toolbarScreen = root.focusedScreen();
+            if (gone(root.thumbScreen)) root.thumbScreen = root.focusedScreen();
+            if (gone(root.markupScreen)) root.markupScreen = root.focusedScreen();
+        }
+    }
 
     // ═════════════ 1. CAPTURE TOOLBAR (Cmd+Shift+5 style) ═════════════
     Loader {
         id: toolbarLoader
         active: root.toolbarOpen || root.countdown > 0
         sourceComponent: PanelWindow {
+            visible: !root.screenGone
             screen: root.toolbarScreen
             anchors { bottom: true; left: true; right: true }
             id: tbWin
@@ -456,6 +474,7 @@ Scope {
         id: thumbLoader
         active: root.thumbOpen && root.thumbPath !== ""
         sourceComponent: PanelWindow {
+            visible: !root.screenGone
             screen: root.thumbScreen
             anchors { bottom: true; right: true }
             implicitWidth: 220; implicitHeight: 230
@@ -533,6 +552,7 @@ Scope {
         active: root.markupOpen && root.markupPath !== ""
         sourceComponent: PanelWindow {
             id: mkWin
+            visible: !root.screenGone
             screen: root.markupScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -706,6 +726,8 @@ Scope {
                                     if (liveShape) all.push(liveShape);
                                     for (var i = 0; i < all.length; i++) {
                                         var s = all[i];
+                                        ctx.save();
+                                        ctx.scale(width / s.w, height / s.h);     // the picture is shown at another size on another monitor
                                         ctx.strokeStyle = s.color;
                                         ctx.fillStyle = s.color;
                                         ctx.lineWidth = 3.5;
@@ -737,6 +759,7 @@ Scope {
                                             ctx.font = "bold 18px sans-serif";
                                             ctx.fillText(s.text || "Note", s.x0, s.y0);
                                         }
+                                        ctx.restore();
                                     }
                                 }
                                 MouseArea {
@@ -744,6 +767,7 @@ Scope {
                                     onPressed: mouse => {
                                         mkCanvas.liveShape = {
                                             tool: root.markupTool,
+                                            w: mkCanvas.width, h: mkCanvas.height,
                                             color: String(root.markupColor),
                                             x0: mouse.x, y0: mouse.y, x1: mouse.x, y1: mouse.y,
                                             pts: [[mouse.x, mouse.y]],

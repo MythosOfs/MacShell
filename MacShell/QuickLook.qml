@@ -39,6 +39,12 @@ Scope {
         }
         return Quickshell.screens.length > 0 ? Quickshell.screens[0] : null;
     }
+    // an unplugged monitor takes its windows along: show an open preview on one that is left
+    // (the compositor has closed the window by then: `visible` reads the screen too, so the new one shows it again)
+    Connections {
+        target: Quickshell
+        function onScreensChanged() { if (Quickshell.screens.indexOf(root.openScreen) < 0) root.openScreen = root.focusedScreen(); }
+    }
     function stopQl() {
         qlToken++;
         if (qlProc) {
@@ -136,7 +142,7 @@ Scope {
         active: root.open || keepT.running
         sourceComponent: PanelWindow {
             id: qlWin
-            visible: root.open
+            visible: root.open && root.openScreen !== null
             screen: root.openScreen
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore

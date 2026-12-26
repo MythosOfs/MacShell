@@ -41,7 +41,7 @@ PanelWindow {
     })
     readonly property var root: wt ? wt : _wtFallback
 
-    visible: root.open
+    visible: root.open && root.openScreen !== null
     screen: root.openScreen
     anchors { top: true; bottom: true; left: true; right: true }
     exclusionMode: ExclusionMode.Ignore

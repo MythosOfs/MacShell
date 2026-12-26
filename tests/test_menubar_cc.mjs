@@ -162,6 +162,17 @@ assert.equal(cov.fullscreen["DP-1"], true);
 assert.equal(cov.covered["DP-1"], true);
 assert.equal(cov.fullscreen["HDMI-1"], false);
 assert.equal(cov.covered["HDMI-1"], false);
+// an open special workspace lies above the active one: its fullscreen window covers that monitor, a tiled one does not
+// (Hyprland 0.57 sends no id for special workspaces, older versions a negative one)
+const special = (fullscreen, specialWorkspace, workspace = { name: "special:e2e" }) => MB.computeScreenCoverage(
+    [{ id: 0, name: "DP-1", width: 1920, height: 1080, scale: 1, activeWorkspace: { id: 1 }, specialWorkspace }],
+    [{ mapped: true, hidden: false, monitor: 0, workspace, fullscreen, floating: false, size: [1920, 1080] }]
+);
+assert.deepEqual(special(2, { id: -98, name: "special:e2e" }, { id: -98, name: "special:e2e" }), { covered: { "DP-1": true }, fullscreen: { "DP-1": true } });
+assert.deepEqual(special(2, { name: "special:e2e" }), { covered: { "DP-1": true }, fullscreen: { "DP-1": true } });
+assert.deepEqual(special(0, { name: "special:e2e" }), { covered: { "DP-1": false }, fullscreen: { "DP-1": false } });
+assert.deepEqual(special(2, { name: "special:other" }), { covered: { "DP-1": false }, fullscreen: { "DP-1": false } });
+assert.deepEqual(special(2, { name: "" }), { covered: { "DP-1": false }, fullscreen: { "DP-1": false } });
 
 // ── FocusModes.js: schedules, allowlists, profiles ──
 assert.equal(FM.parseHHMM("09:30"), 570);
