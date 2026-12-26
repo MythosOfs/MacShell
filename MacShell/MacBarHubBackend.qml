@@ -269,7 +269,7 @@ Scope {
         for (var i = 0; i < lines.length; i++) {
             var line = lines[i].trim();
             if (i === 0 && line.indexOf("cpu ") === 0) {
-                var cpuParts = line.split(/\s+/).slice(1);
+                var cpuParts = line.split(/\s+/).slice(1, 9);
                 var nums = [];
                 for (var c = 0; c < cpuParts.length; c++) nums.push(parseFloat(cpuParts[c]) || 0);
                 if (nums.length >= 4) {
@@ -311,13 +311,16 @@ Scope {
                 if (tv > 0 && tv < 125) {
                     barCtx.cpuTemp = tv;
                     barCtx.hasTemp = true;
+                } else {
+                    barCtx.cpuTemp = 0;
+                    barCtx.hasTemp = false;
                 }
             } else if (line.indexOf("NET:") === 0) {
                 var np = line.substring(4).split(":");
-                var rxBytes = parseFloat(np[0]) || 0;
-                var txBytes = parseFloat(np[1]) || 0;
+                var rxBytes = Math.max(0, parseFloat(np[0]) || 0);
+                var txBytes = Math.max(0, parseFloat(np[1]) || 0);
                 var nowNet = Date.now();
-                if (barCtx._netPrev.time > 0 && rxBytes > 0) {
+                if (barCtx._netPrev.time > 0) {
                     var dtSec = Math.max(0.1, (nowNet - barCtx._netPrev.time) / 1000);
                     var dRx = Math.max(0, rxBytes - barCtx._netPrev.rx) / dtSec;
                     var dTx = Math.max(0, txBytes - barCtx._netPrev.tx) / dtSec;

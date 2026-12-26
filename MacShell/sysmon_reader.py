@@ -56,11 +56,18 @@ def get_current_counters(clock=time.time):
     try:
         with open('/proc/net/dev') as f:
             for line in f:
-                if ':' in line and line.split(':', 1)[0].strip() != 'lo':
-                    parts = line.split(':')[1].split()
-                    if len(parts) >= 9:
-                        net_bytes += int(parts[0]) + int(parts[8])
-    except GAUGE_ERRORS:
+                if ':' not in line or line.split(':', 1)[0].strip() == 'lo':
+                    continue
+                parts = line.split(':', 1)[1].split()
+                if len(parts) < 9:
+                    continue
+                try:
+                    rx, tx = int(parts[0]), int(parts[8])
+                except ValueError:
+                    continue
+                if rx >= 0 and tx >= 0:
+                    net_bytes += rx + tx
+    except OSError:
         pass
 
     # GPU
@@ -178,7 +185,7 @@ def _read_temperature(caches):
 
     def store(kind, paths):
         if caches is not None:
-            caches[kind] = paths
+            caches[kind] = paths or None
 
     thermal_paths = cached_paths("thermal")
     if thermal_paths is None:
