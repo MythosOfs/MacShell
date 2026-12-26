@@ -1845,10 +1845,19 @@ restore_component() { # restore_component <dest> <name> — revert one component
     [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
     dest=$(dir_path "$dest")
     mkdir -p "$(dirname "$dest")"
-    # stage the backup next to the live folder and swap it in: a rollback interrupted halfway never empties the config
+    # stage the backup next to the live folder so a failed copy never touches the running config
     local stage; stage=$(mktemp -d "$dest.restore.XXXXXX") || return 1
     if ! cp -a "$src"/. "$stage"/; then rm -rf "$stage"; return 1; fi
-    swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
+    if [ -d "$dest" ] && have rsync; then
+        # restore a live folder in place (--ignore-times keeps same-size/same-mtime files from surviving the rollback;
+        # keeping the root inode preserves a running Quickshell's file watches for the next update)
+        if ! rsync -a --delete --delay-updates --ignore-times "$stage"/ "$dest"/; then
+            rm -rf "$stage" "$dest/.~tmp~"; return 1
+        fi
+        rm -rf "$stage"
+    else
+        swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
+    fi
     ok "previous $name restored"
 }
 

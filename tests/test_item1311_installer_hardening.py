@@ -281,21 +281,47 @@ echo "dest=$(cat "$DEST/shell.qml")"
         self.assertIn("entries=0", r.stdout)
         self.assertIn("dest=old", r.stdout)
 
-    def test_restore_component_is_atomic_and_does_not_depend_on_live_rsync(self):
+    def test_restore_component_failed_rsync_keeps_live_tree(self):
         r = self.run_lib(
             r'''
-DEST="$SB/dest"; mkdir -p "$DEST"; printf 'new\n' > "$DEST/shell.qml"
+DEST="$SB/dest"; mkdir -p "$DEST"; printf 'new-long\n' > "$DEST/shell.qml"
 BACKUP_DIR="$SB/backups"; BACKUP_TS="run1"
 mkdir -p "$BACKUP_DIR/$BACKUP_TS/$NAME"; printf 'old\n' > "$BACKUP_DIR/$BACKUP_TS/$NAME/shell.qml"
 restore_component "$DEST" "$NAME"; rc=$?
 echo "rc=$rc"
 echo "dest=$(cat "$DEST/shell.qml")"
+echo "leftovers=$(find "$SB" -maxdepth 1 -name '*.restore.*' | wc -l)"
 ''',
             stubs={"rsync": "#!/bin/sh\nexit 1\n"},
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rc=1", r.stdout)
+        self.assertIn("dest=new-long", r.stdout)
+        self.assertIn("leftovers=0", r.stdout)
+
+    def test_restore_component_rsync_restores_in_place(self):
+        r = self.run_lib(
+            r'''
+DEST="$SB/dest"; mkdir -p "$DEST"; printf 'new-long\n' > "$DEST/shell.qml"; printf 'extra\n' > "$DEST/extra.qml"
+BACKUP_DIR="$SB/backups"; BACKUP_TS="run1"
+mkdir -p "$BACKUP_DIR/$BACKUP_TS/$NAME"; printf 'old\n' > "$BACKUP_DIR/$BACKUP_TS/$NAME/shell.qml"
+before=$(stat -c %i "$DEST")
+restore_component "$DEST" "$NAME"; rc=$?
+after=$(stat -c %i "$DEST")
+echo "rc=$rc"
+echo "inode_unchanged=$([ "$before" = "$after" ] && echo yes || echo no)"
+echo "dest=$(cat "$DEST/shell.qml")"
+echo "extra=$(cat "$DEST/extra.qml" 2>/dev/null || echo gone)"
+echo "leftovers=$(find "$SB" -maxdepth 1 -name '*.restore.*' | wc -l)"
+''',
+            stubs={"rsync": RSYNC_STUB},
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("rc=0", r.stdout)
+        self.assertIn("inode_unchanged=yes", r.stdout)
         self.assertIn("dest=old", r.stdout)
+        self.assertIn("extra=gone", r.stdout)
+        self.assertIn("leftovers=0", r.stdout)
 
     def test_failed_restore_copy_keeps_live_tree(self):
         r = self.run_lib(
