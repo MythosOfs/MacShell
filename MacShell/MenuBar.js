@@ -668,6 +668,14 @@ function pickPlayer(players, pick, pausedState, last) {
         if (pick && name === pick.name) { if (on || half) chosen = p; }
         else if (pick && on && pick.playing.indexOf(name) < 0) started = true;
     }
+    if (pick) {
+        var still = [];
+        for (var j = 0; j < ps.length; j++) {
+            var n = String(ps[j].dbusName || "");
+            if (ps[j].isPlaying && pick.playing.indexOf(n) >= 0) still.push(n);
+        }
+        pick.playing = still;
+    }
     if (pick && (!chosen || started)) pick.name = "";     // overtaken for good: it must not come back later
     var shown = pick && pick.name ? chosen : playing || paused || ps[0] || null;
     if (shown) last.name = String(shown.dbusName || "");

@@ -421,6 +421,7 @@ GENERIC_PAGE_SEGMENTS = frozenset({
     "untitled", "index", "docs", "documentation", "help", "support", "profile", "account",
 })
 GENERIC_SUBDOMAINS = frozenset({"www", "m", "en", "de", "docs", "app", "mail", "auth", "login", "status", "web", "old", "new"})
+PUBLIC_SECOND_LEVEL_LABELS = frozenset({"co", "com", "org", "net", "edu", "gov", "ac", "mil", "or", "ne"})
 SEARCH_ALIASES = (("diagramm", "graph", "grafik", "chart"),) + tuple(
     (english, *(german + ending for ending in ("", "e", "er", "es", "en", "em")))
     for english, german in (("blue", "blau"), ("green", "grün"), ("red", "rot"),
@@ -811,6 +812,8 @@ def site_from_domain(host):
     if not labels:
         return ""
     stem = labels[-1]
+    if len(labels) >= 2 and stem in PUBLIC_SECOND_LEVEL_LABELS:
+        stem = labels[-2]
     if stem in KNOWN_WEBSITES:
         return KNOWN_WEBSITES[stem]
     if len(stem) >= 2 and not stem.isdecimal():

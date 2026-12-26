@@ -1249,8 +1249,8 @@ Scope {
         if (!ts) return "";
         var d = new Date(ts * 1000), n = new Date();
         var tm = Qt.formatDateTime(d, barCtx.use24h ? "HH:mm" : "h:mm ap");
-        var today = new Date(n.getFullYear(), n.getMonth(), n.getDate()).getTime();
-        var day = new Date(d.getFullYear(), d.getMonth(), d.getDate()).getTime();
+        var today = Date.UTC(n.getFullYear(), n.getMonth(), n.getDate());
+        var day = Date.UTC(d.getFullYear(), d.getMonth(), d.getDate());
         if (day === today) return I18n.tr("Copied %1").arg(tm);
         if (day === today - 86400000) return I18n.tr("Copied Yesterday, %1").arg(tm);
         return I18n.tr("Copied %1").arg(I18n.locale().toString(d, "d MMM") + ", " + tm);

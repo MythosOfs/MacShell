@@ -60,7 +60,8 @@ def vision_state():
 
 def signature(home, folder):
     desktop = os.path.realpath(desktop_folder(home))
-    path = os.path.realpath(os.path.expanduser(folder) if folder else os.path.join(home, "Pictures", "Screenshots"))
+    raw_folder = os.path.expanduser(folder) if folder else os.path.join(home, "Pictures", "Screenshots")
+    path = os.path.realpath(os.path.join(home, raw_folder))
     files = []
     for source in dict.fromkeys((desktop, path)):
         try:
