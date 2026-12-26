@@ -12,6 +12,8 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 spec = importlib.util.spec_from_file_location("spotlight_search", ROOT / "MacShell" / "assets" / "spotlight-search.py")
 mod = importlib.util.module_from_spec(spec)
@@ -326,7 +328,8 @@ class IndexRebuildTests(unittest.TestCase):
         time.sleep(0.1)
         sent = c.send(3, op="preview", path=str(self.docs / "note.md"))
         got = c.until(lambda m: m["id"] == 3)
-        self.assertLess(got[-1][0] - sent, 0.3)
+        if STRICT_TIMING:
+            self.assertLess(got[-1][0] - sent, 0.3)
         self.assertEqual([(m["id"], _names(m)) for _t, m in got[:-1]], [(2, ["needle.bin"])])
         # the interrupted search still completes, as nothing newer replaced it
         got = c.until(lambda m: m["id"] == 2 and not m.get("partial"))

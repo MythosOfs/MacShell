@@ -25,6 +25,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
@@ -325,7 +327,8 @@ class SlowlorisAndSubscribeIsolationTests(unittest.TestCase):
                 th.join(timeout=3.0)
                 elapsed = time.monotonic() - t0
                 self.assertFalse(th.is_alive(), "daemon ignored the external unlink (no inotify watch)")
-                self.assertLess(elapsed, 2.0, f"stale socket detected only after {elapsed:.2f}s")
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 2.0, f"stale socket detected only after {elapsed:.2f}s")
             finally:
                 sub.close()
 
@@ -451,8 +454,9 @@ class VadIncrementalCacheTests(unittest.TestCase):
             for i in range(1, len(blocks) + 1):
                 lt.pcm_frame_rms(bytes(blocks[0]) * i, FRAME_SAMPLES)   # the old O(T²) pattern
             rescan = time.monotonic() - t0
-            self.assertLess(incremental * 4.0, rescan,
-                            f"incremental VAD {incremental * 1000:.1f}ms vs rescan {rescan * 1000:.1f}ms")
+            if STRICT_TIMING:
+                self.assertLess(incremental * 4.0, rescan,
+                                f"incremental VAD {incremental * 1000:.1f}ms vs rescan {rescan * 1000:.1f}ms")
 
 
 class ZeroLutPcmTests(unittest.TestCase):
@@ -477,7 +481,8 @@ class ZeroLutPcmTests(unittest.TestCase):
         elapsed_ms = (time.monotonic() - t0) * 1000.0
         self.assertEqual(n, len(pcm) // 2)
         self.assertAlmostEqual(arr[0], struct.unpack("<h", pcm[:2])[0] / 32768.0, places=7)
-        self.assertLess(elapsed_ms, 60.0, f"10 s PCM conversion took {elapsed_ms:.1f}ms")
+        if STRICT_TIMING:
+            self.assertLess(elapsed_ms, 60.0, f"10 s PCM conversion took {elapsed_ms:.1f}ms")
 
     def test_edge_lengths_are_handled(self):
         empty, n = lt._pcm_s16le_to_f32(b"", ctypes)

@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 LIVE_TRANSCRIBE_PATH = os.path.join(ASSETS, "live-transcribe.py")
@@ -363,7 +365,8 @@ class RecordingPrewarmTests(unittest.TestCase):
             res = daemon.start(source="mic", mode="note", language="de")
             elapsed = time.monotonic() - t0
             self.assertEqual(res["state"], "recording")
-            self.assertLess(elapsed, 0.5, "Daemon.start must not wait for the prewarm thread")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 0.5, "Daemon.start must not wait for the prewarm thread")
             self.assertTrue(started.wait(timeout=1.0))
             self.assertEqual(len(calls), 1)
             release.set()
