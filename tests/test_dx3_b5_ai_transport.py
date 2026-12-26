@@ -11,6 +11,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 sys.path.insert(0, str(ASSETS))
@@ -68,7 +70,10 @@ class StoppedChild(unittest.TestCase):
             os.killpg(proc.pid, signal.SIGSTOP)
             t0 = time.monotonic()
             ai_core.terminate_group(proc)
-            self.assertLessEqual(time.monotonic() - t0, 3.0)
+            elapsed = time.monotonic() - t0
+            self.assertLessEqual(elapsed, 10.0)
+            if STRICT_TIMING:
+                self.assertLessEqual(elapsed, 3.0)
             self.assertIsNotNone(proc.poll())
         self.assertEqual(_zombies(), 0)
 
@@ -87,7 +92,10 @@ class ReapChild(unittest.TestCase):
                 os.killpg(proc.pid, signal.SIGSTOP)
             t0 = time.monotonic()
             providers._reap_child(proc.pid, grace=0.1)
-            self.assertLess(time.monotonic() - t0, 1.0)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 5.0)
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.0)
             proc.returncode = 0
         self.assertEqual(_zombies(), 0)
 

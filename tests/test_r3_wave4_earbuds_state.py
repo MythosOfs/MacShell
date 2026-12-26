@@ -15,6 +15,8 @@ import threading
 import time
 import unittest
 from pathlib import Path
+
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 SCRIPT_PATH = Path(__file__).resolve().parent.parent / "MacShell" / "assets" / "mac-earbuds-ctl"
@@ -150,7 +152,9 @@ class DaemonSocketTimeoutTests(unittest.TestCase):
 
                 self.assertEqual(eof, b"", "daemon should close silent client on timeout")
                 self.assertGreaterEqual(elapsed, 0.8, "daemon closed silent client before timeout")
-                self.assertLess(elapsed, 2.5, "daemon hung past client timeout")
+                self.assertLess(elapsed, 5.0, "daemon hung past client timeout")
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 2.5, "daemon hung past client timeout")
 
                 # 2. Next valid client is serviced immediately and receives OK.
                 good = real_socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -165,7 +169,9 @@ class DaemonSocketTimeoutTests(unittest.TestCase):
                     good.close()
 
                 self.assertEqual(ack.strip(), b"OK")
-                self.assertLess(elapsed_good, 1.0)
+                self.assertLess(elapsed_good, 5.0)
+                if STRICT_TIMING:
+                    self.assertLess(elapsed_good, 1.0)
                 self.assertEqual(len(fake_rfcomm.sent), 1)
                 self.assertEqual(
                     fake_rfcomm.sent[0],

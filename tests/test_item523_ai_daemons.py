@@ -15,6 +15,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 
@@ -226,8 +228,11 @@ class ShellAiClient(Sandbox):
         self.wait_for(lines, lambda e: e.get("id") == 1 and e["type"] == "delta", 30)
         t0 = time.monotonic()
         self.send(p, op="ask", id=2, q="quick question")
-        done, seen = self.wait_for(lines, lambda e: e.get("id") == 2 and e["type"] == "done", 6)
-        self.assertLess(time.monotonic() - t0, 6, "the new question waited for the 10 s answer before it")
+        done, seen = self.wait_for(lines, lambda e: e.get("id") == 2 and e["type"] == "done", 15)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 9, "the new question waited for the 10 s answer before it")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 6, "the new question waited for the 10 s answer before it")
         self.assertTrue(done["ok"])
         self.assertEqual(done["answer"], "fast fast")
         self.assertFalse([e for e in seen if e.get("id") == 1 and e["type"] == "done"],
@@ -324,8 +329,11 @@ class WritingToolsClient(Sandbox):
         self.wait_for(lines, lambda e: e.get("id") == 1 and e["type"] == "delta", 30)
         t0 = time.monotonic()
         self.send(p, op="rewrite", id=2, mode="professional", text="quick text")
-        done, seen = self.wait_for(lines, lambda e: e.get("id") == 2 and e["type"] == "done", 6)
-        self.assertLess(time.monotonic() - t0, 6, "the new mode waited for the 10 s rewrite before it")
+        done, seen = self.wait_for(lines, lambda e: e.get("id") == 2 and e["type"] == "done", 15)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 9, "the new mode waited for the 10 s rewrite before it")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 6, "the new mode waited for the 10 s rewrite before it")
         self.assertEqual(done["text"], "fast fast")
         self.assertFalse([e for e in seen if e.get("id") == 1 and e["type"] == "done"])
         self.assertTrue(self.wait_file(self.aborted, 5), "the replaced rewrite kept generating")

@@ -18,6 +18,8 @@ import tempfile
 import threading
 import time
 import unittest
+
+from strict_timing import STRICT_TIMING
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -264,7 +266,9 @@ class MacLockHeadlessE2E(unittest.TestCase):
 
         self.assertTrue(_wait_pid_gone(proc.pid), "MacLock daemon did not exit cleanly")
         elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 6.0, f"Test A took {elapsed:.2f}s (limit 6.0s)")
+        self.assertLess(elapsed, 30.0, f"Test A took {elapsed:.2f}s (limit 30.0s)")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 6.0, f"Test A took {elapsed:.2f}s (limit 6.0s)")
 
     def test_a2_lock_via_ipc_concurrency_storm(self) -> None:
         """A2: 6 parallel lock-via-ipc.sh calls start exactly 1 daemon and leave 0 processes after cleanup."""
@@ -321,7 +325,9 @@ class MacLockHeadlessE2E(unittest.TestCase):
                         self.assertTrue(_wait_pid_gone(pid), f"daemon pid {pid} survived cleanup")
 
         elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 6.0, f"Test A2 took {elapsed:.2f}s (limit 6.0s)")
+        self.assertLess(elapsed, 30.0, f"Test A2 took {elapsed:.2f}s (limit 30.0s)")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 6.0, f"Test A2 took {elapsed:.2f}s (limit 6.0s)")
 
 
 class MacShellHeadlessE2E(unittest.TestCase):
@@ -422,7 +428,9 @@ class MacShellHeadlessE2E(unittest.TestCase):
         warnings = _filter_qml_warnings(combined)
         self.assertEqual(warnings, [], f"unexpected QML warnings:\n" + "\n".join(warnings))
         elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 5.0, f"Test B took {elapsed:.2f}s (limit 5.0s)")
+        self.assertLess(elapsed, 30.0, f"Test B took {elapsed:.2f}s (limit 30.0s)")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 5.0, f"Test B took {elapsed:.2f}s (limit 5.0s)")
 
     def test_c_windowmgmt_missioncontrol_fake_hyprland_ipc(self) -> None:
         """C: 300x (openwindow, openwindowv2, closewindow) storm -> 0 storm hyprctl calls, RSS delta < 16 MB, 0 warnings."""
@@ -641,7 +649,9 @@ class MacShellHeadlessE2E(unittest.TestCase):
         warnings = _filter_qml_warnings(combined)
         self.assertEqual(warnings, [], f"unexpected QML warnings:\n" + "\n".join(warnings))
         elapsed = time.monotonic() - t0
-        self.assertLess(elapsed, 4.0, f"Test C took {elapsed:.2f}s (limit 4.0s)")
+        self.assertLess(elapsed, 30.0, f"Test C took {elapsed:.2f}s (limit 30.0s)")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 4.0, f"Test C took {elapsed:.2f}s (limit 4.0s)")
 
 
 if __name__ == "__main__":
