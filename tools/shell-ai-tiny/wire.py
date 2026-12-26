@@ -238,11 +238,14 @@ def serialize(expect: dict) -> str:
         if tool not in schema.TOOLS:
             raise WireError(f"unknown tool {tool!r}")
         spec = schema.TOOLS[tool]["params"]
+        if set(args) - set(spec):
+            raise WireError(f"unexpected args {sorted(set(args) - set(spec))}")
         pairs = []
-        for p in spec:                       # fixed schema order keeps targets canonical
+        for p, t in spec.items():            # fixed schema order keeps targets canonical
             if p not in args:
-                continue
-            t = spec[p]
+                if t[0].endswith("?"):
+                    continue
+                raise WireError(f"missing required arg {p!r}")
             v = args[p]
             kind = t[0]
             if kind == "bool":

@@ -105,6 +105,15 @@ def _args_for(tool: str, rng: random.Random, app: str | None = None) -> dict:
         return {"query": rng.choice(gen.SEARCH_QUERIES)}
     if tool == "start_timer":
         return {"minutes": rng.choice(_TIMER)}
+    if tool == "arrange_window":
+        return {"layout": rng.choice(["left", "right", "top", "bottom", "center",
+                                      "maximize", "restore", "fullscreen", "float"])}
+    if tool in ("switch_workspace", "move_to_workspace"):
+        return {"number": rng.randint(1, 99)}
+    if tool == "media_control":
+        return {"action": rng.choice(["play_pause", "next", "previous"])}
+    if tool in ("set_wifi", "set_bluetooth"):
+        return {"on": rng.choice([True, False])}
     return {}
 
 

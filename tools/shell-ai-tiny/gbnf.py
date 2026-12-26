@@ -209,12 +209,16 @@ class _Parser:
 
     def _escape(self) -> str:
         self.i += 1
+        if self.i >= self.n:
+            raise GbnfError("unterminated escape")
         c = self.s[self.i]
         self.i += 1
         mapping = {"n": "\n", "t": "\t", "r": "\r", '"': '"', "\\": "\\", "-": "-", "]": "]",
                    "[": "[", "^": "^"}
         if c == "x":
             h = self.s[self.i:self.i + 2]
+            if len(h) != 2 or any(ch not in "0123456789abcdefABCDEF" for ch in h):
+                raise GbnfError("invalid \\x escape")
             self.i += 2
             return chr(int(h, 16))
         if c in mapping:

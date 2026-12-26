@@ -40,6 +40,14 @@ def _monitors():
     return monitors if isinstance(monitors, list) else []
 
 
+def _clients():
+    try:
+        clients = json.loads(ctl("-j", "clients") or "[]")
+    except (OSError, ValueError):
+        return []
+    return clients if isinstance(clients, list) else []
+
+
 def icon_rect(window):
     mon_id = window.get("monitor")
     if mon_id is None:
@@ -143,7 +151,7 @@ def park_minimized(addr):
     with state_lock():
         if addr not in load():
             return
-        for client in json.loads(ctl("-j", "clients") or "[]"):
+        for client in _clients():
             if not isinstance(client, dict):
                 continue
             ws = client.get("workspace")
@@ -179,7 +187,7 @@ def main(args):
     with state_lock():
         live = {
             client.get("address")
-            for client in json.loads(ctl("-j", "clients") or "[]")
+            for client in _clients()
             if isinstance(client, dict) and valid_address(client.get("address"))
         }
         stack = {addr: pos for addr, pos in load().items() if addr in live}

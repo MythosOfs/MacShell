@@ -77,7 +77,8 @@ class FrameDecoder:
 
 
 def _clean_text(s, limit):
-    s = "".join(ch for ch in str(s) if ch >= " " and ch != "\x7f")
+    s = "".join(ch for ch in str(s)
+                if ch >= " " and ch != "\x7f" and not 0xD800 <= ord(ch) <= 0xDFFF)
     return s[:limit]
 
 
