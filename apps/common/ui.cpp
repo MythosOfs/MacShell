@@ -75,8 +75,10 @@ static bool loadTheme() {
     static QByteArray last = "\1";
     const QByteArray raw = f.open(QIODevice::ReadOnly) ? f.readAll() : QByteArray();
     if (raw == last) return false;
-    const QJsonObject o = QJsonDocument::fromJson(raw).object();
-    if (o.isEmpty() && !raw.isEmpty()) return false;  // caught in the middle of a write
+    QJsonParseError error;
+    const QJsonDocument doc = QJsonDocument::fromJson(raw, &error);
+    if (!raw.isEmpty() && (error.error != QJsonParseError::NoError || !doc.isObject())) return false;  // caught in the middle of a write
+    const QJsonObject o = doc.object();
     last = raw;
     Theme t;
     t.dark = o["darkMode"].toBool(true);
@@ -568,6 +570,7 @@ protected:
     void keyPressEvent(QKeyEvent *e) override {
         if (e->key() == Qt::Key_Escape) finish(-1);
         else if (e->key() == Qt::Key_Return || e->key() == Qt::Key_Enter) {
+            if (buttons_.isEmpty()) return finish(-1);
             for (int i = 0; i < buttons_.size(); i++) if (buttons_[i]->hasFocus()) return finish(i);
             finish(0);
         }
@@ -575,6 +578,7 @@ protected:
     }
     bool focusNextPrevChild(bool next) override {
         const int n = int(buttons_.size());
+        if (n == 0) return false;
         int at = next ? -1 : n;
         for (int i = 0; i < n; i++) if (buttons_[i]->hasFocus()) at = i;
         buttons_[((at + (next ? 1 : -1)) % n + n) % n]->setFocus(Qt::TabFocusReason);

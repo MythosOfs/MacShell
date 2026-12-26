@@ -51,7 +51,7 @@ def hyprctl_json(command):
     import select
     import time
     deadline = time.monotonic() + 2.0
-    chunks, completed, status = [], False, None
+    chunks, completed, status, timed_out = [], False, None, False
     try:
         while True:
             remaining = deadline - time.monotonic()
@@ -73,20 +73,38 @@ def hyprctl_json(command):
             chunks.append(chunk)
     finally:
         posix.close(out_r)
-        if not completed:
-            try:
-                posix.kill(pid, 9)
-            except OSError:
-                pass
-        while status is None:
-            try:
-                status = posix.waitpid(pid, 0)[1]
-            except InterruptedError:
-                continue
-            except OSError:
-                break
+        if status is None:
+            while True:
+                try:
+                    done_pid, wait_status = posix.waitpid(pid, posix.WNOHANG)
+                except InterruptedError:
+                    continue
+                except OSError:
+                    break
+                if done_pid == pid:
+                    status = wait_status
+                    break
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    timed_out = True
+                    try:
+                        posix.kill(pid, 9)
+                    except OSError:
+                        pass
+                    while status is None:
+                        try:
+                            status = posix.waitpid(pid, 0)[1]
+                        except InterruptedError:
+                            continue
+                        except OSError:
+                            break
+                    break
+                try:
+                    select.select([], [], [], min(0.01, remaining))
+                except OSError:
+                    pass
     text = b"".join(chunks).strip()
-    if not completed or status is None or not text or posix.waitstatus_to_exitcode(status) != 0:
+    if timed_out or not completed or status is None or not text or posix.waitstatus_to_exitcode(status) != 0:
         return None
     try:
         return __import__("json").loads(text)

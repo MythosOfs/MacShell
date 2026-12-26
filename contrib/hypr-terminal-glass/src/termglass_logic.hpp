@@ -61,50 +61,66 @@ inline int blurPadPx(float blurPx, int ds) {
 
 // Conservative extra radius (framebuffer px) for the refracting rim ring + chromatic dispersion.
 inline int ringPadPx(float ringPx, float disp) {
-  if (ringPx <= 0.f) return 0;
-  return (int)std::ceil(ringPx * (1.0f + std::max(0.f, disp))) + 2;
+  if (!std::isfinite(ringPx) || ringPx <= 0.f) return 0;
+  double spread = 0.0;
+  if (std::isfinite(disp)) spread = std::max(0.0, (double)disp);
+  else if (disp > 0.f) spread = (double)std::numeric_limits<int>::max();
+  double total = std::ceil((double)ringPx * (1.0 + spread)) + 2.0;
+  if (!std::isfinite(total) || total >= (double)std::numeric_limits<int>::max())
+    return std::numeric_limits<int>::max();
+  return (int)total;
 }
 
 // Guaranteed-discarded interior rectangle of the rim ring pass (mode 1):
 // every pixel strictly inside this box has -sd > max(ringPx, radiusPx) + 2 > uRing.
 inline RectI ringInteriorRect(const SnapBounds& b, float ringPx, float radiusPx) {
   if (b.empty()) return {};
-  int inset = (int)std::ceil(std::max(ringPx, radiusPx)) + 2;
-  RectI r{b.x0 + inset, b.y0 + inset, b.x1 - inset, b.y1 - inset};
-  return r.empty() ? RectI{} : r;
+  const float vals[2] = {ringPx, radiusPx};
+  double m = 0.0;
+  for (float px : vals) {
+    if (std::isnan(px) || px <= 0.f) continue;
+    if (!std::isfinite(px)) return {};
+    m = std::max(m, (double)px);
+  }
+  double insetD = std::ceil(m) + 2.0;
+  if (insetD >= (double)std::numeric_limits<int>::max()) return {};
+  int inset = (int)insetD;
+  int64_t x0 = (int64_t)b.x0 + inset, y0 = (int64_t)b.y0 + inset;
+  int64_t x1 = (int64_t)b.x1 - inset, y1 = (int64_t)b.y1 - inset;
+  if (x1 <= x0 || y1 <= y0) return {};
+  return {(int)x0, (int)y0, (int)x1, (int)y1};
 }
 
 // Expands a damaged rect inside the window by the exact blur (+ ring if near the edge) padding,
 // clamped to the window bounds and aligned outward to the snapshot downscale grid.
 inline RectI expandAndAlignDamageRect(RectI hit, const SnapBounds& b, float blurPx, float ringPx, float disp) {
-  if (hit.empty() || b.empty()) return {};
+  if (hit.empty() || b.empty() || b.ds <= 0) return {};
   int hx0 = std::max(b.x0, hit.x0);
   int hy0 = std::max(b.y0, hit.y0);
   int hx1 = std::min(b.x1, hit.x1);
   int hy1 = std::min(b.y1, hit.y1);
   if (hx1 <= hx0 || hy1 <= hy0) return {};
 
-  int bPad = blurPadPx(blurPx, b.ds);
-  int rPad = ringPadPx(ringPx, disp);
-  int pad = bPad;
-  int edgeMargin = bPad + rPad;
-  if (hx0 < b.x0 + edgeMargin || hx1 > b.x1 - edgeMargin ||
-      hy0 < b.y0 + edgeMargin || hy1 > b.y1 - edgeMargin) {
-    pad = bPad + rPad;
-  }
+  int64_t bPad = blurPadPx(blurPx, b.ds);
+  int64_t rPad = ringPadPx(ringPx, disp);
+  int64_t edgeMargin = bPad + rPad;
+  const bool nearEdge = (hx0 - (int64_t)b.x0 < edgeMargin) || ((int64_t)b.x1 - hx1 < edgeMargin) ||
+                        (hy0 - (int64_t)b.y0 < edgeMargin) || ((int64_t)b.y1 - hy1 < edgeMargin);
+  int64_t pad = nearEdge ? edgeMargin : bPad;
 
-  int ex0 = std::max(b.x0, hx0 - pad);
-  int ey0 = std::max(b.y0, hy0 - pad);
-  int ex1 = std::min(b.x1, hx1 + pad);
-  int ey1 = std::min(b.y1, hy1 + pad);
+  int64_t ex0 = std::max<int64_t>(b.x0, hx0 - pad);
+  int64_t ey0 = std::max<int64_t>(b.y0, hy0 - pad);
+  int64_t ex1 = std::min<int64_t>(b.x1, hx1 + pad);
+  int64_t ey1 = std::min<int64_t>(b.y1, hy1 + pad);
 
-  int ax0 = b.x0 + ((ex0 - b.x0) / b.ds) * b.ds;
-  int ay0 = b.y0 + ((ey0 - b.y0) / b.ds) * b.ds;
-  int ax1 = std::min(b.x1, b.x0 + ((ex1 - b.x0 + b.ds - 1) / b.ds) * b.ds);
-  int ay1 = std::min(b.y1, b.y0 + ((ey1 - b.y0 + b.ds - 1) / b.ds) * b.ds);
+  int64_t grid = b.ds;
+  int64_t ax0 = b.x0 + ((ex0 - b.x0) / grid) * grid;
+  int64_t ay0 = b.y0 + ((ey0 - b.y0) / grid) * grid;
+  int64_t ax1 = std::min<int64_t>(b.x1, b.x0 + ((ex1 - b.x0 + grid - 1) / grid) * grid);
+  int64_t ay1 = std::min<int64_t>(b.y1, b.y0 + ((ey1 - b.y0 + grid - 1) / grid) * grid);
   if (ax1 >= b.srcX1()) ax1 = b.x1;
   if (ay1 >= b.srcY1()) ay1 = b.y1;
-  return {ax0, ay0, ax1, ay1};
+  return {(int)ax0, (int)ay0, (int)ax1, (int)ay1};
 }
 
 struct BlitOp {
@@ -116,7 +132,7 @@ struct BlitOp {
 // Maps a damaged framebuffer rectangle to exact source/dest rects for glBlitFramebuffer.
 // Snaps inward to the downscale grid so partial blits never read pixels outside the frame's damage.
 inline BlitOp damageRectToBlit(RectI dmg, const SnapBounds& b) {
-  if (b.empty() || dmg.empty()) return {};
+  if (b.empty() || dmg.empty() || b.ds <= 0) return {};
   if (b.x1 - b.x0 < b.ds || b.y1 - b.y0 < b.ds) {
     int cx0 = std::max(b.x0, dmg.x0), cy0 = std::max(b.y0, dmg.y0);
     int cx1 = std::min(b.x1, dmg.x1), cy1 = std::min(b.y1, dmg.y1);
