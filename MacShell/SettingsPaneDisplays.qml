@@ -32,6 +32,13 @@ Column {
     readonly property var selectedModes: DisplayLayout.pickableModes(selectedMonitor)
     readonly property var selectedEntry: selectedMonitor ? entryOf(selectedMonitor.name) : ({ enabled: true, mode: "", position: "auto", scale: 1, transform: 0, vrr: 0 })
 
+    function accentText(c) {
+        function lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+        var l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
+        return l > 0.35 ? "#000000" : "#FFFFFF";
+    }
+    onSelectedChanged: { customScale.visible = false; scaleRow.customScaleInvalid = false; }
+
     Component.onCompleted: { root.refreshMons(); initDraft(); }
     Connections {
         target: root
@@ -231,7 +238,7 @@ Column {
                     anchors.top: parent.top; anchors.left: parent.left; anchors.margins: 4
                     width: 32; height: 14; radius: 7
                     color: root.accent
-                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Main"); color: "white"; font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
+                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Main"); color: dispPane.accentText(root.accent); font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
                 }
                 Rectangle {
                     visible: !monBox.entry.enabled && monBox.height >= 64
@@ -309,7 +316,7 @@ Column {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
                             text: chip.modelData.name
-                            color: chip.active ? "white" : pal.text
+                            color: chip.active ? dispPane.accentText(root.accent) : pal.text
                             font.family: pal.fam; font.pixelSize: 12; font.weight: chip.active ? Font.DemiBold : Font.Normal
                         }
                         MouseArea {
@@ -426,8 +433,13 @@ Column {
         SettingsControls.SRow {
             id: scaleRow
             readonly property real maxScale: DisplayLayout.maxScaleOf(dispPane.selectedEntry.mode)
+            property bool customScaleInvalid: false
             t: pal; title: I18n.tr("Scale")
-            subtitle: customScale.visible || dispPane.selectedEntry.scale >= maxScale ? I18n.tr("Largest scale at this resolution:") + " " + maxScale : ""
+            subtitle: customScale.visible || dispPane.selectedEntry.scale >= maxScale
+                      ? (customScaleInvalid
+                         ? I18n.tr("Not saved: enter a number between 0.50 and") + " " + maxScale.toFixed(2)
+                         : I18n.tr("Largest scale at this resolution:") + " " + maxScale)
+                      : ""
             Row {
                 spacing: 6
                 SPopUp {
@@ -438,17 +450,29 @@ Column {
                     current: { var s = dispPane.selectedEntry.scale, i = opts.indexOf(s); return i < 0 ? opts.length : i; }
                     onPicked: i => {
                         if (!dispPane.selectedMonitor) return;
-                        if (i < opts.length) dispPane.setEntry(dispPane.selectedMonitor.name, { scale: opts[i] });
-                        else customScale.visible = true;
+                        scaleRow.customScaleInvalid = false;
+                        if (i < opts.length) {
+                            customScale.visible = false;
+                            dispPane.setEntry(dispPane.selectedMonitor.name, { scale: opts[i] });
+                        } else {
+                            customScale.visible = true;
+                            customScale.focusInput();
+                        }
                     }
                 }
                 SettingsControls.SField {
                     id: customScale
                     t: pal; width: 70; visible: false; placeholder: "1.30"
+                    border.color: scaleRow.customScaleInvalid ? pal.danger : pal.cardBorder
                     onCommitted: text => {
                         var v = parseFloat(text.replace(",", "."));
-                        if (isFinite(v) && v > 0 && dispPane.selectedMonitor) dispPane.setEntry(dispPane.selectedMonitor.name, { scale: DisplayLayout.clamp(v, 0.5, scaleRow.maxScale) });
-                        visible = false;
+                        if (isFinite(v) && v >= 0.5 && v <= scaleRow.maxScale && dispPane.selectedMonitor) {
+                            dispPane.setEntry(dispPane.selectedMonitor.name, { scale: v });
+                            scaleRow.customScaleInvalid = false;
+                            visible = false;
+                        } else {
+                            scaleRow.customScaleInvalid = true;
+                        }
                     }
                 }
             }

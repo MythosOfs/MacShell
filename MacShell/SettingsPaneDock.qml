@@ -176,6 +176,7 @@ Loader {
                             border.width: 1
                             border.color: pal.cardBorder
                             TextInput {
+                                id: tintInput
                                 anchors.fill: parent
                                 anchors.leftMargin: 7; anchors.rightMargin: 7
                                 verticalAlignment: TextInput.AlignVCenter
@@ -188,7 +189,14 @@ Loader {
                                 font.family: root.fontForWeight(Font.Normal, pal.fam)
                                 font.pixelSize: 12
                                 text: root.iconTintColor
-                                onEditingFinished: { if (/^#[0-9a-fA-F]{6}$/.test(text)) root.iconTintColor = text.toLowerCase(); else text = Qt.binding(() => root.iconTintColor); }
+                                onEditingFinished: {
+                                    if (/^#[0-9a-fA-F]{6}$/.test(text)) root.iconTintColor = text.toLowerCase();
+                                    text = Qt.binding(() => root.iconTintColor);
+                                }
+                                Connections {
+                                    target: root
+                                    function onIconTintColorChanged() { tintInput.text = root.iconTintColor; }
+                                }
                             }
                         }
                     }

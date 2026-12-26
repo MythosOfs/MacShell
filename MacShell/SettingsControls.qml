@@ -247,6 +247,7 @@ QtObject {
         color: t.ctrl
         border.width: 1
         border.color: t.cardBorder
+        function focusInput() { fin.forceActiveFocus(); }
         TextInput {
             id: fin
             anchors.fill: parent
