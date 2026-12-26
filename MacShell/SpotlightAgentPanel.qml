@@ -50,10 +50,10 @@ Item {
     property real endY: 0           // where the end was last seen; Flickable itself moves by less than a pixel when text grows
     function follow() {
         if (!stick) return;
-        flick.contentY = Math.max(0, flick.contentHeight - flick.height);
+        historyFlick.contentY = Math.max(0, historyFlick.contentHeight - historyFlick.height);
     }
     function scrollPages(n) {
-        flick.contentY = Math.max(0, Math.min(Math.max(0, flick.contentHeight - flick.height), flick.contentY + n * flick.height * 0.85));
+        historyFlick.contentY = Math.max(0, Math.min(Math.max(0, historyFlick.contentHeight - historyFlick.height), historyFlick.contentY + n * historyFlick.height * 0.85));
     }
     Connections { target: ap.content; function onAsked() { ap.stick = true; ap.follow(); } }
 
@@ -108,7 +108,7 @@ Item {
     }
 
     Flickable {
-        id: flick
+        id: historyFlick
         opacity: ap.reveal
         anchors { left: parent.left; right: parent.right; top: header.bottom; bottom: bottomBar.top }
         clip: true
@@ -123,14 +123,14 @@ Item {
 
         Label {
             visible: ap.turnCount === 0
-            width: flick.width; y: Math.max(24, flick.height / 2 - 10)
+            width: historyFlick.width; y: Math.max(24, historyFlick.height / 2 - 10)
             horizontalAlignment: Text.AlignHCenter
             text: I18n.tr("Ask a question or say what to do"); color: ap.panelPalCtx.fg2
         }
 
         Column {
             id: turns
-            x: Math.round((flick.width - width) / 2)
+            x: Math.round((historyFlick.width - width) / 2)
             width: ap.fullW - 48
             topPadding: 20; bottomPadding: 20
             spacing: 26
@@ -307,7 +307,7 @@ Item {
             }
         }
     }
-    LiquidScrollBar { flick: flick; compact: true; dark: ap.dark; anchors { right: parent.right; rightMargin: 3; top: flick.top; bottom: flick.bottom; topMargin: 6; bottomMargin: 6 } }
+    LiquidScrollBar { flick: historyFlick; compact: true; dark: ap.dark; anchors { right: parent.right; rightMargin: 3; top: historyFlick.top; bottom: historyFlick.bottom; topMargin: 6; bottomMargin: 6 } }
 
     Item {
         id: bottomBar

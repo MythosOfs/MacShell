@@ -427,7 +427,7 @@ Item {
                             z: 10
                             width: uiCtx.spMode === "ask" ? agentPanel.width : 640
                             readonly property var curPanel: uiCtx.spMode === "ask" ? agentPanel : uiCtx.spMode === "apps" ? appsPanel : (uiCtx.spMode === "clip" ? clipPanel : emojiPanel)
-                            readonly property Item curInput: uiCtx.spMode === "ask" ? agentPanel.input : uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
+                            readonly property var curInput: uiCtx.spMode === "ask" ? agentPanel.input : uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
                             height: uiCtx.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : (spotFooter.visible ? spotFooter.height + 10 : spRow.height))
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
@@ -771,7 +771,7 @@ Item {
                                 }
                                 readonly property int selIdx: Math.max(0, Math.min(uiCtx.spSel, items.length - 1))
                                 opacity: (!uiCtx.spFull && items.length > 0) ? 1 : 0
-                                visible: opacity > 0
+                                visible: opacity > 0 && uiCtx.spMode !== "ask"        // its rows are gone at once: no empty list under the growing conversation
                                 Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 90 } }
                                 // file search shows 5 rows at a time, the other scopes 8 (Apps / Settings list up to 12); more results scroll
                                 readonly property int maxRows: uiCtx.spScopeEff === "files" ? 5 : 8

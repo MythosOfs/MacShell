@@ -1520,6 +1520,7 @@ print(json.dumps({{
                 "shared",
                 "SpotlightContent.qml",
                 "ShellAiFastPath.js",
+                "SearchCore.js",
                 "ScreenshotSearch.qml",
                 "LiveTranscribePopover.qml",
                 "LGlass.qml",
@@ -1541,7 +1542,7 @@ print(json.dumps({{
             # ── Build Flow 6 (Debounce-Cancellation + Pre-ready CancelAsk) qs -p Project ──
             f6_assets = proj_f6 / "assets"
             f6_assets.mkdir(parents=True, exist_ok=True)
-            for name in ("shared", "SpotlightContent.qml", "ShellAiFastPath.js"):
+            for name in ("shared", "SpotlightContent.qml", "ShellAiFastPath.js", "SearchCore.js"):
                 (proj_f6 / name).symlink_to(MACSHELL_DIR / name)
 
             f6_prov_log = td / "f6_prov.log"

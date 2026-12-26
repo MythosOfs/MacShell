@@ -401,6 +401,7 @@ class HeadlessQsProviderProcTest(unittest.TestCase):
 
         shutil.copy2(SPOT_CONTENT, td / "SpotlightContent.qml")
         shutil.copy2(ROOT / "MacShell" / "ShellAiFastPath.js", td / "ShellAiFastPath.js")
+        shutil.copy2(ROOT / "MacShell" / "SearchCore.js", td / "SearchCore.js")
         shutil.copytree(ROOT / "MacShell" / "shared", td / "shared")
         # Minimal fake provider counting every invocation into td/calls.log
         calls_log = td / "calls.log"

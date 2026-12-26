@@ -71,20 +71,22 @@ const expect = (phrases, want, opt) => { for (const p of phrases) assert.equal(s
 expect(["öffne Image viewer", "Öffne Image Viewer", "open image viewer", "Open the image viewer", "öffne Bilder Viewer", "öffne Bild-Viewer",
         "mach den Bildbetrachter auf", "Mach mal den Bildbetrachter auf", "Bildbetrachter öffnen", "kannst du den Bildbetrachter öffnen?",
         "öffne Vorschau", "Vorschau öffnen", "öffne preview", "open Preview", "launch photo viewer", "öffne mac-preview", "öffne bitte die Vorschau",
-        "öffne die Vorschau App"], "macshell-preview");
+        "öffne die Vorschau App", "kannst du mir bitte den Image Viewer öffnen", "öffne den Bilder Betrachter von MacShell",
+        "öffne unseren Mac Shell Bilder viewer", "öffne Fotos", "öffne die Galerie"], "macshell-preview");
 expect(["öffne Texteditor", "Öffne Text Editor", "öffne den Text-Editor", "starte Editor", "Editor starten", "open text editor", "open TextEdit",
         "öffne Notizen-Editor", "öffne mac-text"], "macshell-text");
 expect(["öffne Einstellungen", "Öffne die Einstellungen", "open settings", "öffne Systemeinstellungen", "starte MacShell Settings", "Einstellungen öffnen"], "settings");
 expect(["öffne den Browser", "Browser öffnen", "open web browser"], "helium");
 expect(["öffne Terminal", "start the terminal"], "com.mitchellh.ghostty");
-expect(["öffne Dateimanager", "open file manager", "öffne Finder"], "dev.noctalia.luciole");
+expect(["öffne Dateimanager", "open file manager", "öffne Finder", "open a folder"], "dev.noctalia.luciole");
 expect(["starte Videoplayer"], "mpv");
 expect(["öffne Taschenrechner", "Rechner öffnen"], "org.gnome.Calculator");
-expect(["öffne Bildbearbeitung", "open image editor"], "gimp");
+expect(["öffne Bildbearbeitung", "open image editor", "öffne Grafikprogramm"], "gimp");
 
 // an app called by its own name is that app, whatever its kind
 expect(["öffne Konsole"], "org.kde.konsole");
 expect(["öffne firefox"], "firefox");
+expect(["open Photos"], "photos", { apps: [...OTHERS, PREVIEW, app("photos", "Photos", "", ["Graphics"])] });
 expect(["starte gwenview"], "org.kde.gwenview");
 
 // no xdg defaults: the MacShell apps still win over other viewers; usage does not tip it
@@ -98,8 +100,9 @@ expect(["open image viewer"], "macshell-preview", { defaults: { "image/png": "un
 expect(["öffne Vorschau"], "org.gnome.Loupe", { apps: OTHERS, defaults: DEFAULTS });
 assert.match(say("öffne Texteditor", { apps: [OTHERS[5]] }), /No app named/);
 assert.match(say("öffne gibtsnicht"), /No app named/);
+assert.notEqual(say("öffne das Programm"), "macshell-text");
 
 // not an app request
-for (const p of ["Was ist ein Bildbetrachter?", "warum kann ich die Vorschau nicht öffnen?", "erkläre mir den Editor", "schließe den Editor und öffne Vorschau", "mach Musik an", "starte Musik"])
+for (const p of ["Was ist ein Bildbetrachter?", "warum kann ich die Vorschau nicht öffnen?", "erkläre mir den Editor", "schließe den Editor und öffne Vorschau", "mach Musik an", "starte Musik", "Datei öffnen", "das Programm öffnen"])
     assert.equal(say(p), "LLM", `"${p}"`);
 console.log("test_shell_ai_open_app: ok");

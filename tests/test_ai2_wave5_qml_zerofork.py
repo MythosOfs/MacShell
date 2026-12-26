@@ -566,6 +566,7 @@ class HeadlessQsZeroForkAndStreamingTest(unittest.TestCase):
 
         shutil.copy2(SPOT_CONTENT, td / "SpotlightContent.qml")
         shutil.copy2(ROOT / "MacShell" / "ShellAiFastPath.js", td / "ShellAiFastPath.js")
+        shutil.copy2(ROOT / "MacShell" / "SearchCore.js", td / "SearchCore.js")
         shutil.copytree(ROOT / "MacShell" / "shared", td / "shared")
         setup_fn(td, assets)
         (td / "shell.qml").write_text(shell_body, encoding="utf-8")

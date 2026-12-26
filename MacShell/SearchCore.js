@@ -46,13 +46,14 @@ function searchApps(index, q, usage) {
 // kind and `ownRe` the names that mean exactly that app; `mime` asks the user's xdg default, `cat` the installed apps.
 var APP_ROLES = [
     { re: /^(?:macshell|macos|mac|system|desktop)?(?:settings|preferences|einstellung(?:en)?|systemsteuerung|controlpanel)$/, settings: true },
-    { re: /^(?:images?|pictures?|pics?|photos?|fotos?|bild(?:er)?|grafik)(?:viewer|betrachter|anzeiger?|anzeigeprogramm|programm|vorschau|preview|app)$/,
+    { re: /^(?:macshell)?(?:(?:images?|pictures?|pics?|photos?|fotos?|bild(?:er)?)(?:viewer|betrachter|anzeiger?|anzeigeprogramm|programm|vorschau|preview|app)|grafik(?:viewer|betrachter|anzeiger?))$/,
       own: "macshell-preview", ownRe: /^(?:vorschau|preview|(?:mac|macshell)(?:preview|vorschau))$/, mime: "image/png", cat: ["Viewer"], also: "Graphics" },
-    { re: /^(?:(?:plain)?te?xt|notiz(?:en)?|notes?)?(?:editor|bearbeitung|verarbeiter|programm)$/,
+    { re: /^(?:editor|(?:(?:plain)?te?xt|notiz(?:en)?|notes?)(?:editor|bearbeitung|verarbeiter|programm))$/,
       own: "macshell-text", ownRe: /^(?:textedit|(?:mac|macshell)text(?:edit|editor)?|notiz(?:en)?editor)$/, mime: "text/plain", cat: ["TextEditor"] },
+    { re: /^(?:photos|fotos|galerie|gallery)$/, mime: "image/png", cat: ["Viewer"], also: "Graphics" },
     { re: /^(?:code|quellcode|programmier)editor$|^(?:ide|entwicklungsumgebung)$/, cat: ["IDE"] },
     { re: /^(?:web|internet)?browser$|^internet$/, mime: "x-scheme-handler/https", cat: ["WebBrowser"] },
-    { re: /^(?:files?|datei(?:en)?|ordner|folder)(?:manager|browser|explorer|verwaltung|verwalter)?$|^(?:finder|explorer)$/, mime: "inode/directory", cat: ["FileManager"] },
+    { re: /^(?:files?|datei(?:en)?|ordner|folder)(?:manager|browser|explorer|verwaltung|verwalter)$|^(?:files|dateien|ordner|folder|finder|explorer)$/, mime: "inode/directory", cat: ["FileManager"] },
     { re: /^terminal(?:emulator|programm)?$|^(?:konsole|console|kommandozeile|eingabeaufforderung|commandline)$/, mime: "x-scheme-handler/terminal", cat: ["TerminalEmulator"] },
     { re: /^(?:videos?|filme?|movies?|media|medien)(?:player|viewer|betrachter|wiedergabe|programm)$/, mime: "video/mp4", cat: ["Player"], also: "AudioVideo" },
     { re: /^(?:musik|music|audio|mp3)(?:player|wiedergabe|programm|app)$/, mime: "audio/mpeg", cat: ["Music", "Player"], also: "Audio" },
@@ -60,12 +61,12 @@ var APP_ROLES = [
     { re: /^pdfs?(?:viewer|reader|betrachter|leser|anzeiger?|programm)$/, mime: "application/pdf" },
     { re: /^(?:taschen)?rechner$|^calculator$/, cat: ["Calculator"] },
     { re: /^(?:kalender|calendar)(?:app|programm)?$/, mime: "text/calendar", cat: ["Calendar"] },
-    { re: /^(?:bild(?:er)?|foto)(?:bearbeitung(?:sprogramm)?|editor)$|^(?:image|photo|picture)editor$/, cat: ["RasterGraphics"] },
+    { re: /^(?:bild(?:er)?|foto)(?:bearbeitung(?:sprogramm)?|editor)$|^(?:image|photo|picture)editor$|^(?:grafik|mal|zeichen)programm$/, cat: ["RasterGraphics"] },
     { re: /^(?:system|task|aktivitäts|activity|prozess|process)(?:monitor|manager|überwachung|anzeige)$/, cat: ["Monitor"] },
     { re: /^(?:archiv|archive|zip)(?:manager|programm|verwaltung)$/, mime: "application/zip", cat: ["Archiving"] }
 ];
-var ROLE_LEAD = /^(?:(?:the|my|an?|den|die|das|dem|eine[nmr]?|ein|meine[nmr]?|mein)\s+)+/;
-var ROLE_TAIL = /[\s-]+(?:app|anwendung|application)$/;
+var ROLE_LEAD = /^(?:(?:the|my|an?|den|die|das|dem|eine[nmr]?|ein|(?:mein|unser)(?:e[nmr]?)?|our)\s+)+/;
+var ROLE_TAIL = /(?:[\s-]+(?:app|anwendung|application))?(?:\s+(?:von|from|of|in)\s+(?:der\s+)?mac\s?shell)?$/;
 var ROLE_SEP = /[\s\-_.]+/g;
 
 function appRole(name) {
@@ -112,7 +113,7 @@ function resolveApp(index, name, usage, defaults) {
 
 // "Bildbetrachter öffnen", "Öffne …", "kannst du … öffnen?": the kind of app asked for, or "". Free names are not taken
 // here (the strict fast path and the model decide about those), so a wrong guess cannot start anything.
-var ASK_LEAD = /^(?:(?:bitte|please|kannst\s+du|könntest\s+du|can\s+you|could\s+you)\s+)+/i;
+var ASK_LEAD = /^(?:(?:bitte|please|kannst\s+du|könntest\s+du|can\s+you|could\s+you|mir|mal)\s+)+/i;
 var ASK_TAIL = /(?:\s+(?:bitte|please))?[\s.!?]*$/i;
 var OPEN_ASKS = [
     /^(?:öffne|oeffne|starte?|open|launch)\s+(?:(?:mir|mal|bitte|up)\s+)*(.+)$/i,

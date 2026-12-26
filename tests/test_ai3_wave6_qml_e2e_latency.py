@@ -683,6 +683,7 @@ class HeadlessQmlE2ELatencyTests(unittest.TestCase):
                 "shared",
                 "SpotlightContent.qml",
                 "ShellAiFastPath.js",
+                "SearchCore.js",
                 "WritingTools.qml",
                 "WritingToolsWindow.qml",
                 "WritingTools.js",
