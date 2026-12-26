@@ -328,6 +328,7 @@ def run_watch() -> int:
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     by_win: dict[int, dict[str, Any]] = {}
     name_owners: dict[str, set[int]] = {}
+    sender_watches: dict[str, int] = {}
     query_seq_by_window: dict[Any, int] = {}
     register_seq_by_window: dict[int, int] = {}
     menu_subs: dict[tuple[str, str], list[int]] = {}
@@ -337,8 +338,10 @@ def run_watch() -> int:
         def finished(connection: Any, res: Any) -> None:
             try:
                 pid = connection.call_finish(res).unpack()[0]
-            except Exception:
+            except Exception as exc:
                 pid = 0
+                if Gio.DBusError.get_remote_error(exc) == "org.freedesktop.DBus.Error.NameHasNoOwner":
+                    sender_gone(sender)     # it left before its watch was in place
             if not valid_pid(pid):
                 pid = 0
             on_done(pid)
@@ -502,6 +505,10 @@ def run_watch() -> int:
                 if register_seq_by_window.get(wid) != reg_seq:
                     invocation.return_value(None)
                     return
+                if sender not in sender_watches:        # vanished while its PID was being looked up
+                    register_seq_by_window.pop(wid, None)
+                    invocation.return_value(None)
+                    return
                 pid = state["pid"]
                 owner = state["owner"]
                 # A same-session client must not register a menu for another app's XID (session-bus hijack).
@@ -549,6 +556,7 @@ def run_watch() -> int:
                 else:
                     window_owner_pid_async(wid, pid, got_owner)
 
+            watch_sender(sender)
             sender_pid_async(sender, got_pid)
         elif method_name == "UnregisterWindow":
             (win_id,) = parameters.unpack()
@@ -584,33 +592,43 @@ def run_watch() -> int:
             else:
                 invocation.return_value(GLib.Variant("(so)", ("", "/")))
 
+    def sender_gone(name: str) -> None:
+        sub_id = sender_watches.pop(name, 0)
+        if sub_id:
+            bus.signal_unsubscribe(sub_id)
+        wids = name_owners.pop(name, set())
+        for wid in wids:
+            # Only drop windows that still belong to this vanished owner: a re-registration by a new owner
+            # that happened in the same turn must not be thrown away.
+            entry = by_win.get(wid)
+            if entry is not None and entry.get("service") == name:
+                by_win.pop(wid, None)
+                register_seq_by_window.pop(wid, None)
+                forget_window_queries(query_seq_by_window, wid)
+        prune_unused_subs()
+        if wids:
+            notify_changed()
+
     def on_name_owner_changed(
         _conn: Any, _sender: str, _path: str, _iface: str, _sig: str, params: Any
     ) -> None:
         name, _old, new_owner = params.unpack()
-        if not new_owner and name in name_owners:
-            wids = name_owners.pop(name, set())
-            for wid in wids:
-                # Only drop windows that still belong to this vanished owner: a re-registration by a new owner
-                # that happened in the same turn must not be thrown away.
-                entry = by_win.get(wid)
-                if entry is not None and entry.get("service") == name:
-                    by_win.pop(wid, None)
-                    register_seq_by_window.pop(wid, None)
-                    forget_window_queries(query_seq_by_window, wid)
-            prune_unused_subs()
-            if wids:
-                notify_changed()
+        if not new_owner:
+            sender_gone(name)
 
-    bus.signal_subscribe(
-        "org.freedesktop.DBus",
-        "org.freedesktop.DBus",
-        "NameOwnerChanged",
-        "/org/freedesktop/DBus",
-        None,
-        Gio.DBusSignalFlags.NONE,
-        on_name_owner_changed,
-    )
+    def watch_sender(sender: str) -> None:
+        """Follow the lifetime of one menu owner. An unfiltered NameOwnerChanged match would wake the bridge for
+        every client that connects to or leaves the session bus."""
+        if sender not in sender_watches:
+            sender_watches[sender] = bus.signal_subscribe(
+                "org.freedesktop.DBus",
+                "org.freedesktop.DBus",
+                "NameOwnerChanged",
+                "/org/freedesktop/DBus",
+                sender,
+                Gio.DBusSignalFlags.NONE,
+                on_name_owner_changed,
+            )
 
     node_info = Gio.DBusNodeInfo.new_for_xml(REGISTRAR_XML)
     reg_id = bus.register_object(

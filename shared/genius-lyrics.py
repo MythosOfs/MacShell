@@ -12,6 +12,7 @@ import json
 import stat
 import hashlib
 import tempfile
+import threading
 import unicodedata
 import urllib.error
 import urllib.parse
@@ -22,6 +23,7 @@ VOID_TAGS = {"area", "base", "br", "col", "embed", "hr", "img", "input", "link",
 MAX_JSON_BYTES = 2 * 1024 * 1024
 MAX_HTML_BYTES = 4 * 1024 * 1024
 MAX_LYRICS_FILES = 256
+TOTAL_BUDGET = 10.0                 # whole lookup in seconds; urlopen's timeout only bounds each single read
 ALLOWED_HOST_SUFFIXES = ("genius.com",)
 
 
@@ -273,11 +275,13 @@ def main():
     title = sys.argv[2].strip()
     cache_dir = sys.argv[3].strip() if len(sys.argv) > 3 else os.path.expanduser("~/.cache/macshell/lyrics")
 
-    result = fetch_genius_lyrics(artist, title, cache_dir)
-    if result:
-        print(json.dumps(result, ensure_ascii=False))
-    else:
-        print(json.dumps({}))
+    found = []
+    worker = threading.Thread(target=lambda: found.append(fetch_genius_lyrics(artist, title, cache_dir)), daemon=True)
+    worker.start()
+    worker.join(TOTAL_BUDGET)
+    print(json.dumps((found and found[0]) or {}, ensure_ascii=False), flush=True)
+    if worker.is_alive():
+        os._exit(0)                         # a stuck DNS lookup or a trickling server must not hold the process
 
 if __name__ == "__main__":
     main()

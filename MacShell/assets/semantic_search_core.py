@@ -1824,6 +1824,8 @@ def _embed_post(url: str, texts: list[str], timeout: float = 30.0) -> list[list[
                 conn = http.HTTPConnection(hostport, timeout=timeout)
             try:
                 conn.timeout = timeout
+                if conn.sock is not None:       # a kept-alive socket still has the timeout of its last request
+                    conn.sock.settimeout(timeout)
                 conn.request("POST", path, body, headers)
                 response = conn.getresponse()
                 raw = response.read(32 * 1024 * 1024)

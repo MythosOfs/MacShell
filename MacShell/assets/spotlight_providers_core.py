@@ -780,11 +780,13 @@ def provide_tabs(query: str, deadline: float) -> list[dict]:
 
 # ── Hyprland windows (event-driven IPC sockets + 0-Hz idle wake pipe) ────────
 
+HYPR_REFRESH_TIMEOUT = 0.1      # with an older window list at hand, a busy compositor may delay a query only this long
 _HYPR_LOCK = threading.Lock()
 _HYPR_STATE: dict = {
     "key": None,
     "rows": None,
-    "ready": False,
+    "ready": False,         # False: `rows` predates a window event and is only the fallback of a failed fetch
+    "gen": 0,               # window events seen; a fetch that an event overtook must not count as current
     "stop": None,
     "ctl": None,
     "thread": None,
@@ -866,6 +868,19 @@ def _hypr_fetch_clients(cmd_sock: str, timeout: float = 0.25) -> list[tuple[str,
         return None
 
 
+def _hypr_refresh(key: tuple[str, str], timeout: float) -> list[tuple[str, str, str, int, str, str]] | None:
+    """Fetch the window list and keep it for later queries; None when Hyprland did not answer."""
+    with _HYPR_LOCK:
+        gen = _HYPR_STATE["gen"]
+    rows = _hypr_fetch_clients(key[0], timeout)
+    if rows is not None:
+        with _HYPR_LOCK:
+            if _HYPR_STATE["key"] == key:
+                _HYPR_STATE["rows"] = rows
+                _HYPR_STATE["ready"] = _HYPR_STATE["gen"] == gen
+    return rows
+
+
 def _stop_hypr_watcher() -> None:
     with _HYPR_LOCK:
         stop_ev = _HYPR_STATE.get("stop")
@@ -889,16 +904,11 @@ def _stop_hypr_watcher() -> None:
 
 def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict) -> None:
     import socket
-    cmd_sock, evt_sock = key
+    evt_sock = key[1]
     backoff = 0.1
     try:
         while not stop_ev.is_set() and not _CLOSING:
-            rows = _hypr_fetch_clients(cmd_sock, 0.25)
-            if rows is not None:
-                with _HYPR_LOCK:
-                    if _HYPR_STATE["key"] == key and not stop_ev.is_set():
-                        _HYPR_STATE["rows"] = rows
-                        _HYPR_STATE["ready"] = True
+            _hypr_refresh(key, 0.25)
             try:
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as es:
                     es.settimeout(0.5)
@@ -908,12 +918,7 @@ def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict
                     es.setblocking(False)
                     backoff = 0.1
                     # Fetch once more after connecting socket2 so no event between snapshot & connect is missed.
-                    snap = _hypr_fetch_clients(cmd_sock, 0.25)
-                    if snap is not None:
-                        with _HYPR_LOCK:
-                            if _HYPR_STATE["key"] == key and not stop_ev.is_set():
-                                _HYPR_STATE["rows"] = snap
-                                _HYPR_STATE["ready"] = True
+                    _hypr_refresh(key, 0.25)
                     pending = b""
                     dropping = False
                     while not stop_ev.is_set() and not _CLOSING:
@@ -970,19 +975,18 @@ def _hypr_watcher_loop(key: tuple[str, str], stop_ev: threading.Event, ctl: dict
                         if len(pending) > HYPR_MAX_PENDING_BYTES:
                             pending = b""
                             dropping = True
-                        need_refresh = False
+                        changed = False
                         for raw_line in lines:
                             if b">>" in raw_line:
                                 ev = raw_line.split(b">>", 1)[0].decode("ascii", errors="ignore")
                                 if ev in _HYPR_EVENTS:
-                                    need_refresh = True
-                        if need_refresh and not stop_ev.is_set():
-                            updated = _hypr_fetch_clients(cmd_sock, 0.25)
-                            if updated is not None:
-                                with _HYPR_LOCK:
-                                    if _HYPR_STATE["key"] == key and not stop_ev.is_set():
-                                        _HYPR_STATE["rows"] = updated
-                                        _HYPR_STATE["ready"] = True
+                                    changed = True
+                        if changed:
+                            # The next query fetches: a title that animates while nobody searches costs no IPC.
+                            with _HYPR_LOCK:
+                                if _HYPR_STATE["key"] == key:
+                                    _HYPR_STATE["gen"] += 1
+                                    _HYPR_STATE["ready"] = False
             except OSError:
                 pass
             if stop_ev.is_set() or _CLOSING:
@@ -1041,12 +1045,12 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
     if sock_paths is not None:
         rows = _ensure_hypr_watcher(sock_paths)
         if rows is None:
-            rows = _hypr_fetch_clients(sock_paths[0], max(0.02, deadline - time.monotonic() - 0.02))
-            if rows is not None:
-                with _HYPR_LOCK:
-                    if _HYPR_STATE["key"] == sock_paths:
-                        _HYPR_STATE["rows"] = rows
-                        _HYPR_STATE["ready"] = True
+            with _HYPR_LOCK:
+                stale = _HYPR_STATE["rows"] if _HYPR_STATE["key"] == sock_paths else None
+            left = max(0.02, deadline - time.monotonic() - 0.02)
+            rows = _hypr_refresh(sock_paths, left if stale is None else min(left, HYPR_REFRESH_TIMEOUT))
+            if rows is None:
+                rows = stale
         if rows is not None:
             return _format_window_hits(query, rows)
     hyprctl = which("hyprctl")
