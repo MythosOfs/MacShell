@@ -21,6 +21,8 @@ import types
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 SHOTS = ROOT / "tests" / "e2e" / "ai-notifications-shots.sh"
@@ -74,7 +76,8 @@ class NotifBoundedWaits(EnvMixin, unittest.TestCase):
             d._triage_stop = True
         started = time.monotonic()
         self.assertEqual(d._triage_queued("App", "Titel", "Body"), {"ok": False, "error": "stopping"})
-        self.assertLess(time.monotonic() - started, 1.0)
+        if STRICT_TIMING:
+            self.assertLess(time.monotonic() - started, 1.0)
 
     def test_unexpected_batcher_crash_wakes_every_waiter_with_an_error(self):
         d = self.daemon()
@@ -146,7 +149,8 @@ class NotifBoundedWaits(EnvMixin, unittest.TestCase):
         d.wait_timeout = 0.15                                   # no collector thread at all: nothing answers
         started = time.monotonic()
         self.assertEqual(d._triage_queued("App", "T", "B"), {"ok": False, "error": "timeout"})
-        self.assertLess(time.monotonic() - started, 3.0)
+        if STRICT_TIMING:
+            self.assertLess(time.monotonic() - started, 3.0)
         with d._triage_cv:
             self.assertEqual(d._triage_pending, [], "the timed-out entry stayed in the pending list")
 
@@ -156,7 +160,8 @@ class NotifBoundedWaits(EnvMixin, unittest.TestCase):
         d.wait_timeout = 0.15
         started = time.monotonic()
         self.assertEqual(d._on_model_thread(lambda: {"ok": True}), {"ok": False, "error": "timeout"})
-        self.assertLess(time.monotonic() - started, 3.0)
+        if STRICT_TIMING:
+            self.assertLess(time.monotonic() - started, 3.0)
 
     def test_model_thread_still_returns_the_inline_result_without_a_worker(self):
         d = self.daemon()

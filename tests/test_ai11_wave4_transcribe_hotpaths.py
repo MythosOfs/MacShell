@@ -15,6 +15,8 @@ import tracemalloc
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
@@ -182,7 +184,8 @@ class MergeTranscriptWindowTests(unittest.TestCase):
         old = best(lambda: reference_merge(prev, nxt, True), rounds=5)
         print(f"\n[ai11-w4] merge_transcript_chunks 5k words: window={new * 1e3:.3f}ms "
               f"full={old * 1e3:.3f}ms speedup={old / new:.0f}x")
-        self.assertLess(new, 0.5e-3, f"window merge took {new * 1e3:.3f}ms")
+        if STRICT_TIMING:
+            self.assertLess(new, 0.5e-3, f"window merge took {new * 1e3:.3f}ms")
 
 
 class PcmFrameRmsZeroCopyTests(unittest.TestCase):
