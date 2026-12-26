@@ -439,8 +439,11 @@ def load_rows(path: str) -> list[dict]:
             line = line.strip()
             if not line:
                 continue
-            o = json.loads(line)
-            if "input" in o and "output" in o:
+            try:
+                o = json.loads(line)
+            except ValueError:
+                continue
+            if isinstance(o, dict) and isinstance(o.get("input"), str) and isinstance(o.get("output"), str):
                 rows.append({"input": o["input"], "output": o["output"]})
     return rows
 

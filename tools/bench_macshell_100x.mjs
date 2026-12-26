@@ -7,7 +7,11 @@ import { join } from "node:path";
 
 const args = process.argv.slice(2);
 const repIdx = args.indexOf("--repeat");
-const REPEAT = repIdx > 0 ? Number(args[repIdx + 1]) || 1 : 1;
+const REPEAT = repIdx > 0 ? Number(args[repIdx + 1]) : 1;
+if (!Number.isInteger(REPEAT) || REPEAT < 1) {
+    process.stderr.write("bench_macshell_100x: --repeat needs a positive integer\n");
+    process.exit(2);
+}
 const ROOTS = [];
 for (let i = 0; i < args.length; i++) {
     if (args[i] === "--repeat") { i++; continue; }

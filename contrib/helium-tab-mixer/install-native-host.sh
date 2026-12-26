@@ -39,7 +39,9 @@ bridge="$prefix/helium-audio-bridge.py"
 run() { if [ "$dry" = 1 ]; then printf 'would run:'; printf ' %q' "$@"; echo; else "$@"; fi; }
 
 if [ "$uninstall" = 1 ]; then
-    for f in "$manifest" "$bridge"; do [ -e "$f" ] && run rm -- "$f"; done
+    for f in "$manifest" "$bridge"; do
+        if [ -e "$f" ] || [ -L "$f" ]; then run rm -- "$f"; fi
+    done
     echo "uninstalled (the extension is removed in chrome://extensions)"
     exit 0
 fi

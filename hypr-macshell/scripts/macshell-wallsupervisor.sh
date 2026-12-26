@@ -120,7 +120,7 @@ reconcile() {
                 p=$(cat "$pf" 2>/dev/null)
                 case "$p" in
                     ''|*[!0-9]*) : ;;
-                    *) pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null ;;
+                    *) pkill -CONT -P "$p" 2>/dev/null; pkill -TERM -P "$p" 2>/dev/null; kill -TERM "$p" 2>/dev/null ;;
                 esac
                 rm -f "$pf" "$run/macshell-mpv-$o.sock" "$run/macshell-mpv-$o.gaveup" "$run/macshell-mpv-$o.paused"
                 ;;

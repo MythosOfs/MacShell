@@ -75,6 +75,19 @@ if [ "$uninstall" = 1 ]; then
     exit 0
 fi
 
+tmp_tok=""
+tmp_cfg=""
+tmp_unit=""
+cleanup_tmp() {
+    [ -z "$tmp_tok" ] || rm -f -- "$tmp_tok"
+    [ -z "$tmp_cfg" ] || rm -f -- "$tmp_cfg"
+    [ -z "$tmp_unit" ] || rm -f -- "$tmp_unit"
+}
+trap cleanup_tmp EXIT
+if [ -e "$token_file" ] || [ -L "$token_file" ]; then
+    [ -f "$token_file" ] || { echo "token file is not a regular file: $token_file" >&2; exit 2; }
+fi
+
 token_dir=$(dirname -- "$token_file")
 run mkdir -p -- "$prefix" "$ext_dir" "$token_dir"
 run install -m 755 -- "$HERE/helium-audio-bridge.py" "$prefix/helium-audio-bridge.py"
