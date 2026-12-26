@@ -9,11 +9,14 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { qmlSource } from "./qml_source.mjs";
 
+const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+const timingBudget = (strictMs) => STRICT_TIMING ? strictMs : Math.max(strictMs * 5, 10000);
+
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
     luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
 const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
-const waitUntil = async (cond, timeout = 1000, step = 5) => {
+const waitUntil = async (cond, timeout = timingBudget(1000), step = 5) => {
     const end = Date.now() + timeout;
     while (!cond()) {
         if (Date.now() >= end) return false;
@@ -272,13 +275,13 @@ const sh = (script, args = [], extra = {}) => spawnSync("sh", ["-c", script, "sh
     for (const c of cases) {
         const p = c.proc();
         const exited = new Promise((res) => p.once("exit", res));
-        assert.ok(await waitUntil(() => commOf(p.pid) === (c.killed ? "wf-recorder" : "sleep"), 500),
+        assert.ok(await waitUntil(() => commOf(p.pid) === (c.killed ? "wf-recorder" : "sleep"), timingBudget(500)),
             `${c.name}: process did not start`);
         writeFileSync(join(run, "macbar-recorder.pid"), String(p.pid));
         const r = sh(script, [recordStub], { XDG_RUNTIME_DIR: run });
         assert.equal(r.status, 0, r.stderr);
         if (c.killed) {
-            assert.ok(await waitUntil(() => !alivePid(p.pid), 500), `${c.name}: should have been stopped`);
+            assert.ok(await waitUntil(() => !alivePid(p.pid), timingBudget(500)), `${c.name}: should have been stopped`);
         } else {
             const died = await waitUntil(() => !alivePid(p.pid), 10);
             assert.equal(died, false, `${c.name}: should be left alone`);
@@ -325,7 +328,7 @@ esac`);
     const ready = join(tmp, "listing");
     const termP = spawn("sh", ["-c", list], { env: env({ SLOW: "0.01", READY: ready }), stdio: "ignore" });
     const termExited = new Promise((res) => termP.once("exit", (code, signal) => res({ code, signal })));
-    assert.ok(await waitUntil(() => existsSync(ready), 500, 1), "cliphist was not listing");
+    assert.ok(await waitUntil(() => existsSync(ready), timingBudget(500), 1), "cliphist was not listing");
     assert.ok(readdirSync(join(tmp, "t")).length > 0, "temp list was not created");
     termP.kill("SIGTERM");
     const termRes = await termExited;
@@ -382,7 +385,7 @@ esac`);
     const r = sh(script, vids);
     assert.equal(r.status, 0, r.stderr);
     assert.equal((r.stdout.match(/^T:/gm) || []).length, 5, "every video gets its thumbnail");
-    const eventsDone = await waitUntil(() => existsSync(log) && (readFileSync(log, "utf8").match(/^E /gm) || []).length >= 5, 2000, 5);
+    const eventsDone = await waitUntil(() => existsSync(log) && (readFileSync(log, "utf8").match(/^E /gm) || []).length >= 5, timingBudget(2000), 5);
     assert.ok(eventsDone, "every video is prepared");
     const events = readFileSync(log, "utf8").trim().split("\n");
     let running = 0, peak = 0;

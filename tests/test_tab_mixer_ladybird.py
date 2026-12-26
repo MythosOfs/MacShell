@@ -27,6 +27,7 @@ import tempfile
 import threading
 import time
 import unittest
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 CONTRIB = ROOT / "contrib" / "helium-tab-mixer"
@@ -66,7 +67,7 @@ def mask_frame(opcode, payload, fin=True, masked=True):
 class WSClient:
     def __init__(self, port, token=None, origin="moz-extension://11111111-2222-3333-4444-555555555555", path="/ws"):
         self.s = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-        self.s.settimeout(3)
+        self.s.settimeout(3 if STRICT_TIMING else 15)
         self.s.connect(("127.0.0.1", port))
         key = base64.b64encode(os.urandom(16)).decode("ascii")
         target = path if token is None else f"{path}?token={token}"
@@ -136,7 +137,7 @@ class WSClient:
 class UnixClient:
     def __init__(self, path):
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-        self.s.settimeout(3)
+        self.s.settimeout(3 if STRICT_TIMING else 15)
         self.s.connect(path)
         self.buf = b""
 
@@ -175,7 +176,8 @@ class BridgeProc:
             stderr=subprocess.PIPE,
             env=env,
         )
-        for _ in range(400):
+        deadline = time.monotonic() + (4.0 if STRICT_TIMING else 20.0)
+        while time.monotonic() < deadline:
             if os.path.exists(self.ready_file):
                 info = json.loads(Path(self.ready_file).read_text(encoding="utf-8"))
                 self.port = info["port"]
@@ -191,10 +193,10 @@ class BridgeProc:
         if self.p.poll() is None:
             self.p.terminate()
             try:
-                self.p.wait(5)
+                self.p.wait(5 if STRICT_TIMING else 15)
             except subprocess.TimeoutExpired:
                 self.p.kill()
-                self.p.wait(5)
+                self.p.wait(5 if STRICT_TIMING else 15)
         for fh in (self.p.stdout, self.p.stderr):
             if fh and not fh.closed:
                 fh.close()
@@ -220,7 +222,7 @@ class LadybirdBridgeTest(unittest.TestCase):
         env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "MACSHELL_HELIUM_SOCK")}
         r = subprocess.run(
             [sys.executable, "-B", "-I", str(BRIDGE), "--port", "0", "--token-file", self.token_file],
-            capture_output=True, text=True, env=env, timeout=5,
+            capture_output=True, text=True, env=env, timeout=5 if STRICT_TIMING else 15,
         )
         self.assertEqual(r.returncode, 1)
         self.assertIn("XDG_RUNTIME_DIR", r.stderr)
@@ -349,7 +351,7 @@ class LadybirdBridgeTest(unittest.TestCase):
         ticks = (int(after[13]) + int(after[14])) - (int(before[13]) + int(before[14]))
         self.assertLessEqual(ticks, 2, "bridge burns CPU while idle")
         self.b.p.terminate()
-        self.b.p.wait(5)
+        self.b.p.wait(5 if STRICT_TIMING else 15)
         self.assertFalse(os.path.exists(self.sock_path))
 
 
@@ -567,7 +569,7 @@ class LadybirdHeadlessIntegrationTest(unittest.TestCase):
                 port_hex = f":{ws_port:04X}"
                 connected = False
                 stayed_open = False
-                deadline = time.time() + 10
+                deadline = time.time() + (10 if STRICT_TIMING else 30)
                 while time.time() < deadline:
                     if lb.poll() is not None:
                         break
@@ -586,7 +588,7 @@ class LadybirdHeadlessIntegrationTest(unittest.TestCase):
                 if lb.poll() is None:
                     lb.terminate()
                 try:
-                    lb.wait(timeout=5)
+                    lb.wait(timeout=5 if STRICT_TIMING else 15)
                 except subprocess.TimeoutExpired:
                     lb.kill()
                     lb.wait()

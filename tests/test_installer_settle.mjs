@@ -6,6 +6,7 @@ import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 
+const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
 const qml = readFileSync(new URL("../MacInstaller/shell.qml", import.meta.url), "utf8");
 
 function extract(source, name) { // `function name(args) { ... }` by brace depth
@@ -26,7 +27,7 @@ for (const fn of ["stopShell", "restartShell"]) {
 }
 
 // Does the command enter its wait loop? (true = it waits instead of exiting right away)
-function waits(dir, timeout = 1000) {
+function waits(dir, timeout = STRICT_TIMING ? 1000 : 10000) {
     return new Promise(resolve => {
         let done = false, sawWait = false;
         const p = spawn("sh", ["-c", settleCmd(dir) + "exit 0"], { stdio: "ignore", detached: true });

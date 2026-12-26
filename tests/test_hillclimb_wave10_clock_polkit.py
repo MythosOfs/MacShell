@@ -20,6 +20,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK = ROOT / "MacShell" / "ClockApp.qml"
@@ -42,7 +43,13 @@ def alive(pid: int) -> bool:
         return False
 
 
-def wait_until(cond, timeout=5.0) -> bool:
+def budget(strict: float) -> float:
+    return strict if STRICT_TIMING else max(strict * 5.0, 30.0)
+
+
+def wait_until(cond, timeout=None) -> bool:
+    if timeout is None:
+        timeout = budget(5.0)
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if cond():
@@ -57,6 +64,7 @@ class RingLoopSandboxTest(unittest.TestCase):
     def run_sandbox(self, loop: str, player: str, player_timeout=2):
         """Start parent stand-in (the session leader, like greetd's worker) + sibling + the ring loop, all in one new
         session and process group, then SIGTERM only the loop. Returns which processes are still alive."""
+        player_timeout = budget(player_timeout)
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             (d / "bin").mkdir()
@@ -82,15 +90,15 @@ class RingLoopSandboxTest(unittest.TestCase):
                         return []
 
                 if "exec sleep" in player:
-                    self.assertTrue(wait_until(lambda: bool(player_pids()) and alive(player_pids()[0]), 2),
+                    self.assertTrue(wait_until(lambda: bool(player_pids()) and alive(player_pids()[0]), budget(2)),
                                     "player did not start")
                 else:
-                    self.assertTrue(wait_until(lambda: bool(player_pids()) and not any(alive(x) for x in player_pids()), 2),
+                    self.assertTrue(wait_until(lambda: bool(player_pids()) and not any(alive(x) for x in player_pids()), budget(2)),
                                     "instant player did not finish")
                 os.kill(loop_pid, signal.SIGTERM)    # QProcess::terminate
-                loop_gone = wait_until(lambda: not alive(loop_pid), 3)
+                loop_gone = wait_until(lambda: not alive(loop_pid), budget(3))
                 if loop == OLD_RING:
-                    wait_until(lambda: not alive(sibling) and parent.poll() is not None, 2)
+                    wait_until(lambda: not alive(sibling) and parent.poll() is not None, budget(2))
                 else:
                     wait_until(lambda: not any(alive(x) for x in player_pids()), player_timeout)
                 players = player_pids()
@@ -105,7 +113,7 @@ class RingLoopSandboxTest(unittest.TestCase):
                     os.killpg(parent.pid, signal.SIGKILL)   # only the sandbox session's own group
                 except ProcessLookupError:
                     pass
-                parent.wait(5)
+                parent.wait(budget(5))
 
     def test_stop_while_playing_kills_only_loop_and_player(self):
         r = self.run_sandbox(ring_loop_script(), "exec sleep 30")
@@ -135,7 +143,7 @@ class RingLoopSandboxTest(unittest.TestCase):
                 self.assertFalse(alive(pids()[0]))
             finally:
                 loop.terminate()
-                loop.wait(5)
+                loop.wait(budget(5))
                 self.assertTrue(wait_until(lambda: not any(alive(p) for p in pids())))
 
     def test_loop_ends_when_its_parent_is_gone(self):
@@ -150,8 +158,8 @@ class RingLoopSandboxTest(unittest.TestCase):
                 self.assertTrue(wait_until((Path(d) / "played").exists))     # the loop is up and knows its parent
                 self.assertTrue(alive(loop))
                 parent.kill()       # qs crashed: no SIGTERM for the loop
-                parent.wait(5)
-                self.assertTrue(wait_until(lambda: not alive(loop), 3), "the ring must not outlive qs")
+                parent.wait(budget(5))
+                self.assertTrue(wait_until(lambda: not alive(loop), budget(3)), "the ring must not outlive qs")
             finally:
                 parent.stdout.close()
                 if alive(loop):

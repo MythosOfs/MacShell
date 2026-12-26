@@ -12,6 +12,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "MacLock" / "enable-sleep-lock.sh"
@@ -196,9 +197,8 @@ class SleepLockInhibitTest(unittest.TestCase):
             p.write_text("#!/bin/sh\nexit 1\n", encoding="utf-8")
             p.chmod(0o755)
         self.run_script()  # writes a fresh config, so hypridle is started
-        for _ in range(100):
-            if log.exists() and log.read_text(encoding="utf-8").strip():
-                break
+        deadline = time.monotonic() + (2.0 if STRICT_TIMING else 15.0)
+        while time.monotonic() < deadline and not (log.exists() and log.read_text(encoding="utf-8").strip()):
             time.sleep(0.02)
         self.assertTrue(log.exists(), "hypridle was not started through setsid")
         self.assertIn("hypridle", log.read_text(encoding="utf-8"))
