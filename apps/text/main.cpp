@@ -149,18 +149,23 @@ public:
         p.setColor(QPalette::HighlightedText, Qt::white);
         for (QLineEdit *f : {find, with}) { f->setPalette(p); f->setFont(uiFont(13)); }
     }
-    int bodyHeight() const { return replacing ? 86 : 48; }
+    int bodyHeight() const { return 10 + 38 * (narrow_ ? replacing ? 4 : 2 : replacing ? 2 : 1); }
     void place(QSize win, int above) {
-        const int w = std::min(480, win.width() - 20), h = bodyHeight();
-        setBody(QRect(win.width() - w - 8, above + 8, w, h));
+        const int w = std::min(480, win.width() - 20);
+        narrow_ = w < 400;  // options and count, then the replace buttons, get rows of their own
+        setBody(QRect(win.width() - w - 8, above + 8, w, bodyHeight()));
         const int x0 = Shadow + 9, y1 = Shadow + 9, y2 = y1 + 38, right = Shadow + w - 9;
         int x = right;
-        for (Button *b : {close_, down_, up_, regex_, words_, case_}) { x -= 29; b->setGeometry(x, y1, 28, 30); }
-        fields_[0] = QRect(x0, y1, x - x0 - 6, 30);
-        find->setGeometry(fields_[0].adjusted(8, 0, -CountWidth, 0));
+        for (Button *b : {close_, down_, up_}) { x -= 29; b->setGeometry(x, y1, 28, 30); }
+        int ox = narrow_ ? x0 + 87 : x;
+        for (Button *b : {regex_, words_, case_}) { ox -= 29; b->setGeometry(ox, narrow_ ? y2 : y1, 28, 30); }
+        fields_[0] = QRect(x0, y1, (narrow_ ? x : ox) - x0 - 6, 30);
+        counter_ = narrow_ ? QRect(x0 + 93, y2, right - x0 - 93, 30) : fields_[0].adjusted(fields_[0].width() - CountWidth, 0, 0, 0);
+        find->setGeometry(fields_[0].adjusted(8, 0, narrow_ ? -8 : -CountWidth, 0));
+        const int yw = narrow_ ? y2 + 38 : y2;
         int bx = right;
-        for (Button *b : {all_, one_}) { const int bw = b->sizeHint().width() - 6; bx -= bw; b->setGeometry(bx, y2, bw, 30); b->setVisible(replacing); bx -= 6; }
-        fields_[1] = QRect(x0, y2, bx - x0, 30);
+        for (Button *b : {all_, one_}) { const int bw = b->sizeHint().width() - 6; bx -= bw; b->setGeometry(bx, narrow_ ? yw + 38 : yw, bw, 30); b->setVisible(replacing); bx -= 6; }
+        fields_[1] = QRect(x0, yw, (narrow_ ? right : bx) - x0, 30);
         with->setGeometry(fields_[1].adjusted(8, 0, -8, 0));
         with->setVisible(replacing);
         update();
@@ -191,14 +196,14 @@ protected:
         }
         p.setPen(bad_ ? theme().danger : theme().text2);
         p.setFont(uiFont(12));
-        p.drawText(fields_[0].adjusted(fields_[0].width() - CountWidth, 0, -8, 0), Qt::AlignRight | Qt::AlignVCenter, count_);
+        p.drawText(counter_.adjusted(0, 0, -8, 0), Qt::AlignRight | Qt::AlignVCenter, count_);
     }
 
 private:
     Button *case_, *words_, *regex_, *up_, *down_, *close_, *one_, *all_;
-    QRect fields_[2];
+    QRect fields_[2], counter_;
     QString count_;
-    bool bad_ = false;
+    bool bad_ = false, narrow_ = false;
 };
 
 QString prefsPath() { return QStandardPaths::writableLocation(QStandardPaths::GenericConfigLocation) + "/macshell/mactext.json"; }
@@ -206,7 +211,7 @@ QString prefsPath() { return QStandardPaths::writableLocation(QStandardPaths::Ge
 class Editor : public Window {
 public:
     explicit Editor(const QStringList &files) : Window("macshell-text") {
-        setMinimumSize(420, 300);
+        setMinimumSize(240, 260);  // the question before closing fits
         resize(760, 620);
         setAcceptDrops(true);
         QFile f(prefsPath());
@@ -219,6 +224,10 @@ public:
 
         status_ = new Status(this, [this](QPainter &p) { paintStatus(p); });
         tabs_ = new Tabs(this);
+        // Unsaved changes while neither the status line nor a tab can show them: one dot in the corner, above margin and scroll bar.
+        dot_ = new Status(this, [this](QPainter &p) { p.setPen(Qt::NoPen); p.setBrush(theme().accent); p.drawEllipse(QRectF(dot_->rect()).adjusted(1, 1, -1, -1)); });
+        dot_->setAttribute(Qt::WA_TransparentForMouseEvents);
+        dot_->setAccessibleName(i18n("Unsaved changes"));
         tabs_->choose = [this](int i) { select(i); };
         tabs_->close = [this](int i) { closeTab(i); };
         const auto button = [this](const char *label, const char *name, const char *keys, std::function<void()> act) {
@@ -479,6 +488,11 @@ protected:
         pane()->setGeometry(0, above, width(), height() - above - below);
         makeRoom();
         status_->update();
+        showDot();
+    }
+    void showDot() {
+        dot_->setGeometry(width() - 13, 5, 8, 8);
+        dot_->setVisible(!statusOn_ && panes_.size() == 1 && pane()->modified());
     }
     // The search panel covers no text: the first line starts below it.
     void makeRoom() { pane()->setTop(find_ && find_->revealed() ? find_->bodyHeight() + 16 : Pane::TopPad); }
@@ -627,6 +641,7 @@ protected:
         tabs_->set(t, current_);
         setWindowTitle((pane()->modified() ? "• " : "") + pane()->name() + " — MacText");
         status_->update();
+        showDot();
         overlays();
     }
     void countWords() {
@@ -766,7 +781,7 @@ private:
     QPointer<Pane> shown_;
     QList<QPair<int, int>> matches_;
     static constexpr int StatusHeight = 28;
-    Status *status_;
+    Status *status_, *dot_;
     Tabs *tabs_;
     FindPanel *find_ = nullptr;
     QList<Button *> buttons_;

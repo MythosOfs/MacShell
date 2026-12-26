@@ -487,6 +487,66 @@ class MacTextEditing(DeskTests):
                 self.d.key("alt+s")
                 self.assertTrue(until(lambda: not self.flat(self.d.shot(), (0, h - 28, w, h)), 2))
 
+    def test_a_dot_marks_unsaved_changes_when_nothing_else_does(self):
+        for dark in (True, False):
+            with self.subTest(dark=dark):
+                self.d.theme(dark)
+                self.addCleanup(self.d.theme, True)
+                p = self.file("punkt.txt", b"eins\n")
+                self.open(p)
+                self.d.resize(800, 500)
+                self.d.move(400, 300)
+                corner = lambda: not self.flat(self.d.shot(), (783, 0, 800, 16))
+                self.d.type("x")
+                time.sleep(0.4)
+                self.assertFalse(corner(), "the status line has its own mark")
+                self.d.key("alt+s")
+                self.assertTrue(until(corner, 2), "nothing shows the unsaved change")
+                im = self.d.shot()
+                self.assertTrue(self.flat(im, (120, 34, 800, 500)) and self.flat(im, (120, 0, 783, 11)), "more than a dot")
+                self.d.key("ctrl+z")
+                self.assertTrue(until(lambda: not corner(), 2), "undone")
+                self.d.type("x")
+                self.assertTrue(until(corner, 2))
+                self.d.key("ctrl+s")
+                self.assertTrue(until(lambda: not corner(), 2), "saved")
+                self.d.key("alt+s")
+                time.sleep(0.2)
+
+    def test_find_works_in_a_narrow_window(self):
+        self.open(self.file("schmal.txt", b"anton berta anton\n"))
+        self.d.resize(260, 400)
+        self.assertEqual(self.d.window()["rect"]["width"], 260)
+        self.d.key("ctrl+f")
+        time.sleep(0.5)
+        # the field takes the first row up to the three buttons: typed text is visible in it
+        field = lambda: self.d.shot().crop((30, 20, 130, 44)).convert("L")
+        empty = field()
+        self.d.type("berta anton")
+        time.sleep(0.4)
+        dark = lambda im: sum(im.histogram()[150:])
+        self.assertGreater(dark(field()), dark(empty) + 40, "the search text cannot be read")
+        self.d.key("ctrl+h")
+        self.d.type("Z")
+        self.d.key("ctrl+Return")
+        self.assert_saved(self.d.files / "schmal.txt", b"anton Z\n")
+
+    def test_marks_in_one_very_long_line_do_not_block_typing(self):
+        p = self.file("lang.json", b'{"key":"wert, eeee"},' * 25_000)
+        self.open(p)
+        self.d.key("ctrl+f")
+        self.d.type("e")
+        time.sleep(1.5)
+        self.d.key("Escape")
+        ticks = lambda: sum(map(int, Path(f"/proc/{self.d.proc.pid}/stat").read_text().rsplit(")", 1)[1].split()[11:13]))
+        before = ticks()
+        for c in "abcd":
+            self.d.type(c)
+        self.assert_title("• lang.json — MacText")
+        self.d.shot()
+        if STRICT_TIMING:
+            self.assertLess((ticks() - before) / os.sysconf("SC_CLK_TCK"), 2)
+
     def test_tabs_show_from_the_second_file_on(self):
         a, b = self.file("eins.txt", b"1\n"), self.file("zwei.txt", b"2\n")
         self.open(a)
@@ -652,6 +712,73 @@ class MacPreview(DeskTests):
         self.assertFalse(everywhere(im.crop((200, 520, 600, 590))), "the controls")
         self.assertTrue(everywhere(im.crop((0, 60, 800, 510))), "nothing over the middle")
         self.assertTrue(until(lambda: everywhere(self.d.shot()), 6), "gone again without the pointer moving")
+
+    def test_a_small_picture_keeps_its_size_until_the_user_zooms(self):
+        from PIL import ImageChops
+        for scale in (1, 2):
+            with self.subTest(scale=scale):
+                if scale == 2:          # HiDPI: one picture pixel is one device pixel
+                    d = Desk(size=(1600, 1200), scale=2)
+                    self.addCleanup(d.close)
+                else:
+                    d = self.d
+                p = d.files / "klein.png"
+                self.Image.new("RGB", (64, 48), RED).save(p)
+                d.start("mac-preview", p)
+                d.move(5, 300)
+
+                def box():
+                    im = d.shot()
+                    return im.size, ImageChops.subtract(im.getchannel("R"), im.getchannel("G")).point(lambda v: 255 * (v > 90)).getbbox()     # red only
+                until(lambda: box()[1], 3)
+                (w, h), b = box()
+                self.assertEqual((b[2] - b[0], b[3] - b[1]), (64, 48))
+                self.assertLessEqual(max(abs(b[0] + b[2] - w), abs(b[1] + b[3] - h)), 2, "not in the middle")
+                d.key(*["plus"] * 7)      # 1.25 ** 7 = 477 %
+                time.sleep(0.8)
+                b = box()[1]
+                self.assertAlmostEqual(b[2] - b[0], 64 * 1.25 ** 7, delta=4)
+                d.key("0")
+                time.sleep(0.8)
+                b = box()[1]
+                self.assertEqual((b[2] - b[0], b[3] - b[1]), (64, 48))
+                if scale == 2:
+                    d.stop()
+
+    def test_the_bar_fits_into_a_narrow_window(self):
+        im = self.Image.new("RGB", (2100, 1200), (200, 200, 200))        # fills every one of these windows
+        self.save("eng/a.png", im)
+        self.save("eng/b.gif", im, save_all=True, append_images=[self.Image.new("RGB", (2100, 1200), (198, 198, 198))], duration=5000, loop=0)
+        for name in ("a.png", "b.gif"):
+            for width in (240, 300, 340, 450, 700):
+                with self.subTest(name=name, width=width):
+                    if width == 240:
+                        self.open(self.d.files / "eng" / name)
+                    self.d.resize(width, 400)
+                    self.assertEqual(self.d.window()["rect"]["width"], width)
+                    self.d.key("1")
+                    row = lambda: self.d.shot().crop((0, 355, width, 356)).convert("L").tobytes()
+                    self.d.move(width // 2, 150)
+                    self.d.move(width // 2 + 9, 160)
+                    time.sleep(0.5)
+                    shown = row()
+                    self.assertTrue(until(lambda: max(row()) - min(row()) < 8, 5), "the bar stays")
+                    inside = [x for x in range(width) if shown[x] < 120]       # the panel, not its shadow
+                    self.assertTrue(inside, "no bar")
+                    left, right = inside[0], width - 1 - inside[-1]
+                    self.assertGreaterEqual(min(left, right), 11, "cut off")
+                    self.assertLessEqual(abs(left - right), 2)
+
+    def test_space_presses_the_button_with_the_focus(self):
+        self.open(self.save("fokus/1.png", self.Image.new("RGB", (400, 300), RED)))
+        self.save("fokus/2.png", self.Image.new("RGB", (400, 300), GREEN))
+        self.open(self.d.files / "fokus/1.png")
+        self.assert_corners("RRRR")
+        self.d.move(200, 200)
+        self.d.move(210, 200)
+        time.sleep(0.4)
+        self.d.key("Tab", "space")
+        self.assert_corners("GGGG")
 
     def test_the_empty_window_offers_to_open_a_picture(self):
         p = self.save("wahl.png")

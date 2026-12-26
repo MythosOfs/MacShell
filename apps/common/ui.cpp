@@ -21,7 +21,7 @@ static const QHash<QByteArray, QString> &german() {
         {"Open Image", "Bild öffnen"}, {"Open File", "Datei öffnen"}, {"Drop an image here", "Bild hierher ziehen"}, {"or press Ctrl+O", "oder Ctrl+O drücken"},
         {"Previous", "Vorheriges"}, {"Next", "Nächstes"}, {"Zoom Out", "Verkleinern"}, {"Zoom In", "Vergrößern"}, {"Fit / Actual Size", "Einpassen / Originalgröße"},
         {"Rotate Left", "Links drehen"}, {"Rotate Right", "Rechts drehen"}, {"Mirror", "Spiegeln"}, {"Info", "Informationen"}, {"Play / Pause", "Abspielen / Anhalten"},
-        {"Copied", "Kopiert"}, {"Moved to Trash", "In den Papierkorb gelegt"}, {"Delete failed", "Löschen fehlgeschlagen"}, {"Restored", "Wiederhergestellt"},
+        {"Unsaved changes", "Ungesicherte Änderungen"}, {"Copied", "Kopiert"}, {"Moved to Trash", "In den Papierkorb gelegt"}, {"Delete failed", "Löschen fehlgeschlagen"}, {"Restored", "Wiederhergestellt"},
         {"Restore failed", "Wiederherstellen fehlgeschlagen"},
         {"Could not open image", "Bild kann nicht geöffnet werden"}, {"This image is damaged or in an unknown format.", "Das Bild ist beschädigt oder das Format unbekannt."},
         {"The file does not exist.", "Die Datei gibt es nicht."}, {"There are no images in this folder.", "In diesem Ordner sind keine Bilder."},

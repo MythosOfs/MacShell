@@ -156,12 +156,17 @@ void CodeEdit::paintEvent(QPaintEvent *e) {
                 const QRectF r = blockBoundingGeometry(b).translated(contentOffset());
                 if (r.top() > e->rect().bottom()) break;
                 const int from = b.position(), to = from + b.length();
-                for (auto it = std::lower_bound(m.begin(), m.end(), qMakePair(from, 0)); it != m.end() && it->first < to; ++it) {
-                    const bool now = it - m.begin() == pane_->current_;
-                    p.setPen(Qt::NoPen);
-                    p.setBrush(now ? QColor(255, 204, 0, theme().dark ? 150 : 200) : QColor(255, 204, 0, theme().dark ? 54 : 84));
-                    for (int l = 0; l < b.layout()->lineCount(); l++) {
-                        const QTextLine line = b.layout()->lineAt(l);
+                for (int l = 0; l < b.layout()->lineCount(); l++) {  // only what is on screen: one line of the file can have thousands of both
+                    const QTextLine line = b.layout()->lineAt(l);
+                    if (r.y() + line.y() > e->rect().bottom()) break;
+                    if (r.y() + line.y() + line.height() < e->rect().top()) continue;
+                    const int start = from + line.textStart(), stop = std::min(to, start + line.textLength());
+                    auto it = std::lower_bound(m.begin(), m.end(), qMakePair(start, 0));
+                    if (it != m.begin() && (it - 1)->first + (it - 1)->second > start) --it;  // goes on from the line above
+                    for (; it != m.end() && it->first < stop; ++it) {
+                        const bool now = it - m.begin() == pane_->current_;
+                        p.setPen(Qt::NoPen);
+                        p.setBrush(now ? QColor(255, 204, 0, theme().dark ? 150 : 200) : QColor(255, 204, 0, theme().dark ? 54 : 84));
                         const int a = std::max(it->first - from, line.textStart()), z = std::min(it->first + it->second - from, line.textStart() + line.textLength());
                         if (a >= z) continue;
                         const double x1 = line.cursorToX(a), x2 = line.cursorToX(z);

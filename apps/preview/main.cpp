@@ -93,7 +93,7 @@ public:
     explicit Preview(const QStringList &files) : Window("macshell-preview") {
         setWindowTitle("Preview");  // the window rule matches this title
         setAcceptDrops(true);
-        setMinimumSize(400, 300);
+        setMinimumSize(240, 200);
         toastBottom = 76;
         makeBar();
         info_ = new InfoPanel(this);
@@ -122,7 +122,7 @@ public:
         key({Qt::Key_M, Qt::Key_H}, [this] { mirror(); });
         key({Qt::Key_I}, [this] { toggleInfo(); });
         key({Qt::Key_F, Qt::Key_F11}, [this] { toggleFullscreen(); });
-        key({Qt::Key_Space}, [this] { playPause(); });
+        key({Qt::Key_Space}, [this] { if (auto *b = qobject_cast<QAbstractButton *>(focusWidget())) b->click(); else playPause(); });
         auto *del = new QShortcut(Qt::Key_Delete, this, [this] { trash(); });
         del->setAutoRepeat(false);  // holding the key must not empty the folder
         key({QKeySequence::Copy}, [this] { copy(); });
@@ -282,7 +282,7 @@ private:
     }
 
     // ---- geometry: zoom is device pixels per picture pixel, 1 = every pixel sharp ----
-    static constexpr double MaxFit = 4;  // small pictures grow to the window edge, but an icon does not turn into fog
+    static constexpr double MaxFit = 1;  // a small picture stays sharp at its own size, only the user makes it larger
     QRectF canvas() const { return rect(); }
     QSize canvasPixels() const { return (canvas().size() * devicePixelRatioF()).toSize(); }
     QPointF center() const { return canvas().center(); }
@@ -482,33 +482,60 @@ private:
         prev_ = b(Icon::Left, "Previous", " (←)", [this] { step(-1); });
         next_ = b(Icon::Right, "Next", " (→)", [this] { step(1); });
         buttons_ << nullptr;
-        b(Icon::Minus, "Zoom Out", " (−)", [this] { zoomBy(0.8, center()); });
+        zoomOut_ = b(Icon::Minus, "Zoom Out", " (−)", [this] { zoomBy(0.8, center()); });
         zoomLabel_ = new Button(bar_, this, "100 %", i18n("Fit / Actual Size") + " (0 / 1)", [this] { toggleFit(center()); });
         buttons_ << zoomLabel_;
-        b(Icon::Plus, "Zoom In", " (+)", [this] { zoomBy(1.25, center()); });
+        zoomIn_ = b(Icon::Plus, "Zoom In", " (+)", [this] { zoomBy(1.25, center()); });
         buttons_ << nullptr;
         play_ = b(Icon::Pause, "Play / Pause", " (Space)", [this] { playPause(); });
-        b(Icon::RotateLeft, "Rotate Left", " (Shift+R)", [this] { turn(-1); });
-        b(Icon::RotateRight, "Rotate Right", " (R)", [this] { turn(1); });
-        b(Icon::Mirror, "Mirror", " (M)", [this] { mirror(); });
+        rotateLeft_ = b(Icon::RotateLeft, "Rotate Left", " (Shift+R)", [this] { turn(-1); });
+        rotateRight_ = b(Icon::RotateRight, "Rotate Right", " (R)", [this] { turn(1); });
+        mirror_ = b(Icon::Mirror, "Mirror", " (M)", [this] { mirror(); });
         buttons_ << nullptr;
-        b(Icon::Copy, "Copy", " (Ctrl+C)", [this] { copy(); });
+        copy_ = b(Icon::Copy, "Copy", " (Ctrl+C)", [this] { copy(); });
         infoButton_ = b(Icon::Info, "Info", " (I)", [this] { toggleInfo(); });
+    }
+    // What a narrow window goes without, first to last; all of it stays on the keyboard, zoom also on the wheel and info on the right button.
+    QSet<Button *> dropped(bool many) const {
+        const auto width = [&](const QSet<Button *> &gone) {
+            int w = 9;
+            bool any = false, gap = false;
+            for (Button *b : buttons_) {
+                if (!b) { gap = any; continue; }
+                if (gone.contains(b)) continue;
+                w += (gap ? 9 : 0) + (b == zoomLabel_ ? 62 : 34) + 1;
+                any = true; gap = false;
+            }
+            return w;
+        };
+        QSet<Button *> gone;
+        if (!many) gone << prev_ << next_;
+        if (!movie_) gone << play_;
+        for (const QList<Button *> &group : {QList{mirror_}, {rotateLeft_}, {copy_}, {infoButton_}, {rotateRight_}, {zoomOut_, zoomIn_}, {zoomLabel_}}) {
+            if (width(gone) <= this->width() - 24) break;
+            for (Button *b : group) gone << b;
+        }
+        return gone;
     }
     void updateBar() {
         const bool many = files_.size() > 1;
-        prev_->setVisible(many); next_->setVisible(many);
+        const QSet<Button *> gone = dropped(many);
+        for (Button *b : std::as_const(buttons_)) {
+            if (!b) continue;
+            if (gone.contains(b) && b->hasFocus()) setFocus();  // else the focus moves on and keeps the bar open
+            b->setVisible(!gone.contains(b));
+        }
         prev_->setEnabled(index_ > 0);
         next_->setEnabled(index_ + 1 < files_.size());
-        play_->setVisible(movie_ != nullptr);
         if (movie_) play_->setIconKind(movie_->state() == QMovie::Paused ? Icon::Play : Icon::Pause);
         zoomLabel_->setText(QString("%1 %").arg(qRound(std::exp(zoom_.to) * 100)));
         int x = Glass::Shadow + 5;
         bar_->separators.clear();
-        bool any = false;
+        bool any = false, gap = false;
         for (Button *b : buttons_) {
-            if (!b) { if (any) { bar_->separators << x + 4; x += 9; } any = false; continue; }
-            if (b->isHidden()) continue;
+            if (!b) { gap = any; continue; }
+            if (gone.contains(b)) continue;
+            if (gap) { bar_->separators << x + 4; x += 9; gap = false; }
             const int w = b == zoomLabel_ ? 62 : 34;
             b->setGeometry(x, Glass::Shadow + 5, w, 32);
             x += w + 1;
@@ -522,7 +549,7 @@ private:
         else name_->set(QFileInfo(files_[index_]).fileName(), many ? QString("%1 / %2").arg(index_ + 1).arg(files_.size()) : QString());
         name_->place(size());
         const QSize o = open_->sizeHint();
-        open_->setGeometry((width() - o.width()) / 2, int(center().y()) + 62, o.width(), o.height());
+        open_->setGeometry((width() - o.width()) / 2, messageBottom() + 13, o.width(), o.height());
         open_->setVisible(files_.isEmpty());
     }
     void showName(bool animated = false) {
@@ -573,29 +600,40 @@ private:
 
     void paintBackdrop(QPainter &p, QRect) override { if (hasPicture()) paintPicture(p); }
 
-    void paintMessage(QPainter &p, Icon icon, const QString &title, const QString &sub) {
-        const QPointF c = center();
-        const QRectF disc(c.x() - 34, c.y() - 78, 68, 68);
+    QPair<QString, QString> message() const {
+        if (pic_.error.isEmpty()) return {i18n("Drop an image here"), i18n("or press Ctrl+O")};
+        return {i18n("Could not open image"), i18n(pic_.error.toUtf8())};
+    }
+    int textHeight(const QString &text, const QFont &font) const { return QFontMetrics(font).boundingRect(QRect(0, 0, width() - 40, 999), Qt::AlignHCenter | Qt::TextWordWrap, text).height(); }
+    bool lowWindow() const { return height() < 300; }  // no room for the symbol above the text
+    double messageMiddle() const { return center().y() - (lowWindow() ? 58 : 0); }
+    int messageBottom() const { return int(messageMiddle()) + 12 + textHeight(message().first, uiFont(16, true)) + textHeight(message().second, uiFont(13)); }
+    void paintMessage(QPainter &p, Icon icon) {
+        const QPointF c(center().x(), messageMiddle());
+        const auto [title, sub] = message();
+        const int th = textHeight(title, uiFont(16, true)), sh = textHeight(sub, uiFont(13));
         p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        QColor bg = theme().hover;
-        if (dropping_) { bg = theme().accent; bg.setAlphaF(0.25f); }
-        p.setBrush(bg);
-        p.drawRoundedRect(disc, 20, 20);
-        drawIcon(p, icon, disc.center(), dropping_ ? theme().accent : theme().text2, 30);
+        if (!lowWindow()) {
+            const QRectF disc(c.x() - 34, c.y() - 78, 68, 68);
+            p.setPen(Qt::NoPen);
+            QColor bg = theme().hover;
+            if (dropping_) { bg = theme().accent; bg.setAlphaF(0.25f); }
+            p.setBrush(bg);
+            p.drawRoundedRect(disc, 20, 20);
+            drawIcon(p, icon, disc.center(), dropping_ ? theme().accent : theme().text2, 30);
+        }
         p.setPen(theme().text);
         p.setFont(uiFont(16, true));
-        p.drawText(QRectF(20, c.y() + 6, width() - 40, 24), Qt::AlignCenter, title);
+        p.drawText(QRectF(20, c.y() + 8, width() - 40, th), Qt::AlignHCenter | Qt::TextWordWrap, title);
         p.setPen(theme().text2);
         p.setFont(uiFont(13));
-        p.drawText(QRectF(20, c.y() + 32, width() - 40, 40), Qt::AlignHCenter | Qt::AlignTop | Qt::TextWordWrap, sub);
+        p.drawText(QRectF(20, c.y() + 12 + th, width() - 40, sh), Qt::AlignHCenter | Qt::TextWordWrap, sub);
     }
 
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         paintBase(p);
-        if (files_.isEmpty() && pic_.error.isEmpty()) paintMessage(p, Icon::Picture, i18n("Drop an image here"), i18n("or press Ctrl+O"));
-        else if (!pic_.error.isEmpty()) paintMessage(p, Icon::Picture, i18n("Could not open image"), i18n(pic_.error.toUtf8()));
+        if (files_.isEmpty() || !pic_.error.isEmpty()) paintMessage(p, Icon::Picture);
         else paintPicture(p);
         if (ring_) {
             p.setRenderHint(QPainter::Antialiasing);
@@ -721,7 +759,7 @@ private:
     NameLabel *name_;
     Button *open_;
     QList<Button *> buttons_;
-    Button *prev_, *next_, *play_, *zoomLabel_, *infoButton_;
+    Button *prev_, *next_, *play_, *zoomLabel_, *zoomOut_, *zoomIn_, *rotateLeft_, *rotateRight_, *mirror_, *copy_, *infoButton_;
 };
 
 }  // namespace
