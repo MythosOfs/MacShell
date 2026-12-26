@@ -35,19 +35,31 @@ Item {
                         property real pointerX: NaN
                         property real pointerY: NaN
                         function resetPointer() { pointerMoved = false; pointerX = NaN; pointerY = NaN; }
-                        function hoverSelect(p, idx) {
+                        function pointerPicks(p) {
                             if (!pointerMoved) {
-                                if (isNaN(pointerX)) { pointerX = p.x; pointerY = p.y; return; }
-                                if (Math.abs(p.x - pointerX) + Math.abs(p.y - pointerY) < 4) return;
+                                if (isNaN(pointerX)) { pointerX = p.x; pointerY = p.y; return false; }
+                                if (Math.abs(p.x - pointerX) + Math.abs(p.y - pointerY) < 4) return false;
                                 pointerMoved = true;
                             }
+                            return true;
+                        }
+                        function hoverSelect(p, idx) {
+                            if (uiCtx.spActionOpen || !pointerPicks(p)) return;     // the open action panel belongs to the selected row
                             if (uiCtx.spSel !== idx) { uiCtx.spHover = true; uiCtx.spSel = idx; }
                         }
+                        // hints and placeholders: the foreground, slightly muted; fg2 / fg3 wash out over frosted glass
+                        readonly property color hintInk: Qt.rgba(panelPalCtx.fg.r, panelPalCtx.fg.g, panelPalCtx.fg.b, 0.72)
                         Connections {
                             target: uiCtx
                             function onPopChanged() { spotRoot.resetPointer(); }
                             function onSpQueryChanged() { spotRoot.resetPointer(); }
                             function onSpModeChanged() { spotRoot.resetPointer(); }
+                            function onSpActionOpenChanged() { spotRoot.resetPointer(); }
+                        }
+                        Connections {       // a new query or scope selects its top hit: show it
+                            target: uiCtx
+                            function onSpQueryChanged() { resFlick.contentY = 0; }
+                            function onSpScopeChanged() { resFlick.contentY = 0; }
                         }
                         // first open: uiCtx's onPopChanged ran before this tree existed, so the focus kick happens here
                         Component.onCompleted: if (uiCtx.pop === "spot") spFocusTimer.restart()
@@ -148,9 +160,15 @@ Item {
                             Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPalCtx.sep }
 
                             // Knowledge Card preview (Currency / Dictionary / Weather / Stock / live Shell AI)
-                            Column {
+                            Flickable {
                                 visible: spPreviewPane.isCard
                                 anchors.fill: parent; anchors.margins: 8
+                                contentHeight: cardCol.height
+                                clip: true                                  // long answers scroll inside the pane
+                                boundsBehavior: Flickable.StopAtBounds
+                            Column {
+                                id: cardCol
+                                width: parent.width
                                 spacing: 6
                                 Text {
                                     width: parent.width; wrapMode: Text.WordWrap
@@ -174,6 +192,7 @@ Item {
                                     color: panelPalCtx.fg2
                                     font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                 }
+                            }
                             }
 
                             // File / Image / Screenshot / Text / PDF Quick Look preview
@@ -405,6 +424,8 @@ Item {
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
                             y: Math.round(spotRoot.height * 0.4 - (uiCtx.spFull ? curPanel.height / 2 : pillH / 2))
+                            // a click on the glass between the controls is not a click outside
+                            MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
                             readonly property int pillH: 52             // macOS 27: a near-capsule search pill (radius = h / 2)
                             Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             // opens with a springy pop; dismiss: quick fade + shrink
@@ -534,7 +555,7 @@ Item {
                                         duration: 460
                                         blurMax: 48
                                         text: I18n.tr(spTag.visible ? "Search" : "Search or Ask")
-                                        color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(29 / 255, 29 / 255, 31 / 255, 0.52)
+                                        color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         elide: Text.ElideRight
                                     }
@@ -592,7 +613,7 @@ Item {
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: spPill.hit ? "\u2014 " + spPill.hit.title : ""
-                                            color: barCtx.panelDarkMode ? Qt.rgba(1, 1, 1, 0.7) : Qt.rgba(29 / 255, 29 / 255, 31 / 255, 0.56)
+                                            color: spotRoot.hintInk
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         }
                                     }
@@ -943,6 +964,15 @@ Item {
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 24; font.weight: Font.Medium
                                     }
+                                    Text {
+                                        x: clipInput.x + 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: clipInput.text === ""
+                                        textFormat: Text.PlainText
+                                        text: I18n.tr("Search")
+                                        color: spotRoot.hintInk
+                                        font: clipInput.font
+                                    }
                                     TextInput {
                                         id: clipInput
                                         x: clipLabel.x + clipLabel.width + 14
@@ -1122,7 +1152,7 @@ Item {
                                         width: parent.width
                                         horizontalAlignment: Text.AlignHCenter
                                         textFormat: Text.PlainText
-                                        text: clipPanel.emptyTitle
+                                        text: I18n.tr(clipPanel.emptyTitle)
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 15; font.weight: Font.Medium
                                     }
@@ -1131,7 +1161,7 @@ Item {
                                         horizontalAlignment: Text.AlignHCenter
                                         wrapMode: Text.WordWrap
                                         textFormat: Text.PlainText
-                                        text: clipPanel.emptySub
+                                        text: I18n.tr(clipPanel.emptySub)
                                         color: panelPalCtx.fg2
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                     }
@@ -1176,7 +1206,7 @@ Item {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     textFormat: Text.PlainText
                                                     text: cm.modelData === "auto" ? I18n.tr("Paste Automatically")
-                                                          : (cm.modelData === "del" ? "Delete Selected"
+                                                          : I18n.tr(cm.modelData === "del" ? "Delete Selected"
                                                           : (cm.armedNow ? "Click again to confirm" : "Clear History"))
                                                     color: cmMa.containsMouse ? "white" : ((cm.modelData === "clear") ? "#FF453A" : panelPalCtx.fg)
                                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
@@ -1237,6 +1267,15 @@ Item {
                                         text: I18n.tr("Emoji")
                                         color: panelPalCtx.fg
                                         font.family: barCtx.fontForWeight(Font.Medium, panelPalCtx.fam); font.pixelSize: 24; font.weight: Font.Medium
+                                    }
+                                    Text {
+                                        x: emojiInput.x + 3
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        visible: emojiInput.text === ""
+                                        textFormat: Text.PlainText
+                                        text: I18n.tr("Search")
+                                        color: spotRoot.hintInk
+                                        font: emojiInput.font
                                     }
                                     TextInput {
                                         id: emojiInput
@@ -1376,7 +1415,7 @@ Item {
                                         anchors.verticalCenter: parent.verticalCenter
                                         textFormat: Text.PlainText
                                         text: barCtx.clipAutoPaste ? I18n.tr("Return to insert") : I18n.tr("Return to copy")
-                                        color: panelPalCtx.fg3
+                                        color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                     }
                                 }
@@ -1412,6 +1451,48 @@ Item {
                                 // macOS 27 category chips under the field (only while it is empty); a picked chip shows just that category
                                 readonly property bool catChips: uiCtx.spQuery.trim() === "" && barCtx.appCatNames.length > 0
                                 readonly property int listY: catChips ? 64 + 28 + 8 : 64
+                                // the app Return launches; the arrows walk the grid from section to section
+                                property int selSec: 0
+                                property int selApp: 0
+                                function resetSel() { selSec = 0; selApp = 0; appsFlick.contentY = 0; }
+                                function secAt(s: int): var { return appsRep.itemAt(s); }
+                                function moveSel(dx, dy) {
+                                    var n = appsRep.count;
+                                    if (n === 0) return;
+                                    var s = Math.min(selSec, n - 1), len = secAt(s).shown, i = Math.min(selApp, len - 1), col = i % 5;
+                                    if (dx !== 0) i += dx;
+                                    else if (dy > 0) i = i - col + 5 < len ? Math.min(i + 5, len - 1) : len;
+                                    else i -= 5;
+                                    if (i >= len) { s = (s + 1) % n; i = dx !== 0 ? 0 : Math.min(col, secAt(s).shown - 1); }
+                                    else if (i < 0) {
+                                        s = (s + n - 1) % n; len = secAt(s).shown;
+                                        i = dx !== 0 ? len - 1 : Math.min(len - 1, len - 1 - (len - 1) % 5 + col);
+                                    }
+                                    selSec = s; selApp = i;
+                                }
+                                function reveal(top, bottom) {
+                                    if (top < appsFlick.contentY) appsFlick.contentY = Math.max(0, top);
+                                    else if (bottom > appsFlick.contentY + appsFlick.height) appsFlick.contentY = bottom - appsFlick.height;
+                                }
+                                function key(ev) {
+                                    var k = ev.key;
+                                    if (uiCtx.spActionOpen || (ev.modifiers & ~Qt.KeypadModifier)) { uiCtx.spKey(ev); return; }
+                                    if (k === Qt.Key_Down || k === Qt.Key_Up) moveSel(0, k === Qt.Key_Down ? 1 : -1);
+                                    else if (k === Qt.Key_Right || k === Qt.Key_Left) moveSel(k === Qt.Key_Right ? 1 : -1, 0);
+                                    else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !ev.isAutoRepeat && appsRep.count > 0) {
+                                        var sc = secAt(Math.min(selSec, appsRep.count - 1));
+                                        var bar = barCtx, app = sc.modelData.apps[Math.min(selApp, sc.shown - 1)];
+                                        uiCtx.pop = "";
+                                        if (bar && app) bar.launchApp(app);
+                                    } else { uiCtx.spKey(ev); return; }
+                                    ev.accepted = true;
+                                }
+                                Connections {
+                                    target: uiCtx
+                                    function onSpQueryChanged() { appsPanel.resetSel(); }
+                                    function onSpAppCatChanged() { appsPanel.resetSel(); }
+                                    function onSpModeChanged() { appsPanel.resetSel(); }
+                                }
                                 height: Math.min(listY + appsCol.height + 14, 520)
                                 GGlass { anchors.fill: parent; gx: spg; cornerR: 32; thickness: 34; strengthMul: 1.0; shadowAmt: 0.22 }
                                 MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 32; dark: barCtx.panelDarkMode; tint: barCtx.menuBorderColor }
@@ -1432,7 +1513,7 @@ Item {
                                         visible: appsInput.text === ""
                                         textFormat: Text.PlainText
                                         text: I18n.tr("Applications")
-                                        color: panelPalCtx.fg3
+                                        color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 24
                                     }
                                     TextInput {
@@ -1446,7 +1527,7 @@ Item {
                                         selectedTextColor: "white"
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 24
                                         onTextChanged: { if (uiCtx.spMode === "apps") { uiCtx.spQuery = text; uiCtx.spSel = 0; } }
-                                        Keys.onPressed: event => uiCtx.spKey(event)
+                                        Keys.onPressed: event => appsPanel.key(event)
                                     }
                                 }
 
@@ -1456,7 +1537,7 @@ Item {
                                     width: parent.width - 48
                                     chips: barCtx.appCatNames.map(function (n) { return { id: n, label: I18n.tr(n) }; })
                                     current: uiCtx.spAppCat
-                                    onPick: id => { uiCtx.spAppCat = uiCtx.spAppCat === id ? "" : id; appsFlick.contentY = 0; appsInput.forceActiveFocus(); }
+                                    onPick: id => { uiCtx.spAppCat = uiCtx.spAppCat === id ? "" : id; appsInput.forceActiveFocus(); }
                                 }
 
                                 Flickable {
@@ -1527,11 +1608,16 @@ Item {
                                                             readonly property var e: sec.modelData.apps[index]
                                                             width: appsCol.width / 5
                                                             height: 96
-                                                                                                                                                                    Rectangle {
+                                                            readonly property bool sel: sec.index === Math.min(appsPanel.selSec, appsRep.count - 1) && index === Math.min(appsPanel.selApp, sec.shown - 1)
+                                                            onSelChanged: if (sel) {
+                                                                var top = mapToItem(appsCol, 0, 0).y;
+                                                                appsPanel.reveal(index < 5 ? top - 38 : top, top + height);      // the first row brings its heading along
+                                                            }
+                                                            Rectangle {
                                                                 anchors.fill: parent
                                                                 anchors.margins: 2
                                                                 radius: 16
-                                                                color: cma.containsMouse ? panelPalCtx.hover : "transparent"
+                                                                color: cell.sel ? barCtx.accent : (cma.containsMouse ? panelPalCtx.hover : "transparent")
                                                             }
                                                             Image {
                                                                 anchors.horizontalCenter: parent.horizontalCenter
@@ -1551,7 +1637,7 @@ Item {
                                                                 elide: Text.ElideRight
                                                                 textFormat: Text.PlainText
                                                                 text: cell.e.name
-                                                                color: panelPalCtx.fg
+                                                                color: cell.sel ? "white" : panelPalCtx.fg
                                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                                             }
                                                             MouseArea {
@@ -1598,6 +1684,7 @@ Item {
                                                                                           resPanel.height - height - 8))
                                 width: 252
                                 height: Math.min(Math.max(items.length, 1) * 38 + 52, 340)
+                                MouseArea { anchors.fill: parent; hoverEnabled: true; acceptedButtons: Qt.AllButtons }      // the rows below stay out of reach
                                 GGlass { anchors.fill: parent; gx: spg; cornerR: 18; thickness: 22; strengthMul: 1.0; shadowAmt: 0.24 }
                                 Rectangle {
                                     anchors.fill: parent; radius: 18
@@ -1631,6 +1718,7 @@ Item {
                                             required property int index
                                             readonly property bool sel: index === actionPanel.selIdx
                                             readonly property bool armedNow: modelData.destructive === true && uiCtx.spActionArmed === modelData.id
+                                            readonly property bool lit: sel || armedNow      // sits on accent or red: white text
                                             width: actionCol.width; height: 38
                                             Rectangle {
                                                 anchors.fill: parent
@@ -1644,7 +1732,7 @@ Item {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 width: 17; height: 17
                                                 kind: ar.modelData.glyph || ""
-                                                color: (ar.sel || arMa.containsMouse) ? "white" : panelPalCtx.fg
+                                                color: ar.lit ? "white" : panelPalCtx.fg
                                             }
                                             Text {
                                                 x: 40
@@ -1652,8 +1740,8 @@ Item {
                                                 width: parent.width - 40 - 14
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: ar.armedNow ? I18n.tr("Press Return again to confirm") : String(ar.modelData.label || "")
-                                                color: (ar.sel || arMa.containsMouse) ? "white" : (ar.modelData.destructive ? "#FF453A" : panelPalCtx.fg)
+                                                text: ar.armedNow ? I18n.tr("Press Return again to confirm") : I18n.tr(String(ar.modelData.label || ""))
+                                                color: ar.lit ? "white" : (ar.modelData.destructive ? (barCtx.panelDarkMode ? "#FF7B72" : "#B8000F") : panelPalCtx.fg)
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 13
                                             }
                                             MouseArea {
@@ -1661,7 +1749,9 @@ Item {
                                                 anchors.fill: parent
                                                 hoverEnabled: true
                                                 cursorShape: Qt.PointingHandCursor
-                                                onEntered: uiCtx.spActionSel = ar.index
+                                                function pick() { if (spotRoot.pointerPicks(mapToItem(spotRoot, mouseX, mouseY))) uiCtx.spActionSel = ar.index; }
+                                                onEntered: pick()
+                                                onPositionChanged: pick()
                                                 onClicked: uiCtx.spRunAction(ar.index)
                                             }
                                         }

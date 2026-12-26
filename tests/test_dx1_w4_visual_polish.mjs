@@ -123,7 +123,9 @@ const settings = Object.values(loadSources()).join("\n");
     const body = balanced(spot, spot.indexOf("{", fnStart));
     const reset = balanced(spot, spot.indexOf("{", spot.indexOf("function resetPointer()")));
     const root = { pointerMoved: false, pointerX: NaN, pointerY: NaN };
-    const uiCtx = { spSel: 0, spHover: false };
+    const picks = balanced(spot, spot.indexOf("{", spot.indexOf("function pointerPicks(p)")));
+    root.pointerPicks = new Function("root", `return function (p) { with (root) ${picks} };`)(root);
+    const uiCtx = { spSel: 0, spHover: false, spActionOpen: false };
     const hover = new Function("root", "uiCtx", `return function (p, idx) { with (root) ${body} };`)(root, uiCtx);
     const resetPointer = new Function("root", `return function () { with (root) ${reset} };`)(root);
 

@@ -27,10 +27,10 @@ const slice = (src, marker, end) => {
     assert.match(pill, /MenuBorder \{[^}]*dark: barCtx\.panelDarkMode/, "pill border follows the theme");
     assert.doesNotMatch(pill, /dark: true/, "no hard-coded dark border");
     assert.match(pill, /kind: "search"; color: barCtx\.panelDarkMode \? Qt\.rgba\(1, 1, 1, 0\.78\) : "#1D1D1F"/, "search glyph");
-    assert.match(pill, /rgba\(29 \/ 255, 29 \/ 255, 31 \/ 255, 0\.52\)/, "light placeholder contrast");
+    assert.match(pill, /color: spotRoot\.hintInk/, "placeholder contrast (measured in test_spotlight_ui_polish.mjs)");
     const comp = slice(spot, "id: spComp", "font.family");
     assert.match(comp, /color: barCtx\.panelDarkMode \? Qt\.rgba\(1, 1, 1, 0\.08\) : Qt\.rgba\(0, 0, 0, 0\.06\)/, "completion chip fill");
-    assert.match(comp, /color: barCtx\.panelDarkMode \? Qt\.rgba\(1, 1, 1, 0\.7\) : Qt\.rgba\(29 \/ 255, 29 \/ 255, 31 \/ 255, 0\.56\)/, "completion text");
+    assert.match(comp, /color: spotRoot\.hintInk/, "completion text");
     const input = slice(spot, "id: spInput", "selectionColor");
     assert.match(input, /color: barCtx\.panelDarkMode \? "white" : "#1D1D1F"/, "input text colour");
 }
