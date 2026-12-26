@@ -8,6 +8,7 @@ DEFAULT_PREFIX="${HOME}/.local/lib/macshell-stt"
 SRC="$DEFAULT_SRC"
 PREFIX="$DEFAULT_PREFIX"
 BUILD_DIR=""
+STAGE_DIR=""
 AUTO_BUILD_DIR=0
 JOBS="${MACSHELL_LIBTRANSCRIBE_JOBS:-8}"
 
@@ -62,6 +63,18 @@ else
     BUILD_DIR="$(cd "$BUILD_DIR" && pwd -P)"
 fi
 LIBDIR="$PREFIX"
+cleanup() {
+    local rc=$?
+    if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
+        rm -rf "$BUILD_DIR"
+    fi
+    # AI5-BUG-017: NEVER unlink LOCK_FILE here; removing a flock lock file opens an inode race with concurrent builds.
+    if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then
+        rm -rf "$STAGE_DIR"
+    fi
+    return "$rc"
+}
+trap cleanup EXIT
 STAGE_DIR="$(mktemp -d "$PREFIX/.libtranscribe-stage.XXXXXX")"
 
 LOCK_FILE="${TMPDIR:-/tmp}/macshell-libtranscribe-build.lock"
@@ -77,18 +90,6 @@ if command -v flock >/dev/null 2>&1; then
         exit 3
     fi
 fi
-cleanup() {
-    local rc=$?
-    if [[ "$AUTO_BUILD_DIR" -eq 1 && -n "$BUILD_DIR" && -d "$BUILD_DIR" ]]; then
-        rm -rf "$BUILD_DIR"
-    fi
-    # AI5-BUG-017: NEVER unlink LOCK_FILE here; removing a flock lock file opens an inode race with concurrent builds.
-    if [[ -n "$STAGE_DIR" && -d "$STAGE_DIR" ]]; then
-        rm -rf "$STAGE_DIR"
-    fi
-    return "$rc"
-}
-trap cleanup EXIT
 
 GEN_ARGS=()
 if command -v ninja >/dev/null 2>&1; then

@@ -112,7 +112,12 @@ SO_TMP="$BUILD_DIR/libvec_accel.so"
     -o "$SO_TMP" "$SRC"
 
 # Hard gate: CPU-only and self-contained (no Vulkan/CUDA/HIP/OpenCL or unresolved libraries).
-LDD_OUT="$(ldd "$SO_TMP" 2>&1 || true)"
+command -v ldd >/dev/null 2>&1 || { echo "error: ldd not found" >&2; exit 5; }
+if ! LDD_OUT="$(ldd "$SO_TMP" 2>&1)"; then
+    echo "error: ldd failed for libvec_accel.so:" >&2
+    printf '%s\n' "$LDD_OUT" >&2
+    exit 5
+fi
 FORBIDDEN_RE='libvulkan|libcuda|libhip|libamdhip|librocblas|libvulkan_lvp|libggml-vulkan|libcudart|libOpenCL'
 if grep -Eiq "$FORBIDDEN_RE" <<<"$LDD_OUT"; then
     echo "error: forbidden GPU library linked into libvec_accel.so:" >&2

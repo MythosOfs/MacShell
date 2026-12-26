@@ -24,14 +24,25 @@ TRIGGER_PATHS = frozenset({
 TRIGGER_PATTERN = re.compile(r"\b(?:FeatherBlur|ShaderEffectSource)\b|\blayer\.enabled\b")
 
 
+GIT_TIMEOUT_S = 30
+
+
 def _git(repo: Path, *args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(
-        ["git", *args],
-        cwd=repo,
-        capture_output=True,
-        text=True,
-        check=False,
-    )
+    cmd = ["git", *args]
+    try:
+        return subprocess.run(
+            cmd,
+            cwd=repo,
+            capture_output=True,
+            text=True,
+            errors="replace",
+            check=False,
+            timeout=GIT_TIMEOUT_S,
+        )
+    except subprocess.TimeoutExpired:
+        return subprocess.CompletedProcess(cmd, 124, "", "git timed out")
+    except OSError as exc:
+        return subprocess.CompletedProcess(cmd, 127, "", str(exc))
 
 
 def _resolve_base_ref(repo: Path) -> str | None:

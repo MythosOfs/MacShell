@@ -17,23 +17,32 @@ seconds=20
 json_out=""
 baseline=""
 live=1
+need_value() {
+    [ "$#" -ge 2 ] || { echo "error: $1 needs a value" >&2; exit 2; }
+}
 while [ $# -gt 0 ]; do
     case "$1" in
-        --pid) pid=$2; shift 2 ;;
-        --seconds) seconds=$2; shift 2 ;;
-        --json) json_out=$2; shift 2 ;;
-        --baseline) baseline=$2; shift 2 ;;
+        --pid) need_value "$@"; pid=$2; shift 2 ;;
+        --seconds) need_value "$@"; seconds=$2; shift 2 ;;
+        --json) need_value "$@"; json_out=$2; shift 2 ;;
+        --baseline) need_value "$@"; baseline=$2; shift 2 ;;
         --no-live) live=0; shift ;;
         -h|--help) sed -n '2,12p' "$0"; exit 0 ;;
         *) echo "unknown argument: $1" >&2; exit 2 ;;
     esac
 done
+if [ -n "$pid" ]; then
+    case "$pid" in *[!0-9]*) echo "error: --pid must be numeric" >&2; exit 2 ;; esac
+fi
+case "$seconds" in
+    ''|*[!0-9]*|0) echo "error: --seconds must be a positive integer" >&2; exit 2 ;;
+esac
 if [ "$live" = 1 ] && [ -z "$pid" ]; then
     pid=$(pgrep -f -- 'qs .*-c MacShell' 2>/dev/null | head -n1)
 fi
 tmp=$(mktemp)
 trap 'rm -f "$tmp"' EXIT
-python3 -B - "$src" "$pid" "$seconds" "$tmp" <<'PY'
+python3 -B - "$src" "$pid" "$seconds" "$tmp" <<'PY' || { echo "error: failed to collect metrics" >&2; exit 1; }
 import json, os, re, subprocess, sys, time, glob
 src, pid, seconds, out = sys.argv[1], sys.argv[2], int(sys.argv[3]), sys.argv[4]
 pid = int(pid) if pid.isdigit() else None
@@ -171,11 +180,11 @@ json.dump(doc, open(out, "w"), indent=2)
 PY
 cat "$tmp"
 if [ -n "$json_out" ]; then
-    cp "$tmp" "$json_out"
+    cp "$tmp" "$json_out" || { echo "error: cannot write $json_out" >&2; exit 1; }
     echo "wrote $json_out"
 fi
 if [ -n "$baseline" ]; then
-    python3 -B - "$baseline" "$tmp" <<'PY'
+    python3 -B - "$baseline" "$tmp" <<'PY' || { echo "error: baseline comparison failed" >&2; exit 1; }
 import json, sys
 a = json.load(open(sys.argv[1]))
 b = json.load(open(sys.argv[2]))
