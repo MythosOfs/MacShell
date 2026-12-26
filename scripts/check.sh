@@ -75,11 +75,12 @@ cleanup() {
     cleaned=1
     trap - EXIT INT TERM
     local pid
-    # Stop the scheduler first so it cannot start another job while the recorded jobs are reaped.
-    if [ -n "${sched:-}" ]; then
-        kill -TERM -- "$sched" 2>/dev/null || true
-        wait "$sched" 2>/dev/null || true
-    fi
+    # Stop the schedulers first so they cannot start another job while the recorded jobs are reaped.
+    for pid in "${sched:-}" "${wait_sched:-}"; do
+        [ -n "$pid" ] || continue
+        kill -TERM -- "$pid" 2>/dev/null || true
+        wait "$pid" 2>/dev/null || true
+    done
     for pid in "${job_pids[@]}" "${never_pids[@]}" "${low_pids[@]}"; do
         [ -n "$pid" ] && [ "$pid" != "${sched:-}" ] || continue
         kill -TERM -- "-$pid" 2>/dev/null || kill -TERM -- "$pid" 2>/dev/null || true
@@ -391,7 +392,7 @@ mkdir "$work/jobs" "$work/args"
 # Each job runs in its own session (`setsid`) and its PID is recorded, so a signal can reap the whole job tree without
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
-split_mods="test_mac_apps test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming test_hillclimb_wave7_shared_backdrop test_m27_b1 test_ai9_wave1_spotlight test_r3_wave2_qml_refactors test_r4_wave5_assets"
+split_mods="test_mac_apps test_item792_focus test_item792_wallpaper test_item792_screenshot test_item792_notifications test_item792_tiles test_item792_microphone test_item792_transcribe test_r13_w2_auth_installer test_r13_w2_apps test_sysmon_pace test_dx1_w1_startup_lazy test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming test_hillclimb_wave7_shared_backdrop test_m27_b1 test_ai9_wave1_spotlight test_r3_wave2_qml_refactors test_r4_wave5_assets"
 # Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
@@ -468,6 +469,15 @@ is_low_cpu_job() {
     esac
     return 1
 }
+# Long tests of real windows and bars that mostly wait on timers (0.1-0.3 CPU/wall, 10-120 s): a pool of their own with
+# 2 jobs per CPU slot, next to the main pool, so the waits overlap instead of holding CPU slots (njobs > 1).
+is_wait_job() {
+    case "$1" in
+        py*-test_item792_*|py*-test_r13_w2_auth_installer*|py*-test_r13_w2_apps*|py*-test_sysmon_pace*|\
+        py*-test_dx1_w1_startup_lazy*|py*-test_mac_apps*|py-test_macapps_install.py) return 0 ;;
+    esac
+    return 1
+}
 # Multi-thread STT latency jobs still run strictly alone after the single-thread quiet tail.
 is_stt_job() {
     case "$1" in
@@ -485,6 +495,8 @@ run_quiet_tail() {
     local qcap_single qcap=1 qn=0 name
     local -a quiet_jobs=() stt_jobs=()
     qcap_single=$(quiet_cap_single "$njobs")
+    # Without strict budgets two at once are enough distance on 4 to 7 CPU slots too.
+    [ "${MACSHELL_STRICT_TIMING:-0}" != 1 ] && [ "$njobs" -ge 4 ] && [ "$qcap_single" -lt 2 ] && qcap_single=2
     mapfile -t quiet_jobs < "$work/quiet_order"
     for name in "${quiet_jobs[@]}"; do
         [ -n "$name" ] || continue
@@ -680,6 +692,23 @@ SHARD_COUNT = {
     "test_hillclimb_wave15_widgets": (2, False),
     "test_ai_wave345_gpu_server": (2, False),
     "test_r3_wave1_wall_gaming": (5, False),
+    "test_item792_focus": (5, True),
+    "test_item792_wallpaper": (6, True),
+    "test_item792_screenshot": (4, True),
+    "test_item792_notifications": (3, True),
+    "test_item792_tiles": (3, True),
+    "test_item792_microphone": (2, True),
+    "test_item792_transcribe": (2, True),
+    "test_r13_w2_auth_installer": (4, True),
+    "test_r13_w2_apps": (3, True),
+    "test_sysmon_pace": (3, True),
+    "test_dx1_w1_startup_lazy": (3, True),
+}
+# Batches per class, so each one keeps a single setUpClass (its private compositor)
+CLASS_SHARDS = {
+    "test_mac_apps.MacTextFiles": 4,
+    "test_mac_apps.MacPreview": 4,
+    "test_mac_apps.MacTextEditing": 2,
 }
 plan_lines = []
 plan_args = {}
@@ -741,7 +770,13 @@ try:
     else:
         if 1 <= len(classes) <= 6:
             for c in classes:
-                emit_line("pym-" + c)
+                k = CLASS_SHARDS.get(c, 1)
+                if k == 1:
+                    emit_line("pym-" + c)
+                    continue
+                class_ids = [i for i in ids if i.rsplit(".", 1)[0] == c]
+                for s in range(k):
+                    emit_batch(f"{c}-s{s+1}", class_ids[s::k])
         else:
             emit_line("py-" + mod + ".py")
 except BaseException:
@@ -2253,6 +2288,7 @@ done < "$work/cache_hits"
 : > "$work/quiet_order"
 : > "$work/quiet_stt_order"
 : > "$work/low_order"
+: > "$work/wait_list"
 while IFS= read -r name; do
     [ -n "$name" ] || continue
     if [[ " ${never_started[*]} " == *" $name "* ]]; then
@@ -2265,6 +2301,8 @@ while IFS= read -r name; do
         fi
     elif [ "$njobs" -gt 1 ] && is_low_cpu_job "$name"; then
         printf '%s\n' "$name" >> "$work/low_order"
+    elif [ "$njobs" -gt 1 ] && is_wait_job "$name"; then
+        printf '%s\n' "$name" >> "$work/wait_list"
     else
         printf '%s\n' "$name" >> "$work/main_list"
     fi
@@ -2285,6 +2323,7 @@ lpt_order_jobs() {
     LC_ALL=C awk -v times="$lpt_times" '
         BEGIN {
             d["pym-test_repo_invariants.RepoInvariantsTest.test_macshell_and_maclock_configs_isolated"] = 21.0
+            d["py-test_macapps_install.py"] = 30.0
             d["pym-test_shell_hardening.TerminalGlassInstallTest"] = 12.0
             d["pym-test_hillclimb_wave21_contrib.TermglassWave21Test.test_cmake_plugin_build_when_hyprland_headers_present"] = 13.7
             d["pym-test_hillclimb_wave8_9_22_macbar.ToneProbeGoldenTest"] = 10.0
@@ -2418,6 +2457,26 @@ run_main_pool() {
 ( run_main_pool "$work/order" ) &
 sched=$!
 job_pids=("$sched")
+run_wait_pool() {
+    local cap=$1 wn=0 name
+    local -a queue=()
+    mapfile -t queue < "$2"
+    [ "${#queue[@]}" -gt 0 ] || return 0
+    # The static checks fill the CPU slots at the start; then the marker below takes one slot from the main pool.
+    while compgen -G "$work/bg/*.run" >/dev/null; do sleep 0.1; done
+    : > "$work/bg/wait.run"
+    for name in "${queue[@]}"; do
+        [ -n "$name" ] || continue
+        while [ "$(jobs -rp | wc -l)" -ge "$cap" ]; do wait -n || true; done
+        wn=$((wn + 1))
+        run_one_job "$name" "w$wn"
+    done
+    wait || true
+    rm -f -- "$work/bg/wait.run"
+}
+lpt_order_jobs "$times_file" "$work/wait_list" "$work/wait_order"
+( run_wait_pool $((njobs * 2)) "$work/wait_order" ) &
+wait_sched=$!
 
 step "python syntax"
 # Tracked + untracked *.py, plus extensionless helpers that carry a *python*) shebang (e.g. mac-*-ctl),
@@ -2457,6 +2516,7 @@ for ((py_s = 0; py_s < py_count_k; py_s++)); do
     py_expected=$((py_expected + $(cat "$work/py_expected.$py_s")))
 done
 wait "$sched" || true
+wait "$wait_sched" || true
 # Reap the early gate-self jobs before the quiet tail competes for CPU and before any `.rc`/`.time` file is read
 # back, so a fast warm run can never report a still-running job as "exit missing" or truncate its log.
 for pid in "${never_pids[@]}"; do

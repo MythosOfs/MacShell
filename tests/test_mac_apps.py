@@ -294,9 +294,9 @@ class MacTextFiles(DeskTests):
         after = p.stat()
         self.assertEqual((after.st_size, after.st_mtime_ns, after.st_ino), (before.st_size, before.st_mtime_ns, before.st_ino))
         self.d.key("ctrl+a", "ctrl+c")
-        time.sleep(0.5)
-        text = subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout
-        self.assertEqual(text, line * ((256 << 10) // len(line)))
+        paste = lambda: subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout
+        until(paste, 10)
+        self.assertEqual(paste(), line * ((256 << 10) // len(line)))
 
     def test_too_large_and_special_files_are_refused(self):
         huge = self.file("riesig.log", b"")
