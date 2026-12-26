@@ -115,7 +115,10 @@ def client_loop() -> int:
 def main(argv: list[str]) -> int:
     cmd = argv[1] if len(argv) > 1 else ""
     if cmd in ("status", "stop") and not os.path.exists(_sock_path()):
-        os.write(1, b'{"ok":true,"running":false}')
+        try:
+            os.write(1, b'{"ok":true,"running":false}')
+        except OSError:
+            pass
         return 0
     if cmd == "client":
         return client_loop()

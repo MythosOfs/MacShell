@@ -68,7 +68,10 @@ def _client() -> int:
 
 if __name__ == "__main__":
     if (sys.argv[1] if len(sys.argv) > 1 else "") in ("status", "stop") and not os.path.exists(_sock_path()):
-        os.write(1, b'{"ok":true,"running":false}')
+        try:
+            os.write(1, b'{"ok":true,"running":false}')
+        except OSError:
+            pass
         raise SystemExit(0)
     if len(sys.argv) > 1 and sys.argv[1] == "client":
         raise SystemExit(_client())

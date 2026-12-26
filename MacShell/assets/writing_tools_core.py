@@ -668,8 +668,14 @@ class Daemon:
         self._ka = _core.KeepAlive(http_factory=lambda: _http())
         self._wake_r = self._wake_w = -1
         self.idle = load_config()["idleSec"]
-        if os.environ.get("MACSHELL_WRITING_IDLE"):
-            self.idle = float(os.environ["MACSHELL_WRITING_IDLE"])
+        raw_idle = os.environ.get("MACSHELL_WRITING_IDLE")
+        if raw_idle:
+            try:
+                idle = float(raw_idle)
+            except ValueError:
+                idle = -1.0
+            if 0.0 <= idle < float("inf"):
+                self.idle = idle
         _lazy("threading").Thread(target=self._gen_worker, daemon=True).start()
 
     def _proc_snapshot(self):

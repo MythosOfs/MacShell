@@ -129,7 +129,7 @@ def _read_config_settings(env=None):
     try:
         with open(path, "r", encoding="utf-8") as fh:
             raw_text = fh.read()
-    except OSError:
+    except (OSError, UnicodeError):
         return {}
     try:
         import json

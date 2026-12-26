@@ -108,8 +108,13 @@ class GeniusLyricsParser(HTMLParser):
         return "\n".join(cleaned).strip()
 
 def clean_title(title):
-    # Remove (feat. X), [Remastered], etc.
-    t = re.sub(r'[\(\[][^\)\]]*[\)\]]', '', title)
+    # Remove (feat. X), [Remastered], etc., including nested groups.
+    t = title
+    while True:
+        updated = re.sub(r'\([^()]*\)|\[[^\[\]]*\]', '', t)
+        if updated == t:
+            break
+        t = updated
     t = re.sub(r' - .*$', '', t)
     return t.strip()
 

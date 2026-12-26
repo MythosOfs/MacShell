@@ -109,7 +109,7 @@ def which(name, env=None, *, cached=False, default_path="/bin:/usr/bin"):
             return hit
     found = ""
     for d in path_env.split(":"):
-        if not d:
+        if not d or not d.startswith("/"):
             continue
         p = (d + name) if d.endswith("/") else (d + "/" + name)
         if _is_exec_file(p):
