@@ -406,7 +406,7 @@ Scope {
 
     function updateDragSnap(screenName, addr, globalX, globalY) {
         if (!snapToEdges) { cancelDragSnap(); return; }
-        var mon = monitorFor(screenName);
+        var mon = WM.monitorAtPoint(liveMonitors(), globalX, globalY) || monitorFor(screenName);
         if (!mon) { cancelDragSnap(); return; }
         var opts = usableOptsFor(mon);
         var zone = WM.detectSnapZone(globalX, globalY, mon, opts);
@@ -429,7 +429,9 @@ Scope {
 
     function cancelDragSnap() {
         snapPreviewActive = false;
+        snapPreviewScreen = "";
         snapPreviewZone = "";
+        snapPreviewRect = { x: 0, y: 0, width: 0, height: 0 };
     }
 
     function zoneLabel(z) {

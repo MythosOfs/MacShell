@@ -4292,13 +4292,18 @@ Scope {
             root.recordMicSource, root.recordSystemAudio ? "1" : "0"]
         running: root.recRun
         onExited: (code, status) => {
+            var finishedFile = root.recordFile;
+            var queued = root.recQueued;
             root.recRun = false;
             if (root.recording) root.recording = false;
+            root.recSecs = 0;
+            root.recordFile = "";
+            root.recQueued = false;
             Quickshell.execDetached(["sh", root.recordScript, "--cleanup"]);      // the temporary microphone + system audio mix
             Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; rm -f \"$run/macbar-recorder.pid\"; if [ -s \"$1\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \"$run/macbar-recorder.log\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \"$1${w:+ ($w)}\"; "
                 + "elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; "
-                + "else notify-send -a macbar 'Screen Recording Failed' \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", root.recordFile]);
-            if (root.recQueued) { root.recQueued = false; root.recGuardUntil = 0; root.toggleRecording(); }
+                + "else notify-send -a macbar 'Screen Recording Failed' \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", finishedFile]);
+            if (queued) { root.recGuardUntil = 0; root.toggleRecording(); }
         }
     }
     function toggleAirDrop() { var b = root.hubBackend(); return b ? b.toggleAirDrop() : undefined; }

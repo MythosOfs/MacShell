@@ -696,7 +696,7 @@ Scope {
     }
     Timer { id: recStartDelay; interval: 900; onTriggered: if (barCtx.recording) barCtx.recRun = true }
     function toggleRecording() {
-        if (Date.now() < barCtx.recGuardUntil) return;          // a double click must not start two recorders
+        if (!barCtx.recording && Date.now() < barCtx.recGuardUntil) return;   // a double click must not start two recorders
         barCtx.recGuardUntil = Date.now() + 1500;
         if (!barCtx.recording && (barCtx.recRun || barCtx.lazyIds.recordProc.running)) {
             barCtx.recQueued = !barCtx.recQueued;               // the last recording is still being finished: start when it is
@@ -708,11 +708,16 @@ Scope {
         } else {
             recStartDelay.stop();
             barCtx.recording = false;
+            barCtx.recQueued = false;
+            barCtx.recGuardUntil = 0;
+            barCtx.recSecs = 0;
             if (barCtx.recRun) {
                 // ask the recorder to finish (SIGINT: it writes the end of the file); recRun goes false when it has exited
                 Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; kill -INT \"$(cat \"$run/macbar-recorder.pid\" 2>/dev/null)\" 2>/dev/null || pkill -INT -x wf-recorder"]);
                 recKill.recFile = barCtx.recordFile;
                 recKill.restart();
+            } else {
+                barCtx.recordFile = "";
             }
         }
     }

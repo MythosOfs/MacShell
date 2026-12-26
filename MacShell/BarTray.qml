@@ -45,7 +45,7 @@ Row {
                 smooth: true
             }
             Glyph {
-                visible: trayImg.status === Image.Error
+                visible: trayImg.status !== Image.Ready
                 anchors.centerIn: parent
                 width: 14; height: 14
                 kind: "monitor"

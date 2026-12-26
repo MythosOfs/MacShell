@@ -46,6 +46,7 @@ Scope {
     property string markupFreePath: ""    // first free "<name>-markup.png" / "<name>-markup-2.png" …, read when the editor opens
     property bool markupAsk: false        // "discard the drawing?" is showing
     property var markupShapes: []         // [{ tool, color, x0, y0, x1, y1, pts, text }]
+    property var markupSave: null         // pending grab callback after the save folder exists
 
     function openToolbar() { toolbarScreen = focusedScreen(); toolbarOpen = true; }
     function closeToolbar() { toolbarOpen = false; optionsOpen = false; countdown = 0; delayTimer.stop(); }
@@ -148,6 +149,21 @@ Scope {
         command: ["sh", "-c", "b=${1%.png}; f=$1; n=2; while [ -e \"$f\" ] || [ -L \"$f\" ]; do f=$b-$n.png; n=$((n+1)); done; printf '%s' \"$f\"", "sh", outPath]
         stdout: StdioCollector { onStreamFinished: if (text !== "" && markupNameProc.outPath === root.markupOutPath(root.markupPath)) root.markupFreePath = text }
     }
+    Process {
+        id: markupSaveProc
+        property string outPath: ""
+        command: ["sh", "-c", "mkdir -p -- \"$(dirname -- \"$1\")\"", "sh", outPath]
+        onExited: (code, status) => {
+            var grab = root.markupSave;
+            root.markupSave = null;
+            if (!grab) return;
+            if (code !== 0) {
+                Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + markupSaveProc.outPath]);
+                return;
+            }
+            grab();
+        }
+    }
     // Escape and Cancel: a drawing is only thrown away after a question
     function requestCloseMarkup() { if (markupShapes.length > 0) markupAsk = true; else closeMarkup(); }
     // A click without a drag draws nothing visible, except with the text tool
@@ -160,7 +176,12 @@ Scope {
         markupOpen = false;
         markupAsk = false;
         markupShapes = [];
+        markupPath = "";
+        markupFreePath = "";
+        markupSave = null;
         imgDimsProc.running = false;
+        markupNameProc.running = false;
+        markupSaveProc.running = false;
     }
 
     // hide the pill/toolbar first, wait one event-loop turn (a frame) plus 50 ms before shooting so the
@@ -599,6 +620,7 @@ Scope {
                             }
                         }
                         Rectangle {
+                            id: mkSaveBtn
                             height: 28; radius: 8; width: mkSave.implicitWidth + 18; color: root.accent
                             Text { id: mkSave; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Save & Copy"); color: "#FFFFFF"; font.pixelSize: 12; font.weight: Font.DemiBold }
                             MouseArea {
@@ -613,12 +635,19 @@ Scope {
                                         Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar 'Markup Saved' \"$1\"", "sh", outPath]);
                                         root.closeMarkup();
                                     };
-                                    // render at the source image size, not the stage's fitted size (a 4K shot
-                                    // was saved downscaled ~4x). Target size is known from the header probe.
-                                    if (root.markupSrcW > 0 && root.markupSrcH > 0)
-                                        mkShot.grabToImage(onGrabbed, Qt.size(root.markupSrcW, root.markupSrcH));
-                                    else
-                                        mkShot.grabToImage(onGrabbed);
+                                    var grab = function () {
+                                        // render at the source image size, not the stage's fitted size (a 4K shot
+                                        // was saved downscaled ~4x). Target size is known from the header probe.
+                                        if (root.markupSrcW > 0 && root.markupSrcH > 0)
+                                            mkShot.grabToImage(onGrabbed, Qt.size(root.markupSrcW, root.markupSrcH));
+                                        else
+                                            mkShot.grabToImage(onGrabbed);
+                                    };
+                                    if (typeof markupSaveProc === "undefined") { grab(); return; }
+                                    if (markupSaveProc.running) return;
+                                    root.markupSave = grab;
+                                    markupSaveProc.outPath = outPath;
+                                    markupSaveProc.running = true;
                                 }
                             }
                         }

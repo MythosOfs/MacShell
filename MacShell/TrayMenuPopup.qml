@@ -1,5 +1,7 @@
 import QtQuick
 import Quickshell
+import Quickshell.Services.SystemTray
+import "MenuBar.js" as MenuBar
 import "shared/I18n.js" as I18n
 
                 Item {
@@ -20,6 +22,64 @@ import "shared/I18n.js" as I18n
                     function clean(t) {     // dbusmenu mnemonics: "_File" -> "File", "__" -> "_"
                         return (t || "").replace(/__/g, "\u0001").replace(/_/g, "").replace(/\u0001/g, "_");
                     }
+                    property var trayModel: SystemTray.items
+                    function trayModelEntries(model) {
+                        if (!model) return [];
+                        if (Array.isArray(model)) return model;
+                        var v = model.values;
+                        return v || [];
+                    }
+                    function trayEntries() { return trayOpener.children ? trayOpener.children.values : []; }
+                    function trayRootEntries() { return trayRootOpener.children ? trayRootOpener.children.values : []; }
+                    function trayRegistered() {
+                        var v = trayModelEntries(SystemTray.items);
+                        for (var i = 0; i < v.length; i++) if (v[i] === uiRef.trayItem) return true;
+                        return false;
+                    }
+                    function trayStep(d) {
+                        uiRef.trayKbIdx = MenuBar.nextMenuRow(trayEntries().map(function (e) { return { kind: e.isSeparator ? "sep" : "", disabled: !e.enabled }; }), uiRef.trayKbIdx, d);
+                    }
+                    function trayActivate(subOnly) {
+                        var e = trayEntries()[uiRef.trayKbIdx];
+                        if (!e || e.isSeparator || !e.enabled) return;
+                        if (e.hasChildren) { uiRef.trayStack = uiRef.trayStack.concat([e]); uiRef.trayKbFirst = true; Qt.callLater(trayPickFirst); }
+                        else if (!subOnly) { e.triggered(); uiRef.pop = ""; }
+                    }
+                    function trayPickFirst() { if (uiRef.trayKbFirst && trayEntries().length > 0) { uiRef.trayKbFirst = false; trayStep(1); } }
+                    function trayRevalidate() {
+                        if (!uiRef || uiRef.pop !== "tray") return;
+                        if (uiRef.trayItem && !trayRegistered()) {
+                            uiRef.trayStack = []; uiRef.trayItem = null; uiRef.trayKbIdx = -1; uiRef.trayKbFirst = false; uiRef.pop = "";
+                            return;
+                        }
+                        var rootEntries = trayRootEntries();
+                        if (uiRef.trayStack.length > 0) {
+                            var rootTop = uiRef.trayStack[0];
+                            var rootValid = !!rootTop && !rootTop.isSeparator && rootTop.enabled !== false && rootTop.hasChildren === true;
+                            if (rootValid) {
+                                rootValid = false;
+                                for (var k = 0; k < rootEntries.length; k++) if (rootEntries[k] === rootTop) { rootValid = true; break; }
+                            }
+                            if (!rootValid) uiRef.trayStack = [];
+                        }
+                        while (uiRef.trayStack.length > 0) {
+                            var top = uiRef.trayStack[uiRef.trayStack.length - 1];
+                            var valid = !!top && !top.isSeparator && top.enabled !== false && top.hasChildren === true;
+                            if (valid && uiRef.trayStack.length === 1) {
+                                valid = false;
+                                for (var j = 0; j < rootEntries.length; j++) if (rootEntries[j] === top) { valid = true; break; }
+                            }
+                            if (valid) break;
+                            uiRef.trayStack = uiRef.trayStack.slice(0, uiRef.trayStack.length - 1);
+                        }
+                        if (uiRef.trayStack.length > 0 && trayEntries().length === 0) {
+                            uiRef.trayStack = uiRef.trayStack.slice(0, uiRef.trayStack.length - 1);
+                        }
+                        var list = trayEntries();
+                        var idx = uiRef.trayKbIdx;
+                        if (idx >= list.length || (idx >= 0 && (list[idx].isSeparator || !list[idx].enabled))) uiRef.trayKbIdx = -1;
+                        trayPickFirst();
+                    }
                     width: 260
                     height: Math.min(trayCol.height + 14, barRef.popRoom - 20)
                     x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 6, uiRef.trayX - 4))
@@ -31,8 +91,14 @@ import "shared/I18n.js" as I18n
                     Behavior on opacity { NumberAnimation { duration: 90 } }
                     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
+                    Component.onCompleted: if (uiRef) uiRef.trayNav = trayPop
+                    Component.onDestruction: if (uiRef && uiRef.trayNav === trayPop) uiRef.trayNav = null
                     QsMenuOpener { id: trayOpener; menu: trayPop.cur }
-                    Connections { target: trayOpener.children; function onValuesChanged() { uiRef.trayPickFirst(); } }
+                    QsMenuOpener { id: trayRootOpener; menu: uiRef.trayItem ? uiRef.trayItem.menu : null }
+                    Connections { target: trayOpener.children; function onValuesChanged() { trayPop.trayRevalidate(); } }
+                    Connections { target: trayRootOpener.children; function onValuesChanged() { trayPop.trayRevalidate(); } }
+                    Connections { target: trayPop.trayModel; function onValuesChanged() { trayPop.trayRevalidate(); } }
+                    Connections { target: trayPop; function onCurChanged() { trayPop.trayRevalidate(); } }
 
                     LGlass {
                         barCtx: barRef
@@ -156,6 +222,7 @@ import "shared/I18n.js" as I18n
                                         font.pixelSize: te.modelData.buttonType === QsMenuButtonType.RadioButton ? 8 : 13
                                     }
                                     Image {
+                                        id: trayMenuImg
                                         visible: !te.isSep && te.modelData.buttonType === QsMenuButtonType.None && te.modelData.icon !== ""
                                         x: 10
                                         anchors.verticalCenter: parent.verticalCenter
@@ -163,6 +230,15 @@ import "shared/I18n.js" as I18n
                                         source: te.modelData.icon
                                         sourceSize: Qt.size(32, 32)
                                         fillMode: Image.PreserveAspectFit
+                                        opacity: te.live ? 1 : 0.4
+                                    }
+                                    Glyph {
+                                        visible: !te.isSep && te.modelData.buttonType === QsMenuButtonType.None && (!te.modelData.icon || trayMenuImg.status !== Image.Ready)
+                                        x: 10
+                                        anchors.verticalCenter: parent.verticalCenter
+                                        width: 14; height: 14
+                                        kind: "monitor"
+                                        color: te.hot ? "white" : (te.live ? panelPalRef.fg : panelPalRef.fg2)
                                         opacity: te.live ? 1 : 0.4
                                     }
                                     Text {

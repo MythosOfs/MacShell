@@ -384,11 +384,12 @@ Scope {
                     onCcPageChanged: wifiPrompt = ""
                     property bool trayExpanded: false   // the collapsed tray is open
                     property var trayItem: null         // SystemTrayItem whose menu is open in the tray popover
+                    property var trayNav: null          // the loaded TrayMenuPopup (keyboard navigation and revalidation)
                     property var trayStack: []          // submenu path (QsMenuEntry objects) inside that menu
                     property int trayKbIdx: -1          // highlighted row of the tray menu (arrow keys and hover share it)
                     property bool trayKbFirst: false    // a submenu was opened from the keyboard: highlight its first row once it is there
                     onTrayStackChanged: trayKbIdx = -1
-                    onTrayItemChanged: trayKbIdx = -1
+                    onTrayItemChanged: { trayKbIdx = -1; trayKbFirst = false; }
                     // hover tooltip of a tray icon (macOS 27 pill under the bar): after 600 ms over an icon; once one is shown, the
                     // neighbouring icon's appears at once (tipHideT bridges the gap between icons); a click hides it until the pointer leaves
                     property var tipItem: null          // hovered SystemTrayItem
@@ -439,8 +440,10 @@ Scope {
 
                     function openTray(item, x) {
                         if (!item || !item.hasMenu) return;
-                        if (pop === "tray" && trayItem === item) { pop = ""; return; }
+                        if (pop === "tray" && trayItem === item) { pop = ""; trayStack = []; trayKbIdx = -1; trayKbFirst = false; return; }
                         trayStack = [];
+                        trayKbIdx = -1;
+                        trayKbFirst = false;
                         trayItem = item;
                         menuX = x; trayX = x;
                         pop = "tray";
@@ -889,17 +892,6 @@ Scope {
                     Keys.onPressed: ev => popKey(ev)
                     onWifiPromptChanged: if (wifiPrompt === "" && pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus()
                     function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(barRef.loaderProp(menuPopL, "activeItems"), menuKbIdx, d); }
-                    function trayEntries() { return trayOpener.children ? trayOpener.children.values : []; }
-                    function trayStep(d) {
-                        trayKbIdx = MenuBar.nextMenuRow(trayEntries().map(function (e) { return { kind: e.isSeparator ? "sep" : "", disabled: !e.enabled }; }), trayKbIdx, d);
-                    }
-                    function trayActivate(subOnly) {
-                        var e = trayEntries()[trayKbIdx];
-                        if (!e || e.isSeparator || !e.enabled) return;
-                        if (e.hasChildren) { trayStack = trayStack.concat([e]); trayKbFirst = true; Qt.callLater(trayPickFirst); }
-                        else if (!subOnly) { e.triggered(); pop = ""; }
-                    }
-                    function trayPickFirst() { if (trayKbFirst && trayEntries().length > 0) { trayKbFirst = false; trayStep(1); } }
                     // Tab / Shift+Tab walk the Control Center controls in reading order (row, then column)
                     function ccStep(d) {
                         var it = (barRef.ccPlan.items || []).slice().sort(function (a, b) { return a.row - b.row || a.col - b.col; });
@@ -948,10 +940,12 @@ Scope {
                             else if (esc === "popTraySub") trayStack = trayStack.slice(0, trayStack.length - 1);
                             else pop = "";
                         } else if (pop === "tray") {            // status-item menu: same keys as the app menus
-                            if (k === Qt.Key_Down) trayStep(1);
-                            else if (k === Qt.Key_Up) trayStep(-1);
-                            else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) trayActivate(false);
-                            else if (k === Qt.Key_Right) trayActivate(true);
+                            var tp = ui.trayNav;
+                            if (!tp) return;
+                            if (k === Qt.Key_Down) tp.trayStep(1);
+                            else if (k === Qt.Key_Up) tp.trayStep(-1);
+                            else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) tp.trayActivate(false);
+                            else if (k === Qt.Key_Right) tp.trayActivate(true);
                             else if (k === Qt.Key_Left && trayStack.length > 0) trayStack = trayStack.slice(0, trayStack.length - 1);
                             else return;
                         } else if (pop === "cal") {             // calendar: arrows page through the months

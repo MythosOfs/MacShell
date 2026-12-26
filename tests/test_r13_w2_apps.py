@@ -174,7 +174,7 @@ class ClockTests(AppCase):
 
 class CaptureTests(AppCase):
     app = "CaptureSuite"
-    expose = ("countdownPill", "mkCanvas", "thumbLoader", "thumbCard")
+    expose = ("countdownPill", "mkCanvas", "thumbLoader", "thumbCard", "mkSaveBtn")
 
     def setUp(self) -> None:
         super().setUp()
@@ -223,6 +223,29 @@ class CaptureTests(AppCase):
             when(() => app.ids.thumbLoader.item, () => {{
                 const m = app.ids.thumbLoader.item.mask; done({{ card: !!m && m.item === app.ids.thumbCard }}); }});""")
         self.assertEqual(r, {"card": True})
+
+    def test_saving_recreates_a_target_folder_removed_while_editing(self) -> None:
+        gone = self.base / "gone"
+        gone.mkdir()
+        shot = gone / "shot.png"
+        shutil.copy(self.shot, shot)
+        r = self.qml(f"""app.openMarkup({json.dumps(str(shot))});
+            when(() => app.ids.mkCanvas && app.ids.mkCanvas.width > 20, () => when(() => app.markupFreePath !== "", () => {{
+                Quickshell.execDetached(["rm", "-rf", {json.dumps(str(gone))}]);
+                after(300, () => {{
+                    click(app.ids.mkSaveBtn, 10, 10);
+                    when(() => !app.markupOpen, () => done({{ saved: true }}), 400);
+                }});
+            }}));""")
+        self.assertEqual(r, {"saved": True})
+        self.assertGreater((gone / "shot-markup.png").stat().st_size, 0)
+
+    def test_closing_markup_clears_the_path_and_free_name(self) -> None:
+        r = self.qml(self.open % """when(() => app.markupFreePath !== "", () => {
+            app.closeMarkup();
+            done({ path: app.markupPath, free: app.markupFreePath, open: app.markupOpen, ask: app.markupAsk });
+        });""")
+        self.assertEqual(r, {"path": "", "free": "", "open": False, "ask": False})
 
 
 class FinderTests(AppCase):

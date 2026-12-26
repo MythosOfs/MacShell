@@ -124,6 +124,17 @@ function detectSnapZone(px, py, mon, opts) {
     return "";
 }
 
+function monitorAtPoint(monitors, px, py) {
+    var list = Array.isArray(monitors) ? monitors : [];
+    for (var i = 0; i < list.length; i++) {
+        var m = list[i];
+        if (!m) continue;
+        var a = usableArea(m, {});
+        if (px >= a.monX && px < a.monX + a.monW && py >= a.monY && py < a.monY + a.monH) return m;
+    }
+    return null;
+}
+
 function layoutWindowCards(windows, areaW, areaH, opts) {
     var list = Array.isArray(windows) ? windows : [];
     var n = list.length;

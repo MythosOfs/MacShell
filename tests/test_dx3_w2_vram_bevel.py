@@ -85,7 +85,7 @@ class BarBevel(unittest.TestCase):
     def test_tray_icon_falls_back_to_a_glyph(self):
         bar = read("BarTray.qml")
         self.assertIn("id: trayImg", bar)
-        self.assertRegex(bar, r"Glyph \{\s*visible: trayImg\.status === Image\.Error")
+        self.assertRegex(bar, r"Glyph \{\s*visible: trayImg\.status !== Image\.Ready")
 
 
 if __name__ == "__main__":

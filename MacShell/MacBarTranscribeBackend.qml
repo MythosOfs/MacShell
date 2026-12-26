@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import Quickshell.Io
+import "shared/I18n.js" as I18n
 
 Scope {
     id: txBackend
@@ -18,7 +19,13 @@ Scope {
         if (barCtx.txRecording) barCtx.txStop(); else barCtx.txStart();
     }
     function txOpen() { barCtx.txRequest(); }
-    function pickColor() { barCtx.sh("c=$(hyprpicker -a) && [ -n \"$c\" ] && notify-send -a macbar 'Color copied' \"$c\""); }
+    function pickColor() {
+        var t = function (s) { return I18n.tr(s).replace(/'/g, "'\\''"); };
+        barCtx.sh("command -v hyprpicker >/dev/null 2>&1 || { notify-send -a macbar '" + t("Color Picker") + "' '" + t("hyprpicker is not installed") + "'; exit 0; }; "
+            + "command -v wl-copy >/dev/null 2>&1 || { notify-send -a macbar '" + t("Color Picker") + "' '" + t("wl-copy is not installed") + "'; exit 0; }; "
+            + "c=$(hyprpicker -a -b -l -f hex 2>/dev/null) || exit 0; "
+            + "[ -n \"$c\" ] && notify-send -a macbar '" + t("Color copied") + "' \"$c\"");
+    }
     // ── Spotlight file search + Quick Look preview: one persistent NDJSON client, 0 forks/keystroke ──
     function txApplyStatus(o) {
         if (!o || typeof o !== "object") return;
