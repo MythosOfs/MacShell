@@ -44,8 +44,8 @@ def _clients():
     try:
         clients = json.loads(ctl("-j", "clients") or "[]")
     except (OSError, ValueError):
-        return []
-    return clients if isinstance(clients, list) else []
+        return None
+    return clients if isinstance(clients, list) else None
 
 
 def icon_rect(window):
@@ -151,7 +151,7 @@ def park_minimized(addr):
     with state_lock():
         if addr not in load():
             return
-        for client in _clients():
+        for client in _clients() or []:
             if not isinstance(client, dict):
                 continue
             ws = client.get("workspace")
@@ -185,13 +185,17 @@ def main(args):
     RUNTIME.mkdir(mode=0o700, parents=True, exist_ok=True)
     minimized = None
     with state_lock():
-        live = {
-            client.get("address")
-            for client in _clients()
-            if isinstance(client, dict) and valid_address(client.get("address"))
-        }
-        stack = {addr: pos for addr, pos in load().items() if addr in live}
-        save(stack)
+        clients = _clients()
+        if clients is None:
+            stack = load()
+        else:
+            live = {
+                client.get("address")
+                for client in clients
+                if isinstance(client, dict) and valid_address(client.get("address"))
+            }
+            stack = {addr: pos for addr, pos in load().items() if addr in live}
+            save(stack)
         if args[0] == "min":
             minimized = minimize(stack)
         elif args[0] == "restore":

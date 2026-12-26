@@ -101,6 +101,41 @@ class GenieBrokenClientsJsonTest(unittest.TestCase):
             state = json.loads((rt_dir / "macshell-genie.json").read_text())
             self.assertEqual(state, {"0xabc": [12, 34]})
 
+    def test_garbled_clients_json_preserves_existing_state_on_restore(self):
+        with tempfile.TemporaryDirectory() as td:
+            td = Path(td)
+            bin_dir = td / "bin"
+            rt_dir = td / "runtime"
+            bin_dir.mkdir()
+            rt_dir.mkdir(mode=0o700)
+            log_file = td / "hyprctl.log"
+            state_file = rt_dir / "macshell-genie.json"
+            state_file.write_text(json.dumps({"0xaaa": [100, 200]}), encoding="utf-8")
+            stub = bin_dir / "hyprctl"
+            stub.write_text(
+                "#!/usr/bin/env python3\n"
+                "import json, os, sys\n"
+                "args = sys.argv[1:]\n"
+                "open(os.environ['GENIE_TEST_LOG'], 'a').write(json.dumps(args) + '\\n')\n"
+                "if args == ['-j', 'clients']:\n"
+                "    print('[{broken')\n"
+                "elif args[:2] == ['hyprglass', 'restore']:\n"
+                "    print('err')\n",
+                encoding="utf-8",
+            )
+            stub.chmod(0o755)
+            env = dict(os.environ)
+            env["PATH"] = f"{bin_dir}:{env.get('PATH', '/usr/bin:/bin')}"
+            env["XDG_RUNTIME_DIR"] = str(rt_dir)
+            env["GENIE_TEST_LOG"] = str(log_file)
+            env["PYTHONDONTWRITEBYTECODE"] = "1"
+            r = subprocess.run([sys.executable, "-B", str(GENIE), "restore"], env=env,
+                               capture_output=True, text=True, timeout=10)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertEqual(json.loads(state_file.read_text()), {"0xaaa": [100, 200]})
+            calls = [json.loads(line) for line in log_file.read_text().splitlines()]
+            self.assertIn(["hyprglass", "restore", "address:0xaaa", "600"], calls)
+
 
 class HeliumBridgeUtf8Test(unittest.TestCase):
     def test_lone_surrogates_in_tab_title_and_domain_serialize_as_utf8(self):
