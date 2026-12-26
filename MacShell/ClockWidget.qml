@@ -21,7 +21,7 @@ Item {
     property string previewTime: "9:41"
     property bool editing: false
     property bool desktopCovered: false
-    readonly property bool occluded: (desktopCovered || wallPaused) && !editing
+    readonly property bool occluded: desktopCovered && !editing
 
     // City label supplied by the widget host.
     // Riyadh = RIY, Dubai = DXB, London = LON, New York = NYC.
@@ -32,7 +32,6 @@ Item {
     property url shaderUrl: ""
     property url wallUrl: ""
     property string wallVideo: ""        // animated wallpaper to play behind the glass ("" = none / real-time glass off)
-    property bool wallPaused: false      // desktop covered / Game Mode: keep the decoder idle
     property Item glassSource: null      // WidgetGlassSource shared by all glass widgets on this screen
     property Item sharedWall: null       // MacWidgets: the window's one screen-sized LiveWall, shown through WallCrop
     property real screenW: 1920

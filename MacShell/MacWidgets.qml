@@ -258,7 +258,6 @@ Scope {
                         wtype: type, wstyle: style, wsize: sz, wmode: "auto", wsrc: src || "",
                         wscreen: String(screenName || ""), wx: p[0], wy: p[1] });
         recount(); scheduleSave();
-        if (type === "weather") refreshSoon();
         return true;
     }
     // moves a widget to another monitor, snapped to the free slot nearest its position there; stays put if that monitor is full
@@ -496,9 +495,8 @@ Scope {
             }
             root.ready = true;
             if (root.legacyScreenMigrated) { root.legacyScreenMigrated = false; root.saveSettings(); }
-            root.refresh();
         }
-        onLoadFailed: { root.ready = true; root.refresh(); }
+        onLoadFailed: root.ready = true
     }
     Timer { id: saveTimer; interval: 400; onTriggered: root.saveSettings() }
 
@@ -511,20 +509,24 @@ Scope {
         return MenuBar.pickPlayer(MenuBar.mediaPlayers(omValues(Mpris.players)), null, MprisPlaybackState.Paused, { name: "" });
     }
     // gate MPRIS position polling on active playback AND at least one visible, unoccluded Player widget.
-    function anyVisiblePlayerWidget(requireWide) {
+    function anyVisiblePlayerWidget(requireWide) { return anyVisibleWidget("player", requireWide); }
+    // is this monitor's desktop out of sight: covered by its own windows, or Game Mode?
+    function coveredOn(screenName) {
+        if (!hub || !hub.bar) return false;
+        return hub.bar.gaming === true || (!!hub.bar.screenCovered && hub.bar.screenCovered[screenName] === true);
+    }
+    function anyVisibleWidget(type, requireWide) {
         var revision = rev;
         var scs = Quickshell.screens;
         if (!ready || scs.length === 0) return false;
-        var covered = (hub && hub.bar && hub.bar.screenCovered) ? hub.bar.screenCovered : null;
-        var gaming = !!(hub && hub.bar && hub.bar.gaming);
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
-            if (m.wtype !== "player") continue;
+            if (m.wtype !== type) continue;
             if (requireWide && m.wsize === "small") continue;
             for (var j = 0; j < scs.length; j++) {
                 var sn = scs[j].name;
                 if (!DesktopWidgets.widgetMatchesScreen(m.wscreen, sn, primaryScreenName)) continue;
-                if (editing || (!gaming && (!covered || covered[sn] !== true))) return true;
+                if (editing || !coveredOn(sn)) return true;
             }
         }
         return false;
@@ -532,6 +534,13 @@ Scope {
     readonly property bool playerPositionNeeded: player !== null && player.isPlaying && anyVisiblePlayerWidget(false)
     readonly property bool lyricsTickActive: lyricsWanted && anyVisiblePlayerWidget(true)
     onPlayerPositionNeededChanged: if (playerPositionNeeded) { try { root.player.positionChanged(); } catch (err) { } }
+    // the Clock widget's label: this Mac's time zone, like "BER" for Europe/Berlin
+    property string clockCity: ""
+    Process {
+        running: root.ready && root.count("clock") > 0
+        command: ["readlink", "-f", "/etc/localtime"]
+        stdout: StdioCollector { onStreamFinished: root.clockCity = DesktopWidgets.cityCode(text) }
+    }
     // MPRIS does not announce the playback position; ask for it only while playing on a visible, uncovered Player widget
     Timer {
         id: mprisPosTimer
@@ -686,6 +695,7 @@ Scope {
     // the menu bar's Weather item reads this same data (MacBar sets wxWanted), so a desktop widget is not needed and nothing fetches twice
     property bool wxWanted: false
     readonly property bool wxNeeded: count("weather") > 0 || wxWanted
+    readonly property bool wxSeen: ready && (wxWanted || anyVisibleWidget("weather", false))
 
     function wmo(code, day) {
         switch (code) {
@@ -757,13 +767,7 @@ Scope {
     }
     function refreshSoon() { if (ready) refreshDebounce.restart(); }
     Timer { id: refreshDebounce; interval: 700; onTriggered: root.refresh() }
-    Timer {
-        interval: 15 * 60 * 1000
-        repeat: true
-        running: root.ready && root.wxNeeded
-        onTriggered: root.refresh()
-    }
-    onWxNeededChanged: if (wxNeeded && !wxReady) refreshSoon()
+    WidgetRefreshTimer { id: wxTimer; active: root.wxSeen; onDue: root.refresh() }
 
     // A failed lookup (no network yet right after login, a flaky DNS, an API hiccup) is retried with a growing delay
     // instead of waiting for the 15-minute timer; a success resets the delay.
@@ -774,7 +778,11 @@ Scope {
         wxRetry.interval = Math.min(5000 * Math.pow(2, Math.min(wxFails - 1, 5)), 120000);   // 5s, 10s, 20s ... 2min
         wxRetry.restart();
     }
-    Timer { id: wxRetry; interval: 5000; onTriggered: root.refresh() }
+    Timer {
+        id: wxRetry
+        interval: 5000
+        onTriggered: if (root.wxSeen) root.refresh(); else wxTimer.doneAt = 0   // out of sight: try again when it is seen
+    }
 
     // last good forecast, kept on disk so the widget shows it straight away after a restart (and while offline)
     function wxSaveCache(unit) {
@@ -1016,12 +1024,6 @@ Scope {
 
     // animated wallpaper the widget glass plays behind itself: only while the Dock's "Real-time glass" AND "Animated wallpaper in glass" are on
     readonly property string liveWallVideo: (dock && dock.glassLive && hub && hub.bar && !widgetsDimmed) ? hub.bar.glassVideo : ""
-    // the widgets sit on the first screen's desktop: their video pauses while windows cover it (or in Game Mode)
-    readonly property bool liveWallPaused: {
-        if (!hub || !hub.bar) return false;
-        if (hub.bar.gaming) return true;
-        return Quickshell.screens.length > 0 && hub.bar.screenCovered[Quickshell.screens[0].name] === true;
-    }
     // wallpaper behind the widgets (same lookup as the Dock's Liquid Glass)
     readonly property var wallpaperMap: hub ? hub.wallpaperMap : ({})
     function wallpaperFor(screenName) {
@@ -1096,9 +1098,7 @@ Scope {
                     live: root.liveWallVideo !== "" && users > 0
                     priority: 20
                     preferred: win.modelData.name === root.primaryScreenName
-                    paused: (root.hub && root.hub.bar)
-                        ? (root.hub.bar.gaming || root.hub.bar.screenCovered[win.modelData.name] === true)
-                        : root.liveWallPaused
+                    paused: root.coveredOn(win.modelData.name)
                 }
 
                 // One wallpaper capture + blur for every glass widget on this screen.

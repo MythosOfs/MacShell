@@ -28,6 +28,7 @@ Item {
     signal cancelTypingRequested()
     function omValues(m) { return m ? m.values : []; }
     function parentCtx(p) { return p ? p.ctx : null; }
+    function parentCovered(p) { return p ? p.covered === true : false; }
     function cancelTyping() {
         typing = false;
         cancelTypingRequested();
@@ -49,19 +50,16 @@ Item {
             root.handleTypingHyprEvent(event.name);
         }
     }
-    readonly property bool asleep: false
-    readonly property bool allScreensCovered: {
-        if (!bar || !bar.screenCovered) return false;
-        if (bar.gaming) return true;
-        var scs = Quickshell.screens;
-        if (scs.length === 0) return false;
-        for (var i = 0; i < scs.length; i++)
-            if (bar.screenCovered[scs[i].name] !== true) return false;
-        return true;
-    }
+    // colours the cards share: neutral tracks, and the system colours in their darker, readable shade on a light card
+    function track(ctx) { return !ctx || ctx.dark ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12); }
+    function hue(ctx, onDark, onLight) { return !ctx || ctx.dark ? onDark : onLight; }
+    function green(ctx) { return hue(ctx, "#30D158", "#1E7B34"); }
+    function red(ctx) { return hue(ctx, "#FF453A", "#D70015"); }
     property var stockSymbols: ["AAPL", "NVDA", "^GSPC", "BTC-USD"]
     // data is only fetched for widgets that are on the desktop
     function wants(type) { return host ? (host.rev >= 0 && host.count(type) > 0) : false; }
+    // ... and refreshed only while one of them can be seen
+    function seen(type) { return host ? (host.ready && host.anyVisibleWidget(type, false)) : false; }
     function comp(type) {
         var comps = { batteries: cBatteries, notes: cNotes, photos: cPhotos, reminders: cReminders, alarms: cAlarms, stocks: cStocks };
         return Object.prototype.hasOwnProperty.call(comps, type) ? comps[type] : null;
@@ -72,13 +70,10 @@ Item {
     readonly property bool wantsStocks: root.wants("stocks")
     // BUG-162: drive stockProc imperatively instead of a `running: wantsStocks` binding that the timer breaks.
     function refreshStocks() {
-        if (!wantsStocks || asleep || stockProc.running) return;
+        if (!wantsStocks || stockProc.running) return;
         stockProc.running = true;
     }
-    onWantsStocksChanged: {
-        if (wantsStocks) refreshStocks();
-        else stockProc.running = false;
-    }
+    onWantsStocksChanged: if (!wantsStocks) { stockProc.running = false; stockTimer.doneAt = 0; }
     Process {
         id: stockProc
         running: false
@@ -86,10 +81,13 @@ Item {
             + "| jq -c --arg s \"$s\" '{s: $s, name: (.chart.result[0].meta.shortName // $s), p: .chart.result[0].meta.regularMarketPrice, pc: .chart.result[0].meta.chartPreviousClose, c: [.chart.result[0].indicators.quote[0].close[] | select(. != null)]}' 2>/dev/null; sleep 0.3; done", "sh"].concat(root.stockSymbols.filter(function(s) { return /^[A-Za-z0-9.^=-]{1,16}$/.test(String(s)); }))
         stdout: StdioCollector {
             // BUG-160: merge successful symbols into the previous map so offline fetches do not wipe quotes.
-            onStreamFinished: root.stocks = DesktopWidgets.mergeStockQuotes(root.stocks, text)
+            onStreamFinished: {
+                root.stocks = DesktopWidgets.mergeStockQuotes(root.stocks, text);
+                if (text.trim() === "") stockTimer.doneAt = 0;       // offline: again within a minute
+            }
         }
     }
-    Timer { id: stockTimer; interval: 10 * 60 * 1000; repeat: true; running: root.wantsStocks && !root.asleep; onTriggered: root.refreshStocks() }
+    WidgetRefreshTimer { id: stockTimer; period: 10 * 60 * 1000; active: root.seen("stocks"); onDue: root.refreshStocks() }
 
     // notes + reminders (plain files you can edit anywhere)
     // Quickshell drops a FileView operation that starts while another one is in flight, and a watched file also reports the
@@ -248,7 +246,7 @@ Item {
             + "! -ipath '*screenshot*' ! -ipath '*/Wallpapers/*' ! -ipath '*/.cache/*' -size +60k 2>/dev/null | shuf -n 60"]
         stdout: StdioCollector { onStreamFinished: root.photoList = text.split("\n").filter(function (x) { return x !== ""; }) }
     }
-    Timer { interval: 15 * 60 * 1000; repeat: true; running: root.wantsPhotos && !root.asleep; onTriggered: root.photoIdx++ }
+    WidgetRefreshTimer { active: root.seen("photos"); onDue: root.photoIdx++ }
 
     // batteries: this Mac + anything UPower knows about (headsets, mice, keyboards…)
     readonly property var batteries: {
@@ -320,6 +318,9 @@ Item {
         property var values: []
         property real base: 0
         property color color: "#30D158"
+        property color baseInk: Qt.rgba(1, 1, 1, 0.3)
+        onColorChanged: requestPaint()
+        onBaseInkChanged: requestPaint()
         onValuesChanged: requestPaint()
         onWidthChanged: requestPaint()
         onPaint: {
@@ -328,7 +329,7 @@ Item {
             var lo = Math.min.apply(null, v.concat([sp.base || v[0]])), hi = Math.max.apply(null, v.concat([sp.base || v[0]])), rg = (hi - lo) || 1;
             function px(i) { return i / (v.length - 1) * width; }
             function py(x) { return height - 2 - (x - lo) / rg * (height - 4); }
-            if (sp.base) { c.strokeStyle = Qt.rgba(1, 1, 1, 0.3); c.setLineDash([2, 3]); c.lineWidth = 1; c.beginPath(); c.moveTo(0, py(sp.base)); c.lineTo(width, py(sp.base)); c.stroke(); c.setLineDash([]); }
+            if (sp.base) { c.strokeStyle = sp.baseInk; c.setLineDash([2, 3]); c.lineWidth = 1; c.beginPath(); c.moveTo(0, py(sp.base)); c.lineTo(width, py(sp.base)); c.stroke(); c.setLineDash([]); }
             c.strokeStyle = sp.color; c.lineWidth = 1.8; c.lineJoin = "round"; c.beginPath();
             for (var i = 0; i < v.length; i++) { if (i === 0) c.moveTo(px(i), py(v[i])); else c.lineTo(px(i), py(v[i])); }
             c.stroke();
@@ -341,7 +342,7 @@ Item {
             readonly property var ctx: root.parentCtx(parent)
             readonly property bool med: ctx && ctx.size !== "s"
             readonly property var list: root.batteries
-            function ringColor(b) { return ctx && ctx.mono ? ctx.fg : (b.pct <= 20 && !b.charging ? "#FF453A" : "#30D158"); }
+            function ringColor(b) { return ctx && ctx.mono ? ctx.fg : (b.pct <= 20 && !b.charging ? root.red(ctx) : root.green(ctx)); }
             // small: up to four rings
             Grid {
                 visible: !parent.med && list.length > 0
@@ -359,11 +360,12 @@ Item {
                             anchors.fill: parent
                             property real pct: b ? b.pct : 0
                             property color col: b ? ringColor(b) : "gray"
-                            onPctChanged: requestPaint(); onColChanged: requestPaint()
+                            property color rail: root.track(ctx)
+                            onPctChanged: requestPaint(); onColChanged: requestPaint(); onRailChanged: requestPaint()
                             onPaint: {
                                 var c = getContext("2d"); c.reset(); var r = width / 2 - 3;
                                 c.lineWidth = 5; c.lineCap = "round";
-                                c.strokeStyle = Qt.rgba(1, 1, 1, 0.16); c.beginPath(); c.arc(width / 2, height / 2, r, 0, Math.PI * 2); c.stroke();
+                                c.strokeStyle = rail; c.beginPath(); c.arc(width / 2, height / 2, r, 0, Math.PI * 2); c.stroke();
                                 c.strokeStyle = col; c.beginPath(); c.arc(width / 2, height / 2, r, -Math.PI / 2, -Math.PI / 2 + Math.PI * 2 * pct / 100); c.stroke();
                             }
                         }
@@ -373,7 +375,7 @@ Item {
                             anchors.horizontalCenter: parent.horizontalCenter
                             anchors.verticalCenter: parent.verticalCenter; anchors.verticalCenterOffset: 13
                             textFormat: Text.PlainText
-                            text: "\u26A1"; color: ctx && ctx.mono ? ctx.fg : "#30D158"; font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 10
+                            text: "\u26A1"; color: ctx && ctx.mono ? ctx.fg : root.green(ctx); font.family: Fonts.forWeight(Font.Normal, root.fam); font.pixelSize: 10
                         }
                     }
                 }
@@ -392,7 +394,7 @@ Item {
                         WIcon { anchors.verticalCenter: parent.verticalCenter; width: 22; height: 22; kind: b.kind; color: ctx ? ctx.fg : "white"; tinted: true }
                         Text { x: 32; anchors.verticalCenter: parent.verticalCenter; width: 110; elide: Text.ElideRight; textFormat: Text.PlainText; text: b.name; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
                         Rectangle {
-                            x: 150; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 150 - 54; height: 7; radius: 3.5; color: Qt.rgba(1, 1, 1, 0.16)
+                            x: 150; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 150 - 54; height: 7; radius: 3.5; color: root.track(ctx)
                             Rectangle { width: parent.width * b.pct / 100; height: parent.height; radius: 3.5; color: ringColor(b) }
                         }
                         Text { anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: (b.charging ? "⚡" : "") + b.pct + "%"; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
@@ -421,7 +423,7 @@ Item {
                 spacing: 6
                 Rectangle { width: 18; height: 18; radius: 5; color: ctx && ctx.mono ? ctx.fg : "#FFD60A"; anchors.verticalCenter: parent.verticalCenter
                             Rectangle { x: 3; y: 4; width: 12; height: 1.6; color: ctx && ctx.mono ? root.accent : "white" } }
-                Text { textFormat: Text.PlainText; text: I18n.tr("Notes"); color: ctx && ctx.mono ? ctx.fg : "#FFD60A"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 14; font.weight: Font.Bold }
+                Text { textFormat: Text.PlainText; text: I18n.tr("Notes"); color: ctx && ctx.mono ? ctx.fg : root.hue(ctx, "#FFD60A", "#8A5A00"); font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 14; font.weight: Font.Bold }
             }
             Text {
                 y: nHead.height + 8
@@ -486,7 +488,7 @@ Item {
                     anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                     width: parent.width - addBtn.width - 14; elide: Text.ElideRight
                     textFormat: Text.PlainText
-                    text: I18n.tr("Reminders"); color: "white"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 14; font.weight: Font.Bold
+                    text: I18n.tr("Reminders"); color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 14; font.weight: Font.Bold
                 }
                 // + — add one without leaving the widget.
                 Rectangle {
@@ -498,13 +500,13 @@ Item {
                     visible: opacity > 0.01
                     opacity: root.editing ? 0 : ((headHover.hovered || adding || addMa.containsMouse) ? 1 : 0.6)
                     Behavior on opacity { NumberAnimation { duration: 220; easing.type: Easing.OutCubic } }
-                    color: addMa.containsMouse ? Qt.rgba(1, 1, 1, 0.22) : "transparent"
+                    color: addMa.containsMouse ? root.track(ctx) : "transparent"
                     rotation: adding ? 45 : 0
                     Behavior on rotation { NumberAnimation { duration: 320; easing.type: Easing.OutBack; easing.overshoot: 2 } }
                     scale: addMa.pressed ? 0.88 : 1
                     Behavior on scale { NumberAnimation { duration: 200; easing.type: Easing.OutQuint } }
-                    Rectangle { anchors.centerIn: parent; width: 11; height: 1.7; radius: 1; color: "white" }
-                    Rectangle { anchors.centerIn: parent; width: 1.7; height: 11; radius: 1; color: "white" }
+                    Rectangle { anchors.centerIn: parent; width: 11; height: 1.7; radius: 1; color: ctx ? ctx.fg : "white" }
+                    Rectangle { anchors.centerIn: parent; width: 1.7; height: 11; radius: 1; color: ctx ? ctx.fg : "white" }
                     MouseArea {
                         id: addMa; anchors.fill: parent; anchors.margins: -4; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                         onClicked: { adding = !adding; }
@@ -737,7 +739,7 @@ Item {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
                                 text: rowContent.isEditing ? "\u2715" : "\u00D7"
-                                color: "white"
+                                color: ctx ? ctx.fg : "white"
                                 font.family: root.fam
                                 font.pixelSize: 15
                                 opacity: rowContent.isEditing ? 0.8 : (rowHover.hovered ? 0.9 : 0)
@@ -783,11 +785,28 @@ Item {
             readonly property string size: ctx ? ctx.size : "s"
             readonly property color fg: ctx ? ctx.fg : "white"
             readonly property color fg2: ctx ? ctx.fg2 : Qt.rgba(1, 1, 1, 0.6)
-            readonly property color orange: ctx && ctx.mono ? fg : "#FF9F0A"
+            readonly property color orange: ctx && ctx.mono ? fg : root.hue(ctx, "#FF9F0A", "#C93400")
             readonly property bool hasTimer: ck !== null && ck.timerActive
             readonly property bool hasSw: ck !== null && ck.swActive
             readonly property bool live: hasTimer || hasSw
-            readonly property bool occluded: root.allScreensCovered && !root.editing
+            readonly property bool occluded: root.parentCovered(parent) && !root.editing
+            // the running times stand still while nobody sees them and are right again as soon as somebody does
+            property real timerMs: 0
+            property real swMs: 0
+            function syncTimes() {
+                if (occluded || !ck) return;
+                timerMs = ck.timerLeft();
+                swMs = ck.swElapsed();
+            }
+            onOccludedChanged: syncTimes()
+            onCkChanged: syncTimes()
+            Component.onCompleted: syncTimes()
+            Connections {
+                target: ca.ck
+                function onNowMsChanged() { ca.syncTimes(); }
+                function onTimerChanged() { ca.syncTimes(); }
+                function onSwChanged() { ca.syncTimes(); }
+            }
             readonly property var alarmList: ck ? ck.alarms : []
             readonly property int maxAlarms: size === "l" ? (live ? 4 : 6) : (size === "m" ? 3 : 1)
 
@@ -802,7 +821,7 @@ Item {
                     id: timerBox
                     visible: ca.hasTimer
                     anchors.fill: parent
-                    readonly property real remain: ca.ck ? ca.ck.timerLeft() : 0
+                    readonly property real remain: ca.timerMs
                     readonly property real frac: ca.ck && ca.ck.timer.total > 0 ? remain / ca.ck.timer.total : 0
                     Canvas {
                         id: tring
@@ -855,7 +874,7 @@ Item {
                     Text {
                         width: parent.width; fontSizeMode: Text.HorizontalFit; minimumPixelSize: 14
                         textFormat: Text.PlainText
-                        text: ca.ck ? ca.ck.fmtSw(ca.ck.swElapsed()).replace(/,\d\d$/, "") : ""
+                        text: ca.ck ? ca.ck.fmtSw(ca.swMs).replace(/,\d\d$/, "") : ""
                         color: ca.fg; font.family: root.fam; font.pixelSize: ca.size === "s" ? 34 : 30; font.weight: Font.Medium; font.features: { "tnum": 1 }
                     }
                     Text { textFormat: Text.PlainText; text: ca.ck && ca.ck.sw.running ? I18n.tr("Running") : I18n.tr("Paused"); color: ca.fg2; font.family: root.fam; font.pixelSize: 12 }
@@ -946,7 +965,7 @@ Item {
             readonly property bool med: ctx && ctx.size !== "s"
             readonly property var syms: root.stockSymbols
             function chg(q) { return q && q.pc ? (q.p - q.pc) / q.pc * 100 : 0; }
-            function col(q) { return ctx && ctx.mono ? ctx.fg : (chg(q) >= 0 ? "#30D158" : "#FF453A"); }
+            function col(q) { return ctx && ctx.mono ? ctx.fg : (chg(q) >= 0 ? root.green(ctx) : root.red(ctx)); }
             // small: first symbol, big
             Column {
                 visible: !parent.med
@@ -955,7 +974,7 @@ Item {
                 readonly property var q: root.stocks[syms[0]]
                 Text { textFormat: Text.PlainText; text: syms[0]; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 16; font.weight: Font.Bold }
                 Text { width: parent.width; elide: Text.ElideRight; textFormat: Text.PlainText; text: parent.q ? parent.q.name : I18n.tr("Loading…"); color: ctx ? ctx.fg2 : "white"; font.family: root.fam; font.pixelSize: 11 }
-                Spark { width: parent.width; height: 52; values: parent.q ? parent.q.c : []; base: parent.q ? parent.q.pc : 0; color: stkRoot.col(parent.q) }
+                Spark { width: parent.width; height: 52; values: parent.q ? parent.q.c : []; base: parent.q ? parent.q.pc : 0; color: stkRoot.col(parent.q); baseInk: root.hue(ctx, Qt.rgba(1, 1, 1, 0.3), Qt.rgba(0, 0, 0, 0.3)) }
                 Text { textFormat: Text.PlainText; text: parent.q ? parent.q.p.toFixed(2) : "--"; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 18; font.weight: Font.DemiBold }
                 Text { textFormat: Text.PlainText; text: parent.q ? (stkRoot.chg(parent.q) >= 0 ? "+" : "") + stkRoot.chg(parent.q).toFixed(2) + "%" : ""; color: stkRoot.col(parent.q); font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 12; font.weight: Font.DemiBold }
             }
@@ -975,7 +994,7 @@ Item {
                             Text { textFormat: Text.PlainText; text: syms[index]; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.Bold, root.fam); font.pixelSize: 13; font.weight: Font.Bold }
                             Text { width: 110; elide: Text.ElideRight; textFormat: Text.PlainText; text: q ? q.name : ""; color: ctx ? ctx.fg2 : "white"; font.family: root.fam; font.pixelSize: 10 }
                         }
-                        Spark { x: 118; width: parent.width - 118 - 96; height: 24; anchors.verticalCenter: parent.verticalCenter; values: q ? q.c : []; base: q ? q.pc : 0; color: col(q) }
+                        Spark { x: 118; width: parent.width - 118 - 96; height: 24; anchors.verticalCenter: parent.verticalCenter; values: q ? q.c : []; base: q ? q.pc : 0; color: col(q); baseInk: root.hue(ctx, Qt.rgba(1, 1, 1, 0.3), Qt.rgba(0, 0, 0, 0.3)) }
                         Column {
                             anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                             Text { anchors.right: parent.right; textFormat: Text.PlainText; text: q ? q.p.toFixed(2) : "--"; color: ctx ? ctx.fg : "white"; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 13; font.weight: Font.DemiBold }

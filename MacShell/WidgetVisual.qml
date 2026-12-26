@@ -16,6 +16,7 @@ Item {
     property real sx: 0                  // position on the screen (the glass uses it to find the wallpaper behind the widget)
     property real sy: 0
     property string sname: ""            // screen name
+    readonly property bool covered: host.coveredOn(sname)   // this widget's own monitor, never another one's
     property real sw: 1920
     property real sh: 1080
     property Item sharedWall: null       // the desktop window's shared animated-wallpaper LiveWall (glass widgets crop it)
@@ -110,8 +111,8 @@ Item {
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
                 glassSource: v.glassSource
-                wallPaused: host.liveWallPaused
-                desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
+                cityCode: host.clockCity
+                desktopCovered: v.covered
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity
@@ -142,7 +143,7 @@ Item {
                 album: host.player ? host.player.trackAlbum : ""
                 artUrl: host.player ? host.player.trackArtUrl : ""
                 playing: host.player ? host.player.isPlaying : false
-                desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
+                desktopCovered: v.covered
                 shuffle: (host.player && host.player.shuffleSupported) ? host.player.shuffle : false
                 canShuffle: host.player !== null && host.player.shuffleSupported
                 loop: (host.player && host.player.loopSupported)
@@ -215,7 +216,7 @@ Item {
                 darkGlass: host.darkGlass
                 editing: host.editing
                 screenName: v.sname
-                desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
+                desktopCovered: v.covered
             }
         }
         Component {
@@ -241,7 +242,7 @@ Item {
                 darkGlass: v.darkText
                 tintColor: v.tintColor
                 editing: host.editing
-                desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
+                desktopCovered: v.covered
                 onGlassFailed: host.glassState = "failed"
             }
         }
@@ -271,6 +272,7 @@ Item {
                 darkGlass: v.darkText
                 tintColor: v.tintColor
                 editing: host.editing
+                desktopCovered: v.covered
                 content: (host && host.extra) ? host.extra.comp(v.wtype) : null
                 fullBleed: v.wtype === "photos"
                 onGlassFailed: host.glassState = "failed"

@@ -90,7 +90,7 @@ function makeWidgetsScope(screens) {
     for (const fn of [
         "dims", "spans", "screenSize", "gridInfo", "recount", "overlaps", "validSlot", "firstFreeSlot",
         "nearestFreeSlot", "normalizePositions", "loadStyle", "isGlassStyle", "applySettings", "saveSettings",
-        "anyVisiblePlayerWidget",
+        "anyVisiblePlayerWidget", "anyVisibleWidget", "coveredOn",
     ]) bind(ctx, widgetsQml, fn);
     return ctx;
 }
@@ -287,15 +287,16 @@ function makeWidgetsScope(screens) {
 // ── 7. BUG-162: stockProc does not rely on a running: binding broken by stockTimer ──
 {
     assert.match(extraQml, /id: stockProc\s+running: false/);
-    assert.match(extraQml, /id: stockTimer[\s\S]{0,140}onTriggered: root\.refreshStocks\(\)/);
+    assert.match(extraQml, /id: stockTimer[\s\S]{0,140}onDue: root\.refreshStocks\(\)/);
     const wantsHandler = block(extraQml, "onWantsStocksChanged:");
     const stockProc = { running: false };
-    const ctx = { wantsStocks: false, asleep: false, stockProc };
+    const stockTimer = { doneAt: 1 };       // the due time of the last fetch; 0 = due now
+    const ctx = { wantsStocks: false, stockProc, stockTimer };
     bind(ctx, extraQml, "refreshStocks");
 
-    // Add widget -> starts immediately
+    // Timer due (a new widget is due at once) -> starts
     ctx.wantsStocks = true;
-    new Function("s", `with (s) ${wantsHandler}`)(ctx);
+    ctx.refreshStocks();
     assert.equal(stockProc.running, true);
 
     // Finish fetch + timer fires -> starts again
@@ -308,10 +309,8 @@ function makeWidgetsScope(screens) {
     new Function("s", `with (s) ${wantsHandler}`)(ctx);
     assert.equal(stockProc.running, false);
 
-    // Re-add widget -> starts immediately without waiting 10 min!
-    ctx.wantsStocks = true;
-    new Function("s", `with (s) ${wantsHandler}`)(ctx);
-    assert.equal(stockProc.running, true, "re-adding stocks widget must trigger immediate fetch");
+    // Re-add widget -> due at once without waiting 10 min! (tests/test_item1336_widgets.py checks the real requests)
+    assert.equal(stockTimer.doneAt, 0, "re-adding stocks widget must trigger immediate fetch");
 }
 
 // ── 8. BUG-185: CalendarWidget catches overnight suspend via date-compare tick + syncDate ──

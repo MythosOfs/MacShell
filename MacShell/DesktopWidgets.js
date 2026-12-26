@@ -134,3 +134,12 @@ function toggleReminderText(text, lineNo) {
     lines.splice(lineNo, 1, toggleReminderLine(lines[lineNo]));
     return lines.join("\n");
 }
+
+// "/usr/share/zoneinfo/Europe/Berlin" -> "BER", the short city name of the Clock widget; "" when there is no zone name
+function cityCode(zonePath) {
+    var m = /\/zoneinfo\/(.+)$/.exec(String(zonePath || "").trim());
+    if (!m) return "";
+    var city = m[1].split("/").pop();
+    var known = { New_York: "NYC", Los_Angeles: "LAX", Dubai: "DXB" };
+    return known[city] || city.replace(/[^A-Za-z]/g, "").substring(0, 3).toUpperCase();
+}

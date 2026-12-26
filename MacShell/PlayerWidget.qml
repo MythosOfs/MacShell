@@ -552,7 +552,7 @@ Item {
                                 delegate: Rectangle {
                                     required property int index
                                     width: 8 * w.k; height: width; radius: width / 2
-                                    color: ln.cur ? "#FFFFFF" : Qt.rgba(1, 1, 1, 0.35)
+                                    color: w.fg
                                     opacity: ln.cur ? 0.95 : 0.35
                                     SequentialAnimation on scale {
                                         running: lyr.visible && w.lyricsView && ln.cur && w.playing && !w.occluded; loops: Animation.Infinite

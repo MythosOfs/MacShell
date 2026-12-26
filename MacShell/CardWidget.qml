@@ -40,6 +40,7 @@ Item {
 
     // ── desktop edit mode ──
     property bool editing: false
+    property bool desktopCovered: false  // windows cover this widget's monitor, or Game Mode
 
     signal glassFailed()                // the shader did not compile / load → MacWidgets falls back to the frosted card
 
@@ -124,6 +125,7 @@ Item {
         id: body
         // what the contents read: the size they are drawn at, and the text colours for this card
         readonly property var ctx: ({ size: w.isSmall ? "s" : (w.isMedium ? "m" : "l"), fg: w.fg, fg2: w.fgSub, mono: false, dark: w.dark })
+        readonly property bool covered: w.desktopCovered
         x: w.fullBleed ? 0 : 16 * w.s; y: w.fullBleed ? 0 : 14 * w.s
         width: w.width / w.s - (w.fullBleed ? 0 : 32); height: w.height / w.s - (w.fullBleed ? 0 : 28)
         scale: w.s; transformOrigin: Item.TopLeft
