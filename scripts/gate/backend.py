@@ -15,30 +15,65 @@ const t=[["2^10",1024],["sqrt(144)",12],["ln(e)",1],["5!",120],["1e3+1",1001],["
 let ok=0;const r=[];for(const [e,w] of t){const v=c.evalMath(e);const val=(v&&typeof v==="object")?(v.value!==undefined?v.value:v.result):v;const p=Math.abs(Number(val)-w)<1e-9;if(p)ok++;r.push([e,val,p]);}
 console.log(JSON.stringify({ok,total:t.length,r}));'''
 out["calc"] = json.loads(subprocess.check_output(["node", "-e", js, SH], text=True))
+def _shutdown(p, graceful, timeout):
+    try:
+        p.stdin.close()
+    except OSError:
+        pass
+    if not graceful and p.poll() is None:
+        p.terminate()
+    try:
+        p.wait(timeout=timeout)
+    except subprocess.TimeoutExpired:
+        if p.poll() is None:
+            p.terminate()
+        try:
+            p.wait(timeout=5)
+        except subprocess.TimeoutExpired:
+            p.kill()
+            p.wait()
 def client(delay):
     t0 = time.perf_counter()
     p = subprocess.Popen([sys.executable, "-S", "-I", "-B", A + "/spotlight-search.py", "client"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env())
-    p.stdout.readline(); ready = (time.perf_counter() - t0) * 1e3; time.sleep(delay)
-    res = {}
-    for rnd in range(3):
-        for i, q in enumerate(["f", "fi", "fir", "fire"]):
-            t = time.perf_counter()
-            p.stdin.write((json.dumps({"id": rnd * 10 + i, "op": "search", "query": q, "root": H, "limit": 40}) + "\n").encode()); p.stdin.flush()
-            r = json.loads(p.stdout.readline()); res.setdefault(q, []).append(round((time.perf_counter() - t) * 1e3, 2))
-    rss = [l for l in open(f"/proc/{p.pid}/status") if l.startswith("VmRSS")][0].split()[1]
-    p.stdin.close(); p.wait()
-    return {"ready_ms": round(ready, 2), "rss_mb": round(int(rss) / 1024, 2), "rounds": res,
-            "first_round": {q: v[0] for q, v in res.items()}, "warm_median": {q: statistics.median(v[1:]) for q, v in res.items()}}
+    ok = False
+    try:
+        if not p.stdout.readline():
+            raise RuntimeError("spotlight client exited before ready")
+        ready = (time.perf_counter() - t0) * 1e3; time.sleep(delay)
+        res = {}
+        for rnd in range(3):
+            for i, q in enumerate(["f", "fi", "fir", "fire"]):
+                t = time.perf_counter()
+                p.stdin.write((json.dumps({"id": rnd * 10 + i, "op": "search", "query": q, "root": H, "limit": 40}) + "\n").encode()); p.stdin.flush()
+                r = json.loads(p.stdout.readline()); res.setdefault(q, []).append(round((time.perf_counter() - t) * 1e3, 2))
+        rss = [l for l in open(f"/proc/{p.pid}/status") if l.startswith("VmRSS")][0].split()[1]
+        out = {"ready_ms": round(ready, 2), "rss_mb": round(int(rss) / 1024, 2), "rounds": res,
+               "first_round": {q: v[0] for q, v in res.items()}, "warm_median": {q: statistics.median(v[1:]) for q, v in res.items()}}
+        ok = True
+        return out
+    finally:
+        _shutdown(p, ok, 5)
 out["spotlight_cold_delay0"] = client(0); shutil.rmtree(B + "/cache"); os.makedirs(B + "/cache")
 out["spotlight_prewarm1_5s"] = client(1.5)
 out["spotlight_warm_snapshot_immediate"] = client(0)
 def prewarm(script):
     p = subprocess.Popen([sys.executable, "-S", "-I", "-B", A + "/" + script, "client"], stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env())
-    p.stdout.readline(); ts = []; rs = []
-    for i in range(5):
-        t = time.perf_counter(); p.stdin.write((json.dumps({"id": i, "op": "prewarm"}) + "\n").encode()); p.stdin.flush()
-        rs.append(p.stdout.readline().decode().strip()[:80]); ts.append(round((time.perf_counter() - t) * 1e3, 3))
-    p.stdin.close(); p.wait(timeout=10); return {"ms": ts, "median_ms": statistics.median(ts), "median_excl_first_ms": statistics.median(ts[1:]), "replies": rs[:2]}
+    ok = False
+    try:
+        if not p.stdout.readline():
+            raise RuntimeError(script + " exited before ready")
+        ts = []; rs = []
+        for i in range(5):
+            t = time.perf_counter(); p.stdin.write((json.dumps({"id": i, "op": "prewarm"}) + "\n").encode()); p.stdin.flush()
+            line = p.stdout.readline()
+            if not line:
+                raise RuntimeError(script + " exited during prewarm")
+            rs.append(line.decode().strip()[:80]); ts.append(round((time.perf_counter() - t) * 1e3, 3))
+        out = {"ms": ts, "median_ms": statistics.median(ts), "median_excl_first_ms": statistics.median(ts[1:]), "replies": rs[:2]}
+        ok = True
+        return out
+    finally:
+        _shutdown(p, ok, 10)
 out["writing_tools"] = prewarm("writing-tools.py"); out["notif_ai"] = prewarm("notif-ai.py")
 sys.path.insert(0, A)
 import importlib.util

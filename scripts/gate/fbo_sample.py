@@ -14,7 +14,19 @@ import time
 
 from PIL import Image, ImageStat
 
-SHOTS, LOG, PID, FD, Y, MEASURE = sys.argv[1], sys.argv[2], sys.argv[3], int(sys.argv[4]), int(sys.argv[5]), sys.argv[6] == "1"
+USAGE = "usage: fbo_sample.py SHOTS LOGDIR QSPID FIFO_FD WINDOW_Y MEASURE"
+if len(sys.argv) != 7 or not all(sys.argv[i] for i in (1, 2, 3)):
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+try:
+    FD, Y = int(sys.argv[4]), int(sys.argv[5])
+except ValueError:
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+if FD < 0 or sys.argv[6] not in ("0", "1"):
+    print(USAGE, file=sys.stderr)
+    sys.exit(2)
+SHOTS, LOG, PID, MEASURE = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[6] == "1"
 X = 830
 CROP = "880,1372 800x66"
 
@@ -31,8 +43,16 @@ def wait(what, pred, timeout=20.0, every=0.1):
 
 
 def window():
-    r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5)
-    return next((c for c in json.loads(r.stdout or "[]") if c.get("class") == "fw-col"), None)
+    try:
+        r = subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5)
+        if r.returncode != 0:
+            return None
+        clients = json.loads((r.stdout or "").strip() or "[]")
+        if not isinstance(clients, list):
+            return None
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+    return next((c for c in clients if isinstance(c, dict) and c.get("class") == "fw-col"), None)
 
 
 def crop():
@@ -44,7 +64,12 @@ def mean(im):
 
 
 def events():
-    return [(int(s), int(t)) for s, t in re.findall(r"FBOLIVE (\d) (\d+)", open(LOG + "/qs.log", errors="ignore").read())]
+    try:
+        with open(LOG + "/qs.log", "r", encoding="utf-8", errors="ignore") as fh:
+            text = fh.read()
+    except OSError:
+        return []
+    return [(int(s), int(t)) for s, t in re.findall(r"FBOLIVE (\d) (\d+)", text)]
 
 
 def settle(quiet_fbo=1.0, still=1.0):
