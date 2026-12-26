@@ -5,6 +5,11 @@
   B3 Control Center -> Edit Controls Suggested two-line tiles keep clean bottom padding
   B4 Dock folder stack Light Mode pills, List header/thumbnails, and Left vertical Dock mirroring/tail
   B5 Zero QML runtime warnings across cold start, notification updates, and live config reload
+  B6 Activity Monitor keyboard control (Tab, arrows, Escape) raises no QML warning
+  B7 Settings -> Displays shows the current mode even when the display does not advertise it
+  B8 Settings -> Storage bar covers the whole used space, not only the listed folders
+  B9 Settings -> Battery hides the charge level on a computer without a battery
+  B10 Notification Center: a long app name ends before the time stamp
   python3 -I tests/e2e_dogfood_fixes.py --out <dir> [--src <MacShell dir>]
 """
 from __future__ import annotations
@@ -560,6 +565,98 @@ def b5_zero_qml_warnings_and_hotreload(ctx, sc):
     )
 
 
+def b6_activity_keyboard(ctx, sc):
+    ctx.ipc("activity", "open")
+    opened, _ = ctx.wait(lambda: ctx.layer("macactivity") is not None, 4.0, 0.05)
+    sc.check("Activity Monitor opened", bool(opened))
+    time.sleep(0.9)
+    mark = ctx.log_mark()
+    for key in ("Tab", "Down", "Down", "Up"):
+        ctx.inp.key(key)
+        time.sleep(0.2)
+    sc.shot("b6-activity-after-keys")
+    warned = e2e.classify_log_warnings(ctx.log_since(mark))
+    sc.check(
+        "Tab and arrow keys raise no QML warning",
+        not warned["qml_warnings"] and not warned["faults"],
+        warned["qml_warnings"][:3],
+    )
+    ctx.inp.key("Escape")
+    closed, _ = ctx.wait(lambda: ctx.layer("macactivity") is None, 3.0, 0.05)
+    sc.check("Escape closes the Activity Monitor", bool(closed))
+
+
+def settings_pane(ctx, sc, pane):
+    """Opens the pane and returns its picture as an array (light theme, 1 px = 1 logical px)."""
+    import numpy as np
+
+    set_theme(ctx, "light")
+    ctx.ipc("settings", "pane", pane)
+    surf, _ = ctx.wait(lambda: e2e.settings_surface(ctx), 5.0, 0.05)
+    # the display and disk values arrive from helper processes and fade in
+    time.sleep(3.0)
+    box = surf_box(e2e.settings_surface(ctx) or surf)
+    sc.shot(f"{sc.sid.lower()}-{pane}", box)
+    img = np.asarray(ctx.grab(box), dtype=np.int16)
+    ctx.ipc("settings", "toggle")
+    ctx.wait(lambda: e2e.settings_surface(ctx) is None, 3.0, 0.05)
+    time.sleep(0.35)
+    return img
+
+
+def b7_displays_current_mode(ctx, sc):
+    img = settings_pane(ctx, sc, "displays")
+    # value column of the pop-ups, left of the up/down chevrons
+    resolution, refresh = img[540:568, 610:726], img[582:610, 610:726]
+    ink = {n: int((c.max(axis=2) < 110).sum()) for n, c in (("resolution", resolution), ("refresh", refresh))}
+    sc.info["value_ink_px"] = ink
+    sc.check("Resolution and refresh rate both show a value", min(ink.values()) > 40, ink)
+
+
+def b8_storage_bar(ctx, sc):
+    disk = os.statvfs(os.environ["HOME"])
+    used = (disk.f_blocks - disk.f_bfree) / disk.f_blocks
+    img = settings_pane(ctx, sc, "storage")
+    bar = img[122, 278:764]
+    filled = float((bar.max(axis=1) - bar.min(axis=1) > 40).mean())
+    sc.info["used_share"], sc.info["filled_share"] = round(used, 3), round(filled, 3)
+    sc.check("Coloured part of the bar matches the used share of the disk", abs(filled - used) < 0.06, sc.info)
+
+
+def b9_battery_absent(ctx, sc):
+    img = settings_pane(ctx, sc, "battery")
+    # height of the first card, measured on its white margin left of the text
+    white = (img[:, 270] > 250).all(axis=1)
+    top = int(white[50:].argmax()) + 50
+    height = int((~white[top:]).argmax())
+    sc.info["first_card_height"] = height
+    sc.check("Without a battery the first card only holds the energy mode", 40 <= height <= 75, height)
+
+
+def b10_notification_time(ctx, sc):
+    import numpy as np
+
+    ctx.ipc("notifications", "clear")
+    time.sleep(1.2)
+    subprocess.run(["notify-send", "-a", "Update Manager With A Very Long Application Name", "Kernel", "Ready"],
+                   stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
+    # "now" is too short to collide, "1m ago" is not; the label follows the minute clock
+    ripe = time.time() + 60
+    time.sleep(60 + 60 - ripe % 60 + 2)
+    ctx.ipc("notifications", "open")
+    time.sleep(1.4)
+    sc.shot("b10-long-app-name", (2150, 30, 410, 330))
+    row = np.asarray(ctx.grab((2380, 140, 150, 17)).convert("L"), dtype=np.int16)
+    ink = (np.abs(row - np.median(row, axis=0)) > 45).any(axis=0)
+    cols = np.flatnonzero(ink)
+    gaps = np.diff(cols)
+    near_time = [int(g) for c, g in zip(cols, gaps) if c > cols[-1] - 60]
+    sc.info["gaps_before_time_px"] = near_time
+    sc.check("A clear gap separates the app name from the time stamp", max(near_time, default=0) >= 7, near_time)
+    ctx.ipc("notifications", "close")
+    time.sleep(0.4)
+
+
 e2e.prepare = prepare
 e2e.PARTS = {}
 e2e.SCENARIOS = [
@@ -568,8 +665,13 @@ e2e.SCENARIOS = [
     ("B3", "Control Center Edit Controls Suggested tile layout", b3_cc_edit_suggested_tiles),
     ("B4", "Dock folder stack Light Mode, List thumbnails, and Left Dock mirroring", b4_dock_stack_and_vertical_dock),
     ("B5", "Zero QML warnings across cold start, notification update, and reload", b5_zero_qml_warnings_and_hotreload),
+    ("B6", "Activity Monitor keyboard control", b6_activity_keyboard),
+    ("B7", "Settings Displays shows an unadvertised current mode", b7_displays_current_mode),
+    ("B8", "Settings Storage bar covers the used space", b8_storage_bar),
+    ("B9", "Settings Battery without a battery", b9_battery_absent),
+    ("B10", "Notification Center long app name and time stamp", b10_notification_time),
 ]
-e2e.SHARDS = [[sid for sid, _, _ in e2e.SCENARIOS]]
+e2e.SHARDS = [["B1", "B2", "B3", "B4", "B5"], ["B6", "B7", "B8", "B9"], ["B10"]]
 
 if __name__ == "__main__":
     sys.exit(e2e.main())

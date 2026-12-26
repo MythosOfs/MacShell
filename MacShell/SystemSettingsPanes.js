@@ -9,7 +9,8 @@ function parseStorageBreakdown(text) {
         Pictures: "#BF5AF2",
         Videos: "#FF9F0A",
         Cache: "#FF453A",
-        Trash: "#8E8E93"
+        Trash: "#8E8E93",
+        Other: "#64D2FF"
     };
     for (var i = 0; i < lines.length; i++) {
         var p = lines[i].split("\t");
@@ -22,6 +23,8 @@ function parseStorageBreakdown(text) {
             out.segments.push({ name: p[1], gb: gb, color: palette[p[1]] || "#5E5CE6" });
         }
     }
+    var other = out.segments.reduce(function (rest, s) { return rest - s.gb; }, out.usedGb);
+    if (other > 0.01) out.segments.push({ name: "Other", gb: other, color: palette.Other });
     return out;
 }
 

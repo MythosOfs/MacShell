@@ -104,8 +104,11 @@ Item {
             x: 70; y: 14
             width: parent.width - 70 - 44
             spacing: 1
+            // the first line shares its row with the time stamp
+            readonly property real firstLineWidth: nb.showTime ? Math.min(width, nb.width - x - agoLabel.implicitWidth - 14 - 8) : width
             Text {
-                width: parent.width
+                id: appLabel
+                width: textCol.firstLineWidth
                 text: nb.urgency === 2 ? I18n.tr("TIME SENSITIVE") : nb.app
                 textFormat: Text.PlainText
                 horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
@@ -117,7 +120,7 @@ Item {
                 elide: Text.ElideRight
             }
             Text {
-                width: parent.width
+                width: appLabel.text === "" ? textCol.firstLineWidth : parent.width
                 text: nb.summary
                 textFormat: Text.PlainText
                 horizontalAlignment: /[\u0590-\u08ff]/.test(text) ? Text.AlignRight : Text.AlignLeft
@@ -296,6 +299,7 @@ Item {
         }
         }
         Text {
+            id: agoLabel
             visible: nb.showTime && !nb.showClose
             anchors.right: parent.right; anchors.rightMargin: 14
             y: 15

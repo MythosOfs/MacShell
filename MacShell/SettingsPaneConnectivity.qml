@@ -265,6 +265,7 @@ Loader {
             SettingsControls.SCard {
                 t: pal
                 SettingsControls.SRow {
+                    visible: !!root.bar && root.bar.hasBattery
                     t: pal; title: I18n.tr("Battery Level")
                     subtitle: batPane.charging ? I18n.tr("Charging") : (batPane.dev && batPane.dev.timeToEmpty > 0 ? Math.floor(batPane.dev.timeToEmpty / 3600) + " h " + Math.round(batPane.dev.timeToEmpty % 3600 / 60) + I18n.tr(" min remaining") : I18n.tr("On battery"))
                     Row {

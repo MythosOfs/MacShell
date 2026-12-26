@@ -69,6 +69,12 @@ test("Firewall reports what a normal user can really find out", () => {
     assert.equal(state({ systemctl: "exit 3" }), "none");
 });
 
+test("Sharing names the computer although the hostname tool is not installed", () => {
+    const cmd = argv(read("SettingsPaneSystem.qml").split("id: shProbe")[1], "command:");
+    const out = box(["sh"], { uname: '[ "$1" = -n ] && echo studio', systemctl: "exit 3", pgrep: "exit 1" }).run(cmd);
+    assert.deepEqual(out.trim().split("\t"), ["studio", "inactive", "inactive", "inactive"]);
+});
+
 test("Clear Cache keeps the glass video on screen, one being written, and other caches", () => {
     const left = (keepName, building) => {
         const b = box(["sh", "rm"]);

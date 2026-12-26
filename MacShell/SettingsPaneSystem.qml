@@ -901,7 +901,7 @@ Loader {
             }
             Process {
                 id: shProbe
-                command: ["sh", "-c", "printf '%s\\t%s\\t%s\\t%s\\n' \"$(hostname 2>/dev/null)\" \"$( (systemctl is-active -q sshd 2>/dev/null || systemctl is-active -q ssh 2>/dev/null) && echo active || echo inactive)\" \"$( (systemctl is-active -q smb 2>/dev/null || systemctl is-active -q smbd 2>/dev/null) && echo active || echo inactive)\" \"$(pgrep -x wayvnc >/dev/null 2>&1 && echo active || echo inactive)\""]
+                command: ["sh", "-c", "printf '%s\\t%s\\t%s\\t%s\\n' \"$(uname -n)\" \"$( (systemctl is-active -q sshd 2>/dev/null || systemctl is-active -q ssh 2>/dev/null) && echo active || echo inactive)\" \"$( (systemctl is-active -q smb 2>/dev/null || systemctl is-active -q smbd 2>/dev/null) && echo active || echo inactive)\" \"$(pgrep -x wayvnc >/dev/null 2>&1 && echo active || echo inactive)\""]
                 stdout: StdioCollector {
                     onStreamFinished: {
                         var p = text.trim().split("\t");

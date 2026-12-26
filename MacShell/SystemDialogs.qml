@@ -502,12 +502,12 @@ Scope {
                                     text: root.actFilter; onTextEdited: root.actFilter = text
                                     focus: root.activityOpen
                                     Keys.onEscapePressed: root.closeActivity()
-                                    Keys.onUpPressed: { root.actMove(-1); event.accepted = true; }
-                                    Keys.onDownPressed: { root.actMove(1); event.accepted = true; }
-                                    Keys.onTabPressed: { root.actCycleTab(1); event.accepted = true; }
-                                    Keys.onBacktabPressed: { root.actCycleTab(-1); event.accepted = true; }
-                                    Keys.onReturnPressed: { root.actKill("-TERM"); event.accepted = true; }
-                                    Keys.onEnterPressed: { root.actKill("-TERM"); event.accepted = true; }
+                                    Keys.onUpPressed: event => { root.actMove(-1); event.accepted = true; }
+                                    Keys.onDownPressed: event => { root.actMove(1); event.accepted = true; }
+                                    Keys.onTabPressed: event => { root.actCycleTab(1); event.accepted = true; }
+                                    Keys.onBacktabPressed: event => { root.actCycleTab(-1); event.accepted = true; }
+                                    Keys.onReturnPressed: event => { root.actKill("-TERM"); event.accepted = true; }
+                                    Keys.onEnterPressed: event => { root.actKill("-TERM"); event.accepted = true; }
                                 }
                                 Text {
                                     visible: root.actFilter === ""

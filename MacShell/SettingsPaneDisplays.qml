@@ -29,6 +29,7 @@ Column {
         for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === selected) return root.monList[i];
         return root.monList.length > 0 ? root.monList[0] : null;
     }
+    readonly property var selectedModes: DisplayLayout.pickableModes(selectedMonitor)
     readonly property var selectedEntry: selectedMonitor ? entryOf(selectedMonitor.name) : ({ enabled: true, mode: "", position: "auto", scale: 1, transform: 0, vrr: 0 })
 
     Component.onCompleted: { root.refreshMons(); initDraft(); }
@@ -396,13 +397,13 @@ Column {
             t: pal; title: I18n.tr("Resolution")
             SPopUp {
                 t: pal
-                readonly property var res: DisplayLayout.resolutionsOf(dispPane.selectedMonitor ? (dispPane.selectedMonitor.availableModes || []) : [])
+                readonly property var res: DisplayLayout.resolutionsOf(dispPane.selectedModes)
                 model: res.map(function (r) { return r.w + " × " + r.h; })
                 current: { var p = DisplayLayout.parseMode(dispPane.selectedEntry.mode); for (var i = 0; i < res.length; i++) if (p && res[i].w === p.w && res[i].h === p.h) return i; return 0; }
                 onPicked: i => {
                     if (!dispPane.selectedMonitor || !res[i]) return;
                     var p = DisplayLayout.parseMode(dispPane.selectedEntry.mode);
-                    var m = DisplayLayout.bestMode(dispPane.selectedMonitor.availableModes || [], res[i].w, res[i].h, p ? p.hz : 60);
+                    var m = DisplayLayout.bestMode(dispPane.selectedModes, res[i].w, res[i].h, p ? p.hz : 60);
                     if (m) dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(m.w, m.h, m.hz), scale: Math.min(dispPane.selectedEntry.scale, DisplayLayout.maxScale(m.w, m.h)) });
                 }
             }
@@ -412,12 +413,12 @@ Column {
             SPopUp {
                 t: pal
                 readonly property var parsedMode: DisplayLayout.parseMode(dispPane.selectedEntry.mode)
-                readonly property var rates: DisplayLayout.ratesFor(dispPane.selectedMonitor ? (dispPane.selectedMonitor.availableModes || []) : [], parsedMode ? parsedMode.w : 0, parsedMode ? parsedMode.h : 0)
+                readonly property var rates: DisplayLayout.ratesFor(dispPane.selectedModes, parsedMode ? parsedMode.w : 0, parsedMode ? parsedMode.h : 0)
                 model: rates.map(function (h) { return h + " Hz"; })
                 current: { var cur = parsedMode ? Math.round(parsedMode.hz) : 0, i = rates.indexOf(cur); return i < 0 ? 0 : i; }
                 onPicked: i => {
                     if (!dispPane.selectedMonitor || !parsedMode || rates[i] === undefined) return;
-                    var m = DisplayLayout.bestMode(dispPane.selectedMonitor.availableModes || [], parsedMode.w, parsedMode.h, rates[i]);
+                    var m = DisplayLayout.bestMode(dispPane.selectedModes, parsedMode.w, parsedMode.h, rates[i]);
                     if (m) dispPane.setEntry(dispPane.selectedMonitor.name, { mode: DisplayLayout.modeString(m.w, m.h, m.hz) });
                 }
             }

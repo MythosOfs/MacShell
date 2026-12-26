@@ -220,6 +220,13 @@ function currentModeOf(mon) {
     return firstMode(mon.availableModes)
 }
 
+// Every mode the pickers offer: the advertised ones plus the current one, which a custom mode does not advertise.
+function pickableModes(mon) {
+    var modes = (mon && mon.availableModes) || [], cur = parseMode(currentModeOf(mon))
+    if (!cur || ratesFor(modes, cur.w, cur.h).indexOf(Math.round(cur.hz)) >= 0) return modes
+    return modes.concat([modeString(cur.w, cur.h, cur.hz)])
+}
+
 function resolutionsOf(modes) {
     var seen = {}, out = []
     for (var i = 0; i < (modes || []).length; i++) {

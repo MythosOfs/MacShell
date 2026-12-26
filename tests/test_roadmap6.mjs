@@ -15,8 +15,7 @@ const SP = loadPragmaLib("MacShell/SystemSettingsPanes.js", [
 
 const st = SP.parseStorageBreakdown("DF\t104857600\t52428800\t52428800\nCAT\tDocuments\t1048576\nCAT\tCache\t2097152\n");
 assert.equal(Math.round(st.totalGb), 100);
-assert.equal(st.segments.length, 2);
-assert.equal(st.segments[0].name, "Documents");
+assert.deepEqual(Array.from(st.segments, s => s.name + " " + s.gb), ["Documents 1", "Cache 2", "Other 47"]);
 
 const auto = SP.parseAutostartList("/a/foo.desktop\tFoo\t0\n/a/bar.desktop\tBar\t1\n");
 assert.equal(auto.length, 2);

@@ -69,6 +69,12 @@ const modes = ["1920x1080@60.00Hz", "1920x1080@144.00Hz", "2560x1440@144.00Hz", 
 assert.deepEqual(J(D.resolutionsOf(modes).map(r => r.w + "x" + r.h)), ["2560x1440", "1920x1080"]);
 assert.deepEqual(J(D.ratesFor(modes, 1920, 1080)), [144, 60]);
 assert.equal(D.bestMode(modes, 1920, 1080, 120).hz, 144);
+// a custom mode that the display does not advertise stays pickable; an advertised one is not listed twice
+const customMode = D.pickableModes({ width: 3440, height: 1440, refreshRate: 100.001, availableModes: modes });
+assert.deepEqual(J(D.resolutionsOf(customMode).map(r => r.w + "x" + r.h)), ["3440x1440", "2560x1440", "1920x1080"]);
+assert.deepEqual(J(D.ratesFor(customMode, 3440, 1440)), [100]);
+assert.deepEqual(J(D.pickableModes({ width: 1920, height: 1080, refreshRate: 60.004, availableModes: modes })), modes);
+assert.deepEqual(J(D.pickableModes(null)), []);
 
 // ── hyprctl eval generation (Hyprland 0.57 dropped `hyprctl keyword`/`--batch` monitor rules) ──
 assert.equal(D.monitorLua("DP-1", { enabled: true, mode: "2560x1440@144.00", position: "0x0", scale: 1, transform: 0 }),
