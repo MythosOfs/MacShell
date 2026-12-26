@@ -8,6 +8,9 @@ const bar = read("MacShell/MacBar.qml");
 const screen = read("MacShell/MacBarScreen.qml");
 const main = read("MacShell/ShellMain.qml");
 const FastPath = new Function(`${read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { parse };`)();
+const SearchCore = new Function(`${read("MacShell/SearchCore.js").replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { roleRequest };`)();
+const listModel = () => ({ rows: [], get count() { return this.rows.length; }, get(i) { return this.rows[i]; }, append(r) { this.rows.push({ ...r }); },
+    set(i, r) { Object.assign(this.rows[i], r); }, setProperty(i, k, v) { this.rows[i][k] = v; }, remove(i) { this.rows.splice(i, 1); }, clear() { this.rows = []; } });
 
 function qmlFunction(src, name) {
     const start = src.indexOf(`function ${name}(`);
@@ -36,15 +39,18 @@ function spotlight() {
         bar: { lastWindowAddr: "0xa1", player, btOn: false, wifiOn: true, volume: 0.5,
                toggleBt: () => log.push("bt"), toggleWifi: () => log.push("wifi"),
                toggleIslandPlayer: () => log.push("toggle"), hub: { wm: { tileWindow: (p, a) => log.push(`tile ${p} ${a}`) } } },
-        I18n: { tr: t => t }, FastPath,
+        I18n: { tr: t => t }, FastPath, SearchCore, chat: listModel(), ran: [], asked: () => log.push("asked"), reControlChars: /[\x00-\x1f\x7f]/g,
+        streamed: "", streamBody() { return this.streamed; }, flushStream() {}, isAsking: false,
         askTimeout: { stop() {}, restart() {}, interval: 0 }, sendClient: m => log.push(m.op), clearStream() {},
-        asking: false, askQ: "", askContext: "", askFor: "", reply: null, feedback: "", reqSeq: 0, activeReqId: 0,
+        get asking() { return this.isAsking; }, set asking(v) { if (this.isAsking !== v) { this.isAsking = v; if (!v) this.chatEnd(); } },     // onAskingChanged
+        askQ: "", askContext: "", askFor: "", reply: null, feedback: "", reqSeq: 0, activeReqId: 0,
+        pendingClientMsgs: [], streamBodyText: "", streamChunks: [],
         pendingClose: [], get confirming() { return this.pendingClose.length > 0; },
         question: q => q.replace(/^\?\s*/, ""), contextMode: () => "", aiEnabled: true, streamActive: false, lastPrewarmMs: Date.now(),
         Qt: { callLater: f => f() }, prewarm() {},
     };
     s.sc = s;
-    return bind(s, spot, ["clampNum", "windowInfo", "activeWindow", "findWindow", "confirmClose", "runAction", "cancelAsk", "ask", "askItems"]);
+    return bind(s, spot, ["clampNum", "windowInfo", "activeWindow", "findWindow", "confirmClose", "runAction", "cancelAsk", "fastAction", "chatBegin", "chatEnd", "chatDrop", "newChat", "msgRunActions", "handleClientLine", "ask", "askItems"]);
 }
 const act = (s, tool, args = {}) => s.runAction({ tool, args });
 
@@ -52,7 +58,7 @@ const act = (s, tool, args = {}) => s.runAction({ tool, args });
 {
     const s = spotlight();
     s.ask("schließe das Fenster", "");
-    assert.deepEqual(s.log, [], "asking closes nothing");
+    assert.deepEqual(s.log.splice(0), ["asked"], "asking closes nothing");
     let [row] = s.askItems("? schließe das Fenster");
     assert.match(row.title, /Close.*firefox docs/);
     row.run();
@@ -84,6 +90,34 @@ const act = (s, tool, args = {}) => s.runAction({ tool, args });
     assert.equal(act(s, "close_window"), "No active window", "a window on another workspace is not the active one");
     assert.equal(act(s, "arrange_window", { layout: "left" }), "No active window");
     assert.equal(s.confirming, false);
+}
+
+// ── the conversation ──
+{
+    const s = spotlight(), last = () => s.chat.get(s.chat.count - 1), done = m => s.handleClientLine(JSON.stringify({ type: "done", id: s.activeReqId, ...m }));
+    s.ask("mach das lauter und erkläre es", "");
+    assert.deepEqual([last().q, last().status], ["mach das lauter und erkläre es", "running"]);
+    done({ ok: true, answer: "Klar.\nFertig.", actions: [{ tool: "media_control", args: { action: "next" } }, { tool: "focus_window", args: { query: "gibtsnicht" } }] });
+    assert.deepEqual([last().answer, last().tools, last().status], ["Klar.\nFertig.", "✓ Next\nNo open window matches “gibtsnicht”", "done"]);
+    s.ask("und jetzt?", "");
+    done({ ok: false, answer: "Model missing" });
+    assert.deepEqual([last().answer, last().tools, last().status], ["Model missing", "", "error"], "an error keeps its text and no old tool result");
+    s.ask("lange Frage", ""); s.streamed = "bis hier";
+    s.cancelAsk(); s.streamed = "";
+    assert.deepEqual([last().answer, last().status], ["bis hier", "cancelled"], "stopping keeps what was written");
+    s.ask("eins", ""); s.ask("zwei", "");
+    assert.deepEqual(s.chat.rows.slice(-2).map(r => [r.q, r.status]), [["eins", "cancelled"], ["zwei", "running"]], "a new question ends the running one");
+    s.cancelAsk();
+    s.ask("schließe das Fenster", "");
+    assert.equal(last().status, "confirm");
+    s.confirmClose();
+    assert.deepEqual([last().status, last().tools], ["done", "✓ Closed firefox docs"]);
+    s.ask("schließe das Fenster", ""); s.cancelAsk();
+    assert.equal(last().status, "cancelled");
+    for (let i = 0; i < 60; i++) s.ask("frage " + i, "");
+    assert.equal(s.chat.count, 50, "the history is bounded");
+    s.newChat();
+    assert.deepEqual([s.chat.count, s.asking, s.reply], [0, false, null]);
 }
 
 // ── layouts, workspaces ──

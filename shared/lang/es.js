@@ -894,5 +894,22 @@ var strings = {
     "Writing Tools": "Writing Tools",
     "Could not read snapshots. Check that Snapper is available and accessible.": "No se pudieron leer las instantáneas. Comprueba que Snapper esté disponible y sea accesible.",
     "A file with that name already exists.": "Ya existe un archivo con ese nombre.",
-    "The item could not be renamed.": "No se pudo renombrar el elemento."
+    "The item could not be renamed.": "No se pudo renombrar el elemento.",
+    "New Chat": "Nueva conversación",
+    "Send": "Enviar",
+    "New Line": "Nueva línea",
+    "Copied": "Copiado",
+    "Ask Shell AI": "Preguntar a Shell AI",
+    "Ask a question or say what to do": "Haz una pregunta o di qué hacer",
+    "Thinking…": "Pensando…",
+    "Analysing the active window…": "Analizando la ventana activa…",
+    "Reading the selection…": "Leyendo la selección…",
+    "Opened": "Abierto:",
+    "Closed": "Cerrado:",
+    "No app named": "No hay ninguna app llamada",
+    "Cancelled": "Cancelado",
+    "No answer": "Sin respuesta",
+    "Shell AI did not answer.": "Shell AI no respondió.",
+    "Unsaved changes in the window may be lost.": "Los cambios sin guardar de la ventana pueden perderse.",
+    "Selection": "Selección"
 };

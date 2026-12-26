@@ -892,5 +892,22 @@ var strings = {
     "Writing Tools": "Writing Tools",
     "Could not read snapshots. Check that Snapper is available and accessible.": "Не удалось прочитать снимки. Проверьте, доступен ли Snapper.",
     "A file with that name already exists.": "Файл с таким именем уже существует.",
-    "The item could not be renamed.": "Не удалось переименовать элемент."
+    "The item could not be renamed.": "Не удалось переименовать элемент.",
+    "New Chat": "Новый чат",
+    "Send": "Отправить",
+    "New Line": "Новая строка",
+    "Copied": "Скопировано",
+    "Ask Shell AI": "Спросить Shell AI",
+    "Ask a question or say what to do": "Задайте вопрос или скажите, что сделать",
+    "Thinking…": "Думаю…",
+    "Analysing the active window…": "Анализ активного окна…",
+    "Reading the selection…": "Чтение выделения…",
+    "Opened": "Открыто:",
+    "Closed": "Закрыто:",
+    "No app named": "Нет приложения",
+    "Cancelled": "Отменено",
+    "No answer": "Нет ответа",
+    "Shell AI did not answer.": "Shell AI не ответил.",
+    "Unsaved changes in the window may be lost.": "Несохранённые изменения в окне могут быть потеряны.",
+    "Selection": "Выделение"
 };

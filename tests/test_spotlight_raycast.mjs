@@ -13,7 +13,7 @@ function loadPragmaLib(relPath, exportsList) {
 const SP = loadPragmaLib("MacShell/Spotlight.js", [
     "parseCalculator", "evalMath", "evalPercent", "parseDimension", "convertUnit", "unitFamily",
     "findSnippet", "parseQuicklink", "quicklinkTable", "DEFAULT_QUICKLINKS",
-    "actionsFor", "resultKind"
+    "actionsFor", "resultKind", "answerBlocks"
 ]);
 
 // ── calculator: plain arithmetic ──
@@ -285,5 +285,12 @@ const hidpi = { x: 2560, y: 0, width: 3840, height: 2160, scale: 2, reserved: [0
 assert.ok(bar.includes("spOpenActions") && bar.includes("spRunAction") && bar.includes("spMoveAction"), "action panel handlers missing");
 assert.ok(bar.includes("spotActionsFor") && bar.includes("Spotlight.actionsFor"), "action dispatch wiring missing");
 assert.ok(!bar.includes("function calcValue(") && !bar.includes("function conversion("), "legacy calculator duplicate must be gone");
+
+// ── Shell AI answers: prose and code blocks as plain text, also while the fence is still open ──
+assert.deepEqual(SP.answerBlocks("# Titel\n- **eins**\n- `zwei`\n```sh\nls -la\n  cd ..\n```\nEnde"), [
+    { code: false, text: "Titel\n• eins\n• zwei" }, { code: true, text: "ls -la\n  cd .." }, { code: false, text: "Ende" }]);
+assert.deepEqual(SP.answerBlocks("Nimm:\n```py\nprint(1)"), [{ code: false, text: "Nimm:" }, { code: true, text: "print(1)" }]);
+assert.deepEqual(SP.answerBlocks("2 * 3 * 4 <b>x</b>"), [{ code: false, text: "2 * 3 * 4 <b>x</b>" }]);
+assert.deepEqual(SP.answerBlocks(""), []);
 
 console.log("ok");

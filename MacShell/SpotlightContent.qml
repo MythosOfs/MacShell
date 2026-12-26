@@ -3,6 +3,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
+import "SearchCore.js" as SearchCore
 import "ShellAiFastPath.js" as FastPath
 
 // Spotlight app content (Helium bookmarks/history/tabs, windows, media, note contents) and the opt-in Shell AI.
@@ -526,6 +527,7 @@ Scope {
         var s = String(q || "").trim();
         var reCtx = (typeof reContextMode !== "undefined") ? reContextMode : new RegExp("^@(screen|sel)\\b", "i");
         if (reCtx.test(s)) return sc.aiEnabled;
+        if (s === "?") return true;
         var reOn = (typeof reAskOn !== "undefined") ? reAskOn : new RegExp("^(?:\\?\\s*|ask\\s+)\\S", "i");
         var reOff = (typeof reAskOff !== "undefined") ? reAskOff : new RegExp("^\\?\\s*\\S");
         return (sc.aiEnabled ? reOn : reOff).test(s);
@@ -595,7 +597,7 @@ Scope {
     }
     // Escape in Spotlight: drop the running answer instead of waiting out the 160 s deadline.
     function cancelAsk() {
-        if (confirming) { pendingClose = []; reply = null; }
+        if (confirming) { pendingClose = []; reply = null; chatDrop(); }
         if (!asking) return;
         askTimeout.stop();
         asking = false;
@@ -613,6 +615,20 @@ Scope {
         if (now - lastPrewarmMs < 15000) return;
         lastPrewarmMs = now;
         sendClient({ op: "prewarm", id: 0 });
+        loadMimeDefaults();
+    }
+    // the user's default apps by mime type (desktop ids), so "open the browser" means theirs
+    property var mimeDefaults: ({})
+    function loadMimeDefaults() { if (!mimeProc.running) mimeProc.running = true; }
+    onAiEnabledChanged: if (aiEnabled) loadMimeDefaults()
+    Process {
+        id: mimeProc
+        command: ["sh", "-c", "for m; do printf '%s %s\\n' \"$m\" \"$(xdg-mime query default \"$m\")\"; done", "sh"].concat(SearchCore.roleMimes())
+        stdout: StdioCollector { onStreamFinished: {
+            var d = {};
+            text.split("\n").forEach(function (l) { var m = /^(\S+) (.+)\.desktop$/.exec(l.trim()); if (m) d[m[1]] = m[2]; });
+            sc.mimeDefaults = d;
+        } }
     }
 
     function sendClient(obj) {
@@ -698,6 +714,7 @@ Scope {
                 feedback = msgRunActions(msg);
                 reply = msg;
                 askFor = askQ;
+                chatEnd();              // before the stream is cleared: the live text must not blink out
                 clearStream();
                 asking = false;
             }
@@ -711,6 +728,7 @@ Scope {
             var f = runAction(acts[i]);
             if (f) out.push(f);
         }
+        ran = out;
         return out.join(" · ");
     }
 
@@ -749,7 +767,7 @@ Scope {
                 ? "Takes a screenshot of the active window and asks the local Qwen3VL-2B vision model (CPU-only)."
                 : "Sends the primary selection and the active window title/app to the local model.");
         } else {
-            title = I18n.tr("Ask Shell AI") + ": " + qq;
+            title = qq ? I18n.tr("Ask Shell AI") + ": " + qq : I18n.tr("Ask a question or say what to do");
             sub = I18n.tr("Shell AI · Local model · Return to ask");
             body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps, search your notes and start timers.");
         }
@@ -761,7 +779,7 @@ Scope {
         }
         return [{
             title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: true,
-            card: { kind: "ai", live: streaming, title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
+            card: qq === "" ? undefined : { kind: "ai", live: streaming, title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () {
                 if (closing) sc.confirmClose();
                 else if (sc.aiEnabled) sc.ask(qq, mode);
@@ -770,21 +788,59 @@ Scope {
         }];
     }
 
+    // ── conversation (SpotlightAgentPanel.qml): kept in memory until "New Chat"; the model itself sees single questions ──
+    readonly property ListModel chat: ListModel {}
+    property var ran: []              // what the last reply's actions reported, one text each ("✓ …" = done)
+    signal asked()                    // a question was sent: Spotlight grows into the conversation
+    function chatBegin(qq, mode) {
+        chatDrop();
+        if (chat.count >= 50) chat.remove(0);
+        ran = [];
+        chat.append({ q: qq, mode: mode, answer: "", tools: "", status: "running" });     // running | confirm | done | error | cancelled
+        asked();
+    }
+    function chatEnd() {
+        var i = chat.count - 1;
+        if (i < 0 || chat.get(i).status !== "running") return;
+        chat.set(i, {
+            answer: reply ? String(reply.answer || "") : streamBody(),
+            tools: ran.map(function (t) { return t.replace(reControlChars, " "); }).join("\n"),
+            status: !reply ? "cancelled" : confirming ? "confirm" : reply.ok === false ? "error" : "done"
+        });
+    }
+    // the newest turn was given up: a new question, Escape, New Chat
+    function chatDrop() {
+        chatEnd();
+        var i = chat.count - 1;
+        if (i >= 0 && chat.get(i).status === "confirm") chat.setProperty(i, "status", "cancelled");
+    }
+    onAskingChanged: if (!asking) chatEnd()
+    function newChat() { cancelAsk(); chat.clear(); reply = null; feedback = ""; }
+
+    // commands that need no model: the strict parser, then "open <kind of app>" in any wording
+    function fastAction(qq) {
+        var act = FastPath.parse(qq), kind = act && act.tool !== "open_app" ? "" : SearchCore.roleRequest(qq);
+        return kind ? { tool: "open_app", args: { name: kind } } : act;
+    }
     function ask(qq, mode) {
         mode = mode || "";
         qq = String(qq || "").slice(0, 2000);
         if (!qq) return;
         if (asking && askQ === qq && askContext === mode) return;   // same question already running
         pendingClose = [];
-        var fast = mode ? null : FastPath.parse(qq);
+        var fast = mode ? null : fastAction(qq);
         if (fast) {
             if (asking) { askTimeout.stop(); asking = false; sendClient({ op: "cancel", id: 0 }); }   // a fast path answer supersedes a running request
+            chatBegin(qq, "");
             askQ = qq; askContext = ""; clearStream();
             feedback = runAction(fast);
+            ran = feedback ? [feedback] : [];
             reply = { ok: true, answer: "", action: fast, fastPath: true };
             askFor = qq;
+            chatEnd();
             return;
         }
+        chatBegin(qq, mode);
         // A new question supersedes the running one: bump the id so its late deltas/done are ignored.
         askQ = qq; askContext = mode; asking = true; reply = null; feedback = ""; clearStream();
         activeReqId = ++reqSeq;
@@ -873,6 +929,8 @@ Scope {
         });
         feedback = done.length > 0 ? "✓ " + I18n.tr("Closed") + " " + done.join(", ") : I18n.tr("The window is already closed");
         pendingClose = [];
+        var i = chat.count - 1;
+        if (i >= 0) chat.set(i, { tools: (chat.get(i).tools ? chat.get(i).tools + "\n" : "") + feedback.replace(reControlChars, " "), status: "done" });
     }
 
     // ── voice: assets/live-transcribe.py ask (one process per question, apart from the transcription daemon) ──
@@ -1055,9 +1113,10 @@ Scope {
             return I18n.tr("No open window matches") + " “" + g.query + "”";
         }
         case "open_app": {
-            var apps = bar.searchApps(String(g.name || "").slice(0, 80));
-            if (!apps || apps.length === 0) return I18n.tr("No app named") + " “" + g.name + "”";
-            bar.launchApp(apps[0]); return "✓ " + I18n.tr("Opened") + " " + apps[0].name;
+            var app = bar.resolveApp(String(g.name || "").slice(0, 80), mimeDefaults);
+            if (!app) return I18n.tr("No app named") + " “" + g.name + "”";
+            if (app === "settings") { bar.openSettings(""); return "✓ " + I18n.tr("Opened") + " " + I18n.tr("System Settings"); }
+            bar.launchApp(app); return "✓ " + I18n.tr("Opened") + " " + app.name;
         }
         case "start_timer": {
             v = clampNum(g.minutes, 0.1, 1440); if (v === null || !bar.hub || !bar.hub.clock) return "";

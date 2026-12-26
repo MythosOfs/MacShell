@@ -152,7 +152,7 @@ const spot = read("MacShell/SpotlightContent.qml");
     const sent = [];
     const env = {
         asking: false, askQ: "", askContext: "", reply: null, feedback: "", reqSeq: 0, activeReqId: 0,
-        FastPath: { parse() { return null; } },
+        fastAction() { return null; }, chatBegin() {},
         askTimeout: { stop() {}, restart() {}, interval: 0 },
         clearStream() {},
         sendClient(o) { sent.push(o); },

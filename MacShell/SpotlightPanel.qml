@@ -18,9 +18,11 @@ Item {
 
                         id: spotRoot
                         readonly property Item spotItem: spot
-                        function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; }
+                        function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; agentPanel.input.text = ""; }
                         function focusSearch() { spFocusTimer.restart(); }
                         function setSearch(t) { spInput.text = t; spInput.cursorPosition = t.length; }
+                        function takeAgentText() { var t = agentPanel.input.text.trim(); agentPanel.input.text = ""; return t; }
+                        function scrollAgent(pages) { agentPanel.scrollPages(pages); }
                         function searchTextEmpty() { return spInput.text === ""; }
                         // scope chip picked (click or Ctrl+Left/Right): the active chip again clears the filter; a typed "file " prefix
                         // is dropped, since the chip now says what is searched
@@ -355,7 +357,11 @@ Item {
                         // Backdrop capture + blur for Spotlight's glass. Deliberately NOT inside `spot`: as children they inherited
                         // spot's opacity while it faded, so the glass refracted a half-transparent backdrop and turned into a milky
                         // blob mid-fade (the fade looked broken). Out here they always produce the real backdrop.
-                        readonly property rect spCapLocal: Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, 684)
+                        // (the conversation grows inside one capture of its final size, so no frame of that reallocates the texture)
+                        readonly property bool agentUp: uiCtx.spMode === "ask" || agentPanel.visible
+                        readonly property rect spCapLocal: agentUp
+                            ? Qt.rect(Math.round((width - agentPanel.fullW) / 2) - 128, Math.round(height * 0.4 - agentPanel.fullH / 2) - 128, agentPanel.fullW + 256, agentPanel.fullH + 256)
+                            : Qt.rect(spot.x - 128, spot.y - 128, spot.width + 256, 684)
                         readonly property real spCapS: spot.uiS
                         readonly property rect spCapScreen: {
                             var cx = spot.x + spot.width / 2, cy = spot.y + spot.height / 2, k = spCapS, l = spCapLocal;
@@ -419,9 +425,9 @@ Item {
                         Item {
                             id: spot
                             z: 10
-                            width: 640
-                            readonly property var curPanel: uiCtx.spMode === "apps" ? appsPanel : (uiCtx.spMode === "clip" ? clipPanel : emojiPanel)
-                            readonly property TextInput curInput: uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
+                            width: uiCtx.spMode === "ask" ? agentPanel.width : 640
+                            readonly property var curPanel: uiCtx.spMode === "ask" ? agentPanel : uiCtx.spMode === "apps" ? appsPanel : (uiCtx.spMode === "clip" ? clipPanel : emojiPanel)
+                            readonly property Item curInput: uiCtx.spMode === "ask" ? agentPanel.input : uiCtx.spMode === "apps" ? appsInput : (uiCtx.spMode === "clip" ? clipInput : (uiCtx.spMode === "emoji" ? emojiInput : spInput))
                             height: uiCtx.spFull ? curPanel.height : (resPanel.visible ? resPanel.y + resPanel.height : (spotFooter.visible ? spotFooter.height + 10 : spRow.height))
                             x: Math.round((spotRoot.width - width) / 2)
                             // the search pill sits a little above the vertical centre of the screen (0.4 of the height; 0.5 = dead centre); the Applications panel centres itself instead
@@ -429,7 +435,7 @@ Item {
                             // a click on the glass between the controls is not a click outside
                             MouseArea { anchors.fill: parent; acceptedButtons: Qt.AllButtons }
                             readonly property int pillH: 52             // macOS 27: a near-capsule search pill (radius = h / 2)
-                            Behavior on y { enabled: spot.vis > 0.99; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
+                            Behavior on y { enabled: spot.vis > 0.99 && !spotRoot.agentUp; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             // opens with a springy pop; dismiss: quick fade + shrink
                             property real vis: 0
                             // fully closed (fade finished, not reopening): reset to the home layout and stop search clients
@@ -581,7 +587,7 @@ Item {
                                                 return;
                                             }
                                             // keys typed while an Apps / Clipboard / Emoji panel takes over (before its field has focus) move along
-                                            if (uiCtx.spFull && text !== "") { var mv = text; text = ""; spot.curInput.text += mv; return; }
+                                            if (uiCtx.spFull && text !== "") { var mv = text; text = ""; spot.curInput.insert(spot.curInput.length, mv); return; }
                                             if (!uiCtx.spFull) { uiCtx.spQuery = text; uiCtx.spSel = 0; uiCtx.armed = ""; if (/^(file|find)\s+/i.test(text)) { var fq0 = text.replace(/^(file|find)\s+/i, "").trim(); if (fq0 === "") barCtx.loadRecents(); else barCtx.updateFileSearch(fq0); } } }
                                         Keys.onPressed: event => {
                                             // Tab, or Right with the caret at the end, takes the inline completion's name into the field
@@ -1771,6 +1777,16 @@ Item {
                                     color: spotRoot.hintInk
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                 }
+                            }
+
+                            // ── Shell AI conversation: grows out of the pill around the pill's own centre ──
+                            SpotlightAgentPanel {
+                                id: agentPanel
+                                barCtx: spotRoot.barCtx; uiCtx: spotRoot.uiCtx; panelPalCtx: spotRoot.panelPalCtx; gx: spg
+                                open: uiCtx.spMode === "ask"
+                                screenW: spotRoot.width / barCtx.barPopupScale; screenH: spotRoot.height / barCtx.barPopupScale
+                                x: (spot.width - width) / 2
+                                y: open ? 0 : (spot.pillH - height) / 2
                             }
 
                             // ── footer: the key hints of what is on screen (macOS Spotlight shows them under the field) ──

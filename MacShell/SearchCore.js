@@ -41,6 +41,95 @@ function searchApps(index, q, usage) {
     return rankHits(hits);
 }
 
+// ── what an app is for: "open image viewer" / "öffne den Bildbetrachter" ──
+// Phrases are compared lowercased without separators ("Bilder-Viewer" → "bilderviewer"). `own` is MacShell's app for the
+// kind and `ownRe` the names that mean exactly that app; `mime` asks the user's xdg default, `cat` the installed apps.
+var APP_ROLES = [
+    { re: /^(?:macshell|macos|mac|system|desktop)?(?:settings|preferences|einstellung(?:en)?|systemsteuerung|controlpanel)$/, settings: true },
+    { re: /^(?:images?|pictures?|pics?|photos?|fotos?|bild(?:er)?|grafik)(?:viewer|betrachter|anzeiger?|anzeigeprogramm|programm|vorschau|preview|app)$/,
+      own: "macshell-preview", ownRe: /^(?:vorschau|preview|(?:mac|macshell)(?:preview|vorschau))$/, mime: "image/png", cat: ["Viewer"], also: "Graphics" },
+    { re: /^(?:(?:plain)?te?xt|notiz(?:en)?|notes?)?(?:editor|bearbeitung|verarbeiter|programm)$/,
+      own: "macshell-text", ownRe: /^(?:textedit|(?:mac|macshell)text(?:edit|editor)?|notiz(?:en)?editor)$/, mime: "text/plain", cat: ["TextEditor"] },
+    { re: /^(?:code|quellcode|programmier)editor$|^(?:ide|entwicklungsumgebung)$/, cat: ["IDE"] },
+    { re: /^(?:web|internet)?browser$|^internet$/, mime: "x-scheme-handler/https", cat: ["WebBrowser"] },
+    { re: /^(?:files?|datei(?:en)?|ordner|folder)(?:manager|browser|explorer|verwaltung|verwalter)?$|^(?:finder|explorer)$/, mime: "inode/directory", cat: ["FileManager"] },
+    { re: /^terminal(?:emulator|programm)?$|^(?:konsole|console|kommandozeile|eingabeaufforderung|commandline)$/, mime: "x-scheme-handler/terminal", cat: ["TerminalEmulator"] },
+    { re: /^(?:videos?|filme?|movies?|media|medien)(?:player|viewer|betrachter|wiedergabe|programm)$/, mime: "video/mp4", cat: ["Player"], also: "AudioVideo" },
+    { re: /^(?:musik|music|audio|mp3)(?:player|wiedergabe|programm|app)$/, mime: "audio/mpeg", cat: ["Music", "Player"], also: "Audio" },
+    { re: /^e?mails?(?:client|programm|app)?$/, mime: "x-scheme-handler/mailto", cat: ["Email"] },
+    { re: /^pdfs?(?:viewer|reader|betrachter|leser|anzeiger?|programm)$/, mime: "application/pdf" },
+    { re: /^(?:taschen)?rechner$|^calculator$/, cat: ["Calculator"] },
+    { re: /^(?:kalender|calendar)(?:app|programm)?$/, mime: "text/calendar", cat: ["Calendar"] },
+    { re: /^(?:bild(?:er)?|foto)(?:bearbeitung(?:sprogramm)?|editor)$|^(?:image|photo|picture)editor$/, cat: ["RasterGraphics"] },
+    { re: /^(?:system|task|aktivitäts|activity|prozess|process)(?:monitor|manager|überwachung|anzeige)$/, cat: ["Monitor"] },
+    { re: /^(?:archiv|archive|zip)(?:manager|programm|verwaltung)$/, mime: "application/zip", cat: ["Archiving"] }
+];
+var ROLE_LEAD = /^(?:(?:the|my|an?|den|die|das|dem|eine[nmr]?|ein|meine[nmr]?|mein)\s+)+/;
+var ROLE_TAIL = /[\s-]+(?:app|anwendung|application)$/;
+var ROLE_SEP = /[\s\-_.]+/g;
+
+function appRole(name) {
+    var s = String(name || "").trim().toLowerCase().replace(ROLE_LEAD, "").replace(ROLE_TAIL, "").replace(ROLE_SEP, "");
+    for (var i = 0; i < APP_ROLES.length; i++) {
+        var r = APP_ROLES[i], named = !!r.ownRe && r.ownRe.test(s);
+        if (named || r.re.test(s)) return { role: r, named: named };
+    }
+    return null;
+}
+
+// The mime types whose xdg defaults resolveApp() wants, keyed the same way in its `defaults` ({ mime: desktop id }).
+function roleMimes() {
+    return APP_ROLES.filter(function (r) { return !!r.mime; }).map(function (r) { return r.mime; });
+}
+
+// The installed app a spoken name or kind of app means: a desktop entry of the index, "settings" for MacShell's own
+// Settings window, or null.
+function resolveApp(index, name, usage, defaults) {
+    var hit = appRole(name), i;
+    if (hit) {
+        var r = hit.role;
+        if (r.settings) return "settings";
+        var byId = {}, exact = null, said = String(name).trim().toLowerCase();
+        for (i = 0; i < index.length; i++) {
+            byId[index[i].e.id] = index[i].e;
+            if (!exact && index[i].n === said) exact = index[i].e;
+        }
+        var def = (r.mime && defaults && byId[defaults[r.mime]]) || null, own = (r.own && byId[r.own]) || null;
+        var pick = hit.named ? own || exact || def : own ? def || own : exact || def;
+        if (pick) return pick;
+        for (var c = 0; r.cat && c < r.cat.length; c++) {
+            var best = null;
+            for (i = 0; i < index.length; i++) {
+                var e = index[i].e, cats = e.categories || [];
+                if (cats.indexOf(r.cat[c]) < 0 || (r.also && cats.indexOf(r.also) < 0)) continue;
+                if (!best || (usage[e.id] || 0) > (usage[best.id] || 0)) best = e;
+            }
+            if (best) return best;
+        }
+    }
+    return searchApps(index, name, usage)[0] || null;
+}
+
+// "Bildbetrachter öffnen", "Öffne …", "kannst du … öffnen?": the kind of app asked for, or "". Free names are not taken
+// here (the strict fast path and the model decide about those), so a wrong guess cannot start anything.
+var ASK_LEAD = /^(?:(?:bitte|please|kannst\s+du|könntest\s+du|can\s+you|could\s+you)\s+)+/i;
+var ASK_TAIL = /(?:\s+(?:bitte|please))?[\s.!?]*$/i;
+var OPEN_ASKS = [
+    /^(?:öffne|oeffne|starte?|open|launch)\s+(?:(?:mir|mal|bitte|up)\s+)*(.+)$/i,
+    /^mache?\s+(?:(?:mir|mal|bitte)\s+)*(.+?)\s+auf$/i,
+    /^(?:mir\s+)?(.+?)\s+(?:öffnen|starten|aufmachen)$/i
+];
+function roleRequest(q) {
+    var s = String(q || "").trim();
+    if (s.length > 80) return "";
+    s = s.replace(ASK_LEAD, "").replace(ASK_TAIL, "");
+    for (var i = 0; i < OPEN_ASKS.length; i++) {
+        var m = OPEN_ASKS[i].exec(s);
+        if (m) return appRole(m[1]) ? m[1] : "";
+    }
+    return "";
+}
+
 // Scores are small bounded integers, so a broad query that matches hundreds of apps is
 // ordered by bucketing instead of an O(n log n) sort. Buckets keep insertion order inside a
 // score, which is exactly the stable order the old sort produced.

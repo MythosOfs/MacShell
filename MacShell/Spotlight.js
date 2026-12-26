@@ -565,3 +565,18 @@ function actionsFor(it, env) {
     }
     return out;
 }
+
+// A Shell AI answer as plain-text blocks for the conversation view: fenced code apart from prose, and the Markdown marks
+// that would show literally (**bold**, # heading, - item) turned into plain typography. An open fence (still streaming)
+// already counts as code.
+function answerBlocks(text) {
+    var out = [];
+    String(text || "").replace(/\r/g, "").split(/^[ \t]*```/m).forEach(function (part, i) {
+        var code = i % 2 === 1;
+        var body = code ? part.replace(/^[\w+#.-]*[ \t]*(?:\n|$)/, "").replace(/(?:```)?\s*$/, "")
+            : part.replace(/^#{1,6}[ \t]+/gm, "").replace(/^([ \t]*)[-*][ \t]+/gm, "$1\u2022 ")
+                  .replace(/\*\*([^*\n]+)\*\*/g, "$1").replace(/`([^`\n]+)`/g, "$1").trim();
+        if (body !== "") out.push({ code: code, text: body });
+    });
+    return out;
+}

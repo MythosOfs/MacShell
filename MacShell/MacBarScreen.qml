@@ -473,7 +473,7 @@ Scope {
                     }
 
                     // Spotlight state
-                    property string spMode: "home"          // home | apps | files | actions | clip | emoji (hot words: "apps ", "clip ", …)
+                    property string spMode: "home"          // home | apps | files | actions | clip | emoji (hot words: "apps ", "clip ", …) | ask (the Shell AI conversation)
                     property string spQuery: ""
                     property int spSel: 0
                     property var spExpanded: ({})
@@ -484,7 +484,7 @@ Scope {
                     property int emCat: 0                   // emoji category tab (0 = recents)
                     property bool spHover: false            // spSel was just changed by the pointer, so lists must not scroll to it
                     readonly property int emCols: 12
-                    readonly property bool spFull: spMode === "apps" || spMode === "clip" || spMode === "emoji"
+                    readonly property bool spFull: spMode === "apps" || spMode === "clip" || spMode === "emoji" || spMode === "ask"
                     // macOS 27 scope chips over the results (all | apps | files | settings | actions); a typed "file " prefix counts as Files
                     property string spScope: "all"
                     readonly property var spScopes: ["all", "apps", "files", "semantic", "settings", "actions"]
@@ -636,6 +636,8 @@ Scope {
                     function spCloseActions() { spActionOpen = false; spActionTarget = null; spActionSel = 0; spActionArmed = ""; }
                     // "ask": the search field with "? " typed; "voice": the microphone, then the spoken question is asked
                     function spAsk(want) {
+                        if (want === "ask" && barRef.spotContent.chat && barRef.spotContent.chat.count > 0 && spMode !== "ask") spSetMode("ask");      // back to the conversation
+                        if (spMode === "ask" && want === "ask") { var open = ui.spotPanel(); if (open) open.focusSearch(); return; }
                         if (spMode !== "home") spSetMode("home");
                         spScope = "all";
                         var su = ui.spotPanel();
@@ -646,6 +648,30 @@ Scope {
                             panel.setSearch("? " + text);
                             barRef.spotContent.ask(barRef.spotContent.question(spQuery), "");
                         });
+                    }
+                    // the conversation: Return sends (an empty field confirms a pending close), Shift+Return stays a line break
+                    function spAskSend() {
+                        var su = ui.spotPanel(), text = su ? su.takeAgentText() : "", content = barRef.spotContent;
+                        if (text === "") { if (content.confirming) content.confirmClose(); }
+                        else if (content.aiEnabled) content.ask(content.question(text), content.contextMode(text));
+                        else { pop = ""; barRef.openSettings("spotlight"); }
+                    }
+                    function spNewChat() { barRef.spotContent.newChat(); spSetMode("home"); }
+                    function spAskKey(ev) {
+                        var k = ev.key, ctrl = ev.modifiers & Qt.ControlModifier, su = ui.spotPanel();
+                        if (k === Qt.Key_Escape) {
+                            if (barRef.spotContent.asking || barRef.spotContent.confirming) barRef.spotContent.cancelAsk();
+                            else pop = "";
+                        }
+                        else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !(ev.modifiers & Qt.ShiftModifier)) { if (!ev.isAutoRepeat) spAskSend(); }
+                        else if (ctrl && k === Qt.Key_N) spNewChat();
+                        else if (su && (k === Qt.Key_PageUp || k === Qt.Key_PageDown)) su.scrollAgent(k === Qt.Key_PageUp ? -1 : 1);
+                        else return;
+                        ev.accepted = true;
+                    }
+                    Connections {
+                        target: barRef.spotContent
+                        function onAsked() { if (ui.pop === "spot" && ui.spMode !== "ask") ui.spSetMode("ask"); }
                     }
                     function spToggleActions() { if (spActionOpen) spCloseActions(); else spOpenActions(); }
                     function spMoveAction(d) {
@@ -682,6 +708,7 @@ Scope {
                             else if (k === Qt.Key_Tab || k === Qt.Key_Backtab) { spCloseActions(); ev.accepted = true; }
                             return;
                         }
+                        if (spMode === "ask") { spAskKey(ev); return; }
                         if (k === Qt.Key_Escape) { spEscape(); ev.accepted = true; }
                         else if ((ev.modifiers & Qt.ControlModifier) && k === Qt.Key_K) { spOpenActions(); ev.accepted = true; }
                         else if (k === Qt.Key_Tab && !spFull && spResults.length > 0) { spOpenActions(); ev.accepted = true; }

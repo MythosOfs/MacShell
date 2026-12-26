@@ -2623,6 +2623,9 @@ Scope {
     // Stand-ins until the services load: readers see a closed, empty Spotlight; calls that need the real one load it first
     QtObject {
         id: spotContentStub
+        signal asked()
+        readonly property var chat: null
+        readonly property bool confirming: false
         readonly property bool panelOpen: false
         readonly property bool asking: false
         readonly property string streamBodyText: ""
@@ -2988,6 +2991,8 @@ Scope {
     function searchApps(q) {
         return SearchCore.searchApps(appSearchIndex, q, appUsage);
     }
+    // an entry, "settings" or null; `defaults` are the xdg default apps by mime type
+    function resolveApp(name, defaults) { return SearchCore.resolveApp(appSearchIndex, name, appUsage, defaults); }
     // category chip labels of the Applications panel (Suggestions is the home view itself, not a category)
     readonly property var appCatNames: appSections.slice(1).map(function (s) { return s.name; })
     function launchApp(e) {
