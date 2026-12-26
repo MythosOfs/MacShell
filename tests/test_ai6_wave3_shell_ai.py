@@ -277,12 +277,16 @@ class TinyCacheAndSSETests(unittest.TestCase):
         gate = ai_core.CancelGate()
         gate.event.set()
         a, b = socket.socketpair()
+        timed_out = False
         try:
             guard = core.stream_guard(a, gate.event, time.monotonic() + 2.5)
             t0 = time.monotonic()
             a.settimeout(2.0)
             try:
                 data = a.recv(16)
+            except TimeoutError:
+                timed_out = True
+                data = b""
             except OSError:
                 data = b""
             elapsed = time.monotonic() - t0
@@ -291,6 +295,7 @@ class TinyCacheAndSSETests(unittest.TestCase):
             a.close()
             b.close()
         self.assertEqual(data, b"")
+        self.assertFalse(timed_out, "pre-set cancel blocked until the socket timeout instead of aborting")
         if STRICT_TIMING:
             self.assertLess(elapsed, 0.1, f"pre-set cancel did not abort guard ({elapsed * 1000:.1f} ms)")
 

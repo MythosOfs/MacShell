@@ -503,8 +503,13 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             bin_dir = Path(d) / "bin"
             bin_dir.mkdir()
+            started_marker = Path(d) / "pactl-started"
+            gate = Path(d) / "pactl-release"
             pactl = bin_dir / "pactl"
-            pactl.write_text("#!/bin/sh\nsleep 0.8\necho fake-monitor\n", encoding="utf-8")
+            pactl.write_text(
+                f"#!/bin/sh\n: > '{started_marker}'\nwhile [ ! -f '{gate}' ]; do /bin/sleep 0.02; done\necho fake-monitor\n",
+                encoding="utf-8",
+            )
             pactl.chmod(0o755)
             fake_bin = Path(d) / "transcribe-cli"
             fake_bin.write_text("#!/bin/sh\necho 'text: Hallo'\n", encoding="utf-8")
@@ -518,23 +523,34 @@ class DaemonSafetyAndPushTests(unittest.TestCase):
             }, idle=10.0)
             try:
                 result = {}
-                th = threading.Thread(
-                    target=lambda: result.setdefault("start", _socket_request(sock, {"cmd": "start", "source": "system"}, 8.0)),
-                    daemon=True,
-                )
+                start_done = threading.Event()
+
+                def start_request():
+                    try:
+                        result.setdefault("start", _socket_request(sock, {"cmd": "start", "source": "system"}, 8.0))
+                    finally:
+                        start_done.set()
+
+                th = threading.Thread(target=start_request, daemon=True)
                 th.start()
-                time.sleep(0.15)
+                deadline = time.monotonic() + 5.0
+                while not started_marker.exists() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(started_marker.exists(), "slow start never reached pactl")
                 t0 = time.monotonic()
                 st = _socket_request(sock, {"cmd": "status"}, 2.0)
                 elapsed = time.monotonic() - t0
                 self.assertTrue(st["ok"])
+                self.assertFalse(start_done.is_set(), "status was serialized behind the still-blocked start")
                 if STRICT_TIMING:
                     self.assertLess(elapsed, 0.6, "status was serialized behind a slow start")
+                gate.write_text("release", encoding="utf-8")
                 th.join(timeout=6.0)
                 self.assertIn("start", result)
                 _socket_request(sock, {"cmd": "shutdown"}, 2.0)
                 proc.wait(timeout=4.0)
             finally:
+                gate.write_text("release", encoding="utf-8")
                 if proc.poll() is None:
                     proc.kill()
                     proc.wait(3.0)

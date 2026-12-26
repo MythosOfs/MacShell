@@ -268,6 +268,7 @@ class LineReaderReadExactTests(unittest.TestCase):
             reader.read_exact(b, 16, read_timeout=0.05)
         elapsed = time.monotonic() - t0
         self.assertGreaterEqual(elapsed, 0.03)
+        self.assertLess(elapsed, 1.5, "read_timeout was ignored; socket used its 3 s default timeout")
         if STRICT_TIMING:
             self.assertLess(elapsed, 0.5)
         self.assertEqual(b.gettimeout(), 3.0)
