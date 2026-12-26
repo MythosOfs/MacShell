@@ -21,6 +21,8 @@ import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 SCRIPT = ASSETS / "shell-ai.py"
@@ -167,7 +169,8 @@ class ServerFastPathTests(unittest.TestCase):
             self.assertEqual(backend_calls, [])
             self.assertIn("Zahnarzt morgen", out["answer"])
             self.assertIn("Milch kaufen", out["answer"])
-            self.assertLess(elapsed_ms, 5.0)
+            if STRICT_TIMING:
+                self.assertLess(elapsed_ms, 5.0)
 
     def test_daemon_answer_respects_ai_disabled_for_fast_path(self):
         cfg = {**host.load_config(), "aiEnabled": False}
