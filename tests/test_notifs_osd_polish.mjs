@@ -30,6 +30,12 @@ function scoped(name, state) {
     const s = spec(name);
     return new Function("root", `with (root) { return function ${name}(${s.params.join(",")}) {${s.body}}; }`)(state);
 }
+// backend code calls its own notifDecAppCount directly; do not fake it on the root context
+function backendFn(name, ...extra) {
+    const s = spec(name), dec = spec("notifDecAppCount");
+    const helper = `function notifDecAppCount(${dec.params.join(",")}) {${dec.body}}`;
+    return new Function(...s.params, ...extra, `${helper}\n${s.body}`);
+}
 function makeListModel(rows) {
     return {
         rows,
@@ -92,8 +98,7 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
 
 // deleting a card lowers unread and only its app badge, unless the caller handles unread itself
 {
-    const del = fn("notifDelete", "root", "notifHist");
-    const dec = fn("notifDecAppCount", "root");
+    const del = backendFn("notifDelete", "root", "notifHist");
     const hist = makeListModel([
         { nid: 5, app: "Chat", urgency: 1, actionsJson: "[]", hasReply: false, replyPlaceholder: "" },
         { nid: 4, app: "Mail", urgency: 1, actionsJson: "[]", hasReply: false, replyPlaceholder: "" },
@@ -107,7 +112,6 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
         notifIndex: idxOf,
         notifToastRemove(id) { removedToasts.push(id); },
         notifClearReply(id) { cleared.push(id); },
-        notifDecAppCount(app) { dec(app, root); },
         notifRefreshSummaries() { refreshed++; },
     };
     del(5, undefined, root, hist);
@@ -131,7 +135,6 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
     const root2 = {
         notifUnread: 1, notifAppCounts: { chat: 1 }, notifRefs: {},
         notifIndex: idxOf, notifToastRemove() {}, notifClearReply() {},
-        notifDecAppCount(app) { dec(app, root2); },
         notifRefreshSummaries() {},
     };
     del(6, false, root2, hist2);
@@ -142,8 +145,7 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
 
 // an app withdrawing its notification (CloseRequested) removes its center card and unread count
 {
-    const closed = fn("notifHandleClosed", "root", "notifHist", "NotificationCloseReason");
-    const dec = fn("notifDecAppCount", "root");
+    const closed = backendFn("notifHandleClosed", "root", "notifHist", "NotificationCloseReason");
     const hist = makeListModel([
         { nid: 10, app: "Chat", urgency: 1, actionsJson: "[{\"id\":\"a\",\"text\":\"A\"}]", hasReply: true, replyPlaceholder: "Reply" },
         { nid: 9, app: "Mail", urgency: 1, actionsJson: "[]", hasReply: false, replyPlaceholder: "" },
@@ -157,7 +159,6 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
         notifToastRemove(id) { toasts.push(id); },
         notifClearReply(id) { cleared.push(id); },
         notifForget(id) { forgotten.push(id); },
-        notifDecAppCount(app) { dec(app, root); },
         notifRefreshSummaries() { refreshed++; },
     };
     const CloseReason = { CloseRequested: 2 };
@@ -179,7 +180,7 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
     const root2 = {
         notifUnread: 1, notifAppCounts: { chat: 1 }, notifRefs: { 11: {} },
         notifIndex: idxOf, notifToastRemove() {}, notifClearReply() {}, notifForget() { assert.fail("expiry keeps the card"); },
-        notifDecAppCount() { assert.fail("expiry does not change app counts"); }, notifRefreshSummaries() {},
+        notifRefreshSummaries() {},
     };
     root2.notifCloseReason = 1;
     closed(11, root2, hist2, CloseReason);
@@ -192,16 +193,14 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
 // regression: a focused app's cleared badge stays cleared when another app's card is withdrawn/deleted/dismissed
 {
     const clear = fn("clearNotifAppBadge", "root", "notifHist");
-    const dec = fn("notifDecAppCount", "root");
-    const del = fn("notifDelete", "root", "notifHist");
-    const closed = fn("notifHandleClosed", "root", "notifHist", "NotificationCloseReason");
+    const del = backendFn("notifDelete", "root", "notifHist");
+    const closed = backendFn("notifHandleClosed", "root", "notifHist", "NotificationCloseReason");
     const recompute = fn("recomputeNotifAppCounts", "root", "notifHist");
     const CloseReason = { CloseRequested: 2 };
     const mkRoot = (hist, counts, unread) => {
         const root = {
             notifUnread: unread, notifAppCounts: counts, notifRefs: {},
             notifIndex: idxOf, notifToastRemove() {}, notifClearReply() {}, notifForget() {}, notifRefreshSummaries() {},
-            notifDecAppCount(app) { dec(app, root); },
             recomputeNotifAppCounts() { recompute(root, hist); },
         };
         return root;
@@ -295,6 +294,8 @@ const NotifAiLogic = vm.runInNewContext(aiSrc + "\n({ summaryTargets, targetKey,
 
 // the forwarded delete keeps the caller-owned-unread flag all the way to the backend
 assert.match(macBarRaw, /function notifDelete\(id, adjustUnread\) \{ var b = root\.hubBackend\(\); return b \? b\.notifDelete\(id, adjustUnread\) : undefined; \}/);
+assert.match(macBarRaw, /function notifDecAppCount\(app\) \{ var b = root\.hubBackend\(\); return b \? b\.notifDecAppCount\(app\) : undefined; \}/, "MacBar forwards the decrement helper");
+assert.ok(!read("MacShell/MacBarHubBackend.qml").includes("barCtx.notifDecAppCount"), "backend must call its own decrement helper, not a missing barCtx forwarder");
 assert.ok(!read("MacShell/ShellMain.qml").includes("macBar.recomputeNotifAppCounts"), "IPC dismiss must not recount other apps' badges");
 
 console.log("test_notifs_osd_polish: ok");

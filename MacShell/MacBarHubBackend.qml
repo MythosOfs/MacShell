@@ -1402,7 +1402,7 @@ Scope {
                 barCtx.lazyIds.notifHist.remove(j);
                 if (wasUnread) {
                     barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
-                    if (wasCounted && typeof barCtx.notifDecAppCount === "function") barCtx.notifDecAppCount(rec.app);
+                    if (wasCounted) notifDecAppCount(rec.app);
                 }
                 if (typeof barCtx.notifForget === "function") barCtx.notifForget(id);
             } else {
@@ -1445,7 +1445,7 @@ Scope {
             var wasUnread = i < barCtx.notifUnread, wasCounted = wasUnread && rec.badgeCounted !== false;
             barCtx.lazyIds.notifHist.remove(i);
             if (wasUnread) {
-                if (wasCounted && typeof barCtx.notifDecAppCount === "function") barCtx.notifDecAppCount(rec.app);
+                if (wasCounted) notifDecAppCount(rec.app);
                 if (adjust) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
             }
         }

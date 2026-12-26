@@ -3783,6 +3783,7 @@ Scope {
     property int notifUnread: 0
     property var notifAppCounts: ({})
     function recomputeNotifAppCounts() { var b = root.hubBackend(); return b ? b.recomputeNotifAppCounts() : undefined; }
+    function notifDecAppCount(app) { var b = root.hubBackend(); return b ? b.notifDecAppCount(app) : undefined; }
     property bool notifGrouped: true
     property var notifExpandedApps: ({})
     property bool sidebarWidgets: true       // clicking clock opens combined Notification Center + Widgets Sidebar
