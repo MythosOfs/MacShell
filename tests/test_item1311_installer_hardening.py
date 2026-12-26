@@ -29,6 +29,78 @@ def write_exec(path, body):
     path.write_text(body, encoding="utf-8")
     path.chmod(0o755)
 
+# Minimal rsync subset for deterministic tests: -a copies, --delete removes non-excluded extras, --exclude patterns
+# follow rsync's top-level (/name) vs any-component (*.bak*) matching.
+RSYNC_STUB = r"""#!/usr/bin/env python3
+import fnmatch
+import os
+import shutil
+import sys
+
+delete = False
+excludes = []
+paths = []
+for arg in sys.argv[1:]:
+    if arg == "--delete":
+        delete = True
+    elif arg.startswith("--exclude="):
+        excludes.append(arg.split("=", 1)[1])
+    elif arg.startswith("-"):
+        continue
+    else:
+        paths.append(arg)
+src, dst = paths[-2], paths[-1]
+
+
+def excluded(rel):
+    parts = [p for p in rel.split("/") if p]
+    for pat in excludes:
+        if pat.startswith("/"):
+            if parts and fnmatch.fnmatch(parts[0], pat[1:]):
+                return True
+        elif any(fnmatch.fnmatch(part, pat) for part in parts):
+            return True
+    return False
+
+
+os.makedirs(dst, exist_ok=True)
+seen = set()
+for base, dirs, files in os.walk(src):
+    rel_base = os.path.relpath(base, src)
+    if rel_base == ".":
+        rel_base = ""
+    dirs[:] = [d for d in dirs if not excluded(os.path.join(rel_base, d))]
+    for name in dirs:
+        rel = os.path.join(rel_base, name)
+        os.makedirs(os.path.join(dst, rel), exist_ok=True)
+        seen.add(rel)
+    for name in files:
+        rel = os.path.join(rel_base, name)
+        if excluded(rel):
+            continue
+        os.makedirs(os.path.dirname(os.path.join(dst, rel)) or dst, exist_ok=True)
+        shutil.copy2(os.path.join(src, rel), os.path.join(dst, rel))
+        seen.add(rel)
+
+if delete:
+    for base, dirs, files in os.walk(dst, topdown=False):
+        rel_base = os.path.relpath(base, dst)
+        if rel_base == ".":
+            rel_base = ""
+        for name in files:
+            rel = os.path.join(rel_base, name)
+            if rel not in seen and not excluded(rel):
+                os.unlink(os.path.join(dst, rel))
+        for name in dirs:
+            rel = os.path.join(rel_base, name)
+            path = os.path.join(dst, rel)
+            if rel not in seen and not excluded(rel):
+                try:
+                    os.rmdir(path)
+                except OSError:
+                    pass
+"""
+
 
 class TempSandbox(unittest.TestCase):
     def setUp(self):
@@ -104,7 +176,7 @@ echo "leftovers=$(find "$SB" -maxdepth 1 \( -name '*.new.*' -o -name '*.macshell
     def test_sync_files_rsync_success_swaps_and_preserves_excluded_shared(self):
         r = self.run_lib(
             r'''
-DEST="$SB/dest"; mkdir -p "$DEST/shared"; printf 'old\n' > "$DEST/shell.qml"; printf 'live\n' > "$DEST/shared/mod.qml"
+DEST="$SB/dest"; mkdir -p "$DEST/shared"; printf 'old-long\n' > "$DEST/shell.qml"; printf 'live-old\n' > "$DEST/shared/mod.qml"
 SRC="$SB/src"; mkdir -p "$SRC"; printf 'new\n' > "$SRC/shell.qml"; printf 'gone\n' > "$DEST/old.qml"
 sync_files "$SRC" "$DEST" "$NAME" shared; rc=$?
 echo "rc=$rc"
@@ -113,9 +185,7 @@ echo "shared=$(cat "$DEST/shared/mod.qml")"
 echo "old=$(cat "$DEST/old.qml" 2>/dev/null || echo gone)"
 echo "leftovers=$(find "$SB" -maxdepth 1 \( -name '*.new.*' -o -name '*.macshell-old.*' \) | wc -l)"
 ''',
-            stubs={
-                "rsync": '#!/bin/sh\nfor a in "$@"; do prev="$cur"; cur="$a"; done\ncp -a "$prev/." "$cur/"\n'
-            },
+            stubs={"rsync": RSYNC_STUB},
         )
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertIn("rc=0", r.stdout)
@@ -123,6 +193,76 @@ echo "leftovers=$(find "$SB" -maxdepth 1 \( -name '*.new.*' -o -name '*.macshell
         self.assertIn("shared=live", r.stdout)
         self.assertIn("old=gone", r.stdout)
         self.assertIn("leftovers=0", r.stdout)
+
+    def test_sync_files_rsync_updates_live_root_in_place(self):
+        r = self.run_lib(
+            r'''
+DEST="$SB/dest"; mkdir -p "$DEST"; printf 'old-long\n' > "$DEST/shell.qml"; printf 'old\n' > "$DEST/old.qml"
+SRC="$SB/src"; mkdir -p "$SRC"; printf 'new\n' > "$SRC/shell.qml"
+before=$(stat -c %i "$DEST")
+sync_files "$SRC" "$DEST" "$NAME"; rc=$?
+after=$(stat -c %i "$DEST")
+echo "rc=$rc"
+echo "inode_unchanged=$([ "$before" = "$after" ] && echo yes || echo no)"
+echo "shell=$(cat "$DEST/shell.qml")"
+echo "old=$(cat "$DEST/old.qml" 2>/dev/null || echo gone)"
+''',
+            stubs={"rsync": RSYNC_STUB},
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rc=0", r.stdout)
+        self.assertIn("inode_unchanged=yes", r.stdout)
+        self.assertIn("shell=new", r.stdout)
+        self.assertIn("old=gone", r.stdout)
+
+    def test_sync_shared_rsync_updates_live_root_in_place(self):
+        r = self.run_lib(
+            r'''
+DEST="$SB/dest"; mkdir -p "$DEST/shared"; printf 'old-long\n' > "$DEST/shared/mod.qml"
+SRC="$SB/src/MacShell"; mkdir -p "$SRC" "$SB/src/shared"; printf 'new\n' > "$SB/src/shared/mod.qml"
+before=$(stat -c %i "$DEST/shared")
+sync_shared "$SRC" "$DEST"; rc=$?
+after=$(stat -c %i "$DEST/shared")
+echo "rc=$rc"
+echo "inode_unchanged=$([ "$before" = "$after" ] && echo yes || echo no)"
+echo "mod=$(cat "$DEST/shared/mod.qml")"
+''',
+            stubs={"rsync": RSYNC_STUB},
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rc=0", r.stdout)
+        self.assertIn("inode_unchanged=yes", r.stdout)
+        self.assertIn("mod=new", r.stdout)
+
+    def test_sync_files_rsync_preserves_user_bak_and_pycache_files(self):
+        r = self.run_lib(
+            r'''
+DEST="$SB/dest"; mkdir -p "$DEST/nested" "$DEST/__pycache__"
+printf 'old-long\n' > "$DEST/shell.qml"; printf 'gone\n' > "$DEST/old.qml"
+printf 'bak\n' > "$DEST/shell.qml.bak-mine"
+printf 'nested-bak\n' > "$DEST/nested/keep.bak"
+printf 'bytecode\n' > "$DEST/__pycache__/mod.pyc"
+printf 'old-pyc\n' > "$DEST/old.pyc"
+SRC="$SB/src"; mkdir -p "$SRC"; printf 'new\n' > "$SRC/shell.qml"
+sync_files "$SRC" "$DEST" "$NAME"; rc=$?
+echo "rc=$rc"
+echo "shell=$(cat "$DEST/shell.qml")"
+echo "old=$(cat "$DEST/old.qml" 2>/dev/null || echo gone)"
+echo "bak=$(cat "$DEST/shell.qml.bak-mine" 2>/dev/null || echo missing)"
+echo "nested=$(cat "$DEST/nested/keep.bak" 2>/dev/null || echo missing)"
+echo "pycache=$(cat "$DEST/__pycache__/mod.pyc" 2>/dev/null || echo missing)"
+echo "pyc=$(cat "$DEST/old.pyc" 2>/dev/null || echo missing)"
+''',
+            stubs={"rsync": RSYNC_STUB},
+        )
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertIn("rc=0", r.stdout)
+        self.assertIn("shell=new", r.stdout)
+        self.assertIn("old=gone", r.stdout)
+        self.assertIn("bak=bak", r.stdout)
+        self.assertIn("nested=nested-bak", r.stdout)
+        self.assertIn("pycache=bytecode", r.stdout)
+        self.assertIn("pyc=old-pyc", r.stdout)
 
     def test_backup_current_never_leaves_a_partial_backup(self):
         r = self.run_lib(

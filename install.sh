@@ -1968,35 +1968,35 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
     shift 2
     local excludes=("$@")
     mkdir -p "$(dirname "$dest")"
-    # Build the complete tree next to the live folder, then swap it in with one rename. Emptying or rsyncing into the
-    # live config let an interrupted install/update leave a half-copied folder for Quickshell to reload (BUG-044).
+    # Build the complete tree next to the live folder first, so a failed copy never touches the installed config.
     stage=$(mktemp -d "$dest.new.XXXXXX") || return 1
+    local args=() targs=()
+    for e in "${excludes[@]}"; do args+=("--exclude=/$e"); targs+=("--exclude=./$e"); done
+    args+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
+    targs+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
     if have rsync; then
-        local args=()
-        for e in "${excludes[@]}"; do args+=("--exclude=/$e"); done
-        args+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
-        if ! rsync -a --delay-updates "${args[@]}" "$qml_root"/ "$stage"/; then
+        if ! rsync -a "${args[@]}" "$qml_root"/ "$stage"/; then
             rm -rf "$stage"; warn "could not copy $qml_root"; return 1
         fi
+        if [ -d "$dest" ]; then
+            # Update a live directory in place (rsync --delay-updates swaps files, not the watched root folder):
+            # replacing the root inode made a running Quickshell miss the reload and stay on the old version.
+            if ! rsync -a --delete --delay-updates "${args[@]}" "$stage"/ "$dest"/; then
+                rm -rf "$stage" "$dest/.~tmp~"; warn "could not copy $qml_root"; return 1
+            fi
+            rm -rf "$stage"
+            return 0
+        fi
     else
-        local targs=()
-        for e in "${excludes[@]}"; do targs+=("--exclude=./$e"); done
-        targs+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
         if ! tar -C "$qml_root" "${targs[@]}" -cf - . | tar -C "$stage" -xf -; then
             rm -rf "$stage"; warn "could not copy $qml_root"; return 1
         fi
+        # shared/ is excluded above and synced separately: carry the live copy into the staged tree, or the swap would
+        # leave the config without shared/ until sync_shared runs (the reload would hit a broken config, BUG-044)
+        if [ -d "$dest/shared" ] && [ ! -e "$stage/shared" ]; then
+            cp -a "$dest/shared" "$stage/shared" || { rm -rf "$stage"; return 1; }
+        fi
     fi
-    # shared/ is excluded above and synced separately: carry the live copy into the staged tree, or the swap would
-    # leave the config without shared/ until sync_shared runs (the reload would hit a broken config, BUG-044)
-    if [ -d "$dest/shared" ] && [ ! -e "$stage/shared" ]; then
-        cp -a "$dest/shared" "$stage/shared" || { rm -rf "$stage"; return 1; }
-    fi
-    for e in "${excludes[@]}"; do
-        case "$e" in */*|*\**|*\?*|*\[*) continue ;; esac
-        [ -e "$dest/$e" ] || [ -L "$dest/$e" ] || continue
-        if [ -e "$stage/$e" ] || [ -L "$stage/$e" ]; then continue; fi
-        cp -a "$dest/$e" "$stage/$e" || { rm -rf "$stage"; return 1; }
-    done
     swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
 }
 
@@ -2011,13 +2011,21 @@ sync_shared() { # sync_shared <component-root> <dest-config-dir>
         mkdir -p "$(dirname "$dest")"
         stage=$(mktemp -d "$(dirname "$dest")/.shared.new.XXXXXX") || return 1
         if have rsync; then
-            # --delay-updates: the staged shared/ appears in one go, then one rename swaps it in (never partial in live)
+            # --delay-updates: the staged shared/ appears in one go, then updates the live folder in place so a running
+            # Quickshell keeps its file watches on shared/ as well.
             if ! rsync -a --delay-updates "$s"/ "$stage"/; then rm -rf "$stage"; return 1; fi
         else
             # no rsync: staged copy + one rename, never "rm -rf shared" next to a running shell (BUG-213)
             if ! cp -a "$s"/. "$stage"/; then rm -rf "$stage"; return 1; fi
         fi
-        swap_tree "$stage" "$dest/shared" || { rm -rf "$stage"; return 1; }
+        if [ -d "$dest/shared" ] && have rsync; then
+            if ! rsync -a --delete --delay-updates "$stage"/ "$dest/shared"/; then
+                rm -rf "$stage" "$dest/shared/.~tmp~"; return 1
+            fi
+            rm -rf "$stage"
+        else
+            swap_tree "$stage" "$dest/shared" || { rm -rf "$stage"; return 1; }
+        fi
     else
         warn "shared/ not found next to $(basename "$root"): the config will not load"
     fi
