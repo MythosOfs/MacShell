@@ -98,12 +98,40 @@ Scope {
             var rings = null, first = !root.loaded;
             try {
                 var o = JSON.parse(text());
-                if (Array.isArray(o.alarms)) root.alarms = o.alarms.map(function (a) { return a ? Object.assign({}, a, { days: Array.isArray(a.days) ? a.days : [] }) : a; });
-                if (o.cities) root.cities = o.cities;
-                if (o.timer && !root.timerDirty) root.timer = o.timer;   // a timer started while this file loaded wins
-                if (o.sw) root.sw = o.sw;
-                if (o.recents) root.recents = root.timerDirty ? root.recents.concat(o.recents.filter(function (x) { return root.recents.indexOf(x) < 0; })).slice(0, 6) : o.recents;
-                if (o.snoozes) root.snoozes = o.snoozes;
+                var num = function (v) { return typeof v === "number" && isFinite(v); };
+                if (Array.isArray(o.alarms)) root.alarms = o.alarms.filter(function (a) {
+                    return a && typeof a === "object" && num(a.h) && num(a.m) && a.h >= 0 && a.h < 24 && a.m >= 0 && a.m < 60;
+                }).map(function (a) {
+                    return { id: typeof a.id === "string" && a.id !== "" ? a.id : root.uid(), h: Math.floor(a.h), m: Math.floor(a.m),
+                             label: typeof a.label === "string" ? a.label : "", on: a.on !== false,
+                             days: Array.isArray(a.days) ? a.days.filter(function (d) { return num(d) && d >= 0 && d <= 6 && d === Math.floor(d); }) : [] };
+                });
+                if (Array.isArray(o.cities)) {
+                    var cs = o.cities.filter(function (c) { return c && typeof c === "object" && typeof c.name === "string" && c.name !== "" && typeof c.tz === "string" && c.tz !== ""; })
+                        .map(function (c) { return { name: c.name, tz: c.tz }; });
+                    if (cs.length > 0 || o.cities.length === 0) root.cities = cs;
+                }
+                if (o.timer && !root.timerDirty) {
+                    var tm = o.timer;
+                    if (tm && typeof tm === "object" && (tm.state === "idle" || tm.state === "running" || tm.state === "paused") &&
+                        num(tm.total) && tm.total > 0 &&
+                        (tm.state === "idle" || (tm.state === "paused" ? num(tm.left) && tm.left >= 0 : num(tm.endAt) && tm.endAt > 0)))
+                        root.timer = { state: tm.state, total: tm.total, endAt: tm.state === "running" ? tm.endAt : 0,
+                                       left: num(tm.left) && tm.left >= 0 ? tm.left : tm.total,
+                                       label: typeof tm.label === "string" ? tm.label : "" };
+                }
+                if (o.sw && typeof o.sw === "object") {
+                    var rs = o.sw, srun = rs.running === true && num(rs.startAt) && rs.startAt > 0;
+                    root.sw = { running: srun, startAt: srun ? rs.startAt : 0, acc: num(rs.acc) && rs.acc >= 0 ? rs.acc : 0,
+                                laps: Array.isArray(rs.laps) ? rs.laps.filter(function (l) { return num(l) && l >= 0; }) : [] };
+                }
+                if (Array.isArray(o.recents)) {
+                    var rc = o.recents.filter(function (x) { return num(x) && x > 0; }).slice(0, 6);
+                    root.recents = root.timerDirty ? root.recents.concat(rc.filter(function (x) { return root.recents.indexOf(x) < 0; })).slice(0, 6) : rc;
+                }
+                if (Array.isArray(o.snoozes)) root.snoozes = o.snoozes.filter(function (s) {
+                    return s && typeof s === "object" && num(s.at);
+                });
                 if (first) {
                     // A restart keeps what was ringing and catches up on what came due meanwhile, as far back as a ring lasts.
                     var now = Date.now(), oldest = now - 5 * 60000;
@@ -181,7 +209,7 @@ Scope {
 
     // ── timer ──
     function startTimer(ms, label) {
-        if (ms <= 0) return;
+        if (typeof ms !== "number" || !isFinite(ms) || ms <= 0) return;
         timer = { state: "running", total: ms, endAt: Date.now() + ms, left: ms, label: label || "" };
         var r = recents.filter(function (x) { return x !== ms; }); r.unshift(ms); recents = r.slice(0, 6);
         if (!loaded) timerDirty = true;
@@ -192,9 +220,9 @@ Scope {
     function cancelTimer() { var t = Object.assign({}, timer); t.state = "idle"; t.left = t.total; timer = t; save(); }
 
     // ── stopwatch ──
-    function swStart() { sw = { running: true, startAt: Date.now(), acc: sw.acc, laps: sw.laps }; save(); }
-    function swStop() { sw = { running: false, startAt: 0, acc: sw.acc + Date.now() - sw.startAt, laps: sw.laps }; save(); }
-    function swLap() { var l = sw.laps.slice(); l.unshift(swElapsed()); sw = { running: sw.running, startAt: sw.startAt, acc: sw.acc, laps: l }; save(); }
+    function swStart() { if (sw.running) return; sw = { running: true, startAt: Date.now(), acc: sw.acc, laps: sw.laps }; save(); }
+    function swStop() { if (!sw.running) return; sw = { running: false, startAt: 0, acc: sw.acc + Date.now() - sw.startAt, laps: sw.laps }; save(); }
+    function swLap() { if (!sw.running) return; var l = sw.laps.slice(); l.unshift(swElapsed()); sw = { running: sw.running, startAt: sw.startAt, acc: sw.acc, laps: l }; save(); }
     function swReset() { sw = { running: false, startAt: 0, acc: 0, laps: [] }; save(); }
 
     // ── world clock: UTC offsets come from the system tz database (DST-correct), refreshed hourly ──
@@ -985,7 +1013,7 @@ Scope {
                 layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 1.0; shadowOpacity: 0.4; shadowVerticalOffset: 10 }
                 readonly property var ed: win.editing
                 property var days: (ed && Array.isArray(ed.days)) ? ed.days.slice() : []
-                property bool pm: ed ? ed.h >= 12 : false
+                property bool pm: ed ? ed.h >= 12 : new Date().getHours() >= 12
                 Text { x: 20; y: 16; textFormat: Text.PlainText; text: sa.ed ? I18n.tr("Edit Alarm") : I18n.tr("Add Alarm"); color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 15; font.weight: Font.DemiBold }
                 Rectangle {
                     anchors.horizontalCenter: parent.horizontalCenter
