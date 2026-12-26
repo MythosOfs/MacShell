@@ -12,7 +12,10 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+PREWARM_TIMEOUT_S = 1.0 if STRICT_TIMING else 5.0
 ASSETS = ROOT / "MacShell" / "assets"
 sys.path.insert(0, str(ASSETS))
 
@@ -36,7 +39,7 @@ class PrewarmBase(unittest.TestCase):
         self.addCleanup(p.stop)
 
     def ran(self):
-        return self.called.wait(1.0)
+        return self.called.wait(PREWARM_TIMEOUT_S)
 
     def settle(self):
         # prewarm is async: give a wrongly started thread time to show up

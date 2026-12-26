@@ -3,6 +3,10 @@ Item 1227: a second reading 2 s after the start, and nvidia-smi runs only for a 
 import unittest
 
 from macbar_rt import Sandbox
+from strict_timing import STRICT_TIMING
+
+READ_DELTA_MS = 700 if STRICT_TIMING else 2500
+SLOW_DELTA_MS = 1000 if STRICT_TIMING else 4000
 
 
 class SysmonPaceTest(unittest.TestCase):
@@ -22,9 +26,9 @@ class SysmonPaceTest(unittest.TestCase):
             }));""")
         self.assertEqual(len(out["open"]), 3, out)
         for got, want in zip(out["open"], (0, 2000, 4000)):
-            self.assertAlmostEqual(got, want, delta=700, msg=out)
+            self.assertAlmostEqual(got, want, delta=READ_DELTA_MS, msg=out)
         self.assertGreater(out["disk"], 0, "opening must refresh the disk usage too")
-        self.assertAlmostEqual(out["next"], 10000, delta=1000, msg=out)
+        self.assertAlmostEqual(out["next"], 10000, delta=SLOW_DELTA_MS, msg=out)
 
     def test_start_measures_twice_before_the_slow_pace(self):
         box = Sandbox(self)
@@ -36,8 +40,8 @@ class SysmonPaceTest(unittest.TestCase):
             bar.gamingMode = true;
             after(300, () => { bar.gamingMode = false;
                 when(() => reads.length >= 3, () => done({ gaps: [reads[1] - reads[0], reads[2] - reads[1]] }), 800); });""")
-        self.assertAlmostEqual(out["gaps"][0], 2000, delta=700, msg=out)
-        self.assertAlmostEqual(out["gaps"][1], 10000, delta=1000, msg=out)
+        self.assertAlmostEqual(out["gaps"][0], 2000, delta=READ_DELTA_MS, msg=out)
+        self.assertAlmostEqual(out["gaps"][1], 10000, delta=SLOW_DELTA_MS, msg=out)
 
     def test_nvidia_smi_follows_what_is_shown(self):
         box = Sandbox(self)

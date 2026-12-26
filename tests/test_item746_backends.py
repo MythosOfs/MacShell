@@ -19,7 +19,11 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ASSETS = Path(__file__).resolve().parents[1] / "MacShell" / "assets"
+STATUS_ANSWER_TIMEOUT_S = 1.0 if STRICT_TIMING else 5.0
+SEARCH_ANSWER_TIMEOUT_S = 1.0 if STRICT_TIMING else 5.0
 
 
 def load(name, file):
@@ -122,7 +126,7 @@ class DaemonAnswers(unittest.TestCase):       # MS2-9
         got = []
         th = threading.Thread(target=lambda: got.append(self.daemon.status()), daemon=True)
         th.start()
-        th.join(1.0)
+        th.join(STATUS_ANSWER_TIMEOUT_S)
         self.assertTrue(got, "status did not answer within a second")
         return got[0], time.monotonic() - t
 
@@ -169,7 +173,7 @@ class SearchDuringEmbeddingStart(unittest.TestCase):       # MS2-14
             box = []
             asker = threading.Thread(target=lambda: box.append(sem.embedding_url(start_local=False)), daemon=True)
             asker.start()
-            asker.join(1.0)
+            asker.join(SEARCH_ANSWER_TIMEOUT_S)
             answered = list(box)
             release.set()
             th.join(5)

@@ -26,9 +26,16 @@ import types
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 SHOT = ASSETS / "screenshot-search.py"
+
+DAEMON_START_TIMEOUT_S = 4.0 if STRICT_TIMING else 10.0
+DAEMON_STOP_TIMEOUT_S = 3.0 if STRICT_TIMING else 10.0
+DAEMON_GONE_TIMEOUT_S = 0.5 if STRICT_TIMING else 3.0
+SOCKET_SEARCH_TIMEOUT_S = 3.0 if STRICT_TIMING else 10.0
 
 
 def _load(name: str):
@@ -141,7 +148,7 @@ class IsolatedBase(unittest.TestCase):
             if stderr_path:
                 err.close()
         self.track_proc(proc)
-        deadline = time.monotonic() + 4.0
+        deadline = time.monotonic() + DAEMON_START_TIMEOUT_S
         while time.monotonic() < deadline:
             if proc.poll() is not None:
                 break
@@ -180,7 +187,7 @@ class WakePipeRaceTest(IsolatedBase):
                 _sock_call(sock, {"op": "stop"}, timeout=2.0)
             except Exception:
                 pass
-            proc.wait(timeout=3)
+            proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
             self.assertEqual(proc.returncode, 0)
             for t in workers:
                 t.join(timeout=1.0)
@@ -203,13 +210,13 @@ class DaemonSocketWatchTest(IsolatedBase):
         self.assertIsNone(proc.poll())
         os.unlink(sock)
         try:
-            proc.wait(timeout=3)
+            proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
         finally:
             if proc.poll() is None:
                 proc.kill()
                 proc.wait(timeout=2)
         self.assertEqual(proc.returncode, 0)
-        self.assertTrue(_wait_gone(sock, timeout=0.5))
+        self.assertTrue(_wait_gone(sock, timeout=DAEMON_GONE_TIMEOUT_S))
 
     def test_external_socket_replacement_ends_daemon_and_keeps_replacement(self):
         sock = self.track_sock(self.t / "replace.sock")
@@ -222,7 +229,7 @@ class DaemonSocketWatchTest(IsolatedBase):
         try:
             os.replace(tmp, sock)
             try:
-                proc.wait(timeout=3)
+                proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
             finally:
                 if proc.poll() is None:
                     proc.kill()
@@ -588,13 +595,13 @@ class ErrorRedactionTest(IsolatedBase):
         sock = self.track_sock(self.t / "err.sock")
         proc = self.start_daemon(sock, idle="10")
         try:
-            resp = _sock_call(sock, {"op": "search", "query": "hello"}, timeout=3.0)
+            resp = _sock_call(sock, {"op": "search", "query": "hello"}, timeout=SOCKET_SEARCH_TIMEOUT_S)
         finally:
             try:
                 _sock_call(sock, {"op": "stop"}, timeout=1.0)
             except Exception:
                 pass
-            proc.wait(timeout=3)
+            proc.wait(timeout=DAEMON_STOP_TIMEOUT_S)
         self.assertFalse(resp["ok"])
         payload = json.dumps(resp)
         self.assertNotIn("not a sqlite database", payload)
