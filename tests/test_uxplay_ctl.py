@@ -7,6 +7,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 CTL = Path(__file__).resolve().parent.parent / "MacShell" / "assets" / "uxplay-ctl.sh"
 
@@ -81,7 +82,7 @@ class UxplayCtl(unittest.TestCase):
         self.assertEqual(self.pid(), pid)
         self.assertEqual(len(self.calls.read_text().splitlines()), 1)
         self.assertEqual(self.ctl("stop")[:2], (0, "stopped"))
-        deadline = time.time() + 3
+        deadline = time.time() + (3 if STRICT_TIMING else 30)
         while self.alive(pid) and time.time() < deadline:
             time.sleep(0.05)
         self.assertFalse(self.alive(pid), "uxplay must be gone (not left running or as a zombie)")
@@ -129,7 +130,13 @@ class UxplayCtl(unittest.TestCase):
         lock_dir.mkdir()
         holder = subprocess.Popen([shutil.which("flock"), str(lock_dir / "lock"), "sleep", "30"], start_new_session=True)
         try:
-            time.sleep(0.3)
+            deadline = time.time() + (0.3 if STRICT_TIMING else 30)
+            while time.time() < deadline and subprocess.run(
+                    [shutil.which("flock"), "-n", str(lock_dir / "lock"), "true"], capture_output=True).returncode == 0:
+                time.sleep(0.02)
+            self.assertNotEqual(subprocess.run(
+                [shutil.which("flock"), "-n", str(lock_dir / "lock"), "true"], capture_output=True).returncode, 0,
+                "flock holder never took the lock")
             rc, out, err = self.ctl("stop")
             self.assertEqual((rc, out), (1, "stopped"))
             self.assertIn("busy", err)

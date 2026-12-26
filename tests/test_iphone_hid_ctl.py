@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 CTL = Path(__file__).resolve().parent.parent / "MacShell" / "assets" / "iphone-hid-ctl.sh"
 
@@ -88,7 +89,7 @@ class IphoneHidCtl(unittest.TestCase):
         return state != "Z"
 
     def wait_gone(self, pid):
-        deadline = time.time() + 5
+        deadline = time.time() + (5 if STRICT_TIMING else 30)
         while self.alive(pid) and time.time() < deadline:
             time.sleep(0.05)
         return not self.alive(pid)
@@ -168,7 +169,13 @@ class IphoneHidCtl(unittest.TestCase):
         self.dir.mkdir()
         holder = subprocess.Popen([shutil.which("flock"), str(self.dir / "lock"), "sleep", "30"], start_new_session=True)
         try:
-            time.sleep(0.3)
+            deadline = time.time() + (0.3 if STRICT_TIMING else 30)
+            while time.time() < deadline and subprocess.run(
+                    [shutil.which("flock"), "-n", str(self.dir / "lock"), "true"], capture_output=True).returncode == 0:
+                time.sleep(0.02)
+            self.assertNotEqual(subprocess.run(
+                [shutil.which("flock"), "-n", str(self.dir / "lock"), "true"], capture_output=True).returncode, 0,
+                "flock holder never took the lock")
             rc, out, err = self.ctl("stop")
             self.assertEqual((rc, out), (1, ["stopped"]))
             self.assertIn("busy", err)

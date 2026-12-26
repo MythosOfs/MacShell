@@ -12,6 +12,7 @@ import tempfile
 import unittest
 import zlib
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 QML = Path("/usr/lib/qt6/bin/qml")
 ROOT = Path(__file__).resolve().parent.parent
@@ -131,7 +132,7 @@ Window {
         onTriggered: {
             var allReady = true;
             for (var i = 0; i < cases.length; i++) if (!cases[i][2].ready()) { allReady = false; break; }
-            if (!allReady && Date.now() - startedAt < 5000) return;
+            if (!allReady && Date.now() - startedAt < %(READY_MS)d) return;
             stop();
             var out = cases.map(function (c) { var r = c[2].result(); r.site = c[0]; r.image = c[1]; return r; });
             console.log("RESULT " + JSON.stringify({ dpr: Screen.devicePixelRatio, cases: out }));
@@ -161,11 +162,12 @@ class TransientImageDecode(unittest.TestCase):
                 paths[name] = Path(d) / f"{name}.png"
                 png(paths[name], w, h)
             f = Path(d) / "t.qml"
-            f.write_text(HARNESS % dict(blocks, FILEURL=FILEURL_JS.as_posix(), IMAGES=json.dumps([str(paths[n]) for n in IMAGES])))
+            f.write_text(HARNESS % dict(blocks, FILEURL=FILEURL_JS.as_posix(), IMAGES=json.dumps([str(paths[n]) for n in IMAGES]),
+                                        READY_MS=5000 if STRICT_TIMING else 60000))
             def probe(dpr):
                 env = dict(os.environ, QT_QPA_PLATFORM="offscreen", QT_QUICK_BACKEND="software", QT_SCALE_FACTOR=str(dpr),
                            QT_FORCE_STDERR_LOGGING="1", QT_LOGGING_RULES="qml.debug=true;qt.quick.image.debug=true")
-                out = subprocess.run([str(QML) if QML.exists() else "qml", str(f)], env=env, capture_output=True, text=True, timeout=60)
+                out = subprocess.run([str(QML) if QML.exists() else "qml", str(f)], env=env, capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180)
                 log = out.stdout + out.stderr
                 line = next((l for l in log.splitlines() if "RESULT " in l), None)
                 assert line, log[-3000:]

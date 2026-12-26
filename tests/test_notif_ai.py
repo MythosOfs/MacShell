@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -137,12 +138,12 @@ class DaemonLifetimeTests(unittest.TestCase):
                                     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
             try:
                 sock = Path(rt) / nai.SOCK_NAME
-                deadline = time.monotonic() + 5
+                deadline = time.monotonic() + (5 if STRICT_TIMING else 30)
                 while time.monotonic() < deadline and not sock.exists() and proc.poll() is None:
                     time.sleep(0.05)
                 self.assertIsNone(proc.poll(), "daemon exited before becoming ready")
                 try:
-                    proc.wait(timeout=6)
+                    proc.wait(timeout=6 if STRICT_TIMING else 30)
                 except subprocess.TimeoutExpired:
                     self.fail("idle daemon did not exit")
                 self.assertFalse(sock.exists(), "socket left behind after idle exit")

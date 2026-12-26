@@ -13,6 +13,7 @@ import threading
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 ASSETS = os.path.join(os.path.dirname(__file__), "..", "MacShell", "assets")
@@ -227,14 +228,14 @@ class HungWorkerTests(unittest.TestCase):
             self.addCleanup(proc.wait)
             self.addCleanup(proc.kill)
             client = lt.SttWorkerClient(socket_path=sock, idle_timeout=60)
-            deadline = time.monotonic() + 10
+            deadline = time.monotonic() + (10 if STRICT_TIMING else 30)
             while client.ping() is None and time.monotonic() < deadline:
                 time.sleep(0.02)
             alive = []
 
             def replacement(*_a, **_k):
                 try:
-                    proc.wait(0.5)
+                    proc.wait(0.5 if STRICT_TIMING else 10.0)
                     alive.append(False)
                 except subprocess.TimeoutExpired:
                     alive.append(True)
@@ -429,7 +430,7 @@ class DaemonTests(unittest.TestCase):
 
         def slow(_text):
             entered.set()
-            go.wait(5)
+            go.wait(5 if STRICT_TIMING else 30)
             if isinstance(result, Exception):
                 raise result
             return result
@@ -438,11 +439,11 @@ class DaemonTests(unittest.TestCase):
         daemon.transcript = "alt"
         worker = threading.Thread(target=daemon.summarize_last)
         worker.start()
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(entered.wait(5 if STRICT_TIMING else 30))
         daemon.start(source="mic")
         daemon.stop()
         go.set()
-        worker.join(5)
+        worker.join(5 if STRICT_TIMING else 30)
         return daemon.status()
 
     def test_late_summary_never_lands_on_the_next_recording(self):
