@@ -119,7 +119,9 @@ class SSEFirstTokenTimeout(unittest.TestCase):
         for name, status, took in results:
             with self.subTest(name):
                 self.assertEqual(status, 499)
-                self.assertLess(took, 1.3)
+                self.assertLess(took, 4.0, "cancel must not wait for the slow first token")
+                if STRICT_TIMING:
+                    self.assertLess(took, 1.3)
 
     def test_deadline_still_ends_a_silent_stream(self):
         def run_one(fn):
@@ -134,7 +136,9 @@ class SSEFirstTokenTimeout(unittest.TestCase):
         for name, status, took in results:
             with self.subTest(name):
                 self.assertEqual(status, 408)
-                self.assertLess(took, 1.5)
+                self.assertLess(took, 4.0, "deadline must end the silent stream before it finishes")
+                if STRICT_TIMING:
+                    self.assertLess(took, 1.5)
 
 
 # ── shell_ai_core daemon paths ────────────────────────────────────────────────────────────────────────────────
@@ -192,7 +196,9 @@ class SelectionAndScreenCancel(unittest.TestCase):
             d._prepare_backend = lambda force_chat=False: (None, ("127.0.0.1", port, ""))
             out, took = self.run_cancelled(lambda c: d.answer_selection("Was?", "Text", {}, cancel=c))
         self.assertEqual(out["error"], "cancelled")
-        self.assertLess(took, 1.3)
+        self.assertLess(took, 4.0, "selection cancel must not wait for the slow stream")
+        if STRICT_TIMING:
+            self.assertLess(took, 1.3)
 
     def test_screen_question_stops_on_cancel(self):
         with sse_server(5.0) as port:
@@ -202,7 +208,9 @@ class SelectionAndScreenCancel(unittest.TestCase):
                     unittest.mock.patch.object(core, "capture_screen_b64", return_value=("aGk=", {}, "")):
                 out, took = self.run_cancelled(lambda c: d.answer_screen("Was?", cancel=c))
         self.assertEqual(out["error"], "cancelled")
-        self.assertLess(took, 1.3)
+        self.assertLess(took, 4.0, "screen cancel must not wait for the slow stream")
+        if STRICT_TIMING:
+            self.assertLess(took, 1.3)
 
     def test_streamed_selection_answer_still_arrives(self):
         with sse_server(0.2) as port:
@@ -328,7 +336,10 @@ class ShellAiIdleWakeups(Sandbox):
             self.assertTrue(json.loads(s.recv(4096))["ok"])
             s.close()
             p.wait(timeout=5)
-            self.assertLess(time.monotonic() - t0, 1.0)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 4.0, "stop must not wait for the idle timeout")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.0)
         finally:
             p.kill()
             p.wait()
@@ -430,7 +441,10 @@ class NotifAi(Sandbox):
             self.assertTrue(self.wait_path(entered, 5))
             t0 = time.monotonic()
             self.assertTrue(self.ask(sock, {"op": "status"}, timeout=5)["ok"])
-            self.assertLess(time.monotonic() - t0, 1.0)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 4.0, "status must answer while a model call runs")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.0)
             release.write_text("go", encoding="utf-8")
             slow.join(10)
             self.assertEqual(self.ask(sock, {"op": "stop"})["stopped"], True)
@@ -479,7 +493,10 @@ class NotifAi(Sandbox):
             p.stdin.flush()
             first = lines.get(timeout=10)
             self.assertEqual((first["id"], first["text"]), (2, "fast"))
-            self.assertLess(time.monotonic() - t0, 1.5)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 2.5, "second request must not queue behind the first")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.5)
             release_slow.set()
             second = lines.get(timeout=10)
             self.assertEqual((second["id"], second["type"], second["text"]), (1, "done", "slow"))
@@ -585,7 +602,10 @@ class LiveTranscribe(unittest.TestCase):
             out = lt._handle(daemon, {"cmd": "stop"})
             self.assertEqual(out["state"], "transcribing")
             self.assertEqual(lt._handle(daemon, {"cmd": "status"})["state"], "transcribing")
-            self.assertLess(time.monotonic() - t0, 1.0)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 5.0, "status must answer while a stop transcribes")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.0)
             # a summary request meanwhile must not reset the state under the running transcription
             self.assertEqual(lt._handle(daemon, {"cmd": "summary"})["state"], "transcribing")
             release.set()

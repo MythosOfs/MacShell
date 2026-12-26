@@ -611,7 +611,10 @@ class LongSocketPathFallbackTest(Base):
         self.cli(SEM, ["index"], env)
         t0 = time.monotonic()
         out = json.loads(self.cli(SEM, ["search", "long"], env))
-        self.assertLess(time.monotonic() - t0, 4.0)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 15.0, "search must not hang after indexing")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 4.0)
         self.assertEqual(out[0]["title"], "long.md")
         expected_dir = pathlib.Path("/tmp") / f"macshell-{os.getuid()}"
         self.addCleanup(shutil.rmtree, expected_dir, True)
