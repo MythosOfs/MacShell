@@ -3713,7 +3713,7 @@ Scope {
         wallpaperColorProc.command = ["sh", "-c",
             'f="$1"; for t in magick convert; do command -v "$t" >/dev/null 2>&1 && ' +
             '{ "$t" -define jpeg:size=256x256 "${f}[0]" -alpha off -resize 64x64! -colors 8 -depth 8 -format %c histogram:info:- 2>/dev/null && exit 0; }; done; exit 0',
-            "sh", p];
+            "sh", root.hub && root.hub.glassWall ? root.hub.glassWall.fileFor(p) : p];
         wallpaperColorProc.running = true;
     }
     Timer { id: wallpaperColorTimer; interval: 500; onTriggered: root.sampleWallpaperColor() }

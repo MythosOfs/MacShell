@@ -6,6 +6,7 @@ import Quickshell.Io
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 import "SettingsNav.js" as Nav
 import "shared"
 
@@ -481,7 +482,7 @@ Window {
                         x: sgl.m - 1 - prefsGlassGeo.x
                         y: sgl.m - 1 - prefsGlassGeo.y
                         width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
-                        source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
+                        source: FileUrl.fromPath(GlassWall.file(root.hub, root.wallpaperFor(prefsGlassGeo.mon), sourceSize.width))
                         // wpSrc halves it before the blur, so half the monitor is all it can show. Same key as the Dock's and the
                         // desktop's glass wallpaper (half the monitor in device pixels, width only): Qt then shares their decoded copy
                         sourceSize.width: Math.max(1, Math.round(prefsGlassGeo.mw * root.uiS * 0.5 * Math.max(1, windowFrame.Screen.devicePixelRatio)))
@@ -651,7 +652,7 @@ Window {
                             x: sbg.m - prefsGlassGeo.x
                             y: sbg.m - prefsGlassGeo.y
                             width: prefsGlassGeo.mw; height: prefsGlassGeo.mh
-                            source: FileUrl.fromPath(root.wallpaperFor(prefsGlassGeo.mon))
+                            source: FileUrl.fromPath(GlassWall.file(root.hub, root.wallpaperFor(prefsGlassGeo.mon), sourceSize.width))
                             sourceSize.width: prefsGlassGeo.mw
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true; smooth: true

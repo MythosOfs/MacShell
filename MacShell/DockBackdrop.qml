@@ -3,6 +3,7 @@
 import QtQuick
 import Quickshell
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 
 Item {
     id: flatRoot
@@ -34,9 +35,10 @@ Item {
         width: win.modelData.width
         height: win.modelData.height
 
-        readonly property string targetPath: root.fileUrl(root.wallpaperFor(win.modelData.name))
+        readonly property string wallPath: root.wallpaperFor(win.modelData.name)
+        readonly property string targetPath: root.fileUrl(GlassWall.file(root.hub, wallPath, wpNext.sourceSize.width))
         property string shownPath: ""
-        onTargetPathChanged: if (targetPath.toString() === "") shownPath = ""
+        onWallPathChanged: if (wallPath === "") shownPath = ""
         // placeholder until a wallpaper loads: deliberately colourful so a missing wallpaper is obvious
         Rectangle {
             anchors.fill: parent

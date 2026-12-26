@@ -1,5 +1,6 @@
 import QtQuick
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 import Quickshell
 
                     Item {
@@ -185,7 +186,7 @@ import Quickshell
                             z: -2
                             anchors.fill: parent
                             visible: status === Image.Ready
-                            source: FileUrl.fromPath(barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""))
+                            source: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""), sourceSize.width))
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -216,7 +217,7 @@ import Quickshell
                             sourceComponent: WidgetGlassSource {
                                 screenW: winRef && winRef.modelData ? winRef.modelData.width : 0
                                 screenH: winRef && winRef.modelData ? winRef.modelData.height : 0
-                                wallUrl: FileUrl.fromPath(barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""))
+                                wallUrl: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""), screenW * 0.5))
                                 wallVideo: barRef.glassVideo
                                 sharedWall: barLiveWall
                                 glassBlur: barRef.hub.widgets.glassBlur

@@ -17,6 +17,7 @@ HARNESS = """
 import QtQuick
 import QtQuick.Effects
 import "file://%(FILEURL)s" as FileUrl
+import "file://%(GLASSWALL)s" as GlassWall
 Window {
     id: hw
     visible: true; width: 1000; height: 700
@@ -35,7 +36,7 @@ Window {
     }
     Item {
         id: windowFrame
-        Item { id: root; property real uiS: %(UIS)s; function wallpaperFor(mon) { return %(WALL)s; } }
+        Item { id: root; property var hub: null; property real uiS: %(UIS)s; function wallpaperFor(mon) { return %(WALL)s; } }
         Item { id: prefsGlassGeo; property string mon: "DP-1"; property real mw: hw.monW / root.uiS; property real mh: hw.monH / root.uiS; x: 40; y: 30 }
         Item { id: sgl; readonly property real m: 64; function recap() {} }
         Loader {
@@ -79,7 +80,7 @@ class GlassWallpaperDecode(unittest.TestCase):
             png(photo, 2400, 1600)
             f = Path(d) / "t.qml"
             f.write_text(HARNESS % {
-                "FILEURL": FILEURL_JS.as_posix(), "UIS": ui_scale, "WALL": json.dumps(str(wall)), "PHOTO": json.dumps(str(photo)),
+                "FILEURL": FILEURL_JS.as_posix(), "GLASSWALL": (MACSHELL / "GlassWall.js").as_posix(), "UIS": ui_scale, "WALL": json.dumps(str(wall)), "PHOTO": json.dumps(str(photo)),
                 "DOCK": block((MACSHELL / "DockBackdrop.qml").read_text(), "id: wpShown"),
                 "SETTINGS": block((MACSHELL / "SettingsWindow.qml").read_text(), "id: wpImg"),
                 "WIDGET": block((MACSHELL / "ImageWidget.qml").read_text(), "id: img\n"),

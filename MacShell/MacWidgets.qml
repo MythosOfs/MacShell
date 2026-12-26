@@ -18,6 +18,7 @@ import Quickshell.Hyprland
 import Quickshell.Services.Mpris
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 import "DesktopWidgets.js" as DesktopWidgets
 import "MenuBar.js" as MenuBar
 
@@ -1108,7 +1109,7 @@ Scope {
                     sourceComponent: WidgetGlassSource {
                         screenW: win.modelData.width
                         screenH: win.modelData.height
-                        wallUrl: FileUrl.fromPath(root.wallpaperFor(win.modelData.name))
+                        wallUrl: FileUrl.fromPath(GlassWall.file(root.hub, root.wallpaperFor(win.modelData.name), screenW * 0.5))
                         wallVideo: root.liveWallVideo
                         sharedWall: deskWall
                         glassBlur: root.glassBlur

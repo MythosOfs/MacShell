@@ -13,6 +13,7 @@ import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 import "EmojiData.js" as EmojiData
 import "DesktopWidgets.js" as DesktopWidgets
 
@@ -1096,7 +1097,7 @@ Scope {
                         fillMode: Image.PreserveAspectCrop
                         sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
                         source: w.glassNeeded && w.modelData && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
-                            ? FileUrl.fromPath(root.dock.wallpaperFor(w.modelData.name)) : ""
+                            ? FileUrl.fromPath(GlassWall.file(root.hub, root.dock.wallpaperFor(w.modelData.name), sourceSize.width)) : ""
                     }
                 }
 

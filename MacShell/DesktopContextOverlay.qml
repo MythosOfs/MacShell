@@ -4,6 +4,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
+import "GlassWall.js" as GlassWall
 
 // The desktop's right-click menu and its Rename / Add Folder to Desktop sheets, in a window of their own on the Top layer.
 // The desktop window is on the Bottom layer, under every app window, so a menu drawn there was cut off by any window next to
@@ -85,7 +86,7 @@ PanelWindow {
                 fillMode: Image.PreserveAspectCrop
                 sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, ov.devicePixelRatio || 1)))
                 source: ov.glassNeeded && ov.app.dock && ov.app.dock.wallpaperFor && ov.app.dock.fileUrl && ov.host.modelData
-                    ? FileUrl.fromPath(ov.app.dock.wallpaperFor(ov.host.modelData.name)) : ""
+                    ? FileUrl.fromPath(GlassWall.file(ov.app.hub, ov.app.dock.wallpaperFor(ov.host.modelData.name), sourceSize.width)) : ""
             }
             LiveWall {
                 anchors.fill: parent

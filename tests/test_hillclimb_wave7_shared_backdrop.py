@@ -329,6 +329,7 @@ def run_harness():
         app.mkdir()
         shutil.copy(SHELL / "Backdrop.qml", app / "Backdrop.qml")
         shutil.copy(SHELL / "BackdropPool.qml", app / "BackdropPool.qml")
+        shutil.copy(SHELL / "GlassWall.js", app / "GlassWall.js")
         (app / "shared").mkdir()
         shutil.copy(ROOT / "shared" / "FileUrl.js", app / "shared" / "FileUrl.js")
         for name, body in STUBS.items():

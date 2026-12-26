@@ -47,6 +47,8 @@ ShellRoot {
         property var decorClients: []
         onGlassClientsChanged: decorClients = glassClients
         property var wallpaperMap: ({})
+        readonly property var glassWall: glassWallpaper
+        GlassWallpaper { id: glassWallpaper }
         readonly property string boldFontFamily: uiBoldFontLoader.status === FontLoader.Ready ? uiBoldFontLoader.name : "Open Runde Semibold"
 
         // the single settings window lives in MacDock.qml; everything else reaches it through here
