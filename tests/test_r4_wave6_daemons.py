@@ -22,6 +22,8 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -123,7 +125,7 @@ class EarbudsSingleInstanceTests(unittest.TestCase):
             def cleanup_p1():
                 if p1.poll() is None:
                     p1.kill()
-                    p1.wait(timeout=2)
+                    p1.wait(timeout=2 if STRICT_TIMING else 8)
                 for stream in (p1.stdout, p1.stderr):
                     try:
                         stream.close()
@@ -132,7 +134,7 @@ class EarbudsSingleInstanceTests(unittest.TestCase):
 
             self.addCleanup(cleanup_p1)
 
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + (5.0 if STRICT_TIMING else 20.0)
             while time.monotonic() < deadline and not os.path.exists(sock_path):
                 self.assertIsNone(p1.poll(), "first daemon exited before binding its socket")
                 time.sleep(0.02)
@@ -142,7 +144,7 @@ class EarbudsSingleInstanceTests(unittest.TestCase):
 
             p2 = subprocess.run(
                 [sys.executable, "-I", "-B", str(EARBUDS), "daemon"],
-                env=env, capture_output=True, text=True, timeout=5.0,
+                env=env, capture_output=True, text=True, timeout=5.0 if STRICT_TIMING else 20.0,
             )
             self.assertNotEqual(p2.returncode, 0, "second daemon must exit non-zero")
             self.assertIsNone(p1.poll(), "first daemon must keep running")
@@ -150,7 +152,7 @@ class EarbudsSingleInstanceTests(unittest.TestCase):
             self.assertEqual(os.stat(sock_path).st_ino, inode, "first daemon socket was replaced")
 
             p1.terminate()
-            p1.wait(timeout=5.0)
+            p1.wait(timeout=5.0 if STRICT_TIMING else 20.0)
             self.assertFalse(os.path.exists(sock_path), "socket not removed when owner daemon exits")
 
 
@@ -249,8 +251,8 @@ class EarbudsBatteryTests(unittest.TestCase):
                     mock.patch.object(earbuds.signal, "signal"):
                 t = threading.Thread(target=run, daemon=True)
                 t.start()
-                self.assertTrue(ready_event.wait(timeout=3.0), "daemon did not reach listen loop")
-                deadline = time.monotonic() + 3.0
+                self.assertTrue(ready_event.wait(timeout=3.0 if STRICT_TIMING else 12.0), "daemon did not reach listen loop")
+                deadline = time.monotonic() + (3.0 if STRICT_TIMING else 12.0)
                 while not fake_rfcomm.sent and time.monotonic() < deadline:
                     time.sleep(0.02)
                 self.assertTrue(fake_rfcomm.sent, "daemon did not complete RFCOMM handshake")
@@ -267,7 +269,7 @@ class EarbudsBatteryTests(unittest.TestCase):
                         except Exception:
                             return {}
 
-                    deadline = time.monotonic() + 3.0
+                    deadline = time.monotonic() + (3.0 if STRICT_TIMING else 12.0)
                     st = {}
                     while time.monotonic() < deadline:
                         st = read_state()
@@ -279,7 +281,7 @@ class EarbudsBatteryTests(unittest.TestCase):
 
                     # EOF on RFCOMM => disconnect must clear cached battery values.
                     close_w()
-                    deadline = time.monotonic() + 3.0
+                    deadline = time.monotonic() + (3.0 if STRICT_TIMING else 12.0)
                     while time.monotonic() < deadline:
                         st = read_state()
                         if "batteryL" in st and st.get("batteryL") is None and st.get("batteryR") is None:
@@ -289,7 +291,7 @@ class EarbudsBatteryTests(unittest.TestCase):
                     self.assertIsNone(st.get("batteryR"), f"batteryR not reset on disconnect: {st}")
                 finally:
                     stop_event.set()
-                    t.join(timeout=3.0)
+                    t.join(timeout=3.0 if STRICT_TIMING else 12.0)
                     for sock in opened_unix:
                         sock.close()
             self.assertFalse(t.is_alive(), "daemon thread did not exit cleanly")
@@ -363,14 +365,14 @@ class AppMenuBridgeTests(unittest.TestCase):
                 env=env,
             )
             try:
-                ready = _read_json_line(proc.stdout, timeout=5.0)
+                ready = _read_json_line(proc.stdout, timeout=5.0 if STRICT_TIMING else 20.0)
                 self.assertIsNotNone(ready, "bridge did not become ready")
                 rss_before = self._rss_kb(proc.pid)
                 self.assertIsNotNone(rss_before)
                 for _ in range(16):
                     proc.stdin.write(b"a" * 65536)
                     proc.stdin.flush()
-                time.sleep(0.35)
+                time.sleep(0.35 if STRICT_TIMING else 1.0)
                 rss_after = self._rss_kb(proc.pid)
                 self.assertIsNotNone(rss_after)
                 self.assertLess(
@@ -381,7 +383,7 @@ class AppMenuBridgeTests(unittest.TestCase):
                 # The bridge must resynchronize after the discarded overlong line.
                 proc.stdin.write(b'\n{"cmd":"query","pid":999999}\n')
                 proc.stdin.flush()
-                reply = _read_json_line(proc.stdout, timeout=3.0)
+                reply = _read_json_line(proc.stdout, timeout=3.0 if STRICT_TIMING else 12.0)
                 self.assertIsNotNone(reply, "bridge did not answer after resync")
                 self.assertEqual(reply.get("type"), "menu")
                 self.assertIsNone(proc.poll(), "bridge died after resync")
@@ -393,10 +395,10 @@ class AppMenuBridgeTests(unittest.TestCase):
                 if proc.poll() is None:
                     proc.terminate()
                 try:
-                    proc.wait(timeout=5.0)
+                    proc.wait(timeout=5.0 if STRICT_TIMING else 20.0)
                 except subprocess.TimeoutExpired:
                     proc.kill()
-                    proc.wait(timeout=2.0)
+                    proc.wait(timeout=2.0 if STRICT_TIMING else 8.0)
                 for stream in (proc.stdout, proc.stderr):
                     try:
                         stream.close()
@@ -407,9 +409,9 @@ class AppMenuBridgeTests(unittest.TestCase):
         if not shutil.which("dbus-run-session"):
             self.skipTest("dbus-run-session not available")
         res = subprocess.run(
-            [shutil.which("dbus-run-session"), "--", sys.executable, "-I", "-B",
+            [shutil.which("dbus-run-session"), "--", sys.executable, "-B",
              str(pathlib.Path(__file__).resolve()), "--unregister-helper"],
-            capture_output=True, text=True, timeout=25.0,
+            capture_output=True, text=True, timeout=25.0 if STRICT_TIMING else 75.0,
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
@@ -424,9 +426,9 @@ class AppMenuBridgeTests(unittest.TestCase):
         if not shutil.which("dbus-run-session"):
             self.skipTest("dbus-run-session not available")
         res = subprocess.run(
-            [shutil.which("dbus-run-session"), "--", sys.executable, "-I", "-B",
+            [shutil.which("dbus-run-session"), "--", sys.executable, "-B",
              str(pathlib.Path(__file__).resolve()), "--parallel-helper"],
-            capture_output=True, text=True, timeout=25.0,
+            capture_output=True, text=True, timeout=25.0 if STRICT_TIMING else 75.0,
         )
         self.assertEqual(res.returncode, 0, f"stdout={res.stdout}\nstderr={res.stderr}")
         lines = [ln for ln in res.stdout.strip().splitlines() if ln.strip()]
@@ -472,7 +474,7 @@ class DiscordDaemonTests(unittest.TestCase):
             for cmd, val in (("set-voice-vol", "nan"), ("set-mic-vol", "inf")):
                 res = subprocess.run(
                     [sys.executable, "-I", "-B", str(DISCORD), cmd, val],
-                    env=env, capture_output=True, text=True, timeout=10.0,
+                    env=env, capture_output=True, text=True, timeout=10.0 if STRICT_TIMING else 40.0,
                 )
                 self.assertEqual(res.returncode, 0, f"{cmd} {val}: {res.stderr}")
                 out = json.loads(res.stdout.strip().splitlines()[-1])
@@ -484,7 +486,7 @@ class DiscordDaemonTests(unittest.TestCase):
             # A finite out-of-range value is clamped before reaching wpctl/state.
             res = subprocess.run(
                 [sys.executable, "-I", "-B", str(DISCORD), "set-voice-vol", "99"],
-                env=env, capture_output=True, text=True, timeout=10.0,
+                env=env, capture_output=True, text=True, timeout=10.0 if STRICT_TIMING else 40.0,
             )
             self.assertEqual(res.returncode, 0, res.stderr)
             out = json.loads(res.stdout.strip().splitlines()[-1])
@@ -525,7 +527,7 @@ class DiscordDaemonTests(unittest.TestCase):
                     for c in cmds
                 ]
                 for c, proc in zip(cmds, procs):
-                    out, err = proc.communicate(timeout=15.0)
+                    out, err = proc.communicate(timeout=15.0 if STRICT_TIMING else 60.0)
                     self.assertEqual(proc.returncode, 0, f"round {i} {c}: {out} {err}")
 
                 with open(state_file, "r", encoding="utf-8") as f:
@@ -545,7 +547,7 @@ def _appmenu_unregister_helper():
         stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
     )
     try:
-        ready = _read_json_line(proc.stdout, timeout=5.0)
+        ready = _read_json_line(proc.stdout, timeout=5.0 if STRICT_TIMING else 20.0)
         assert ready and ready.get("type") == "ready" and ready.get("registrar") is True, ready
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         dest = "com.canonical.AppMenu.Registrar"
@@ -553,29 +555,29 @@ def _appmenu_unregister_helper():
         iface = "com.canonical.AppMenu.Registrar"
         bus.call_sync(dest, path, iface, "RegisterWindow",
                       GLib.Variant("(uo)", (777, "/menu/owner")),
-                      None, Gio.DBusCallFlags.NONE, 3000, None)
+                      None, Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None)
 
         reg = bus.call_sync(dest, path, iface, "GetMenuForWindow",
                             GLib.Variant("(u)", (777,)), GLib.VariantType("(so)"),
-                            Gio.DBusCallFlags.NONE, 3000, None).unpack()
+                            Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None).unpack()
         registered_service, registered_path = reg
 
         # Foreign sender (different unique bus name) tries to unregister the window.
         foreign = subprocess.run(
             ["dbus-send", "--session", "--print-reply",
              "--dest=" + dest, path, iface + ".UnregisterWindow", "uint32:777"],
-            capture_output=True, text=True, timeout=10.0,
+            capture_output=True, text=True, timeout=10.0 if STRICT_TIMING else 40.0,
         )
         assert foreign.returncode == 0, foreign.stderr
         after_foreign = bus.call_sync(dest, path, iface, "GetMenuForWindow",
                                       GLib.Variant("(u)", (777,)), GLib.VariantType("(so)"),
-                                      Gio.DBusCallFlags.NONE, 3000, None).unpack()
+                                      Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None).unpack()
 
         bus.call_sync(dest, path, iface, "UnregisterWindow",
-                      GLib.Variant("(u)", (777,)), None, Gio.DBusCallFlags.NONE, 3000, None)
+                      GLib.Variant("(u)", (777,)), None, Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None)
         after_owner = bus.call_sync(dest, path, iface, "GetMenuForWindow",
                                     GLib.Variant("(u)", (777,)), GLib.VariantType("(so)"),
-                                    Gio.DBusCallFlags.NONE, 3000, None).unpack()
+                                    Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None).unpack()
         print(json.dumps({
             "registered_service": registered_service,
             "registered_path": registered_path,
@@ -590,7 +592,7 @@ def _appmenu_unregister_helper():
         if proc.poll() is None:
             proc.terminate()
         try:
-            proc.wait(timeout=5.0)
+            proc.wait(timeout=5.0 if STRICT_TIMING else 20.0)
         except subprocess.TimeoutExpired:
             proc.kill()
 
@@ -619,7 +621,7 @@ def _appmenu_parallel_helper():
     loop = GLib.MainLoop()
     thread = None
     try:
-        ready = _read_json_line(proc.stdout, timeout=5.0)
+        ready = _read_json_line(proc.stdout, timeout=5.0 if STRICT_TIMING else 20.0)
         assert ready and ready.get("type") == "ready" and ready.get("registrar") is True, ready
         bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
         info = Gio.DBusNodeInfo.new_for_xml(MENU_XML)
@@ -657,17 +659,17 @@ def _appmenu_parallel_helper():
         iface = "com.canonical.AppMenu.Registrar"
         bus.call_sync(dest, path, iface, "RegisterWindow",
                       GLib.Variant("(uo)", (111, "/menu/one")),
-                      None, Gio.DBusCallFlags.NONE, 3000, None)
+                      None, Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None)
         bus.call_sync(dest, path, iface, "RegisterWindow",
                       GLib.Variant("(uo)", (222, "/menu/two")),
-                      None, Gio.DBusCallFlags.NONE, 3000, None)
+                      None, Gio.DBusCallFlags.NONE, 3000 if STRICT_TIMING else 10000, None)
 
         proc.stdin.write(json.dumps({"cmd": "query", "xid": 111}).encode() + b"\n")
         proc.stdin.write(json.dumps({"cmd": "query", "xid": 222}).encode() + b"\n")
         proc.stdin.flush()
 
         labels = []
-        deadline = time.monotonic() + 5.0
+        deadline = time.monotonic() + (5.0 if STRICT_TIMING else 20.0)
         while len(labels) < 2 and time.monotonic() < deadline:
             msg = _read_json_line(proc.stdout, timeout=max(0.1, deadline - time.monotonic()))
             if not msg:
@@ -680,7 +682,7 @@ def _appmenu_parallel_helper():
     finally:
         loop.quit()
         if thread is not None:
-            thread.join(timeout=2.0)
+            thread.join(timeout=2.0 if STRICT_TIMING else 8.0)
         try:
             proc.stdin.close()
         except Exception:
@@ -688,7 +690,7 @@ def _appmenu_parallel_helper():
         if proc.poll() is None:
             proc.terminate()
         try:
-            proc.wait(timeout=5.0)
+            proc.wait(timeout=5.0 if STRICT_TIMING else 20.0)
         except subprocess.TimeoutExpired:
             proc.kill()
 

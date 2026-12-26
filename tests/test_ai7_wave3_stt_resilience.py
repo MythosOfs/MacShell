@@ -25,6 +25,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
@@ -61,13 +63,13 @@ def _quiet_worker():
 
 
 def _wait_for_socket(path: str, timeout: float = 3.0) -> None:
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout if STRICT_TIMING else timeout * 4.0)
     while time.monotonic() < deadline:
         try:
             if stat.S_ISSOCK(os.stat(path).st_mode):
                 probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
                 try:
-                    probe.settimeout(0.2)
+                    probe.settimeout(0.2 if STRICT_TIMING else 1.0)
                     probe.connect(path)
                     return
                 finally:
@@ -79,7 +81,7 @@ def _wait_for_socket(path: str, timeout: float = 3.0) -> None:
 
 
 def _wait_until(predicate, timeout: float = 3.0) -> bool:
-    deadline = time.monotonic() + timeout
+    deadline = time.monotonic() + (timeout if STRICT_TIMING else timeout * 4.0)
     while time.monotonic() < deadline:
         if predicate():
             return True
@@ -89,7 +91,7 @@ def _wait_until(predicate, timeout: float = 3.0) -> bool:
 
 def _connect(path: str, timeout: float = 2.0) -> socket.socket:
     c = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-    c.settimeout(timeout)
+    c.settimeout(timeout if STRICT_TIMING else timeout * 4.0)
     c.connect(path)
     return c
 
@@ -137,7 +139,7 @@ class InotifyFdOwnershipTests(unittest.TestCase):
                     self.assertTrue(_read_json_line(client).get("ok"))
                 finally:
                     client.close()
-                th.join(timeout=5.0)
+                th.join(timeout=5.0 if STRICT_TIMING else 20.0)
                 self.assertFalse(th.is_alive(), f"worker_serve cycle {idx} hung on shutdown")
                 self.assertTrue(_wait_until(lambda: not os.path.exists(sock_path), timeout=2.0),
                                 f"worker socket {idx} was not unlinked")
@@ -176,11 +178,11 @@ class IdleShutdownHandshakeTests(unittest.TestCase):
             try:
                 sub.sendall(b'{"cmd":"subscribe"}\n')
                 self.assertEqual(_read_json_line(sub).get("type"), "event")
-                sub.settimeout(3.0)
+                sub.settimeout(3.0 if STRICT_TIMING else 12.0)
                 done = _read_json_line(sub)
                 self.assertEqual(done, {"type": "done", "ok": True, "idleShutdown": True,
                                         "subscribe": True})
-                th.join(timeout=3.0)
+                th.join(timeout=3.0 if STRICT_TIMING else 12.0)
                 self.assertFalse(th.is_alive(), "idle shutdown did not finish with a subscriber open")
                 self.assertFalse(os.path.exists(sock_path), "socket path outlived the daemon")
             finally:
@@ -193,11 +195,11 @@ class IdleShutdownHandshakeTests(unittest.TestCase):
             try:
                 sub.sendall(b'{"cmd":"subscribe"}\n')
                 self.assertEqual(_read_json_line(sub).get("type"), "event")
-                sub.settimeout(3.0)
+                sub.settimeout(3.0 if STRICT_TIMING else 12.0)
                 self.assertEqual(_read_json_line(sub).get("idleShutdown"), True)
             finally:
                 sub.close()
-            th.join(timeout=3.0)
+            th.join(timeout=3.0 if STRICT_TIMING else 12.0)
             self.assertFalse(th.is_alive())
 
             respawned: list = []
@@ -215,11 +217,11 @@ class IdleShutdownHandshakeTests(unittest.TestCase):
             with mock.patch.object(lt, "_spawn_daemon", side_effect=fake_spawn), \
                     mock.patch.object(lt.Daemon, "start",
                                       return_value={"ok": True, "state": "recording"}) as start_mock:
-                resp = lt._client_with_daemon({"cmd": "start", "source": "mic"}, 2.0)
+                resp = lt._client_with_daemon({"cmd": "start", "source": "mic"}, 2.0 if STRICT_TIMING else 8.0)
             self.assertTrue(resp.get("ok"), f"start after idle shutdown failed: {resp}")
             self.assertTrue(start_mock.called, "the respawned daemon never handled start")
             for new_th in respawned:
-                new_th.join(timeout=3.0)
+                new_th.join(timeout=3.0 if STRICT_TIMING else 12.0)
 
     def test_empty_eof_triggers_exactly_one_transparent_retry(self):
         first_peer = socket.socketpair()

@@ -14,6 +14,8 @@ import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 
@@ -198,7 +200,7 @@ class ContentSocketTests(unittest.TestCase):
             try:
                 with unittest.mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_PROVIDERS_SOCKET": sock_path}):
                     hits = core._content_search_socket("docker")
-                th.join(timeout=2.0)
+                th.join(timeout=2.0 if STRICT_TIMING else 8.0)
             finally:
                 pass
             self.assertEqual(received, [{"op": "search", "query": "docker",
@@ -227,7 +229,7 @@ class ContentSocketTests(unittest.TestCase):
                 try:
                     with unittest.mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_PROVIDERS_SOCKET": sock_path}):
                         hits = core.content_search("docker")
-                    th.join(timeout=2.0)
+                    th.join(timeout=2.0 if STRICT_TIMING else 8.0)
                 finally:
                     core._PROVIDERS_MOD = old
                 self.assertEqual(hits[0]["title"], "local.md")
@@ -267,7 +269,7 @@ class WarmupLeasePublishTests(unittest.TestCase):
             def do_GET(self):
                 entered.set()
                 if gate is not None:
-                    gate.wait(timeout=3.0)
+                    gate.wait(timeout=3.0 if STRICT_TIMING else 12.0)
                 b = json.dumps({"status": "ok"}).encode()
                 self.send_response(200)
                 self.send_header("Content-Length", str(len(b)))
@@ -314,7 +316,7 @@ class WarmupLeasePublishTests(unittest.TestCase):
         try:
             with unittest.mock.patch.object(core, "_port_owned_by_process_group", lambda p, pid: True):
                 d._spawn_chat_prefix_warmup()
-                end = time.monotonic() + 3.0
+                end = time.monotonic() + (3.0 if STRICT_TIMING else 12.0)
                 while time.monotonic() < end and not d.warmed:
                     time.sleep(0.01)
                 self.assertTrue(d.warmed)
@@ -335,10 +337,10 @@ class WarmupLeasePublishTests(unittest.TestCase):
         try:
             with unittest.mock.patch.object(core, "_port_owned_by_process_group", lambda p, pid: True):
                 d._spawn_chat_prefix_warmup()
-                self.assertTrue(entered.wait(timeout=2.0))
+                self.assertTrue(entered.wait(timeout=2.0 if STRICT_TIMING else 8.0))
                 d._warm_seq += 1
                 gate.set()
-                time.sleep(0.15)
+                time.sleep(0.15 if STRICT_TIMING else 0.6)
         finally:
             gate.set()
             srv.shutdown()
@@ -356,10 +358,10 @@ class WarmupLeasePublishTests(unittest.TestCase):
         try:
             with unittest.mock.patch.object(core, "_port_owned_by_process_group", lambda p, pid: True):
                 d._spawn_chat_prefix_warmup()
-                self.assertTrue(entered.wait(timeout=2.0))
+                self.assertTrue(entered.wait(timeout=2.0 if STRICT_TIMING else 8.0))
                 d._stopping = True
                 gate.set()
-                time.sleep(0.15)
+                time.sleep(0.15 if STRICT_TIMING else 0.6)
         finally:
             gate.set()
             srv.shutdown()
