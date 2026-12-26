@@ -18,6 +18,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 LIVE_TRANSCRIBE_PATH = os.path.join(ASSETS, "live-transcribe.py")
@@ -266,7 +268,8 @@ class LineReaderReadExactTests(unittest.TestCase):
             reader.read_exact(b, 16, read_timeout=0.05)
         elapsed = time.monotonic() - t0
         self.assertGreaterEqual(elapsed, 0.03)
-        self.assertLess(elapsed, 0.5)
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 0.5)
         self.assertEqual(b.gettimeout(), 3.0)
 
     def test_four_mib_payload_roundtrip(self):

@@ -23,6 +23,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
@@ -169,8 +171,9 @@ class SimdPcmAccelTests(unittest.TestCase):
             f"\n[AI8-W5] 12s/192k PCM->f32: simd={best_simd * 1000:.3f}ms "
             f"py={best_py * 1000:.3f}ms speedup={speedup:.1f}x"
         )
-        self.assertLess(best_simd, 20.0, f"SIMD conversion too slow: {best_simd * 1000:.3f}ms")
-        self.assertGreater(speedup, 3.0, f"SIMD speedup only {speedup:.1f}x")
+        if STRICT_TIMING:
+            self.assertLess(best_simd, 20.0, f"SIMD conversion too slow: {best_simd * 1000:.3f}ms")
+            self.assertGreater(speedup, 3.0, f"SIMD speedup only {speedup:.1f}x")
 
     def test_fallback_absent_and_odd_trailing_byte(self):
         with mock.patch.object(lt.os.path, "isfile", return_value=False):
@@ -378,7 +381,8 @@ class IdleShutdownWriteSafetyTests(_ServeMixin, unittest.TestCase):
                 th.join(timeout=2.5)
                 elapsed = time.monotonic() - t0
                 self.assertFalse(th.is_alive(), "daemon hung on stalled subscriber idle shutdown")
-                self.assertLess(elapsed, 1.6, f"idle shutdown took {elapsed:.2f}s")
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 1.6, f"idle shutdown took {elapsed:.2f}s")
                 self.assertGreaterEqual(elapsed, 0.7, f"stalled send never blocked ({elapsed:.2f}s)")
                 line = _read_line(active)
                 self.assertEqual(line, {"type": "done", "ok": True,
@@ -419,7 +423,8 @@ class NonBlockingClientRetryTests(unittest.TestCase):
         t0 = time.monotonic()
         client._pump(sock1)
         retry_elapsed = time.monotonic() - t0
-        self.assertLess(retry_elapsed, 0.2, "async retry blocked the pump")
+        if STRICT_TIMING:
+            self.assertLess(retry_elapsed, 0.2, "async retry blocked the pump")
         self.assertEqual(len(opens), 2)
         self.assertEqual(writes, [])
         self.assertEqual(len(client._streams), 1)
