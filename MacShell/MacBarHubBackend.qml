@@ -636,12 +636,12 @@ Scope {
         var v = Math.max(0, Math.min(1, Math.round((barCtx.sink.audio.volume + d) * 100) / 100));
         if (d > 0) barCtx.sink.audio.muted = false;
         barCtx.sink.audio.volume = v;
-        barCtx.showOsd("volume", barCtx.sink.audio.muted ? 0 : v);
+        barCtx.showOsd("volume", barCtx.sink.audio.muted ? 0 : v, undefined, true);
     }
     function hwMute() {
         if (!barCtx.sink || !barCtx.sink.audio) return;
         barCtx.sink.audio.muted = !barCtx.sink.audio.muted;
-        barCtx.showOsd("volume", barCtx.sink.audio.muted ? 0 : barCtx.sink.audio.volume);
+        barCtx.showOsd("volume", barCtx.sink.audio.muted ? 0 : barCtx.sink.audio.volume, undefined, true);
     }
     function setKbBrightness(v) {
         barCtx.kbBrightness = Math.max(0, Math.min(1, v));
@@ -757,7 +757,10 @@ Scope {
             barCtx.notifSummaryPending = ({});
             return;
         }
-        var targets = NotifAiLogic.summaryTargets(barCtx.notifSummaryRows(), NotifAiLogic.SUMMARY_MIN);
+        var unreadRows = function () {
+            return barCtx.notifSummaryRows().slice(0, Math.max(0, barCtx.notifUnread));
+        };
+        var targets = NotifAiLogic.summaryTargets(unreadRows(), NotifAiLogic.SUMMARY_MIN);
         var keep = {}, next = {}, i;
         for (i = 0; i < targets.length; i++) {
             var t = targets[i], tk = NotifAiLogic.targetKey(t);
@@ -775,7 +778,7 @@ Scope {
                     var pp = {};
                     for (var rk in barCtx.notifSummaryPending) if (rk !== target.key) pp[rk] = barCtx.notifSummaryPending[rk];
                     barCtx.notifSummaryPending = pp;
-                    var now = NotifAiLogic.summaryTargets(barCtx.notifSummaryRows(), NotifAiLogic.SUMMARY_MIN).filter(function (x) { return x.key === target.key; })[0];
+                    var now = NotifAiLogic.summaryTargets(unreadRows(), NotifAiLogic.SUMMARY_MIN).filter(function (x) { return x.key === target.key; })[0];
                     if (NotifAiLogic.targetKey(now) !== targetKey) { barCtx.notifRefreshSummaries(); return; }      // the burst went on: ask again
                     var cur = barCtx.notifSummaries, copy = {};
                     for (var k in cur) copy[k] = cur[k];
@@ -1273,7 +1276,7 @@ Scope {
             }
         }
         if (!update) {
-            try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
+            try { n.closed.connect(function (reason) { if (barCtx.notifRefs[id] === n) { barCtx.notifCloseReason = reason; barCtx.notifHandleClosed(id); } }); } catch (e) {}
             // one update changes several properties one after the other: deliver it once, when all of them are set
             var redeliver = function () { if (barCtx.notifRefs[id] === n) barCtx.notifReceive(n, id); };
             var changed = function () { Qt.callLater(redeliver); };
@@ -1358,13 +1361,25 @@ Scope {
         barCtx.notifRequestReplies(rec, id);
     }
     function notifHandleClosed(id) {
+        var reason = barCtx.notifCloseReason;
+        barCtx.notifCloseReason = -1;
         barCtx.notifToastRemove(id);
         barCtx.notifClearReply(id);
+        var closeReq = (typeof NotificationCloseReason !== "undefined" && NotificationCloseReason)
+            ? NotificationCloseReason.CloseRequested : -1;
         var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
         if (j >= 0) {
-            barCtx.lazyIds.notifHist.setProperty(j, "actionsJson", "[]");
-            barCtx.lazyIds.notifHist.setProperty(j, "hasReply", false);
-            barCtx.lazyIds.notifHist.setProperty(j, "replyPlaceholder", "");
+            if (reason === closeReq) {
+                var wasUnread = j < barCtx.notifUnread;
+                barCtx.lazyIds.notifHist.remove(j);
+                if (wasUnread) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+                if (typeof barCtx.notifForget === "function") barCtx.notifForget(id);
+                if (typeof barCtx.recomputeNotifAppCounts === "function") barCtx.recomputeNotifAppCounts();
+            } else {
+                barCtx.lazyIds.notifHist.setProperty(j, "actionsJson", "[]");
+                barCtx.lazyIds.notifHist.setProperty(j, "hasReply", false);
+                barCtx.lazyIds.notifHist.setProperty(j, "replyPlaceholder", "");
+            }
         }
         delete barCtx.notifRefs[id];
         if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
@@ -1391,13 +1406,19 @@ Scope {
         barCtx.notifFocusApp(id);
         barCtx.notifToastRemove(id);
     }
-    function notifDelete(id) {
+    function notifDelete(id, adjustUnread) {
         barCtx.notifToastRemove(id);
+        var adjust = adjustUnread !== false;
         var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
-        if (i >= 0) barCtx.lazyIds.notifHist.remove(i);
+        if (i >= 0) {
+            var wasUnread = i < barCtx.notifUnread;
+            barCtx.lazyIds.notifHist.remove(i);
+            if (adjust && wasUnread) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+        }
         barCtx.notifClearReply(id);
         var n = barCtx.notifRefs[id];
-        if (n) { try { n.dismiss(); } catch (e) {} delete barCtx.notifRefs[id]; }
+        if (n) { delete barCtx.notifRefs[id]; try { n.dismiss(); } catch (e) {} }
+        if (adjust && typeof barCtx.recomputeNotifAppCounts === "function") barCtx.recomputeNotifAppCounts();
         if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
     }
     function isSystemNotif(n) {
@@ -1406,8 +1427,8 @@ Scope {
         return barCtx.systemNotifApps.indexOf(app) >= 0;
     }
     function recomputeNotifAppCounts() {
-        var counts = {};
-        for (var i = 0; i < barCtx.lazyIds.notifHist.count; i++) {
+        var counts = {}, n = Math.min(barCtx.notifUnread, barCtx.lazyIds.notifHist.count);
+        for (var i = 0; i < n; i++) {
             var r = barCtx.lazyIds.notifHist.get(i);
             var app = String(r.app || "").trim().toLowerCase();
             if (app) counts[app] = (counts[app] || 0) + 1;

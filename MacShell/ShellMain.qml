@@ -1168,8 +1168,11 @@ ShellRoot {
         // (only an unread card lowers the badge: dismissing an already-read or unknown id left the badge one short)
         function dismiss(id: int): void {
             var wasUnread = sharedHub.notifWasUnread(macBar.notifSummaryRows(), macBar.notifUnread, id);
-            macBar.notifDelete(id);
-            if (wasUnread) macBar.notifUnread = Math.max(0, macBar.notifUnread - 1);
+            macBar.notifDelete(id, false);
+            if (wasUnread) {
+                macBar.notifUnread = Math.max(0, macBar.notifUnread - 1);
+                if (typeof macBar.recomputeNotifAppCounts === "function") macBar.recomputeNotifAppCounts();
+            }
         }
     }
     // qs -c MacShell ipc call gaming toggle | on | off

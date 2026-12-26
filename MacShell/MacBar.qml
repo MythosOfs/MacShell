@@ -1486,10 +1486,10 @@ Scope {
     }
     onChargingChanged: if (charging && osdReady) playSound("charge")
     // kinds: volume / brightness / kbd (level bar), caps / input / micmute / copy (compact capsule), see OsdKinds.js
-    function showOsd(kind, value, text) {
+    function showOsd(kind, value, text, force) {
         if (!osdReady) return;
-        if (kind === "volume" && Date.now() < osdQuietVolUntil) return;
-        if (kind === "brightness" && Date.now() < osdQuietBrightUntil) return;
+        if (!force && kind === "volume" && Date.now() < osdQuietVolUntil) return;
+        if (!force && kind === "brightness" && Date.now() < osdQuietBrightUntil) return;
         if (kind === "volume") playSound("pop", 0.55 + 0.45 * Math.max(0, Math.min(1, value)));
         osdKind = kind;
         osdValue = Math.max(0, Math.min(1, value));
@@ -2205,7 +2205,7 @@ Scope {
     function hwBrightness(d) {
         brightness = Math.max(0.01, Math.min(1, Math.round((brightness + d) * 100) / 100));
         brightApply.restart();
-        showOsd("brightness", brightness);
+        showOsd("brightness", brightness, undefined, true);
     }
     // only a real sysfs backlight is polled: without one (desktop PCs) the start-up reading is the only brightnessctl run
     Timer { interval: root.popCount > 0 ? 2500 : 8000; repeat: true; running: root.barEnabled && !root.gaming && root.brightMode === "bl" && root.brightDev !== ""; onTriggered: root.refreshBrightness() }
@@ -3799,6 +3799,7 @@ Scope {
     property int notifReplyNid: -1
     property string notifReplyScreen: ""
     property var notifRefs: ({})
+    property int notifCloseReason: -1
     ListModel { id: notifHist }              // notification centre history, newest first
     ListModel { id: notifToasts }            // popups currently on screen, newest first
 
@@ -3936,7 +3937,7 @@ Scope {
         if (!root.notifOpen) root.notifClearReply(id);
         root.notifForget(id);
     }
-    function notifDelete(id) { var b = root.hubBackend(); return b ? b.notifDelete(id) : undefined; }
+    function notifDelete(id, adjustUnread) { var b = root.hubBackend(); return b ? b.notifDelete(id, adjustUnread) : undefined; }
     // Clear All: every card in Notification Center turns to dust (staggered), then the list is emptied
     signal notifDustAll()
     property bool notifClearing: false
