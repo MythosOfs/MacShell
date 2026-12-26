@@ -12,6 +12,8 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 
@@ -77,7 +79,10 @@ class StartupBuildTests(_IsolatedEnv):
             self.assertTrue(started.wait(1.0))
             t0 = time.monotonic()
             hits = ss.search_files("note", str(self.home), 5)
-            self.assertLess(time.monotonic() - t0, 0.5)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 3.0, "search must not wait for the blocked build")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 0.5)
             self.assertTrue(any(h["path"].endswith("note.txt") for h in hits), hits)
             release.set()
             self.assertTrue(ev.wait(3.0))

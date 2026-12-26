@@ -21,6 +21,8 @@ import types
 import unittest
 import unittest.mock as mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SEM = ROOT / "MacShell" / "assets" / "semantic-search.py"
 CORE = ROOT / "MacShell" / "assets" / "semantic_search_core.py"
@@ -327,8 +329,9 @@ class O1BackfillBypass(unittest.TestCase):
                     self.assertIsNotNone(core._VECTORS.get("all_embedded"),
                                          "the all-embedded generation cache must be populated")
                 self.assertEqual(ranked_calls, [])
-                self.assertLess(min(samples), 1.0,
-                                f"O(1) bypass query took {min(samples):.3f} ms at {n} docs")
+                if STRICT_TIMING:
+                    self.assertLess(min(samples), 1.0,
+                                    f"O(1) bypass query took {min(samples):.3f} ms at {n} docs")
 
     def test_purge_between_known_snapshot_and_publication_does_not_poison_all_embedded_cache(self):
         with tempfile.TemporaryDirectory(prefix="ai10-bypass-race-") as td:

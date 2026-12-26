@@ -11,6 +11,8 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ASSETS = pathlib.Path(__file__).resolve().parent.parent / "MacShell" / "assets"
 sys.path.insert(0, str(ASSETS))
 
@@ -27,8 +29,9 @@ nai = load("notif_ai_core")
 
 
 class Mock:
-    def __init__(self, post_status=200, post_delay=0.0):
+    def __init__(self, post_status=200, post_delay=0.0, post_gate=None):
         self.posts, self.post_status, self.post_delay = [], post_status, post_delay
+        self.post_gate = post_gate
         self.seen = threading.Event()
         outer = self
 
@@ -48,7 +51,10 @@ class Mock:
                 body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
                 outer.posts.append(body)
                 outer.seen.set()
-                time.sleep(outer.post_delay)
+                if outer.post_gate is not None:
+                    outer.post_gate.wait(5.0)
+                else:
+                    time.sleep(outer.post_delay)
                 self._send(outer.post_status, {"choices": [{"message": {"content": "x"}}]})
 
             def log_message(self, *a):
@@ -89,8 +95,8 @@ class WarmupTests(unittest.TestCase):
         threading.excepthook = lambda a: self.thread_errors.append(a)
         self.addCleanup(setattr, threading, "excepthook", hook)
 
-    def start(self, maker, post_status=200, post_delay=0.0):
-        m = Mock(post_status, post_delay)
+    def start(self, maker, post_status=200, post_delay=0.0, post_gate=None):
+        m = Mock(post_status, post_delay, post_gate)
         self.addCleanup(m.close)
         d, patches = maker(m)
         td = tempfile.TemporaryDirectory()
@@ -142,11 +148,25 @@ class WarmupTests(unittest.TestCase):
 
     def test_prewarm_does_not_block_return(self):
         for maker in (make_wt, make_nai):
-            d, m = self.start(maker, post_delay=1.0)
-            t0 = time.monotonic()
-            self.assertEqual(d.prewarm("/m.gguf"), "")
-            self.assertLess(time.monotonic() - t0, 0.9)
-            self.assertTrue(m.seen.wait(5))
+            gate = threading.Event()
+            self.addCleanup(gate.set)
+            d, m = self.start(maker, post_gate=gate)
+            result = []
+            worker = threading.Thread(target=lambda: result.append(d.prewarm("/m.gguf")))
+            try:
+                t0 = time.monotonic()
+                worker.start()
+                worker.join(2.0)
+                elapsed = time.monotonic() - t0
+                self.assertFalse(worker.is_alive(), "prewarm must return while the warm-up request is blocked")
+                self.assertEqual(result, [""])
+                self.assertTrue(m.seen.wait(5))
+                self.assertFalse(gate.is_set())
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 0.9)
+            finally:
+                gate.set()
+                worker.join(1.0)
 
     def test_http_500_is_ignored_and_real_requests_still_work(self):
         for maker in (make_wt, make_nai):
