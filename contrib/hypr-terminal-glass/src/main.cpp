@@ -16,6 +16,7 @@
 #include <hyprland/src/desktop/view/window/Window.hpp>
 #include <hyprland/src/desktop/view/window/WindowPresentation.hpp>
 #include <hyprland/src/event/EventBus.hpp>
+#include <hyprland/src/output/Damage.hpp>
 #include <hyprland/src/output/Monitor.hpp>
 #include <hyprland/src/plugins/PluginAPI.hpp>
 #include <hyprland/src/render/OpenGL.hpp>
@@ -496,7 +497,7 @@ class CGlassDeco : public IHyprWindowDecoration {
   void updateWindow(PHLWINDOW) override {}
   void damageEntire() override {
     if (m_sh) m_sh->initialized = false;
-    if (auto w = m_win.lock()) Render::renderer()->damageWindow(w, true);
+    if (auto w = m_win.lock()) Monitor::Damage::window(w, true);
   }
   eDecorationLayer getDecorationLayer() override { return m_over ? DECORATION_LAYER_OVER : DECORATION_LAYER_UNDER; }
   uint64_t getDecorationFlags() override { return DECORATION_NON_SOLID; }
