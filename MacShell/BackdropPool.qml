@@ -84,7 +84,7 @@ Item {
         var cs = barRef.glassClients;
         for (var c = 0; c < cs.length; c++) {
             var cl = cs[c];
-            if (!cl.mapped || cl.hidden || cl.monitor !== mon.id || ws.indexOf(cl.workspace.id) < 0) continue;
+            if (!cl.mapped || cl.hidden || cl.monitor !== mon.id || !cl.workspace || ws.indexOf(cl.workspace.id) < 0) continue;
             var x = cl.at[0] - mon.x, y = cl.at[1] - mon.y, w = cl.size[0], h = cl.size[1];
             if (x + w <= 0 || x >= screenW || y + h <= 0 || y >= screenH) continue;
             var z = cl.floating || cl.fullscreen ? (cl.pinned ? 200 : 100) - Math.min(cl.focusHistoryID, 90) : 0;   // floating, maximized and fullscreen on top, most recently focused highest, pinned above all

@@ -24,7 +24,7 @@ Column {
     readonly property string query: search.text.trim().toLowerCase()
     readonly property int hits: games.filter(function (g) { return matches(g); }).length
 
-    function matches(g) { return query === "" || g.name.toLowerCase().indexOf(query) >= 0 || g.appid === query; }
+    function matches(g) { return !!g && (query === "" || (typeof g.name === "string" && g.name.toLowerCase().indexOf(query) >= 0) || g.appid === query); }
     function errorText() {
         switch (error) {
         case "": return "";
@@ -62,7 +62,13 @@ Column {
         try { d = JSON.parse(text); } catch (e) {}
         loaded = true;
         if (!d || !Array.isArray(d.games)) { error = "helper"; switchFailed = false; return; }
-        var byId = {};
+        for (var gi = 0; gi < d.games.length; gi++) {
+            var g0 = d.games[gi];
+            if (!g0 || typeof g0 !== "object" || g0.appid === undefined || g0.appid === null || String(g0.appid) === "" || typeof g0.name !== "string") {
+                error = "helper"; detail = ""; switchFailed = false; return;
+            }
+        }
+        var byId = Object.create(null);
         d.games.forEach(function (g) { byId[g.appid] = g; });
         var same = d.games.length === games.length && games.every(function (g) { return byId[g.appid] !== undefined; });
         info = byId;

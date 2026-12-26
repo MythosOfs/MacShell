@@ -485,7 +485,7 @@ Column {
         t: pal
         // running status-notifier apps plus the ones already kept out, so a blocked app that quit can be re-allowed
         readonly property var apps: {
-            var out = [], seen = {}, v = prefsWindow.omValues(SystemTray.items);
+            var out = [], seen = Object.create(null), v = prefsWindow.omValues(SystemTray.items);
             for (var i = 0; i < v.length; i++) {
                 var id = String(v[i].id || "");
                 if (id === "" || seen[id]) continue;

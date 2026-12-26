@@ -49,10 +49,16 @@ Item {
     onAnimatedChanged: if (!animated) { fa.stop(); value = target; velocity = 0; }
 
     function step(dt) {
+        dt = Number(dt);
+        if (!isFinite(dt)) dt = 0;
         dt = Math.min(Math.max(dt, 0), 0.05);                // a stalled frame must not blow the integrator up
-        var w = 2 * Math.PI / Math.max(response, 0.02);      // natural frequency from response
+        var resp = Number(response);
+        if (!isFinite(resp) || resp <= 0) resp = 0.30;
+        var damp = Number(damping);
+        if (!isFinite(damp) || damp < 0) damp = 1.0;
+        var w = 2 * Math.PI / Math.max(resp, 0.02);          // natural frequency from response
         var k = w * w;                                       // stiffness (unit mass)
-        var c = 2 * damping * w;                             // damping coefficient
+        var c = 2 * damp * w;                                // damping coefficient
         var n = Math.max(1, Math.ceil(dt / 0.004));          // sub-steps keep stiff springs stable
         var h = dt / n;
         var v = velocity, x = value;

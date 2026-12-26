@@ -35,8 +35,11 @@ Item {
         height: hasExtras ? Math.max(74, extrasWrap.y + extrasWrap.height + 12) : Math.max(74, textCol.height + 30)
 
         readonly property string agoText: {
-            var m = Math.floor((nb.nowMs - nb.stamp) / 60000);
-            return m < 1 ? "now" : (m < 60 ? m + "m ago" : (m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago"));
+            var now = Number(nb.nowMs), stamp = Number(nb.stamp);
+            if (!isFinite(now) || !isFinite(stamp)) return "now";
+            var m = Math.floor((now - stamp) / 60000);
+            if (!isFinite(m) || m < 1) return "now";
+            return m < 60 ? m + "m ago" : (m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago");
         }
 
         // without a loadable icon the tile still tells apps apart: a glyph and colour picked from the app name
