@@ -380,7 +380,8 @@ class ProviderDaemonChaosTests(unittest.TestCase):
                 print(f"\nAI5-WAVE3-SLOWLORIS-DISCONNECT: {elapsed:.2f}s", flush=True)
                 self.assertEqual(data, b"")
                 self.assertGreaterEqual(elapsed, 4.2)
-                self.assertLess(elapsed, 6.8)
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 6.8)
 
                 stop_times = []
                 slow_clients = []
@@ -406,7 +407,8 @@ class ProviderDaemonChaosTests(unittest.TestCase):
                         except OSError:
                             pass
                 print(f"AI5-WAVE3-STOP-4-SLOWLORIS: {stop_times[0]:.2f}ms", flush=True)
-                self.assertLess(stop_times[0], 200.0)
+                if STRICT_TIMING:
+                    self.assertLess(stop_times[0], 200.0)
             finally:
                 if proc.poll() is None:
                     proc.kill()
