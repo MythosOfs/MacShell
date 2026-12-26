@@ -265,6 +265,18 @@ class LightCards(unittest.TestCase):
         self.assertGreaterEqual(r["dot"], 3, "white dots on a light card cannot be seen")
 
 
+class GlassSurface(unittest.TestCase):
+    def test_glass_reaches_every_edge_of_the_card(self):
+        # the shader draws its card inside a 10 px margin on all four sides, so its item must be that much larger than the card
+        r = run_shell("""
+            var c = Qt.createQmlObject('import QtQuick; import "' + Qt.resolvedUrl("ms") + '"; CardWidget { style: "liquid"; size: "small"; wallUrl: "x"; glassReady: true; glassSource: Item {} }', stage);
+            after(500, function () {
+                var e = walk(c, function (x) { return x.fragmentShader !== undefined && x.glassSize !== undefined; }), a = e.mapToItem(c, 0, 0);
+                out.margins = [-a.x, -a.y, a.x + e.width - c.width, a.y + e.height - c.height].map(Math.round); done();
+            });""")
+        self.assertEqual(r["margins"], [10, 10, 10, 10])
+
+
 class ClockLabel(unittest.TestCase):
     def test_label_is_the_city_of_this_macs_time_zone(self):
         for zone, label in (("Europe/Berlin", "BER"), ("America/New_York", "NYC"), ("Etc/UTC", "UTC")):

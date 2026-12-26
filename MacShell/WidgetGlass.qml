@@ -25,13 +25,10 @@ Item {
 
     function glassProp(name, fallback) { return g.glassSource ? (g.glassSource[name] !== undefined ? g.glassSource[name] : fallback) : fallback; }
 
-    x: -padPx
-    y: -padPx
-    width: (widget ? widget.width : 0) + 2 * padPx
-    height: (widget ? widget.height : 0) + 2 * padPx
-
+    // The Loader around this item sets its size to the widget's, so the shader's margin goes on the effect itself.
     ShaderEffect {
         anchors.fill: parent
+        anchors.margins: -g.padPx
         fragmentShader: Qt.resolvedUrl("shared/liquidglass.frag.qsb")
         onStatusChanged: if (status === ShaderEffect.Error) g.failed()
 
