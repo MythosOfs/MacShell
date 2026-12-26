@@ -60,8 +60,17 @@ fail=0
 
 if [ "$mode" = --apply ]; then
     for c in "${configs[@]}"; do
-        ln -sfn ../shared "$c/shared"
-        echo "linked: $c/shared -> ../shared"
+        if [ -e "$c/shared" ] && [ ! -L "$c/shared" ]; then
+            echo "refusing to replace $c/shared: it is a real file or directory (move it away first)" >&2
+            fail=1
+            continue
+        fi
+        if ln -sfn ../shared "$c/shared"; then
+            echo "linked: $c/shared -> ../shared"
+        else
+            echo "could not link $c/shared -> ../shared" >&2
+            fail=1
+        fi
     done
 fi
 
@@ -107,6 +116,9 @@ for c in "${configs[@]}"; do
         fail=1
     elif [ "$(readlink "$c/shared")" != "../shared" ]; then
         echo "wrong symlink: $c/shared -> $(readlink "$c/shared") (expected ../shared)" >&2
+        fail=1
+    elif [ ! -e "$c/shared" ]; then
+        echo "broken symlink: $c/shared -> ../shared (target missing)" >&2
         fail=1
     fi
 done

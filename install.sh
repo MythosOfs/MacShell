@@ -1373,16 +1373,43 @@ run_doctor() {
         say "  ${D}- the login screen is not installed (optional: macshell-install --login-screen)${N}"
     fi
     [ -x "$LINK_DIR/macshell-start" ] && d_ok "start script: $LINK_DIR/macshell-start" || d_bad "macshell-start is missing: run  bash install.sh  again"
+    for dir in "$DEST" ${LOCK_DEST:+"$LOCK_DEST"}; do
+        [ -d "$dir" ] || continue
+        if [ -f "$dir/shared/I18n.js" ] && [ -f "$dir/shared/GlassSlab.qml" ]; then d_ok "shared module present in $(basename "$dir")/shared"
+        else d_bad "shared module missing or broken in $dir/shared (stale symlink?): run  bash install.sh"; fi
+    done
+    for tool in macshell-start macshell-update macshell-install; do
+        [ -L "$LINK_DIR/$tool" ] || continue
+        if [ ! -e "$LINK_DIR/$tool" ]; then
+            d_bad "stale symlink: $LINK_DIR/$tool -> $(readlink "$LINK_DIR/$tool"): run  bash install.sh"
+        elif [ -e "$BIN_DIR/$tool" ]; then
+            local got want
+            got=$(readlink -f "$LINK_DIR/$tool" 2>/dev/null || true)
+            want=$(readlink -f "$BIN_DIR/$tool" 2>/dev/null || true)
+            [ "$got" = "$want" ] || d_bad "stale symlink: $LINK_DIR/$tool -> $(readlink "$LINK_DIR/$tool") (expected $BIN_DIR/$tool): run  bash install.sh"
+        fi
+    done
     case ":$PATH:" in *":$LINK_DIR:"*) d_ok "$LINK_DIR is in PATH" ;; *) d_bad "$LINK_DIR is not in your PATH (add it to ~/.profile or your shell config, or run the tools with their full path)" ;; esac
 
     # session
     have qs && d_ok "quickshell: $(qs --version 2>/dev/null | head -n1)" || d_bad "quickshell (qs) is not installed"
     check_hyprland_version
-    if [ "$(state_get glass_plugin)" = on ] && glass_capable; then
-        if [ ! -x "$BIN_DIR/macshell-glass-plugin" ]; then d_bad "glass plugin is on but its tool is missing: run  macshell-install --glass-plugin"
-        elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$BIN_DIR/macshell-glass-plugin" check; then d_ok "glass plugin is built for this Hyprland"
-        else d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"
-            [ ! -s "$GLASS_PLUGIN_HOME/last-failure" ] || warn "last glass plugin build failed: $(cat "$GLASS_PLUGIN_HOME/last-failure")"; fi
+    if [ "$(state_get glass_plugin)" = on ]; then
+        if ! glass_capable; then
+            say "  ${D}- the terminal glass plugin needs Hyprland 0.57+: the blur-free variant stays${N}"
+        elif [ ! -x "$BIN_DIR/macshell-glass-plugin" ]; then d_bad "glass plugin is on but its tool is missing: run  macshell-install --glass-plugin"
+        elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$BIN_DIR/macshell-glass-plugin" check >/dev/null 2>&1; then
+            d_ok "glass plugin is built for this Hyprland"
+            if have hyprctl && hyprctl version >/dev/null 2>&1; then
+                local loaded_plugins
+                loaded_plugins=$(hyprctl plugin list 2>/dev/null || true)
+                if grep -q '^Plugin termglass ' <<<"$loaded_plugins"; then d_ok "glass plugin is loaded"
+                else d_bad "glass plugin is built but not loaded in this session (newer Hyprland?): run  macshell-glass-plugin load  or log in again (the blur-free glass stays until then)"; fi
+            fi
+        else
+            d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"
+            [ ! -s "$GLASS_PLUGIN_HOME/last-failure" ] || warn "last glass plugin build failed: $(cat "$GLASS_PLUGIN_HOME/last-failure")"
+        fi
     fi
     if [ -f "$HYPR_DIR/hyprland.lua" ]; then
         if autostart_present "$HYPR_DIR/hyprland.lua"; then d_ok "autostart is in hyprland.lua"
@@ -1494,7 +1521,8 @@ run_doctor() {
         fi
     fi
     echo
-    if [ "$bad" -eq 0 ]; then printf '%sEverything looks good.%s\n' "$G" "$N"; else printf '%s%s problem(s) found%s (see the lines marked !).\n' "$Y" "$bad" "$N"; fi
+    if [ "$bad" -eq 0 ]; then printf '%sEverything looks good.%s\n' "$G" "$N"; return 0
+    else printf '%s%s problem(s) found%s (see the lines marked !).\n' "$Y" "$bad" "$N"; return 1; fi
 }
 
 # ───────────────────────── menu (every interactive run) ─────────────────────────
@@ -1546,7 +1574,7 @@ maybe_menu() {
             if have xdg-open; then nohup xdg-open "$BIND_HELP_URL" >/dev/null 2>&1 & fi
             exit 0
             ;;
-        5) run_doctor; exit 0 ;;
+        5) run_doctor; exit $? ;;
         6) GUI=yes; return 0 ;;
         7)
             if [ -f "$GREETER_SYS/shell.qml" ]; then
@@ -1767,11 +1795,23 @@ fetch_source() {
 }
 
 backup_current() { # backup_current <dest> <name>
-    local dest="$1" name="$2"
+    local dest="$1" name="$2" stage final
     [ -d "$dest" ] && [ -n "$(ls -A "$dest" 2>/dev/null)" ] || return 0
     [ -n "$BACKUP_TS" ] || BACKUP_TS=$(date +%Y%m%d-%H%M%S)
     mkdir -p "$BACKUP_DIR/$BACKUP_TS"
-    cp -a "$dest" "$BACKUP_DIR/$BACKUP_TS/$name"
+    final="$BACKUP_DIR/$BACKUP_TS/$name"
+    stage=$(mktemp -d "$BACKUP_DIR/$BACKUP_TS/.$name.XXXXXX") || return 1
+    if ! cp -a "$dest/." "$stage/"; then
+        rm -rf -- "$stage"
+        warn "could not back up $name to $BACKUP_DIR/$BACKUP_TS/"
+        return 1
+    fi
+    rm -rf -- "$final"
+    if ! mv -T -- "$stage" "$final"; then
+        rm -rf -- "$stage"
+        warn "could not save the backup of $name"
+        return 1
+    fi
     ok "previous $name saved to $BACKUP_DIR/$BACKUP_TS/"
     # keep the three newest
     ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | tail -n +4 | while read -r old; do rm -rf "$old"; done
@@ -1804,17 +1844,11 @@ restore_component() { # restore_component <dest> <name> — revert one component
     local src="$BACKUP_DIR/$BACKUP_TS/$name"
     [ -n "$BACKUP_TS" ] && [ -d "$src" ] || return 1
     dest=$(dir_path "$dest")
-    mkdir -p "$dest"
-    if have rsync; then
-        # --ignore-times: a same-size, same-mtime file must still be replaced, or a rollback can silently keep the file
-        # of the version it was supposed to undo
-        rsync -a --delete --ignore-times "$src"/ "$dest"/ || return 1
-    else
-        # no rsync: stage the backup next to the live folder and swap it in (never empty the running config)
-        local stage; stage=$(mktemp -d "$dest.restore.XXXXXX") || return 1
-        if ! cp -a "$src"/. "$stage"/; then rm -rf "$stage"; return 1; fi
-        swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
-    fi
+    mkdir -p "$(dirname "$dest")"
+    # stage the backup next to the live folder and swap it in: a rollback interrupted halfway never empties the config
+    local stage; stage=$(mktemp -d "$dest.restore.XXXXXX") || return 1
+    if ! cp -a "$src"/. "$stage"/; then rm -rf "$stage"; return 1; fi
+    swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
     ok "previous $name restored"
 }
 
@@ -1929,33 +1963,41 @@ swap_tree() {
 }
 
 sync_files() { # sync_files <source-folder> <dest> <exclude>...
-    local qml_root="$1" e dest
+    local qml_root="$1" e dest stage
     dest=$(dir_path "$2")
     shift 2
-    mkdir -p "$dest"
+    local excludes=("$@")
+    mkdir -p "$(dirname "$dest")"
+    # Build the complete tree next to the live folder, then swap it in with one rename. Emptying or rsyncing into the
+    # live config let an interrupted install/update leave a half-copied folder for Quickshell to reload (BUG-044).
+    stage=$(mktemp -d "$dest.new.XXXXXX") || return 1
     if have rsync; then
         local args=()
-        for e in "$@"; do args+=("--exclude=/$e"); done
+        for e in "${excludes[@]}"; do args+=("--exclude=/$e"); done
         args+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
-        # --delay-updates: every file lands in place at the very end, so Quickshell never reloads a half-copied folder
-        rsync -a --delete --delay-updates "${args[@]}" "$qml_root"/ "$dest"/
+        if ! rsync -a --delay-updates "${args[@]}" "$qml_root"/ "$stage"/; then
+            rm -rf "$stage"; warn "could not copy $qml_root"; return 1
+        fi
     else
-        # no rsync: build the complete tree next to the live folder, then swap it in with one rename. Emptying the
-        # live config first (find -delete) made a running Quickshell reload an empty or half-copied config (BUG-044).
-        local stage; stage=$(mktemp -d "$dest.new.XXXXXX") || return 1
         local targs=()
-        for e in "$@"; do targs+=("--exclude=./$e"); done
+        for e in "${excludes[@]}"; do targs+=("--exclude=./$e"); done
         targs+=("--exclude=__pycache__" "--exclude=*.pyc" "--exclude=*.bak*")
         if ! tar -C "$qml_root" "${targs[@]}" -cf - . | tar -C "$stage" -xf -; then
             rm -rf "$stage"; warn "could not copy $qml_root"; return 1
         fi
-        # shared/ is excluded above and synced separately: carry the live copy into the staged tree, or the swap would
-        # leave the config without shared/ until sync_shared runs (the reload would hit a broken config, BUG-044)
-        if [ -d "$dest/shared" ] && [ ! -e "$stage/shared" ]; then
-            cp -a "$dest/shared" "$stage/shared" || { rm -rf "$stage"; return 1; }
-        fi
-        swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
     fi
+    # shared/ is excluded above and synced separately: carry the live copy into the staged tree, or the swap would
+    # leave the config without shared/ until sync_shared runs (the reload would hit a broken config, BUG-044)
+    if [ -d "$dest/shared" ] && [ ! -e "$stage/shared" ]; then
+        cp -a "$dest/shared" "$stage/shared" || { rm -rf "$stage"; return 1; }
+    fi
+    for e in "${excludes[@]}"; do
+        case "$e" in */*|*\**|*\?*|*\[*) continue ;; esac
+        [ -e "$dest/$e" ] || [ -L "$dest/$e" ] || continue
+        if [ -e "$stage/$e" ] || [ -L "$stage/$e" ]; then continue; fi
+        cp -a "$dest/$e" "$stage/$e" || { rm -rf "$stage"; return 1; }
+    done
+    swap_tree "$stage" "$dest" || { rm -rf "$stage"; return 1; }
 }
 
 # the shared QML/JS/shader module lives once at <repo>/shared and is copied next to each config, so every
@@ -1966,16 +2008,16 @@ sync_shared() { # sync_shared <component-root> <dest-config-dir>
     dest=$(dir_path "$2")
     s="$(cd "$(dirname "$root")" && pwd)/shared"
     if [ -d "$s" ]; then
-        mkdir -p "$dest"
+        mkdir -p "$(dirname "$dest")"
+        stage=$(mktemp -d "$(dirname "$dest")/.shared.new.XXXXXX") || return 1
         if have rsync; then
-            # --delay-updates: the new shared/ appears in one go, so the file watcher cannot reload a partial tree
-            rsync -a --delete --delay-updates "$s"/ "$dest/shared"/ || return 1
+            # --delay-updates: the staged shared/ appears in one go, then one rename swaps it in (never partial in live)
+            if ! rsync -a --delay-updates "$s"/ "$stage"/; then rm -rf "$stage"; return 1; fi
         else
             # no rsync: staged copy + one rename, never "rm -rf shared" next to a running shell (BUG-213)
-            stage=$(mktemp -d "$(dirname "$dest")/.shared.new.XXXXXX") || return 1
             if ! cp -a "$s"/. "$stage"/; then rm -rf "$stage"; return 1; fi
-            swap_tree "$stage" "$dest/shared" || { rm -rf "$stage"; return 1; }
         fi
+        swap_tree "$stage" "$dest/shared" || { rm -rf "$stage"; return 1; }
     else
         warn "shared/ not found next to $(basename "$root"): the config will not load"
     fi
@@ -2382,10 +2424,10 @@ STATE_BEFORE=""
 write_state() {
     mkdir -p "$STATE_DIR"
     STATE_BEFORE=$(cat "$STATE_DIR/state.env" 2>/dev/null || true)      # a rollback puts it back
-    local iv=""
+    local iv="" tmp="$STATE_DIR/.state.env.$$"
     iv=$(dir_version "$DEST")
     is_ver "$iv" || iv="$RESOLVED_VER"
-    {
+    if ! {
         echo "repo=$REPO"
         echo "branch=$BRANCH"
         echo "channel=$RESOLVED_TYPE"
@@ -2399,7 +2441,11 @@ write_state() {
         echo "float=$([ "$SKIP_FLOAT" = 1 ] && echo off || echo on)"
         echo "terminal_glass=$([ "$TERM_GLASS" = 1 ] && echo on || echo off)"
         echo "glass_plugin=$([ "$GLASS_PLUGIN" = 1 ] && echo on || echo off)"
-    } > "$STATE_DIR/state.env"
+    } > "$tmp"; then
+        rm -f -- "$tmp"; return 1
+    fi
+    chmod 600 "$tmp" 2>/dev/null || true
+    if ! mv -f -- "$tmp" "$STATE_DIR/state.env"; then rm -f -- "$tmp"; return 1; fi
 }
 
 # ───────────────────────── Hyprland autostart ─────────────────────────
@@ -2873,7 +2919,7 @@ case "$LOGIN_ACTION" in
     status) login_status; exit 0 ;;
     sync)   login_sync; exit 0 ;;
 esac
-[ "$DOCTOR" = 1 ] && { run_doctor; exit 0; }
+[ "$DOCTOR" = 1 ] && { run_doctor; exit $?; }
 [ "$CHECK_ONLY" = 1 ] && run_check
 maybe_menu
 [ "$GUI" = yes ] || maybe_offer_gui

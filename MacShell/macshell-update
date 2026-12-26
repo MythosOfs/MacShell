@@ -374,7 +374,7 @@ PY
     fi
     if [ ! -f "$tmp/src/install.sh" ]; then echo "install.sh is missing in that version." >&2; drop_update_tmp; return 1; fi
     local rc=0
-    MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_DEST="$DEST" \
+    MACSHELL_REPO="$REPO" MACSHELL_BRANCH="$BRANCH" MACSHELL_CHANNEL="$CHANNEL" MACSHELL_DEST="$DEST" \
         bash "$tmp/src/install.sh" --update --yes --from-dir "$tmp/src" --resolved-id "$id" --resolved-type "$type" || rc=$?
     drop_update_tmp
     if [ "$rc" -eq 0 ] && [ "$NOTIFY" = 1 ] && command -v notify-send >/dev/null 2>&1; then
@@ -391,6 +391,7 @@ cmd_rollback() {
     local lock_dest="${MACLOCK_DEST:-$(state_get lock_dest)}"
     lock_dest="${lock_dest:-$CONFIG_HOME/quickshell/MacLock}"
     if [ -d "${last}MacLock" ] && [ "$lock_dest" != "$DEST" ]; then
+        [ -f "${last}MacLock/shell.qml" ] || { echo "The backup in $last is incomplete (MacLock/shell.qml is missing); nothing was restored." >&2; return 1; }
         safe_dest "$lock_dest" MACLOCK_DEST || return 1
     fi
     if [ "$YES" = 0 ]; then
@@ -440,8 +441,12 @@ while [ $# -gt 0 ]; do
         -y|--yes) YES=1 ;;
         --force) FORCE=1 ;;
         --notify) NOTIFY=1 ;;
-        --ref) REF="${2:-}"; shift ;;
-        --sha256) SHA256_EXPECTED="${2:-}"; shift ;;
+        --ref)
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "--ref needs a value" >&2; exit 2; }
+            REF="$2"; shift ;;
+        --sha256)
+            [ $# -ge 2 ] && [ -n "$2" ] || { echo "--sha256 needs a 64-digit hex value" >&2; exit 2; }
+            SHA256_EXPECTED="$2"; shift ;;
         --require-sha256) REQUIRE_SHA256=1 ;;
         -h|--help) cmd=help ;;
         *) echo "unknown option: $1" >&2; exit 2 ;;
