@@ -50,11 +50,10 @@ Item {
     property color tintColor: "transparent"   // "Tinted" style: accent wash laid over the glass, under the content
     property bool preview: false        // inside the Settings gallery: no wallpaper, simplified glass
     property bool desktopCovered: false
-    property bool wallPaused: false
 
     // ── desktop edit mode ──
     property bool editing: false
-    readonly property bool occluded: (desktopCovered || wallPaused) && !editing
+    readonly property bool occluded: desktopCovered && !editing
 
     signal glassFailed()                // the shader did not compile / load → MacWidgets falls back to the frosted card
 

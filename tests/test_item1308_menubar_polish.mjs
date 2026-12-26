@@ -42,43 +42,84 @@ const callScanWifi = (barCtx, wifiListProc) => new Function("barCtx", "wifiListP
     assert.equal(barCtx.wifiScanning, false, "a running scan is not restarted");
 }
 
-// ── 2. Calendar widget: 60 s date sync and midnight timer pause while covered/paused ──
+// ── 2. Calendar widget: only its own screen's coverage pauses date sync/midnight rollover ──
 const calQml = read("MacShell/CalendarWidget.qml");
-assert.match(calQml, /property bool desktopCovered: false/);
-assert.match(calQml, /property bool wallPaused: false/);
-assert.match(calQml, /readonly property bool occluded: \(desktopCovered \|\| wallPaused\) && !editing/);
-assert.match(calQml, /id: midnightTimer[\s\S]{0,160}running: w\.visible && !w\.occluded/,
-    "midnight rollover must pause while occluded");
-assert.match(calQml, /id: dateSyncTimer[\s\S]{0,160}running: w\.visible && !w\.occluded/,
-    "the once-a-minute date compare must pause while occluded");
-assert.match(calQml, /onOccludedChanged: if \(!occluded && visible\) \{ syncDate\(\); midnightTimer\.restart\(\); \}/,
-    "uncovering the calendar catches up immediately");
+const visual = read("MacShell/WidgetVisual.qml");
+const calVisual = visual.slice(visual.indexOf("id: calendarVisual"), visual.indexOf("id: clockVisual"));
+
+const ownCoverExpr = calVisual.match(/desktopCovered:\s*([^\n]+)/)[1];
+const ownDesktopCovered = (host, sname) => new Function("host", "v", `return (${ownCoverExpr});`)(host, { sname });
+const occExpr = calQml.match(/readonly property bool occluded:\s*([^\n]+)/)[1];
+const isOccluded = (w) => new Function("w", `with (w) { return (${occExpr}); }`)(w);
+const midnightRunExpr = calQml.match(/id: midnightTimer[\s\S]*?running:\s*([^\n]+)/)[1];
+const dateSyncRunExpr = calQml.match(/id: dateSyncTimer[\s\S]*?running:\s*([^\n]+)/)[1];
+const runs = (expr, w) => new Function("w", `with (w) { return (${expr}); }`)(w);
 
 const syncAt = calQml.indexOf("function syncDate(");
 const syncEnd = calQml.indexOf("\n    }", syncAt);
 const syncBody = calQml.slice(calQml.indexOf("{", syncAt) + 1, syncEnd);
 const syncDate = new Function("w", "midnightTimer", "nowOverride", syncBody);
+const occHandler = calQml.match(/onOccludedChanged:\s*([^\n]+)/)[1].trim();
+
+const day1 = new Date(2026, 11, 19, 23, 30, 0);
+const day2 = new Date(2026, 11, 20, 9, 5, 0);
+const makeWidget = (desktopCovered, foreignCovered) => {
+    const w = {
+        visible: true,
+        editing: false,
+        desktopCovered,
+        wallPaused: foreignCovered,       // Monitor 1 / Game Mode state, must not affect this widget
+        now: day1,
+        msUntilMidnight: () => 1000,
+    };
+    Object.defineProperty(w, "occluded", { get() { return isOccluded(this); } });
+    w.w = w;
+    return w;
+};
+const makeMidnight = () => ({ interval: 0, restarts: 0, restart() { this.restarts++; } });
+
 {
-    let restarts = 0;
-    const day1 = new Date(2026, 11, 19, 23, 30, 0);
-    const day2 = new Date(2026, 11, 20, 9, 5, 0);
-    const day3 = new Date(2026, 11, 21, 8, 0, 0);
-    const w = { now: day1, visible: true, occluded: true, msUntilMidnight: () => 1000 };
-    const midnightTimer = { interval: 0, restart() { restarts++; } };
-    syncDate(w, midnightTimer, day1);
-    assert.equal(restarts, 0, "same day does not restart");
-    syncDate(w, midnightTimer, day2);
-    assert.equal(w.now, day2, "date still updates while occluded");
-    assert.equal(restarts, 0, "occluded calendar does not restart its midnight timer");
-    w.occluded = false;
-    syncDate(w, midnightTimer, day3);
-    assert.equal(restarts, 1, "visible calendar re-arms on a day change");
+    // (a) Calendar on Monitor 2, Monitor 1 covered: its own screen is clear, so both timers keep running over midnight.
+    const host = { liveWallPaused: true, hub: { bar: { screenCovered: { "DP-1": true, "DP-2": false } } } };
+    const w2 = makeWidget(ownDesktopCovered(host, "DP-2"), host.liveWallPaused);
+    const mt = makeMidnight();
+    assert.equal(w2.desktopCovered, false);
+    assert.equal(w2.occluded, false, "another monitor's coverage must not occlude this calendar");
+    assert.equal(runs(midnightRunExpr, w2), true, "midnight timer stays active on a visible Monitor 2 calendar");
+    assert.equal(runs(dateSyncRunExpr, w2), true, "minute date sync stays active on a visible Monitor 2 calendar");
+    syncDate(w2, mt, day2);
+    assert.equal(w2.now, day2, "calendar rolls over to the next day while Monitor 1 is covered");
+    assert.equal(mt.restarts, 1, "the new day re-arms the midnight timer");
 }
 
-const visual = read("MacShell/WidgetVisual.qml");
-const calVisual = visual.slice(visual.indexOf("id: calendarVisual"), visual.indexOf("id: clockVisual"));
-assert.match(calVisual, /wallPaused: host\.liveWallPaused/);
-assert.match(calVisual, /desktopCovered: host\.hub && host\.hub\.bar \? host\.hub\.bar\.screenCovered\[v\.sname\] === true : false/);
+{
+    // (b) Calendar on its own covered screen: timers pause, and uncovering immediately catches up the date.
+    const host = { liveWallPaused: false, hub: { bar: { screenCovered: { "DP-1": false, "DP-2": true } } } };
+    const w = makeWidget(ownDesktopCovered(host, "DP-2"), host.liveWallPaused);
+    const mt = makeMidnight();
+    assert.equal(w.occluded, true, "own screen coverage pauses the calendar");
+    assert.equal(runs(midnightRunExpr, w), false);
+    assert.equal(runs(dateSyncRunExpr, w), false);
+    syncDate(w, mt, day2);
+    assert.equal(w.now, day2, "syncDate can still update the date without firing while paused");
+    assert.equal(mt.restarts, 0, "a paused calendar does not re-arm its timer");
+
+    // Midnight passes while covered: the stopped timers never call syncDate; state still shows day1.
+    w.now = day1;
+    host.hub.bar.screenCovered["DP-2"] = false;
+    w.desktopCovered = ownDesktopCovered(host, "DP-2");
+    assert.equal(w.occluded, false);
+    assert.equal(runs(midnightRunExpr, w), true);
+    assert.equal(runs(dateSyncRunExpr, w), true);
+    let syncCalls = 0;
+    const catchUp = () => { syncCalls++; syncDate(w, mt, day2); };
+    new Function("w", "midnightTimer", "syncDate", `with (w) { ${occHandler} }`)(w, mt, catchUp);
+    assert.equal(syncCalls, 1, "uncovering invokes syncDate immediately");
+    assert.equal(w.now, day2, "uncovering catches up the missed day change immediately");
+    assert.ok(mt.restarts >= 1, "uncovering re-arms the midnight timer");
+}
+
+assert.doesNotMatch(calVisual, /\bwallPaused\s*:/, "calendar must not inherit the first-monitor wallPaused gate");
 
 // ── 3. Battery popover on a desktop without a battery ──
 const batQml = read("MacShell/BatteryPopover.qml");
