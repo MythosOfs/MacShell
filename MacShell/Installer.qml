@@ -29,6 +29,8 @@ Scope {
     readonly property var steps: ["Introduction", "Components", "Installation", "Summary"]
     property var plan: null                   // install.sh --deps-plan
     property bool planning: false
+    property int planTimeoutMs: 15000
+    property int planGen: 0
     property bool running: false
     property string log: ""
     property string result: ""                // "", "ok", "failed", "cancelled"
@@ -46,6 +48,20 @@ Scope {
         { name: I18n.tr("Look and apps"), about: "Fonts, emoji, icons, the terminal and About This Linux",
           pkgs: ["inter-font", "noto-fonts", "noto-fonts-emoji", "papirus-icon-theme", "kitty", "fastfetch"] }
     ]
+    function cleanPlan(o) {
+        if (!o || typeof o !== "object" || Array.isArray(o)) return null;
+        var list = function (v) {
+            var out = [];
+            if (!Array.isArray(v)) return out;
+            for (var i = 0; i < v.length; i++) {
+                var s = typeof v[i] === "string" ? v[i] : "";
+                if (s !== "" && out.indexOf(s) < 0) out.push(s);
+            }
+            return out;
+        };
+        return { pacman: o.pacman === true, have: list(o.have), repo: list(o.repo),
+                 aur: list(o.aur), skipped: list(o.skipped), upgrades: list(o.upgrades) };
+    }
     function stateOf(p) {
         if (!plan) return "";
         if (!plan.pacman) return "manual";
@@ -53,10 +69,11 @@ Scope {
         for (var i = 0; i < plan.skipped.length; i++) if (plan.skipped[i].split("|")[0] === p) return "skipped";
         if (plan.repo.indexOf(p) >= 0) return "install";
         if (plan.aur.indexOf(p) >= 0) return "aur";
-        return "installed";
+        return "";
     }
     function reasonOf(p) {
-        for (var i = 0; plan && i < plan.skipped.length; i++) { var s = plan.skipped[i].split("|"); if (s[0] === p) return s[1]; }
+        if (!plan) return "";
+        for (var i = 0; i < plan.skipped.length; i++) { var s = String(plan.skipped[i]).split("|"); if (s[0] === p) return s[1] || ""; }
         return "";
     }
     readonly property int toInstall: plan && plan.pacman ? plan.repo.length : 0
@@ -70,15 +87,34 @@ Scope {
     function refresh() {
         if (planning) return;
         planning = true;
+        planGen++;
+        planProc.gen = planGen;
+        planTimeout.restart();
         planProc.running = true;
+    }
+    Timer {
+        id: planTimeout
+        interval: root.planTimeoutMs
+        onTriggered: {
+            if (!root.planning) return;
+            root.planGen++;
+            planProc.running = false;
+            root.planning = false;
+            root.plan = null;
+        }
     }
     Process {
         id: planProc
+        property int gen: 0
         command: ["sh", "-c", "\"$1\" --deps-plan 2>/dev/null", "sh", root.installer]
         stdout: StdioCollector {
             onStreamFinished: {
+                if (planProc.gen !== root.planGen) return;
+                planTimeout.stop();
                 root.planning = false;
-                try { root.plan = JSON.parse(text.trim().split("\n").pop()); } catch (e) { root.plan = null; }
+                var parsed = null;
+                try { parsed = JSON.parse(text.trim().split("\n").pop()); } catch (e) { parsed = null; }
+                root.plan = root.cleanPlan(parsed);
                 // Only the refreshed plan knows whether anything is left: a system update alone installs no missing package.
                 if (root.result === "ok") { if (root.complete) root.step = 3; else root.result = ""; }
             }

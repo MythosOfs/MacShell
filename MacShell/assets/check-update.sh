@@ -2,8 +2,11 @@
 # check-update.sh: asks GitHub whether a newer MacShell exists and prints ONE line of JSON. It never downloads or installs.
 #   {"status":"available|uptodate|error","latest":"0.4.1","current":"0.4.0","url":"https://github.com/..."}
 # Used by Settings (MacBar.qml: checkForUpdates). Repository: MACSHELL_REPO (default 0-ss/MacShell), branch: MACSHELL_BRANCH (main).
-REPO="${MACSHELL_REPO:-0-ss/MacShell}"
-BRANCH="${MACSHELL_BRANCH:-main}"
+STATE="${XDG_DATA_HOME:-$HOME/.local/share}/macshell/state.env"
+state_get() { [ -f "$STATE" ] && sed -n "s/^$1=//p" "$STATE" | tr -d '\r' | head -n1; }
+REPO="${MACSHELL_REPO:-$(state_get repo)}"; REPO="${REPO:-0-ss/MacShell}"
+BRANCH="${MACSHELL_BRANCH:-$(state_get branch)}"; BRANCH="${BRANCH:-main}"
+CHANNEL="${MACSHELL_CHANNEL:-$(state_get channel_pref)}"
 # Env-provided repo/branch are interpolated into URLs: accept only owner/name and a plain ref.
 case "$REPO" in
     *[!A-Za-z0-9._/-]*|*..*|/*|*/|*/*/*) REPO="0-ss/MacShell" ;;
@@ -14,9 +17,8 @@ case "$BRANCH" in
 esac
 HERE=$(cd "$(dirname "$0")" 2>/dev/null && pwd)
 ROOT=$(dirname "$HERE")
-STATE="${XDG_DATA_HOME:-$HOME/.local/share}/macshell/state.env"
 
-is_ver() { printf '%s' "$1" | grep -Eq '^v?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$'; }
+is_ver() { printf '%s' "$1" | grep -Eq '^[vV]?[0-9]+(\.[0-9]+)*([-+][0-9A-Za-z.+-]+)?$'; }
 strip0() {
     _s="${1#"${1%%[!0]*}"}"
     [ -n "$_s" ] || _s=0
@@ -24,7 +26,7 @@ strip0() {
 }
 # ver_gt A B: true (0) if semver A is strictly newer than B; pre-release sorts before its release (1.0.0-rc1 < 1.0.0).
 ver_gt() {
-    _a=${1#v}; _b=${2#v}
+    _a=${1#[vV]}; _b=${2#[vV]}
     _ca=${_a%%[-+]*}; _cb=${_b%%[-+]*}
     case "$_a" in *-*) _pa=${_a#*-}; _pa=${_pa%%+*} ;; *) _pa="" ;; esac
     case "$_b" in *-*) _pb=${_b#*-}; _pb=${_pb%%+*} ;; *) _pb="" ;; esac
@@ -64,7 +66,7 @@ max_ver() {
     best=""
     for v in "$@"; do
         is_ver "$v" || continue
-        v="${v#v}"
+        v="${v#[vV]}"
         if [ -z "$best" ] || ver_gt "$v" "$best"; then best="$v"; fi
     done
     printf '%s' "$best"
@@ -89,7 +91,29 @@ if ! is_ver "$cur" && [ -f "$STATE" ]; then
     is_ver "$cur" || cur=$(sed -n 's/^installed=//p' "$STATE" | head -n1 | tr -d ' \t\r')
 fi
 is_ver "$cur" || cur=""
-cur="${cur#v}"
+cur="${cur#[vV]}"
+
+if [ "$CHANNEL" = main ]; then
+    sha_rc=0
+    sha=$($CURL -H 'Accept: application/vnd.github+json' "https://api.github.com/repos/$REPO/commits/$BRANCH" 2>/dev/null) || sha_rc=$?
+    case "$sha_rc" in 6|7|28) out error "" "${cur:-}" "https://github.com/$REPO" ;; esac
+    sha=$(printf '%s\n' "$sha" | sed -n 's/.*"sha"[[:space:]]*:[[:space:]]*"\([0-9a-fA-F]\{40\}\)".*/\1/p' | head -n1 | tr 'A-F' 'a-f')
+    if ! printf '%s' "$sha" | grep -Eq '^[0-9a-f]{40}$'; then
+        out error "" "${cur:-}" "https://github.com/$REPO"
+    fi
+    inst_commit=$(state_get installed | tr -d ' \t\r' | tr 'A-F' 'a-f')
+    case "$inst_commit" in ""|*[!0-9a-f]*) inst_commit="" ;; esac
+    if [ "${#inst_commit}" -lt 7 ] || [ "${#inst_commit}" -gt 40 ]; then inst_commit=""; fi
+    latest_short=$(printf '%.7s' "$sha")
+    if [ -z "$inst_commit" ]; then
+        out available "$latest_short" "" "https://github.com/$REPO/commit/$sha"
+    fi
+    current_short=$(printf '%.7s' "$inst_commit")
+    case "$sha" in
+        "${inst_commit}"*) out uptodate "$latest_short" "$current_short" "https://github.com/$REPO/commit/$sha" ;;
+    esac
+    out available "$latest_short" "$current_short" "https://github.com/$REPO/commit/$sha"
+fi
 
 # newest version: the latest release (the redirect has no API rate limit), else the API, else VERSION on the main branch
 latest=""; url="https://github.com/$REPO"
@@ -113,7 +137,7 @@ else
     latest=$(max_ver "$r1" "$r2" "$r3" "$r4")
 fi
 is_ver "$latest" || out error "" "$cur" "$url"
-latest="${latest#v}"
+latest="${latest#[vV]}"
 
 if [ -z "$cur" ]; then out available "$latest" "" "$url"; fi
 if [ "$latest" != "$cur" ] && ver_gt "$latest" "$cur"; then out available "$latest" "$cur" "$url"; fi
