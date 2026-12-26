@@ -469,6 +469,7 @@ def clean_env(work: Path, rt: Path, lang: str) -> dict:
         "XDG_DATA_DIRS": "/usr/local/share:/usr/share", "XDG_SESSION_TYPE": "wayland", "XDG_CURRENT_DESKTOP": "Hyprland",
         "XDG_SESSION_DESKTOP": "Hyprland", "QT_QPA_PLATFORM": "wayland", "QS_ICON_THEME": icon, "VINPUT_ROOT": str(rt),
         "MSH_E2E_W": str(work), "MACSHELL_QS": shell_binary(), "HYPRLAND_NO_SD_VARS": "1", "PYTHONDONTWRITEBYTECODE": "1",
+        "MACSHELL_STRICT_TIMING": "1" if STRICT_TIMING else "0",
         "MALLOC_CONF": "background_thread:true,thp:never,metadata_thp:disabled,dirty_decay_ms:1000,muzzy_decay_ms:0,narenas:2,tcache_max:4096",
     }
 
