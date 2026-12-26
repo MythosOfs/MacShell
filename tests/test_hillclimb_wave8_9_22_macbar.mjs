@@ -446,7 +446,8 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
     // Item 746: the poll of an open panel computes only when the pixels or the area changed, and then gives toneStats' result
     let runs = 0;
     const counted = function* (...a) { runs++; return yield* toneStats(...a); };
-    const once = new Function("toneStats", `let last = null; return function* toneOnce(d, j) ${body("function* toneOnce(")};`)(counted);
+    const makeOnce = new Function("toneStats", "diffOnly", "count", `let last = null; return function* toneOnce(d, j) ${body("function* toneOnce(").replace(/\bruns\b/g, "count()")};`);
+    const once = makeOnce(counted, false, () => runs);
     const run = (it) => { let r; while (!(r = it.next()).done); return r.value; };
     const px = (v) => { const d = new Uint8ClampedArray(22 * 37 * 4).fill(90); d[1500] = v; return d; };
     const qrect = (...a) => Object.assign(Qt.rect(...a), { toString: () => `QRectF(${a.join(", ")})` });      // as QML prints it
@@ -455,6 +456,11 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
         assert.deepEqual(run(once(px(v), area(x))), run(toneStats(px(v), 22, 37, 1, area(x).rect, area(x).inner)));
         assert.equal(runs, want, `pixel ${v}, area ${x}: ${runs} computations`);
     }
+    // an owner that only asks for changes gets a new result per change and never pays for the statistics
+    let measured = 0;
+    const diff = makeOnce(() => assert.fail("tone statistics computed"), true, () => measured);
+    const seen = [10, 10, 250, 250, 10].map((v) => { measured++; return run(diff(px(v), area(0))).v; });
+    assert.deepEqual(seen, [1, 1, 3, 3, 5]);
 }
 
 console.log("test_hillclimb_wave8_9_22_macbar.mjs: ok");

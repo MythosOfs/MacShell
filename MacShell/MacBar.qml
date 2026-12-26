@@ -534,6 +534,7 @@ Scope {
         property var screen: null               // the screen the texture shows (x / y / width / height)
         property bool usable: true              // the owner's condition that the texture shows what is on screen now
         readonly property bool ready: usable && !!tex && tex.live === true && tex.width > 0 && !!screen
+        property bool diffOnly: false           // the owner only asks whether the area changed: a new result per change, no tone statistics
         property int runs: 0                    // measurements done in-process (tests / benchmarks)
         property var job: null
         property var next: null
@@ -584,7 +585,7 @@ Scope {
             var area = [j.gw, j.gh, j.rect, j.inner].join(), old = last && last.area === area ? last.d : [], i = 0;
             while (i < d.length && d[i] === old[i]) i++;
             if (i === d.length) return last.res;
-            var res = yield* toneStats(d, j.gw, j.gh, 1, j.rect, j.inner);
+            var res = diffOnly ? { v: runs, sd: 0 } : yield* toneStats(d, j.gw, j.gh, 1, j.rect, j.inner);
             last = { area: area, d: d, res: res };
             return res;
         }

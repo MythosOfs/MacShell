@@ -6,6 +6,7 @@ views per screen, each in its own window like the bar / Spotlight / switcher / O
   * one wallpaper decode per screen and decode key, shared across windows (Qt's pixmap cache)
   * a closed window's row stays until no view holds its capture, then goes
   * unplugging a screen drops its pool and views without errors
+  * the windows behind an open panel stream only while what the panel shows changes
 plus source checks that Mission Control / Dock / Desktop ask for the same half-res wallpaper decode and that the
 Spotlight backdrop unloads while Spotlight stays closed.
 """
@@ -104,6 +105,17 @@ Item {
             { name: "HDMI-A-1", id: 1, x: 1920, y: 0, activeWorkspace: { id: 2 }, specialWorkspace: { id: 0 } }
         ]
         property var glassClients: []
+        // what the panel's glass shows (a new number = a new picture) and the area it was read from
+        property int picture: 1
+        property var measured: null
+        property Component toneProbeComp: Component {
+            Item {
+                property var tex: null
+                property var screen: null
+                property bool diffOnly: false
+                function measure(rect, inner, cb) { bar.measured = rect; cb({ v: bar.picture, sd: 0 }); }
+            }
+        }
         function wallpaperFor(n) { return "@WALLDIR@/wall-" + n + ".png"; }
         function fileUrl(p) { return p ? "file://" + p : ""; }
         function backdropPool(name) {
@@ -157,6 +169,11 @@ Item {
                    tex2: !!(p2 && p2.texture),
                    wall1: p1 ? String(p1.wallUrl) : "", decodeW1: p1 ? p1.wallDecodeW : -1 });
     }
+
+    property bool keepChanging: false
+    Timer { interval: 100; repeat: true; running: top.keepChanging; onTriggered: bar.picture++ }
+    function live(addr) { return capsFor(addr).some(function (c) { return c.wantLive; }); }
+    function panelOut(tag) { out(tag, { behind: live("p1"), beside: live("p2") }); }
 
     property int step: 0
     property double waitUntil: 0
@@ -238,6 +255,51 @@ Item {
                     return z.sort(function (p, q) { return p.wz - q.wz; }).map(function (r) { return r.addr; }).join(" ");
                 });
                 top.out("stacking", { order: order });
+                // a panel (partly past the screen's right edge) opens over p1; p2 is not behind it
+                views.objectAt(1).view.hostShown = false;
+                views.objectAt(0).view.stripOnly = false;
+                views.objectAt(0).view.captureDemand = true;
+                views.objectAt(0).view.region = Qt.rect(1500, -20, 500, 520);
+                bar.glassClients = [top.win("p1", 0, 1400, 100, 400, 300), top.win("p2", 0, 100, 100, 400, 300)];
+                top.waitUntil = Date.now() + 1000;
+                break;
+            case 8:
+                top.panelOut("panelOpen");
+                top.waitUntil = Date.now() + 3000;
+                break;
+            case 9:
+                top.panelOut("panelStill");
+                top.out("panelArea", { r: [bar.measured.x, bar.measured.y, bar.measured.width, bar.measured.height] });
+                bar.picture++;
+                top.waitUntil = Date.now() + 800;
+                break;
+            case 10:
+                top.panelOut("panelChanged");
+                top.waitUntil = Date.now() + 3000;
+                break;
+            case 11:
+                top.panelOut("panelStillAgain");
+                // the next menu opens over the other window
+                views.objectAt(0).view.region = Qt.rect(200, 0, 200, 300);
+                top.out("menuSwitched", { behind: live("p2"), beside: live("p1") });
+                views.objectAt(0).view.region = Qt.rect(1500, -20, 500, 520);
+                top.waitUntil = Date.now() + 3000;
+                break;
+            case 12:
+                top.panelOut("panelStillAfterSwitch");
+                bar.glassClients = [top.win("p1", 0, 1420, 100, 400, 300), top.win("p2", 0, 100, 100, 400, 300)];
+                top.panelOut("panelWindowMoved");
+                top.keepChanging = true;
+                top.waitUntil = Date.now() + 3500;
+                break;
+            case 13:
+                top.panelOut("panelVideo");
+                top.keepChanging = false;
+                bar.glassRealtime = true;
+                top.waitUntil = Date.now() + 3500;
+                break;
+            case 14:
+                top.panelOut("panelRealtime");
                 Qt.quit();
                 break;
             default:
@@ -341,6 +403,14 @@ class SharedBackdropRuntime(unittest.TestCase):
 
     def test_maximized_window_covers_the_floating_ones_behind_it(self):
         self.assertEqual(self.s["stacking"]["order"], ["m1 f1 f2", "f1 m1 f2", "f1 m1 f2", "m1 f2 f1"])
+
+    def test_panel_streams_the_windows_behind_it_only_while_they_change(self):
+        behind = {t: self.s[t]["behind"] for t in self.s if t.startswith("panel") and "behind" in self.s[t]}
+        self.assertEqual(behind, {"panelOpen": True, "panelStill": False, "panelChanged": True, "panelStillAgain": False, "panelStillAfterSwitch": False,
+                                  "panelWindowMoved": True, "panelVideo": True, "panelRealtime": True})
+        self.assertFalse(any(self.s[t]["beside"] for t in behind if t != "panelRealtime"), "a window beside the panel streamed")
+        self.assertEqual([self.s["menuSwitched"][k] for k in ("behind", "beside")], [True, False])
+        self.assertEqual(self.s["panelArea"]["r"], [1500, 0, 420, 500])
 
     def test_texture_reference_for_luminance(self):
         st = self.s["start"]
