@@ -3697,7 +3697,7 @@ Scope {
     }
     property bool wallpaperSampleForce: true
     onWallpaperPathChanged: { wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
-    onWallpaperMapChanged: { wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
+    onWallpaperMapChanged: wallpaperColorTimer.restart()     // probes update the map several times; the same picture is not sampled again
     onDominantWallpaperPathChanged: { wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
     function sampleWallpaperColor() {
         if (wallpaperColorProc.running) { wallpaperColorTimer.restart(); return; }
@@ -3708,9 +3708,10 @@ Scope {
         root.wallpaperSampleForce = false;
         wallpaperColorProc.samplePath = p;
         // [0] = first frame only (animated gifs); ImageMagick 7 (magick) or 6 (convert)
+        // jpeg:size lets libjpeg decode a photo at a fraction of its size: a 24-megapixel wallpaper took 400 MB and twice the CPU
         wallpaperColorProc.command = ["sh", "-c",
             'f="$1"; for t in magick convert; do command -v "$t" >/dev/null 2>&1 && ' +
-            '{ "$t" "${f}[0]" -alpha off -resize 64x64! -colors 8 -depth 8 -format %c histogram:info:- 2>/dev/null && exit 0; }; done; exit 0',
+            '{ "$t" -define jpeg:size=256x256 "${f}[0]" -alpha off -resize 64x64! -colors 8 -depth 8 -format %c histogram:info:- 2>/dev/null && exit 0; }; done; exit 0',
             "sh", p];
         wallpaperColorProc.running = true;
     }
@@ -4124,7 +4125,7 @@ Scope {
         }
     }
     // Wallpaper that survives a reboot: awww / mpvpaper start empty at login, so the shell puts the last choice back.
-    // A picture is skipped when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
+    // A picture is skipped (exit 3) when awww already shows it; light/dark pairs are handled by wpApplyAppearance.
     function wpRestore() {
         if (wpHasPair) return;
         if (focusPrevWallpaper !== "" && activeFocusProfile && activeFocusProfile.wallpaper) { applyFocusWallpaper(activeFocusProfile.wallpaper); return; }
@@ -4140,7 +4141,7 @@ Scope {
         }
         var cmd = (wallpaperCmd || "").trim();
         var script = cmd !== "" ? '[ -f "$1" ] || exit 0\n' + root.stopVideoScript + "\n" + cmd.split("{}").join('"$1"')
-                                : '[ -f "$1" ] || exit 0\nif command -v awww >/dev/null 2>&1 && awww query 2>/dev/null | grep -qF -- "$1"; then exit 0; fi\n' + root.awwwScript;
+                                : '[ -f "$1" ] || exit 0\nif command -v awww >/dev/null 2>&1 && awww query 2>/dev/null | grep -qF -- "$1"; then exit 3; fi\n' + root.awwwScript;
         root.wpRun(["sh", "-c", script, "sh", p]);
     }
     Timer { interval: 3500; running: true; onTriggered: root.wpRestore() }
@@ -4165,10 +4166,11 @@ Scope {
                 try { if (root.hub && root.hub.dock) root.hub.dock.wallpaperPath = still; } catch (e) {}
             }
         }
-        onExited: {
+        onExited: function (code) {
             var next = root.wpApplyPending;
             if (next) { root.wpApplyPending = null; Qt.callLater(root.wpRun, next); return; }
-            root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
+            if (code !== 3) { root.wallpaperSampleForce = true; wallpaperColorTimer.restart(); }
+            if (root.hub && root.hub.refreshWallpaper) root.hub.refreshWallpaper(true);
         }
         stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") console.log("[wallpaper] error:", text.trim()) }
     }

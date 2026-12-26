@@ -2,7 +2,10 @@
 // and the keyboard-brightness / AirDrop probes hang off Control Center / Hub visibility instead of shell start.
 //   node tests/test_startup_gating.mjs
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 
 const read = (f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8");
 
@@ -94,5 +97,68 @@ assert.equal(makeWallpaperFor("", { "wallpaper.monitors.DP-1": "/m.png", "wallpa
 const setwall = bar.slice(bar.indexOf("id: wpApplyProc"), bar.indexOf("id: wpThumbBuild"));
 assert.ok(setwall.includes("root.hub.refreshWallpaper"), "wpApplyProc does not refresh the wallpaper");
 assert.ok(setwall.indexOf("root.wallpaperPath = still") < setwall.indexOf("root.hub.refreshWallpaper"), "refresh must follow the new path");
+
+// Wallpaper accent: one ImageMagick run per picture, on a scaled JPEG decode
+function samplerRig() {
+    const root = { dominantWallpaperPath: "", wallpaperAccentFor: "", wallpaperSampleForce: true, wpApplyPending: null };
+    const proc = { running: false, samplePath: "", command: null }, timer = { restart() { timer.due = true; }, due: false };
+    const handler = (name) => bar.match(new RegExp(`^ {4}${name}: (.*)$`, "m"))[1];
+    const bind = (body, ...params) => new Function("root", "wallpaperColorProc", "wallpaperColorTimer", "Qt", ...params, `with (root) { ${body}\n}`)
+        .bind(null, root, proc, timer, { callLater() {} });
+    const exited = bar.slice(bar.indexOf("onExited:", bar.indexOf("id: wpApplyProc")));
+    const sample = bind(`${qmlFunction(bar, "sampleWallpaperColor")}; sampleWallpaperColor();`);
+    let runs = 0;
+    return {
+        root, proc,
+        mapChanged: bind(handler("onWallpaperMapChanged")),
+        pathChanged: bind(handler("onDominantWallpaperPathChanged")),
+        applied: bind(block(exited, "onExited:"), "code"),
+        settle() {                       // the timer fires, ImageMagick finishes; returns the runs so far
+            if (timer.due) { timer.due = false; sample(); }
+            if (proc.running) { runs++; proc.running = false; root.wallpaperAccentFor = proc.samplePath; }
+            return runs;
+        },
+    };
+}
+const rig = samplerRig();
+rig.root.dominantWallpaperPath = "/a.jpg"; rig.pathChanged();
+assert.equal(rig.settle(), 1, "a new picture is sampled");
+rig.mapChanged();
+assert.equal(rig.settle(), 1, "a map update with the same picture must not decode it again");
+rig.applied(3);
+assert.equal(rig.settle(), 1, "a restore that changed nothing must not decode the picture again");
+rig.applied(0);
+assert.equal(rig.settle(), 2, "an applied wallpaper is sampled even under the same path");
+rig.root.dominantWallpaperPath = "/b.jpg"; rig.mapChanged(); rig.pathChanged();
+assert.equal(rig.settle(), 3, "the next picture is sampled");
+
+const tmp = mkdtempSync(join(tmpdir(), "startup-gating-"));
+try {
+    // the restore script says "already shown" (3) only when awww shows this very picture
+    const pic = join(tmp, "wall.jpg");
+    writeFileSync(pic, "");
+    writeFileSync(join(tmp, "awww"), '#!/bin/sh\n[ "$1" = query ] && echo "DP-1: image: $SHOWN"\nexit 0\n', { mode: 0o755 });
+    let restore = null;
+    new Function("root", `with (root) { ${qmlFunction(bar, "wpRestore")}; wpRestore(); }`)({
+        wpHasPair: false, focusPrevWallpaper: "", activeFocusProfile: null, wallpaperVideo: "", spacesActive: false, wpRestorePath: pic,
+        wallpaperCmd: "", get root() { return this; }, awwwScript: "echo applied", wpRun: (cmd) => { restore = cmd; },
+    });
+    const run = (shown) => spawnSync(restore[0], restore.slice(1), { encoding: "utf8", env: { ...process.env, PATH: `${tmp}:${process.env.PATH}`, SHOWN: shown } });
+    assert.deepEqual([run(pic).status, run(pic).stdout], [3, ""]);
+    assert.deepEqual([run("/other.jpg").status, run("/other.jpg").stdout], [0, "applied\n"]);
+
+    // ImageMagick refuses images wider than the limit, so only a scaled decode gives colours here
+    if (spawnSync("magick", ["-version"]).status === 0) {
+        const photo = join(tmp, "photo.jpg");
+        assert.equal(spawnSync("magick", ["-size", "3000x2000", "xc:#205080", photo]).status, 0);
+        rig.root.dominantWallpaperPath = photo; rig.pathChanged(); rig.settle();
+        const out = spawnSync(rig.proc.command[0], rig.proc.command.slice(1), { encoding: "utf8", env: { ...process.env, MAGICK_WIDTH_LIMIT: "1500" } }).stdout;
+        const hex = (out.match(/#([0-9a-f]{6})/i) || [])[1];
+        assert.ok(hex, "a large JPEG is decoded at full size for the accent");
+        [0x20, 0x50, 0x80].forEach((want, i) => assert.ok(Math.abs(parseInt(hex.slice(2 * i, 2 * i + 2), 16) - want) <= 3, `accent #${hex}`));
+    }
+} finally {
+    rmSync(tmp, { recursive: true, force: true });
+}
 
 console.log("ok");
