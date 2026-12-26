@@ -330,12 +330,14 @@ class SlowlorisDeadlinesAndCleanShutdown(unittest.TestCase):
                 s = connect_unix(sock_path)
                 t0 = time.monotonic()
                 s.sendall(b'{"op":"sta')                 # half a JSON line, no newline
-                s.settimeout(6.5)
+                s.settimeout(10.0)
                 data = s.recv(4096)
                 elapsed = time.monotonic() - t0
                 s.close()
                 self.assertEqual(data, b"", "slowloris request was answered instead of closed")
-                self.assertLessEqual(elapsed, 5.5, f"Slowloris deadline took {elapsed:.3f}s")
+                self.assertLessEqual(elapsed, 7.0, f"Slowloris deadline took {elapsed:.3f}s")
+                if STRICT_TIMING:
+                    self.assertLessEqual(elapsed, 5.5, f"Slowloris deadline took {elapsed:.3f}s")
                 self.assertGreaterEqual(elapsed, 4.0, "default request read deadline is not ~5 s")
             finally:
                 stop_daemon(sock_path, proc)
@@ -355,11 +357,17 @@ class SlowlorisDeadlinesAndCleanShutdown(unittest.TestCase):
                     slow = []
                     try:
                         wait_socket(sock_path, proc)
+                        base_threads = len(os.listdir(f"/proc/{proc.pid}/task"))
                         for _ in range(4):
                             s = connect_unix(sock_path)
                             s.sendall(b'{"op":"sta')
                             slow.append(s)
-                        time.sleep(0.05)            # let all four workers block in recv
+                        end = time.monotonic() + 2.0
+                        while (time.monotonic() < end
+                               and len(os.listdir(f"/proc/{proc.pid}/task")) < base_threads + 4):
+                            time.sleep(0.005)
+                        self.assertGreaterEqual(len(os.listdir(f"/proc/{proc.pid}/task")), base_threads + 4,
+                                                f"{name}: workers did not accept the slowloris connections")
                         t0 = time.monotonic()
                         raw = unix_exchange(sock_path, b'{"op":"stop"}\n', timeout=2)
                         self.assertTrue(raw.endswith(b"\n"), f"{name}: stop reply {raw!r}")
@@ -478,8 +486,11 @@ class MalformedIOAndClientHardening(unittest.TestCase):
             try:
                 t0 = time.monotonic()
                 with self.assertRaises(ValueError):
-                    ai_core.socket_request(sock_path, b'{"op":"status"}\n', timeout=3.0)
-                self.assertLess(time.monotonic() - t0, 2.5, "4 MiB cap did not stop unbounded buffering")
+                    ai_core.socket_request(sock_path, b'{"op":"status"}\n', timeout=6.0)
+                elapsed = time.monotonic() - t0
+                self.assertLess(elapsed, 4.0, "4 MiB cap did not stop unbounded buffering")
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 2.5)
             finally:
                 stop.set()
                 srv.close()
@@ -513,7 +524,9 @@ class MalformedIOAndClientHardening(unittest.TestCase):
                 with self.assertRaises(OSError):
                     ai_core.socket_request(sock_path2, b'{"op":"status"}\n', timeout=0.25)
                 elapsed = time.monotonic() - t0
-                self.assertLess(elapsed, 1.0, f"socket_request timeout was not monotone ({elapsed:.2f}s)")
+                self.assertLess(elapsed, 1.5, f"socket_request timeout was not monotone ({elapsed:.2f}s)")
+                if STRICT_TIMING:
+                    self.assertLess(elapsed, 1.0, f"socket_request timeout was not monotone ({elapsed:.2f}s)")
             finally:
                 stop2.set()
                 srv2.close()

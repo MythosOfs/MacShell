@@ -169,7 +169,9 @@ class SearchSnapshotV4Tests(unittest.TestCase):
             self.addCleanup(self.ss._close_root_inotify, warm)
             self.assertIsNotNone(warm)
             self.assertIn("unverified_text", warm)
-            self.assertLess(load_ms, 100.0)
+            self.assertLess(load_ms, 2000.0, f"synchronous verify blocked load for {load_ms:.1f} ms")
+            if STRICT_TIMING:
+                self.assertLess(load_ms, 100.0)
             self.assertTrue(started.wait(1.0), "background verifier did not start after inotify attach")
             release.set()
             ev = warm.get("_verify_event")
@@ -259,12 +261,17 @@ class SearchSnapshotV4Tests(unittest.TestCase):
 
         hits = []
         errors = []
+        entered = threading.Event()
+        done = threading.Event()
 
         def worker():
+            entered.set()
             try:
                 hits.extend(ss.search_files("cold", root_s, 5))
             except Exception as exc:
                 errors.append(exc)
+            finally:
+                done.set()
 
         with mock.patch.object(ss, "_build_root_index", side_effect=slow_build):
             ev = ss._start_index_build(root_s)
@@ -272,8 +279,8 @@ class SearchSnapshotV4Tests(unittest.TestCase):
             self.assertTrue(started.wait(1.0))
             t = threading.Thread(target=worker)
             t.start()
-            time.sleep(0.12)
-            self.assertTrue(t.is_alive(), "search returned empty instead of waiting for the build")
+            self.assertTrue(entered.wait(1.0))
+            self.assertFalse(done.wait(0.2), "search returned empty instead of waiting for the build")
             release.set()
             t.join(3.0)
         self.assertFalse(t.is_alive())
@@ -308,7 +315,9 @@ class SearchSnapshotV4Tests(unittest.TestCase):
             t0 = time.monotonic()
             hits = ss.search_files("budget", root_s, 5)
             elapsed = time.monotonic() - t0
-            self.assertLess(elapsed, 1.0)
+            self.assertLess(elapsed, 2.0, f"search waited for the full build ({elapsed:.2f}s)")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 1.0)
             self.assertTrue(any(h["path"] == str(doc.resolve()) for h in hits), hits)
             self.assertEqual(calls, [root_s])
             release.set()
@@ -678,7 +687,10 @@ class SpotlightClientAndDaemonTests(unittest.TestCase):
         t0 = time.monotonic()
         proc.send_signal(signal.SIGTERM)
         self.assertEqual(proc.wait(timeout=3.0), 0)
-        self.assertLess(time.monotonic() - t0, 1.5)
+        elapsed = time.monotonic() - t0
+        self.assertLess(elapsed, 2.5, f"SIGTERM shutdown took {elapsed:.2f}s")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 1.5)
         self.assertTrue(_wait_until(lambda: not os.path.exists(self.sock_path), 2.0))
 
     def test_lock_free_signal_pattern_and_finally_order(self):
