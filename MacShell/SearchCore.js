@@ -4,17 +4,28 @@
 // lowercased form of every app / clipboard entry is computed once when the source list is
 // built, not again for every query character.
 
+var FOLD_RE = /[äöüß]/g;
+var FOLD_MAP = { "ä": "ae", "ö": "oe", "ü": "ue", "ß": "ss" };
+var APP_SEP_RE = /[\s\-_/]+/g;
+
+function foldAppText(s) {
+    return String(s || "").toLowerCase()
+        .replace(FOLD_RE, function (c) { return FOLD_MAP[c]; })
+        .replace(APP_SEP_RE, " ")
+        .trim();
+}
+
 function buildAppIndex(list) {
     var out = [];
     if (!Array.isArray(list)) return out;
     for (var i = 0; i < list.length; i++) {
         var e = list[i], kw = e.keywords || [], kl = [];
-        for (var k = 0; k < kw.length; k++) kl.push(String(kw[k]).toLowerCase());
+        for (var k = 0; k < kw.length; k++) kl.push(foldAppText(kw[k]));
         out.push({
             e: e,
-            n: e.name.toLowerCase(),
-            g: (e.genericName || "").toLowerCase(),
-            c: (e.comment || "").toLowerCase(),
+            n: foldAppText(e.name),
+            g: foldAppText(e.genericName),
+            c: foldAppText(e.comment),
             kw: kl
         });
     }
@@ -22,7 +33,8 @@ function buildAppIndex(list) {
 }
 
 function searchApps(index, q, usage) {
-    q = (q || "").trim().toLowerCase();
+    q = foldAppText(q);
+    usage = usage || {};
     if (q === "") return [];
     var hits = [];
     for (var i = 0; i < index.length; i++) {

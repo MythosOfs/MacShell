@@ -3,11 +3,11 @@
 // ── Module-scope regexes ─────────────────────────────────────────────────────────────────────────────
 // Compiled once per engine. The /g patterns below are only used with String.replace (which resets lastIndex
 // itself) or with an explicit lastIndex reset, so no state leaks between calls.
-var BARE_INT_RE = /^\d+$/;
+var BARE_DURATION_RE = /^\d+(?:[.,]\d+)?$/;
 var CURRENCY_QUERY_RE = /^([$€£¥])?\s*(\d+(?:[.,]\d+)*)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i;
 var DIMENSION_RE = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i;
 var DIVIDE_SIGN_RE = /÷/g;
-var DURATION_MS_RE = /(\d+)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b/g;
+var DURATION_MS_RE = /(\d+(?:[.,]\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)(?![a-z])/g;
 var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i;
 var LEADING_EQ_RE = /^=\s*/;
 var SEPARATED_NUMBER_RE = /\d*(?:[.,]\d+)+/g;
@@ -28,7 +28,7 @@ var QA_FOCUS_RE = /^focus(?:\s+(.*))?$/i;
 var QA_NOTE_RE = /^(?:note|n)\s+(.+)$/i;
 var QA_REMIND_RE = /^(?:remind|reminder|r)\s+(.+)$/i;
 var QA_STOCK_RE = /^(?:stock\s+|\$)([a-zA-Z.\-]{1,10})$/i;
-var QA_TIMER_DUR_RE = /^((?:\d+\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)\b\s*)+|\d+)\s*(.*)$/i;
+var QA_TIMER_DUR_RE = /^((?:\d+(?:[.,]\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)(?![a-z])\s*)+|\d+(?:[.,]\d+)?)\s*(.*)$/i;
 var QA_TIMER_RE = /^(?:timer|t)\s+(.+)$/i;
 var QA_WEATHER_RE = /^(?:weather|wetter)(?:\s+.*)?$/i;
 var QUICKLINK_RE = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/;
@@ -105,15 +105,15 @@ function parseDurationMs(str) {
     var m;
     DURATION_MS_RE.lastIndex = 0;   // module-scope /g regex: reset so repeated calls never start mid-string
     while ((m = DURATION_MS_RE.exec(s)) !== null) {
-        var n = parseInt(m[1], 10);
+        var n = parseFloat(m[1].replace(",", "."));
         var u = m[2].charAt(0);
         if (u === "h") total += n * 3600000;
         else if (u === "m") total += n * 60000;
         else if (u === "s") total += n * 1000;
         matched = true;
     }
-    if (!matched && BARE_INT_RE.test(s)) {
-        total = parseInt(s, 10) * 60000; // bare number defaults to minutes
+    if (!matched && BARE_DURATION_RE.test(s)) {
+        total = parseFloat(s.replace(",", ".")) * 60000; // bare number defaults to minutes
         matched = total > 0;
     }
     return matched ? total : 0;
@@ -233,7 +233,8 @@ var UNIT_TABLE = {
     g: ["mass", 0.001], kg: ["mass", 1], t: ["mass", 1000], lb: ["mass", 0.45359237], oz: ["mass", 0.028349523125],
     ml: ["vol", 0.001], l: ["vol", 1], gal: ["vol", 3.785411784], qt: ["vol", 0.946352946], pt: ["vol", 0.473176473],
     ms: ["time", 0.001], s: ["time", 1], min: ["time", 60], h: ["time", 3600], day: ["time", 86400],
-    b: ["data", 1], kb: ["data", 1024], mb: ["data", 1048576], gb: ["data", 1073741824], tb: ["data", 1099511627776],
+    b: ["data", 1], kb: ["data", 1000], mb: ["data", 1000000], gb: ["data", 1000000000], tb: ["data", 1000000000000],
+    kib: ["data", 1024], mib: ["data", 1048576], gib: ["data", 1073741824], tib: ["data", 1099511627776],
     "°c": ["temp", 1], c: ["temp", 1], "°f": ["temp", 1], f: ["temp", 1], k: ["temp", 1]
 };
 
@@ -244,7 +245,10 @@ var UNIT_ALIASES = {
     millimeter: "mm", millimeters: "mm", gram: "g", grams: "g", kilogram: "kg", kilograms: "kg", pounds: "lb", pound: "lb",
     lbs: "lb", ounces: "oz", ounce: "oz", liter: "l", liters: "l", litre: "l", litres: "l", gallons: "gal", gallon: "gal",
     hours: "h", hour: "h", hr: "h", hrs: "h", minutes: "min", minute: "min", seconds: "s", second: "s", sec: "s", secs: "s",
-    days: "day", celsius: "°c", fahrenheit: "°f", kilobytes: "kb", megabytes: "mb", gigabytes: "gb", terabytes: "tb"
+    days: "day", celsius: "°c", fahrenheit: "°f", kilobyte: "kb", kilobytes: "kb", megabyte: "mb", megabytes: "mb",
+    gigabyte: "gb", gigabytes: "gb", terabyte: "tb", terabytes: "tb",
+    kibibyte: "kib", kibibytes: "kib", mebibyte: "mib", mebibytes: "mib",
+    gibibyte: "gib", gibibytes: "gib", tebibyte: "tib", tebibytes: "tib"
 };
 
 function unitKey(u) {
@@ -274,12 +278,15 @@ function parseDimension(q) {
     if (!m) return null;
     var w = parseFloat(m[1]), h = parseFloat(m[2]);
     if (!(w > 0 && h > 0)) return null;
-    var g = (function (a, b) { while (b) { var t = a % b; a = b; b = t; } return a; })(Math.round(w), Math.round(h));
+    var decimals = Math.max((m[1].split(".")[1] || "").length, (m[2].split(".")[1] || "").length);
+    var scale = Math.pow(10, Math.min(decimals, 9));
+    var aw = Math.round(w * scale), ah = Math.round(h * scale);
+    var g = (function (a, b) { while (b) { var t = a % b; a = b; b = t; } return a; })(aw, ah) || 1;
     var mp = w * h / 1e6;
     return {
         kind: "dimension", w: w, h: h,
         valueText: w + " × " + h,
-        detail: m[0].trim() + " px · " + (mp >= 0.1 ? mp.toFixed(mp < 10 ? 2 : 1) + " MP" : (w * h) + " px") + " · " + (Math.round(w) / g) + ":" + (Math.round(h) / g)
+        detail: m[0].trim() + " px · " + (mp >= 0.1 ? mp.toFixed(mp < 10 ? 2 : 1) + " MP" : fmtNumber(w * h) + " px") + " · " + (aw / g) + ":" + (ah / g)
     };
 }
 
