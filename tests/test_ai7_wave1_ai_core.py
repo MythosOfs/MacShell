@@ -462,6 +462,7 @@ class StreamGuardAndSafeReqIdTests(unittest.TestCase):
                         a.close()
                         b.close()
                     self.assertEqual(data, b"")
+                    self.assertLess(elapsed, 0.8, f"{label}/{pre_set}: abort took {elapsed * 1000:.1f} ms")
                     if STRICT_TIMING:
                         self.assertLess(elapsed, 0.05, f"{label}/{pre_set}: abort took {elapsed * 1000:.1f} ms")
 

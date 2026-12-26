@@ -261,7 +261,7 @@ class StaleSocketAndInputHardeningTests(unittest.TestCase):
 
             def drip() -> None:
                 a.sendall(b'{"cmd":')
-                for _ in range(8):
+                for _ in range(24):
                     if stop.wait(0.05):
                         return
                     try:
@@ -280,6 +280,7 @@ class StaleSocketAndInputHardeningTests(unittest.TestCase):
             sender.join(timeout=1.0)
             # Total budget is monotonic (not reset by each partial chunk).
             self.assertGreaterEqual(elapsed, 0.10)
+            self.assertLess(elapsed, 0.80, f"monotonic deadline not enforced: {elapsed:.3f}s")
             if STRICT_TIMING:
                 self.assertLess(elapsed, 0.50, f"monotonic deadline not enforced: {elapsed:.3f}s")
             self.assertIsNone(b.gettimeout(), "original socket timeout must be restored")
