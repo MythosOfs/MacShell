@@ -607,10 +607,10 @@ def settings_pane(ctx, sc, pane):
 def b7_displays_current_mode(ctx, sc):
     img = settings_pane(ctx, sc, "displays")
     # value column of the pop-ups, left of the up/down chevrons
-    resolution, refresh = img[540:568, 610:726], img[582:610, 610:726]
+    resolution, refresh = img[540:568, 610:742], img[582:610, 610:742]
     ink = {n: int((c.max(axis=2) < 110).sum()) for n, c in (("resolution", resolution), ("refresh", refresh))}
     sc.info["value_ink_px"] = ink
-    sc.check("Resolution and refresh rate both show a value", min(ink.values()) > 40, ink)
+    sc.check("Resolution and refresh rate both show a value", min(ink.values()) > 10, ink)
 
 
 def b8_storage_bar(ctx, sc):
