@@ -62,11 +62,13 @@ Scope {
             if (own) id = t.title === "Clock" ? "macshell-clock"
                              : (t.title === "App Store" ? "macshell-appstore"
                              : (t.title === "macshell Settings" ? "systemsettings" : id));
-            var e = barCtx.lookup(id);
+            // A plain MacShell window keeps the shell identity even if an org.quickshell.desktop entry exists.
+            var plainOwn = own && id === rawId;
+            var e = plainOwn ? null : barCtx.lookup(id);
             var ownName = t.title === "macshell Settings" ? I18n.tr("System Settings") : (t.title || "MacShell");
             var icon = id === "systemsettings" ? "preferences-system"
-                     : (own && !e ? barCtx.logoPath : (e ? e.icon : ""));
-            windows.push({ appId: id, name: e ? e.name : (own ? ownName : (id || I18n.tr("Window"))),
+                     : (plainOwn ? barCtx.logoPath : (e ? e.icon : (own ? barCtx.logoPath : "")));
+            windows.push({ appId: id, name: (own && (plainOwn || !e)) ? ownName : (e ? e.name : (id || I18n.tr("Window"))),
                            icon: icon, win: t });
         }
         return windows;

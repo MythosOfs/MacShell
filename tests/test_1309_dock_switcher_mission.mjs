@@ -138,6 +138,31 @@ test("Window switcher resolves MacShell's own windows and desktop entries instea
     assert.equal(wins[2].appId, "systemsettings");
 });
 
+test("Window switcher keeps MacShell's logo and title even when org.quickshell.desktop exists", () => {
+    const tls = [
+        { appId: "org.quickshell", title: "About This Linux" },
+        { appId: "org.quickshell", title: "Clock" },
+    ];
+    const ctx = {
+        ToplevelManager: { toplevels: { values: tls } },
+        I18n: { tr: (s) => s },
+        barCtx: {
+            activeTl: null,
+            swMru: [],
+            logoPath: "/usr/share/macshell/macshell-logo.png",
+            lookup(id) {
+                if (id === "org.quickshell") return { id: "org.quickshell", name: "Quickshell", icon: "org.quickshell" };
+                return null;
+            },
+        },
+    };
+    const wins = Array.from(loadFn(switcher, "swBuild", ctx)(), (w) => ({ ...w }));
+    assert.equal(wins[0].name, "About This Linux", "plain MacShell window must not be renamed to Quickshell");
+    assert.equal(wins[0].icon, "/usr/share/macshell/macshell-logo.png", "plain MacShell window must keep the MacShell logo");
+    assert.equal(wins[1].name, "Clock", "Clock keeps its own title when its desktop entry is missing");
+    assert.equal(wins[1].icon, "/usr/share/macshell/macshell-logo.png", "Clock falls back to the MacShell logo");
+});
+
 test("App Exposé matches windows through their desktop entry when window class and app id differ", () => {
     const entries = {
         "eden": { id: "eden", name: "Eden" },
