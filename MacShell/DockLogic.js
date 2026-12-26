@@ -319,17 +319,35 @@ function pointInRect(px, py, r, pad) {
     var p = Number(pad) || 0;
     return px >= r.x - p && px <= r.x + r.w + p && py >= r.y - p && py <= r.y + r.h + p;
 }
+// The Dock surface offset inside its monitor (logical px). A bottom Dock spans the width; a vertical Dock sits below the
+// menu bar margin. A right Dock also starts at mon.width - surfaceW, not at the monitor's left edge.
+function dockSurfaceOffset(mon, surfaceW, surfaceH, position, marginTop) {
+    var m = mon || { x: 0, y: 0, width: 0, height: 0 };
+    var w = Number(surfaceW) || 0, h = Number(surfaceH) || 0;
+    var top = Number(marginTop) || 0;
+    var pos = normalizePosition(position);
+    if (pos === "left") return { x: 0, y: top };
+    if (pos === "right") return { x: (Number(m.width) || 0) - w, y: top };
+    return { x: 0, y: (Number(m.height) || 0) - h };
+}
+// Convert a monitor-local point (desktop drags, drops, fly-to-Trash targets) into this Dock surface's local coordinates
+// and back. Vertical Docks start below the bar (marginTop); a right Dock is offset horizontally by its surface width.
+function monitorToSurface(mon, sx, sy, surfaceW, surfaceH, position, marginTop) {
+    var o = dockSurfaceOffset(mon, surfaceW, surfaceH, position, marginTop);
+    return { x: Number(sx) - o.x, y: Number(sy) - o.y };
+}
+function surfaceToMonitor(mon, px, py, surfaceW, surfaceH, position, marginTop) {
+    var o = dockSurfaceOffset(mon, surfaceW, surfaceH, position, marginTop);
+    return { x: Number(px) + o.x, y: Number(py) + o.y };
+}
 // The Dock surface in global layout pixels, from the monitor it is on and its current surface size. The PanelWindow is
 // anchored left+right+bottom for a bottom Dock, and right+top+bottom (or left+top+bottom) for a vertical one, so the rect
 // differs per position: a right Dock's left edge is mon.x + mon.width - surfaceW, not mon.x.
 function dockSurfaceRect(mon, surfaceW, surfaceH, position, marginTop) {
     var m = mon || { x: 0, y: 0, width: 0, height: 0 };
     var w = Number(surfaceW) || 0, h = Number(surfaceH) || 0;
-    var top = Number(marginTop) || 0;
-    var pos = normalizePosition(position);
-    if (pos === "left") return { x: m.x, y: m.y + top, w: w, h: h };
-    if (pos === "right") return { x: m.x + m.width - w, y: m.y + top, w: w, h: h };
-    return { x: m.x, y: m.y + m.height - h, w: w, h: h };
+    var o = dockSurfaceOffset(m, w, h, position, marginTop);
+    return { x: (Number(m.x) || 0) + o.x, y: (Number(m.y) || 0) + o.y, w: w, h: h };
 }
 // The visible bar band (the glass strip carrying the icons), in global layout pixels: the only area the pointer must be in
 // to keep a hover-revealed Dock open. The PanelWindow surface also reserves magnification headroom above the bar; a pointer

@@ -415,7 +415,7 @@ Scope {
     function openExpose(appIdOrClass, screenName) {
         if (openWithDrainGrace(function () { openExpose(appIdOrClass, screenName); })) return;
         if (mode === "expose" && tryWarmReopen()) {
-            var keyw = String(appIdOrClass || "").trim().toLowerCase();
+            var keyw = String(appIdOrClass || "").trim().toLowerCase().replace(/\.desktop$/, "");
             if (keyw !== "") {
                 exposeAppKey = keyw; exposeAppLabel = wm ? wm.appNameForClass(keyw) : keyw; selectedIdx = 0;
                 var mone = resolveMonitor(screenName);     // may be another screen than last time, or that one is gone
@@ -427,7 +427,7 @@ Scope {
         if (wm && wm.desktopRevealed) wm.restoreDesktop();
         startOpen();
         refreshNow();
-        var key = String(appIdOrClass || "").trim().toLowerCase();
+        var key = String(appIdOrClass || "").trim().toLowerCase().replace(/\.desktop$/, "");
         if (key === "") {
             var focused = wm ? wm.focusedClient("") : null;
             if (focused) key = String(focused["class"] || focused.initialClass || "").toLowerCase();
@@ -521,6 +521,28 @@ Scope {
 
     function iconFor(cls) { return wm ? wm.iconForClass(cls) : ""; }
     function appNameFor(cls) { return wm ? wm.appNameForClass(cls) : String(cls || ""); }
+    // App Exposé can be opened from a desktop-entry id (Dock/Spotlight) while the windows carry a different WM class /
+    // StartupWMClass (Flatpak, Snap, Nextcloud/Steam shortcuts). Match either the class itself or the same desktop entry.
+    function exposeClassMatches(cls, initial) {
+        var key = String(root.exposeAppKey || "").trim().toLowerCase().replace(/\.desktop$/, "");
+        if (key === "") return false;
+        var a = String(cls || "").toLowerCase(), b = String(initial || "").toLowerCase();
+        if (a === key || b === key) return true;
+        if (!root.dock || !root.dock.lookup) return false;
+        var target = null;
+        try { target = root.dock.lookup(key); } catch (err) { target = null; }
+        if (!target) return false;
+        var tid = String(target.id || "").toLowerCase().replace(/\.desktop$/, "");
+        if (tid === "") return false;
+        var cands = [a, b];
+        for (var i = 0; i < cands.length; i++) {
+            if (!cands[i]) continue;
+            var hit = null;
+            try { hit = root.dock.lookup(cands[i]); } catch (err2) { hit = null; }
+            if (hit && String(hit.id || "").toLowerCase().replace(/\.desktop$/, "") === tid) return true;
+        }
+        return false;
+    }
 
     function focusWindowAndClose(addr, wsId, minimized) {
         pendingAction = { addr: WM.normAddr(addr), ws: wsId || 0, restore: !!minimized };
@@ -686,9 +708,7 @@ Scope {
                         if (WM.isSpecialWorkspace(c.workspace)) continue;
                         var cls = String(c["class"] || c.initialClass || "");
                         if (root.mode === "expose") {
-                            var matchCls = cls.toLowerCase();
-                            var matchInit = String(c.initialClass || "").toLowerCase();
-                            if (matchCls !== root.exposeAppKey && matchInit !== root.exposeAppKey) continue;
+                            if (!root.exposeClassMatches(cls, c.initialClass || "")) continue;
                         } else {
                             if (mcWin.mon && c.monitor !== mcWin.mon.id) continue;
                             if (!root.showAllSpaces && c.workspace.id !== mcWin.viewWsId) continue;
@@ -724,7 +744,7 @@ Scope {
                         var c = cs[i];
                         if (!c || !c.workspace || String(c.workspace.name || "") !== "special:minimized") continue;
                         var cls = String(c["class"] || c.initialClass || "");
-                        if (cls.toLowerCase() !== root.exposeAppKey && String(c.initialClass || "").toLowerCase() !== root.exposeAppKey) continue;
+                        if (!root.exposeClassMatches(cls, c.initialClass || "")) continue;
                         out.push({
                             addr: WM.normAddr(c.address),
                             cls: cls,

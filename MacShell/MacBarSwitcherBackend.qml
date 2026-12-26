@@ -56,14 +56,18 @@ Scope {
         for (var j = 0; j < all.length; j++) if (order.indexOf(all[j]) < 0) order.push(all[j]);
         var windows = [];
         for (var k = 0; k < order.length; k++) {
-            var t = order[k], id = t.appId || "";
+            var t = order[k], rawId = t.appId || "", id = rawId;
             // MacShell's own windows share an app ID but use different icons.
-            if (id === "org.quickshell") id = t.title === "Clock" ? "macshell-clock"
-                                             : (t.title === "App Store" ? "macshell-appstore"
-                                             : (t.title === "macshell Settings" ? "systemsettings" : id));
+            var own = rawId === "org.quickshell";
+            if (own) id = t.title === "Clock" ? "macshell-clock"
+                             : (t.title === "App Store" ? "macshell-appstore"
+                             : (t.title === "macshell Settings" ? "systemsettings" : id));
             var e = barCtx.lookup(id);
-            windows.push({ appId: id, name: e ? e.name : (id || I18n.tr("Window")),
-                           icon: id === "systemsettings" ? "preferences-system" : (id === "org.quickshell" ? barCtx.logoPath : (e ? e.icon : "")), win: t });
+            var ownName = t.title === "macshell Settings" ? I18n.tr("System Settings") : (t.title || "MacShell");
+            var icon = id === "systemsettings" ? "preferences-system"
+                     : (own && !e ? barCtx.logoPath : (e ? e.icon : ""));
+            windows.push({ appId: id, name: e ? e.name : (own ? ownName : (id || I18n.tr("Window"))),
+                           icon: icon, win: t });
         }
         return windows;
     }

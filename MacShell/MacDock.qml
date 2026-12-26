@@ -583,6 +583,9 @@ Scope {
         if (!appId) return null;
         var e = DesktopEntries.byId(appId);
         if (!e && DesktopEntries.heuristicLookup) e = DesktopEntries.heuristicLookup(appId);
+        if (!e && (appId === "macshell-clock" || appId === "macshell-appstore")) {
+            return { id: appId, name: I18n.tr(appId === "macshell-clock" ? "Clock" : "App Store"), icon: logoPath };
+        }
         return e;
     }
 
@@ -653,9 +656,15 @@ Scope {
     }
 
     function iconSrc(icon) {
-        if (!icon) return Quickshell.iconPath("application-x-executable");
+        if (!icon) return Quickshell.iconPath("application-x-executable", true) || Quickshell.iconPath("application-x-executable");
+        if (icon.indexOf("file://") === 0) return icon;
         if (icon.charAt(0) === "/") return FileUrl.fromPath(icon);
-        return Quickshell.iconPath(icon, "application-x-executable");
+        var p = Quickshell.iconPath(icon, true);
+        if (p === "") {
+            var low = icon.toLowerCase();
+            if (low !== icon) p = Quickshell.iconPath(low, true);
+        }
+        return p !== "" ? p : Quickshell.iconPath("application-x-executable", true);
     }
     // icon of a dock cell; the Trash switches to the "full" icon while there is something in it
     function cellIconSrc(it) {
@@ -748,8 +757,13 @@ Scope {
         return w.length > 0 ? w[0] : null;
     }
 
-    // MacShell's own windows all have the app id "org.quickshell": the Clock window counts as the Clock app
-    function appOf(tl) { return (tl.appId === "org.quickshell" && tl.title === "Clock") ? "macshell-clock" : tl.appId; }
+    // MacShell's own windows all have the app id "org.quickshell": the Clock and App Store windows count as their own apps
+    function appOf(tl) {
+        if (tl.appId !== "org.quickshell") return tl.appId;
+        if (tl.title === "Clock") return "macshell-clock";
+        if (tl.title === "App Store") return "macshell-appstore";
+        return tl.appId;
+    }
     function windowsFor(key) {
         var out = [];
         var tls = ToplevelManager.toplevels.values;
@@ -967,7 +981,7 @@ Scope {
             var own = isShellApp(extras[x].appId);
             list.push({ kind: "app", key: extras[x].key, appId: e2 ? e2.id : extras[x].appId,
                         name: own ? "MacShell" : (e2 ? e2.name : extras[x].appId),
-                        icon: own ? logoPath : (e2 ? e2.icon : extras[x].appId.toLowerCase()),
+                        icon: own ? logoPath : (e2 ? e2.icon : extras[x].appId),
                         entry: e2, running: true, pinned: false });
         }
 
@@ -1026,7 +1040,7 @@ Scope {
                 var own3 = isShellApp(tl.appId);
                 winItems.push({ kind: "win", key: "win:" + wid, tl: tl, minimized: minimized,
                                 name: own3 ? (tl.title || "MacShell") : (e3 ? e3.name : tl.appId),
-                                icon: own3 ? logoPath : (e3 ? e3.icon : tl.appId.toLowerCase()),
+                                icon: own3 ? logoPath : (e3 ? e3.icon : appOf(tl)),
                                 entry: null, running: false, pinned: false });
             }
         }
@@ -1534,9 +1548,8 @@ Scope {
                     return { x: (sw - w) / 2, y: sh - root.margin - h, w: w, h: root.margin + h };
                 }
                 function screenToUi(sx, sy) {
-                    var lx = root.dockPosition === "right" ? (sx - (win.modelData.width - win.width)) : sx;
-                    var ly = root.isVertical ? sy : (sy - (win.modelData.height - win.height));
-                    return Qt.point(lx, ly);
+                    var p = DockLogic.monitorToSurface(win.modelData, sx, sy, win.width, win.height, root.dockPosition, root.marginTopOf(win));
+                    return Qt.point(p.x, p.y);
                 }
                 function trashHit(sx, sy) {
                     if (!root.showTrash || tucked) return false;
@@ -1574,10 +1587,8 @@ Scope {
                         var c = dockItemAt(i);
                         if (!c || !c.modelData || c.modelData.special !== "trash") continue;
                         var p = c.mapToItem(ui, c.width / 2, c.height / 2);
-                        // undo screenToUi: a right-anchored dock offsets x by the panel width, vertical docks never offset y
-                        var sx = root.dockPosition === "right" ? p.x + (win.modelData.width - win.width) : p.x;
-                        var sy = root.isVertical ? p.y : p.y + (win.modelData.height - win.height);
-                        return Qt.point(sx, sy);
+                        var m = DockLogic.surfaceToMonitor(win.modelData, p.x, p.y, win.width, win.height, root.dockPosition, root.marginTopOf(win));
+                        return Qt.point(m.x, m.y);
                     }
                     return null;
                 }
@@ -1606,12 +1617,10 @@ Scope {
                 Timer { id: genieRectsTimer; interval: 300; onTriggered: ui.genieWriteRects() }
                 Connections { target: row; function onWidthChanged() { genieRectsTimer.restart(); } function onXChanged() { genieRectsTimer.restart(); } }
                 Connections { target: root; function onItemsChanged() { genieRectsTimer.restart(); } }
-                // global position of the Dock panel: it touches the right edge when the Dock is there, else the left one
-                readonly property real panelX: win.modelData ? win.modelData.x + (root.dockPosition === "right" ? win.modelData.width - win.width : 0) : 0
-                readonly property real panelY: win.modelData ? win.modelData.y + win.modelData.height - win.height : 0
                 function iconRect(appId) {
                     var want = String(appId || "").toLowerCase();
                     var wantKey = want !== "" ? root.keyOf(appId) : "";
+                    var org = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, root.marginTopOf(win));
                     for (var i = 0; i < rep.count; i++) {
                         var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
@@ -1620,7 +1629,7 @@ Scope {
                         if ((want !== "" && (k === want || aid === want)) || (wantKey !== "" && k === wantKey)) {
                             var icon = c.iconImg;
                             var p = icon.mapToItem(null, 0, 0);
-                            return { x: Math.round(panelX + p.x), y: Math.round(panelY + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
+                            return { x: Math.round(org.x + p.x), y: Math.round(org.y + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
                         }
                     }
                     return null;
@@ -1628,7 +1637,8 @@ Scope {
                 function cellRect(c) {
                     var icon = c.iconImg;
                     var p = icon.mapToItem(null, 0, 0);
-                    return { x: Math.round(panelX + p.x), y: Math.round(panelY + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
+                    var org = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, root.marginTopOf(win));
+                    return { x: Math.round(org.x + p.x), y: Math.round(org.y + p.y), width: Math.round(icon.width), height: Math.round(icon.height) };
                 }
                 function winRect(addr) {
                     var want = String(addr || "").replace(/^0x/i, "").trim().toLowerCase();
@@ -1657,12 +1667,13 @@ Scope {
                 function genieWriteRects() {
                     if (!genieProbe.loaded) return;
                     var map = {};
+                    var org = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, root.marginTopOf(win));
                     for (var i = 0; i < rep.count; i++) {
                         var c = dockItemAt(i);
                         if (!c || c.isSep || c.modelData.kind !== "app") continue;
                         var icon = c.iconImg;
                         var p = icon.mapToItem(null, 0, 0);
-                        var r = [Math.round(panelX + p.x), Math.round(panelY + p.y), Math.round(icon.width), Math.round(icon.height)];
+                        var r = [Math.round(org.x + p.x), Math.round(org.y + p.y), Math.round(icon.width), Math.round(icon.height)];
                         if (c.modelData.key) map[String(c.modelData.key).toLowerCase()] = r;
                         if (c.modelData.appId) map[String(c.modelData.appId).toLowerCase()] = r;
                     }
@@ -1810,8 +1821,9 @@ Scope {
                 }
                 function wsel() { return 'window = "address:' + tearAddr + '"'; }
                 function realPos() {
-                    return { x: Math.round(win.modelData.x + tearX - tearW / 2),
-                             y: Math.round(win.modelData.y + tearGhost.offY + tearY - tearH * 0.035) };
+                    var org = DockLogic.dockSurfaceRect(win.modelData, win.width, win.height, root.dockPosition, root.marginTopOf(win));
+                    return { x: Math.round(org.x + tearX - tearW / 2),
+                             y: Math.round(org.y + tearY - tearH * 0.035) };
                 }
                 function moveReal() {
                     if (!following || !tearAddr) return;

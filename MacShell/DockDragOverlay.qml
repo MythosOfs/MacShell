@@ -67,11 +67,12 @@ Item {
                     readonly property real thumbW: 170
                     readonly property real liftW: thumbW + (ui.tearW - thumbW) * lift
                     readonly property real grabFy: 0.5 + (0.035 - 0.5) * lift
-                    readonly property real offY: tearWin.height - win.height   // Dock surface → screen coordinates
+                    readonly property real offX: root.dockPosition === "right" ? tearWin.width - win.width : 0   // Dock surface → screen coordinates
+                    readonly property real offY: tearWin.height - win.height
                     visible: opacity > 0.01
                     width: isWin ? liftW : root.iconSize * 1.12
                     height: isWin ? liftW * ui.tearH / ui.tearW : width
-                    x: ui.tearX - width / 2
+                    x: offX + ui.tearX - width / 2
                     y: offY + ui.tearY - height * (isWin ? grabFy : 0.5)
                     scale: zoom
                     rotation: isWin ? 0 : wob
