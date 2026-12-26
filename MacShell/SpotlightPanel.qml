@@ -47,8 +47,8 @@ Item {
                             if (uiCtx.spActionOpen || !pointerPicks(p)) return;     // the open action panel belongs to the selected row
                             if (uiCtx.spSel !== idx) { uiCtx.spHover = true; uiCtx.spSel = idx; }
                         }
-                        // hints and placeholders: the foreground, slightly muted; fg2 / fg3 wash out over frosted glass
-                        readonly property color hintInk: Qt.rgba(panelPalCtx.fg.r, panelPalCtx.fg.g, panelPalCtx.fg.b, 0.72)
+                        // secondary text: the foreground, slightly muted; fg2, fg3 and the accent stay below 4.5:1 over colourful frosted glass
+                        readonly property color hintInk: barCtx.increaseContrast ? panelPalCtx.fg : Qt.rgba(panelPalCtx.fg.r, panelPalCtx.fg.g, panelPalCtx.fg.b, 0.8)
                         Connections {
                             target: uiCtx
                             function onPopChanged() { spotRoot.resetPointer(); }
@@ -181,7 +181,7 @@ Item {
                                     width: parent.width; wrapMode: Text.WordWrap
                                     textFormat: Text.PlainText
                                     text: spPreviewPane.isCard ? String(spPreviewPane.item.card.subtitle || "") : ""
-                                    color: barCtx.accent
+                                    color: spotRoot.hintInk
                                     font.family: Fonts.forWeight(Font.DemiBold, panelPalCtx.fam); font.pixelSize: 12
                                 }
                                 Rectangle { width: parent.width; height: 1; color: panelPalCtx.sep }
@@ -189,7 +189,7 @@ Item {
                                     width: parent.width; wrapMode: Text.WordWrap
                                     textFormat: Text.PlainText
                                     text: spPreviewPane.cardBody
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                 }
                             }
@@ -240,7 +240,7 @@ Item {
                                         var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Spotlight.formatBytes(barCtx.spPreviewData.size) : "");
                                         return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
                                     }
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 10
                                 }
                                 Row {
@@ -892,7 +892,7 @@ Item {
                                                 textFormat: Text.PlainText
                                                 text: rr.rowSub
                                                 // over frosted glass fg2 alone washes out: the foreground, slightly muted, keeps paths readable
-                                                color: rr.sel ? Qt.rgba(1, 1, 1, 0.86) : Qt.rgba(panelPalCtx.fg.r, panelPalCtx.fg.g, panelPalCtx.fg.b, 0.72)
+                                                color: rr.sel ? Qt.rgba(1, 1, 1, 0.86) : spotRoot.hintInk
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: rr.twoLine ? 11 : 12
                                             }
                                             MouseArea {
@@ -1096,7 +1096,7 @@ Item {
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: cr.modelData ? cr.modelData.sub : ""
-                                            color: cr.sel ? Qt.rgba(1, 1, 1, 0.8) : panelPalCtx.fg2
+                                            color: cr.sel ? Qt.rgba(1, 1, 1, 0.8) : spotRoot.hintInk
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                         }
                                         Glyph {
@@ -1162,7 +1162,7 @@ Item {
                                         wrapMode: Text.WordWrap
                                         textFormat: Text.PlainText
                                         text: I18n.tr(clipPanel.emptySub)
-                                        color: panelPalCtx.fg2
+                                        color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                     }
                                 }
@@ -1390,7 +1390,7 @@ Item {
                                     verticalAlignment: Text.AlignVCenter
                                     textFormat: Text.PlainText
                                     text: uiCtx.spQuery.trim() !== "" ? I18n.tr("No Results") : I18n.tr("No recently used emoji")
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                 }
 
@@ -1406,7 +1406,7 @@ Item {
                                         elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: emojiPanel.cur ? (emojiPanel.cur[0] + "  " + emojiPanel.cur[1]) : ""
-                                        color: panelPalCtx.fg2
+                                        color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 13
                                     }
                                     Text {
@@ -1589,7 +1589,7 @@ Item {
                                                         anchors.verticalCenter: parent.verticalCenter
                                                         textFormat: Text.PlainText
                                                         text: sec.expanded ? I18n.tr("Show Less") : I18n.tr("Show More")
-                                                        color: barCtx.accent
+                                                        color: spotRoot.hintInk
                                                         font.family: barCtx.fontForWeight(Font.Bold, panelPalCtx.fam); font.pixelSize: 12; font.weight: Font.Bold
                                                         MouseArea {
                                                             anchors.fill: parent
@@ -1660,7 +1660,7 @@ Item {
                                             verticalAlignment: Text.AlignVCenter
                                             textFormat: Text.PlainText
                                             text: I18n.tr("No Results")
-                                            color: panelPalCtx.fg2
+                                            color: spotRoot.hintInk
                                             font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                         }
                                     }
@@ -1695,7 +1695,7 @@ Item {
                                     x: 14; y: 12
                                     textFormat: Text.PlainText
                                     text: I18n.tr("Actions")
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: barCtx.fontForWeight(Font.DemiBold, panelPalCtx.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                     font.letterSpacing: 0.6
                                 }
@@ -1703,7 +1703,7 @@ Item {
                                     anchors.right: parent.right; anchors.rightMargin: 14; y: 12
                                     textFormat: Text.PlainText
                                     text: actionPanel.items.length > 0 ? (actionPanel.selIdx + 1) + "/" + actionPanel.items.length : ""
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 11
                                 }
                                 Column {
@@ -1762,7 +1762,7 @@ Item {
                                     x: 14; y: 34
                                     textFormat: Text.PlainText
                                     text: I18n.tr("No actions for this result")
-                                    color: panelPalCtx.fg2
+                                    color: spotRoot.hintInk
                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 12
                                 }
                             }

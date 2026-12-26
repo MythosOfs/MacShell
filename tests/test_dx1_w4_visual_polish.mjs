@@ -176,7 +176,7 @@ const settings = Object.values(loadSources()).join("\n");
     assert.match(spot, /Math\.min\(implicitWidth, parent\.width \* 0\.56\)/);
     assert.match(spot, /Math\.min\(rowSub\.implicitWidth, parent\.width \* 0\.56\)/);
     assert.doesNotMatch(spot, /parent\.width \* 0\.4\)/);
-    assert.match(spot, /color: rr\.sel \? Qt\.rgba\(1, 1, 1, 0\.86\) : Qt\.rgba\(panelPalCtx\.fg\.r, panelPalCtx\.fg\.g, panelPalCtx\.fg\.b, 0\.72\)/);
+    assert.match(spot, /color: rr\.sel \? Qt\.rgba\(1, 1, 1, 0\.86\) : spotRoot\.hintInk/);
 }
 
 // ── V14: Settings window ──

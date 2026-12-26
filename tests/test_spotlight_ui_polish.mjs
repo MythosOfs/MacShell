@@ -166,11 +166,18 @@ Item {
             var a = lum(over(ink, ground)), b = lum(ground);
             return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
         }
-        // the frosted pane the text sits on, at its less favourable end (measured in the headless screenshots)
-        function pane() { return bar.panelDarkMode ? Qt.rgba(0.22, 0.22, 0.24, 1) : Qt.rgba(0.86, 0.86, 0.88, 1); }
-        function readable(t) {
-            var c = contrast(text(t).color, pane());
-            verify(c >= 4.5, (bar.panelDarkMode ? "dark" : "light") + ": \\"" + t + "\\" has contrast " + c.toFixed(2) + ":1");
+        // frosted panes as measured in headless screenshots over a red / violet / blue backdrop
+        function panes() {
+            return bar.panelDarkMode ? [Qt.rgba(126/255, 44/255, 45/255, 1), Qt.rgba(96/255, 69/255, 98/255, 1), Qt.rgba(44/255, 95/255, 135/255, 1)]
+                                     : [Qt.rgba(240/255, 154/255, 154/255, 1), Qt.rgba(208/255, 181/255, 209/255, 1), Qt.rgba(147/255, 199/255, 236/255, 1)];
+        }
+        // the action list has its own, denser pane
+        function actionPane() { return [bar.panelDarkMode ? Qt.rgba(32/255, 49/255, 69/255, 1) : Qt.rgba(212/255, 228/255, 245/255, 1)]; }
+        function readable(t, grounds) {
+            (grounds || panes()).forEach(function (g) {
+                var c = contrast(text(t).color, g);
+                verify(c >= 4.5, (bar.panelDarkMode ? "dark" : "light") + ": \\"" + t + "\\" has contrast " + c.toFixed(2) + ":1 on " + g);
+            });
         }
         function mkRows(prefix, n) {
             var out = [];
@@ -238,8 +245,10 @@ const cases = {
             moveTo(t); moveTo(t, 9);
             keyClick(Qt.Key_Down); wait(60);
             verify(ui.spActionSel !== 2, "arrows moved the selection off the hovered row");
-            readable("Copy Path"); readable("Move to Trash");
-            bar.panelDarkMode = true; readable("Copy Path"); readable("Move to Trash");`,
+            for (var d = 0; d < 2; d++) {
+                bar.panelDarkMode = d === 1;
+                readable("Copy Path", actionPane()); readable("Move to Trash", actionPane());
+            }`,
     apps_return_target_is_marked: `
             openApps(); type("beta"); wait(80);
             var cell = text("Beta1").parent, other = text("Beta3").parent;
@@ -297,9 +306,14 @@ const cases = {
                 readable("Search or Ask");
                 bar.rows = mkRows("terminal", 1); type("te"); wait(60);
                 readable("\\u2014 terminal0");
-                ui.spSetMode("apps"); wait(60); readable("Applications");
+                ui.spSetMode("apps"); wait(60); readable("Applications"); readable("Show More");
+                type("zzqq"); wait(60); readable("No Results");
                 ui.spSetMode("emoji"); wait(60); readable("Return to copy");
             }`,
+    preview_card_is_readable: `
+            bar.rows = [{ title: "Answer", sub: "", glyph: "search", card: { kind: "dict", title: "Answer card", subtitle: "Dictionary", body: "short body" }, run: function () {} }];
+            type("d"); wait(80);
+            for (var d = 0; d < 2; d++) { bar.panelDarkMode = d === 1; readable("Dictionary"); readable("short body"); }`,
     clipboard_and_emoji_fields_say_search: `
             ui.spSetMode("clip"); wait(60); readable("Search");
             type("x"); wait(30); compare(texts("Search").length, 0);
