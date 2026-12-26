@@ -65,7 +65,7 @@ Item {
                         }
                         Timer {
                             interval: 3000; repeat: true; triggeredOnStart: true
-                            running: batPop.opening
+                            running: batPop.opening && barRef.hasBattery
                             onTriggered: if (!batHogProc.running) batHogProc.running = true
                         }
                         function hm(sec) { var m = Math.round(sec / 60); return Math.floor(m / 60) + ":" + ("0" + m % 60).slice(-2); }
@@ -101,7 +101,7 @@ Item {
                                 Text {
                                     anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
                                     textFormat: Text.PlainText
-                                    text: barRef.batPct + " %"; color: palRef.fg2
+                                    text: barRef.hasBattery ? barRef.batPct + " %" : I18n.tr("No battery"); color: palRef.fg2
                                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 13; font.features: { "tnum": 1 }
                                 }
                             }
@@ -148,13 +148,13 @@ Item {
                                     onToggled: v => barRef.setLowPower(v)
                                 }
                             }
-                            Item { width: 1; height: 7 }
-                            Rectangle { width: parent.width; height: 1; color: palRef.sep }
-                            Item { width: 1; height: 7 }
+                            Item { width: 1; height: 7; visible: barRef.hasBattery }
+                            Rectangle { width: parent.width; height: 1; color: palRef.sep; visible: barRef.hasBattery }
+                            Item { width: 1; height: 7; visible: barRef.hasBattery }
 
-                            Text { x: 2; textFormat: Text.PlainText; text: I18n.tr("Apps Using Significant Energy"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
+                            Text { visible: barRef.hasBattery; x: 2; textFormat: Text.PlainText; text: I18n.tr("Apps Using Significant Energy"); color: palRef.fg2; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold; bottomPadding: 4 }
                             Repeater {
-                                model: batPop.hogs
+                                model: barRef.hasBattery ? batPop.hogs : []
                                 delegate: Item {
                                     required property var modelData
                                     width: batCol.width; height: 30
@@ -174,7 +174,7 @@ Item {
                                 }
                             }
                             Text {
-                                visible: batPop.hogs.length === 0
+                                visible: barRef.hasBattery && batPop.hogs.length === 0
                                 x: 2; height: 30; verticalAlignment: Text.AlignVCenter
                                 textFormat: Text.PlainText
                                 text: batPop.hogsKnown ? I18n.tr("No Apps Using Significant Energy") : I18n.tr("Measuring…")

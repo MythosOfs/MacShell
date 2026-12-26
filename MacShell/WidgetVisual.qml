@@ -82,6 +82,8 @@ Item {
                 wallVideo: host.liveWallVideo
                 sharedWall: v.sharedWall
                 glassSource: v.glassSource
+                wallPaused: host.liveWallPaused
+                desktopCovered: host.hub && host.hub.bar ? host.hub.bar.screenCovered[v.sname] === true : false
                 screenW: v.sw
                 screenH: v.sh
                 glassOpacity: host.glassOpacity

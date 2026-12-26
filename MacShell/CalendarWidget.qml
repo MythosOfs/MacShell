@@ -49,9 +49,12 @@ Item {
     property bool darkGlass: true       // the shell's Dark / Light setting (used by mode "auto")
     property color tintColor: "transparent"   // "Tinted" style: accent wash laid over the glass, under the content
     property bool preview: false        // inside the Settings gallery: no wallpaper, simplified glass
+    property bool desktopCovered: false
+    property bool wallPaused: false
 
     // ── desktop edit mode ──
     property bool editing: false
+    readonly property bool occluded: (desktopCovered || wallPaused) && !editing
 
     signal glassFailed()                // the shader did not compile / load → MacWidgets falls back to the frosted card
 
@@ -85,23 +88,24 @@ Item {
         var changed = d.toDateString() !== w.now.toDateString();
         if (changed) w.now = d;
         midnightTimer.interval = w.msUntilMidnight(d);
-        if (changed && w.visible) midnightTimer.restart();
+        if (changed && w.visible && !w.occluded) midnightTimer.restart();
     }
-    onVisibleChanged: if (visible) { syncDate(); midnightTimer.restart(); }
+    onVisibleChanged: if (visible && !occluded) { syncDate(); midnightTimer.restart(); }
+    onOccludedChanged: if (!occluded && visible) { syncDate(); midnightTimer.restart(); }
     Timer {   // roll over at midnight while visible (resyncs on becoming visible)
         id: midnightTimer
         interval: w.msUntilMidnight(w.now)
         repeat: false
-        running: w.visible
-        onTriggered: { w.syncDate(); if (w.visible) start(); }
+        running: w.visible && !w.occluded
+        onTriggered: { w.syncDate(); if (w.visible && !w.occluded) start(); }
     }
     // BUG-185: Qt Timers use CLOCK_MONOTONIC which pauses across suspend; compare the wall-clock date once a minute
-    // while visible so "today" catches up promptly after overnight sleep without mutating bindings mid-day.
+    // while visible and unoccluded so "today" catches up promptly after overnight sleep without mutating bindings mid-day.
     Timer {
         id: dateSyncTimer
         interval: 60000
         repeat: true
-        running: w.visible
+        running: w.visible && !w.occluded
         onTriggered: w.syncDate()
     }
     readonly property var monthNames: { var loc = I18n.locale(), a = []; for (var i = 0; i < 12; i++) a.push(loc.monthName(i)); return a; }

@@ -463,7 +463,7 @@ Scope {
                     }
                     Timer {
                         interval: 4000; repeat: true
-                        running: (ui.pop === "wifi" || (ui.pop === "cc" && ui.ccPage === "wifi")) && ui.wifiPrompt === ""     // paused while typing so the list doesn't rebuild under the cursor
+                        running: MenuBar.shouldPollWifi(ui.pop, ui.ccPage, ui.wifiPrompt, barRef.wifiOn)     // no nmcli scan while Wi-Fi is off / absent or a password is being typed
                         onTriggered: barRef.scanWifi()
                     }
                     Timer {
@@ -834,7 +834,7 @@ Scope {
                         if (pop === "notif") { barRef.notifScreen = win.modelData.name; barRef.notifOpen = true; }
                         else if (barRef.notifScreen === win.modelData.name) { barRef.notifScreen = ""; barRef.notifOpen = false; }
                         if (pop === "notif" && barRef.notifOpen) barRef.notifUnread = 0;
-                        if (pop === "wifi") { barRef.wifiError = ""; barRef.scanWifi(); barRef.refreshConnections(); }
+                        if (pop === "wifi") { barRef.wifiError = ""; if (barRef.wifiOn) barRef.scanWifi(); barRef.refreshConnections(); }
                         if (pop === "bt") { barRef.btError = ""; barRef.scanBt(); }
                         if (pop === "hub") { barRef.refreshHubAll(); }
                         if (pop === "spot") {

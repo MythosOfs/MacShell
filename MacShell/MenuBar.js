@@ -116,6 +116,11 @@ function clockAnnounceDue(mode, minute) {
     return false;
 }
 
+// Wi-Fi scanning: only while the list is on screen, Wi-Fi is on, and no password prompt is open.
+function shouldPollWifi(pop, ccPage, prompt, wifiOn) {
+    return !!wifiOn && prompt === "" && (pop === "wifi" || (pop === "cc" && ccPage === "wifi"));
+}
+
 // Battery Options → "Show Energy Mode": the badge beside the battery; profile = "power-saver" | "balanced" | "performance"
 function energyBadge(show, profile) {
     var active = profile === "power-saver" || profile === "performance";

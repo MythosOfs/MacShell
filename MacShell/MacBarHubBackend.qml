@@ -527,7 +527,7 @@ Scope {
         return s !== "" ? s : "Couldn't join the network.";
     }
     function scanWifi() {
-        if (wifiListProc.running) return;
+        if (!barCtx.wifiOn || wifiListProc.running) return;
         barCtx.wifiScanning = true;
         wifiListProc.running = true;
     }
