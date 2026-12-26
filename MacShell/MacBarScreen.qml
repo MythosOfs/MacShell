@@ -2094,7 +2094,7 @@ Scope {
                         id: toastL
                         z: 12
                         open: ui.toastsShown && barRef.notificationsEnabled
-                        Component.onCompleted: toastL.setSource(Qt.resolvedUrl("NotificationPopups.qml"), { barRef: screenRoot.barRef, uiRef: ui, clockRef: barClock, perScreenRef: perScreen, batPopLoader: batPopL, ccLoader: ccL, volPopLoader: volPopL, wifiPopLoader: wifiPopL, wxPopLoader: wxPopL })
+                        Component.onCompleted: toastL.setSource(Qt.resolvedUrl("NotificationPopups.qml"), { barRef: screenRoot.barRef, uiRef: ui, clockRef: barClock, perScreenRef: perScreen, batPopLoader: batPopL, ccLoader: ccL, volPopLoader: volPopL, wifiPopLoader: wifiPopL, wxPopLoader: wxPopL, palRef: barPal, notifToastsRef: barNotifToasts, menuPop: menuPop, cal: cal, trayPop: trayPop, kbPop: kbPop })
                     }
                     PopGeom { id: toastArea; it: toastL.item }      // the popups' geometry (mask, glassRect, anyVisible) while they are loaded
 

@@ -43,7 +43,7 @@ Item {
             visible: !g.liquid
             anchors.fill: parent
             radius: g.cornerR
-            readonly property real floor: barCtx.reduceTransparency ? 0.9 : 0
+            readonly property real floor: barCtx && barCtx.reduceTransparency ? 0.9 : 0
             color: g.dark ? Qt.rgba(0.12, 0.12, 0.13, Math.max(floor, 0.30 + g.tint * 0.9)) : Qt.rgba(1, 1, 1, Math.max(floor, 0.30 + g.tint * 0.7))
             border.width: 1
             border.color: g.dark ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(1, 1, 1, 0.55)

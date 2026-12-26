@@ -8,6 +8,7 @@ import "shared/I18n.js" as I18n
     property var wifiAfterRef: null
                         id: wifiCol
                         property var pp: palRef                // palette: the panel palette in the popover, ccPal in the Control Center
+                        readonly property bool inControlCenter: pp !== palRef
                         property bool showBack: false       // Control Center page: show the back arrow
                         signal back()
                         // a scan that ends while a password is typed must not rebuild the rows: its result waits for the prompt to close
@@ -47,7 +48,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: barRef.wifiSsid + " · " + barRef.wifiSignal + "%" + (barRef.wifiIp !== "" ? " · " + barRef.wifiIp : "")
                             color: pp.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 11
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 11
                             elide: Text.ElideRight
                         }
                         Text { visible: barRef.otherConnections.length>0; width:parent.width; leftPadding:6; textFormat: Text.PlainText; text:I18n.tr("Ethernet & VPN"); color:pp.fg2; font.family: barRef.fontForWeight(Font.DemiBold, pp.fam); font.pixelSize:11; font.weight:Font.DemiBold }
@@ -68,7 +69,7 @@ import "shared/I18n.js" as I18n
                                         textFormat: Text.PlainText
                                         text: modelData.name + (pending ? (effectiveActive ? I18n.tr(" · Connecting…") : I18n.tr(" · Disconnecting…")) : (effectiveActive ? I18n.tr(" · Connected") : ""))
                                         color: pp.fg; opacity: pending ? 0.72 : 1
-                                        font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize:12
+                                        font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize:12
                                     }
                                     MouseArea { id:connMa; anchors.fill:parent; hoverEnabled:true; onClicked:barRef.toggleConnection(modelData) }
                                 }
@@ -82,7 +83,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: I18n.tr("Wi-Fi is turned off")
                             color: pp.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
                         Text {
                             visible: barRef.wifiOn && wifiCol.nets.length === 0
@@ -91,7 +92,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: barRef.wifiScanning ? I18n.tr("Searching\u2026") : I18n.tr("No networks found")
                             color: pp.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
                         Text {
                             visible: barRef.wifiOn && wifiCol.nets.length > 0
@@ -149,7 +150,7 @@ import "shared/I18n.js" as I18n
                                                 text: nr.modelData.ssid
                                                 color: wma.containsMouse ? "white" : pp.fg
                                                 font.family: barRef.fontForWeight((nr.modelData.inUse ? Font.DemiBold : Font.Normal), pp.fam); font.pixelSize: 13
-                                                font.weight: (pp === ccPal || nr.modelData.inUse) ? Font.DemiBold : Font.Normal
+                                                font.weight: (inControlCenter || nr.modelData.inUse) ? Font.DemiBold : Font.Normal
                                             }
                                             Text {
                                                 visible: nr.busy
@@ -158,7 +159,7 @@ import "shared/I18n.js" as I18n
                                                 textFormat: Text.PlainText
                                                 text: I18n.tr("Connecting\u2026")
                                                 color: pp.fg2
-                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                             }
                                             Text {
                                                 visible: !nr.busy && nr.modelData.inUse && wma.containsMouse
@@ -167,7 +168,7 @@ import "shared/I18n.js" as I18n
                                                 textFormat: Text.PlainText
                                                 text: I18n.tr("Disconnect")
                                                 color: "white"
-                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                             }
                                             Row {
                                                 visible: !nr.busy && !(nr.modelData.inUse && wma.containsMouse)
@@ -213,7 +214,7 @@ import "shared/I18n.js" as I18n
                                                 textFormat: Text.PlainText
                                                 text: I18n.tr("Password")
                                                 color: pp.fg3
-                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                                             }
                                             TextInput {
                                                 id: pw
@@ -225,7 +226,7 @@ import "shared/I18n.js" as I18n
                                                 color: pp.fg
                                                 selectionColor: barRef.accent
                                                 selectedTextColor: "white"
-                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                                                 onVisibleChanged: if (visible) { text = ""; forceActiveFocus(); }
                                                 Keys.onPressed: event => {
                                                     if (event.key === Qt.Key_Escape) { uiRef.wifiPrompt = ""; event.accepted = true; }
@@ -261,7 +262,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: barRef.wifiError
                             color: "#FF6961"
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                         }
 
                         Rectangle { width: parent.width; height: 1; color: pp.sep }
@@ -277,7 +278,7 @@ import "shared/I18n.js" as I18n
                                 textFormat: Text.PlainText
                                 text: I18n.tr("Wi-Fi Settings\u2026")
                                 color: wsa.containsMouse ? "white" : pp.fg
-                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                             }
                             MouseArea {
                                 id: wsa

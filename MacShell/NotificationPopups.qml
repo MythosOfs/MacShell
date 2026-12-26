@@ -13,6 +13,14 @@ import "FocusModes.js" as FocusModes
     property var volPopLoader: null
     property var wifiPopLoader: null
     property var wxPopLoader: null
+    property var palRef: null
+    property var notifToastsRef: null
+    property var menuPop: null
+    property var cal: null
+    property var trayPop: null
+    property var kbPop: null
+    readonly property var palColors: palRef ? palRef : pal
+    readonly property var toastsModel: notifToastsRef ? notifToastsRef : notifToasts
                     id: toastArea
                     z: 12
                     width: 364
@@ -44,8 +52,8 @@ import "FocusModes.js" as FocusModes
                             id: summaryBanner
                             readonly property var entry: {
                                 var m = barRef.notifSummaries || {};
-                                for (var i = 0; i < notifToasts.count; i++) {
-                                    var app = notifToasts.get(i).app, s = m[String(app || "").trim().toLowerCase()];
+                                for (var i = 0; i < toastsModel.count; i++) {
+                                    var app = toastsModel.get(i).app, s = m[String(app || "").trim().toLowerCase()];
                                     // a critical popup gets through a Focus, the app's other texts do not
                                     if (s && s.text && FocusModes.shouldAllowNotification(barRef.activeFocusProfile, app, 1)) return { text: s.text, app: app };
                                 }
@@ -73,7 +81,7 @@ import "FocusModes.js" as FocusModes
                                     width: 18; height: 18
                                     anchors.verticalCenter: parent.verticalCenter
                                     kind: "bolt"
-                                    color: pal.accent
+                                    color: palColors.accent
                                 }
                                 Column {
                                     id: sbody
@@ -84,8 +92,8 @@ import "FocusModes.js" as FocusModes
                                         width: parent.width
                                         textFormat: Text.PlainText
                                         text: I18n.tr("AI SUMMARY") + (summaryBanner.entry && summaryBanner.entry.app ? " · " + summaryBanner.entry.app.toUpperCase() : "")
-                                        color: pal.fg2
-                                        font.family: barRef.fontForWeight(Font.DemiBold, pal.fam)
+                                        color: palColors.fg2
+                                        font.family: barRef.fontForWeight(Font.DemiBold, palColors.fam)
                                         font.pixelSize: 10
                                         font.letterSpacing: 0.6
                                         elide: Text.ElideRight
@@ -94,8 +102,8 @@ import "FocusModes.js" as FocusModes
                                         width: parent.width
                                         text: summaryBanner.summaryText
                                         textFormat: Text.PlainText
-                                        color: pal.fg
-                                        font.family: barRef.fontForWeight(Font.Medium, pal.fam)
+                                        color: palColors.fg
+                                        font.family: barRef.fontForWeight(Font.Medium, palColors.fam)
                                         font.pixelSize: 13
                                         font.weight: Font.Medium
                                         wrapMode: Text.Wrap
@@ -106,7 +114,7 @@ import "FocusModes.js" as FocusModes
                             }
                         }
                         Repeater {
-                            model: notifToasts
+                            model: toastsModel
                             delegate: Item {
                                 id: toast
                                 required property int nid
@@ -237,7 +245,7 @@ import "FocusModes.js" as FocusModes
                                     layer.effect: MultiEffect { blurEnabled: true; blurMax: 56; blur: Math.pow(1 - toast.tc, 0.8); autoPaddingEnabled: true }
                                 NotifBody { barCtx: barRef;
                                     id: tbody
-                                    t: pal
+                                    t: palColors
                                     width: toast.width
                                     app: toast.app; summary: toast.summary; body: toast.body; icon: toast.icon; iconAlt: toast.iconAlt
                                     urgency: toast.urgency; stamp: toast.time; nowMs: clockRef.date.getTime()

@@ -7,6 +7,7 @@ import "shared/I18n.js" as I18n
     property var palRef: null
                         id: btCol
                         property var pp: palRef                // palette: the panel palette in the popover, ccPal in the Control Center
+                        readonly property bool inControlCenter: pp !== palRef
                         property bool showBack: false       // Control Center page: show the back arrow
                         signal back()
                         width: parent ? parent.width : 296
@@ -45,7 +46,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: I18n.tr("Bluetooth is turned off")
                             color: pp.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
 
                         Text {
@@ -55,7 +56,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: barRef.btScanning ? I18n.tr("Searching for devices\u2026") : I18n.tr("No devices found")
                             color: pp.fg2
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                         }
 
                         Item {
@@ -76,7 +77,7 @@ import "shared/I18n.js" as I18n
                                     visible: barRef.btScanning
                                     textFormat: Text.PlainText
                                     text: I18n.tr("Scanning\u2026")
-                                    color: pp.fg2; font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 11
+                                    color: pp.fg2; font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 11
                                 }
                                 Text {
                                     visible: !barRef.btScanning
@@ -141,7 +142,7 @@ import "shared/I18n.js" as I18n
                                             text: devRow.modelData.name || devRow.modelData.mac
                                             color: bma.containsMouse ? "white" : pp.fg
                                             font.family: barRef.fontForWeight((devRow.modelData.connected ? Font.DemiBold : Font.Normal), pp.fam); font.pixelSize: 13
-                                            font.weight: (pp === ccPal || devRow.modelData.connected) ? Font.DemiBold : Font.Normal
+                                            font.weight: (inControlCenter || devRow.modelData.connected) ? Font.DemiBold : Font.Normal
                                         }
 
                                         Text {
@@ -151,7 +152,7 @@ import "shared/I18n.js" as I18n
                                             textFormat: Text.PlainText
                                             text: devRow.modelData.connected ? I18n.tr("Disconnecting\u2026") : I18n.tr("Connecting\u2026")
                                             color: bma.containsMouse ? "white" : pp.fg2
-                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                         }
 
                                         Text {
@@ -161,7 +162,7 @@ import "shared/I18n.js" as I18n
                                             textFormat: Text.PlainText
                                             text: I18n.tr("Disconnect")
                                             color: "white"
-                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                         }
 
                                         Text {
@@ -171,7 +172,7 @@ import "shared/I18n.js" as I18n
                                             textFormat: Text.PlainText
                                             text: I18n.tr("Connected")
                                             color: pp.fg2
-                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                         }
 
                                         Text {
@@ -181,7 +182,7 @@ import "shared/I18n.js" as I18n
                                             textFormat: Text.PlainText
                                             text: I18n.tr("Connect")
                                             color: "white"
-                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                         }
 
                                         Text {
@@ -191,7 +192,7 @@ import "shared/I18n.js" as I18n
                                             textFormat: Text.PlainText
                                             text: I18n.tr("Paired")
                                             color: pp.fg2
-                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                                         }
 
                                         MouseArea {
@@ -214,7 +215,7 @@ import "shared/I18n.js" as I18n
                             textFormat: Text.PlainText
                             text: barRef.btError
                             color: "#FF6961"
-                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 12
+                            font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                         }
 
                         Rectangle { width: parent.width; height: 1; color: pp.sep }
@@ -230,7 +231,7 @@ import "shared/I18n.js" as I18n
                                 textFormat: Text.PlainText
                                 text: I18n.tr("Bluetooth Settings\u2026")
                                 color: bsa.containsMouse ? "white" : pp.fg
-                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (pp === ccPal ? Font.DemiBold : Font.Normal); font.pixelSize: 13
+                                font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 13
                             }
                             MouseArea {
                                 id: bsa
