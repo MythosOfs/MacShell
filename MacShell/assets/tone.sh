@@ -16,7 +16,17 @@ D='0.299*standard_deviation.r+0.587*standard_deviation.g+0.114*standard_deviatio
 # the median brightness of the whole grab, one per line in that order. The grab's size comes from the PPM header.
 crop=
 if [ -n "$9" ] && [ "$8" -gt 0 ] 2>/dev/null; then
-  { read -r _ && read -r pw ph; } < "$t"
+  read -r pw ph <<EOF_HDR
+$(head -c 4096 "$t" | LC_ALL=C awk '{
+    sub(/\043.*/, "")
+    n = split($0, a, /[[:space:]]+/)
+    for (i = 1; i <= n; i++) {
+      if (a[i] == "") continue
+      tok[++k] = a[i]
+      if (k == 3) { print tok[2], tok[3]; exit }
+    }
+  }')
+EOF_HDR
   geo=$(awk -v iw="$pw $ph" -v X="$X" -v Y="$Y" -v W="$W" -v H="$H" -v ix="$6" -v iy="$7" -v w="$8" -v h="$9" 'BEGIN {
     split(iw, a, " "); rx = a[1] / W; ry = a[2] / H;
     cx = int((ix - X) * rx); cy = int((iy - Y) * ry); cw = int(w * rx); ch = int(h * ry);

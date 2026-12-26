@@ -2,6 +2,13 @@
 # The UI / FBO stacks of one gate phase, WIDTH at a time, inside the caller's gpu-job (all in one worker-job ticket).
 # usage: captures.sh OUT BASEDIR WIDTH MEASURE NAME:MODE:new|base:LIGHT:RT ...
 set -u
+if [ "$#" -lt 4 ]; then
+    echo "usage: ${0##*/} OUT BASEDIR WIDTH MEASURE NAME:MODE:new|base:LIGHT:RT ..." >&2
+    exit 2
+fi
+case "$3" in
+    ''|*[!0-9]*|0*) echo "${0##*/}: WIDTH must be a positive integer" >&2; exit 2 ;;
+esac
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 OUT=$1 BASE=$2 WIDTH=$3 MEASURE=$4; shift 4
 declare -A PIDS=()

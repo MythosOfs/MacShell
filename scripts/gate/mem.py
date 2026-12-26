@@ -44,6 +44,9 @@ while todo:
         if parent == at:
             kids.append(child)
             todo.append(child)
+try:
+    nthreads = len(os.listdir(f"/proc/{root}/task"))
+except OSError:
+    nthreads = 0
 print("%.2f rss_qs=%.2f rss_children=%.2f nchildren=%d gtt=%.2f threads=%d" % (
-    drm("drm-total-vram"), rss(root), sum(map(rss, kids)), len(kids), drm("drm-total-gtt"),
-    len(os.listdir(f"/proc/{root}/task"))))
+    drm("drm-total-vram"), rss(root), sum(map(rss, kids)), len(kids), drm("drm-total-gtt"), nthreads))

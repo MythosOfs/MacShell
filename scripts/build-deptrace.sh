@@ -19,7 +19,7 @@ fi
 cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
 out_dir="$cache_base/deptrace"
 gcc_ver="$(gcc --version 2>/dev/null | head -n 1 || true)"
-src_hash="$({ cat -- "$src"; printf '\n%s\n' "$gcc_ver"; } | sha256sum | awk '{print $1}')"
+src_hash="$({ cat -- "$src"; printf '\n%s\n' "$gcc_ver"; cat -- "${BASH_SOURCE[0]}"; } | sha256sum | awk '{print $1}')"
 out_so="$out_dir/libdeptrace-${src_hash}.so"
 
 if [[ -f "$out_so" ]]; then

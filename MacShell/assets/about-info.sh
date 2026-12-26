@@ -12,6 +12,7 @@ junk() { # empty or placeholder text that firmware vendors leave in DMI
 }
 clean_vendor() { printf %s "$1" | sed -e 's/,\? *\(Inc\|INC\|Corporation\|CORPORATION\|Corp\|CO\.\?, *LTD\|Co\., *Ltd\|Computer\|COMPUTER\)\.\?//g' -e 's/  */ /g' -e 's/^ //; s/ $//'; }
 
+unset NAME VERSION VERSION_ID PRETTY_NAME ID LOGO HOME_URL BUILD_ID
 [ -r /etc/os-release ] && . /etc/os-release || { [ -r /usr/lib/os-release ] && . /usr/lib/os-release; }
 
 # ── model ──
