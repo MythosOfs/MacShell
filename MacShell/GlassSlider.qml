@@ -211,7 +211,9 @@ Item {
         function setFrom(mx) {
             var p = Math.max(0, Math.min(1, (mx - s.trackX) / s.trackW));
             var v = s.from + p * (s.to - s.from);
-            if (s.stepSize > 0) v = Math.round(v / s.stepSize) * s.stepSize;
+            var lo = Math.min(s.from, s.to), hi = Math.max(s.from, s.to);
+            if (s.stepSize > 0) v = Math.max(lo, Math.min(hi, Math.round(v / s.stepSize) * s.stepSize));
+            v = Math.max(lo, Math.min(hi, v));
             var k = Math.pow(10, s.decimals);
             s.moved(Math.round(v * k) / k);
         }

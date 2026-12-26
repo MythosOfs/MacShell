@@ -79,6 +79,7 @@ Item {
     NumberAnimation { id: animL; target: g; property: "pL" }
     NumberAnimation { id: animR; target: g; property: "pR" }
     function snap() {
+        if (count <= 0) { tgtIdx = -1; pL = inset; pR = inset; return; }
         var i = Math.max(0, Math.min(count - 1, current));
         tgtIdx = current >= 0 ? i : -1;
         pL = segX(i); pR = segX(i) + segW(i);
@@ -98,6 +99,7 @@ Item {
         animL.start(); animR.start();
     }
     function commit(i) {
+        if (i < 0 || i >= count) return;
         hold = true; holdT.restart();                                  // glass through the slide
         settleTo(i);
         if (i !== current) { want = i; picked(i); refuse.restart(); }
@@ -276,6 +278,7 @@ Item {
         property real vx: 0
         function lx(m) { return ma.mapToItem(g, m.x, m.y).x; }
         function idxAt(x) {
+            if (g.count <= 0) return -1;
             for (var i = 0; i < g.count; i++) if (x < g.segX(i) + g.segW(i)) return i;
             return Math.max(0, g.count - 1);
         }

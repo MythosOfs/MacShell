@@ -83,16 +83,25 @@ Item {
     // Register this widget with the shared reader only while it is visible and not occluded, so the one
     // sysmon process still pauses in the background exactly like the old per-widget gate.
     readonly property bool readerOn: visible && !occluded
-    property bool _demandRegistered: false
+    property var _demandStats: null
     function _syncReaderDemand() {
+        if (_demandStats && _demandStats !== stats) {
+            _demandStats.sysmonDemand--;
+            _demandStats = null;
+        }
         if (!stats) return;
-        if (readerOn && !_demandRegistered) { stats.sysmonDemand++; _demandRegistered = true; }
-        else if (!readerOn && _demandRegistered) { stats.sysmonDemand--; _demandRegistered = false; }
+        if (readerOn && _demandStats !== stats) {
+            stats.sysmonDemand++;
+            _demandStats = stats;
+        } else if (!readerOn && _demandStats === stats) {
+            _demandStats.sysmonDemand--;
+            _demandStats = null;
+        }
     }
     onReaderOnChanged: _syncReaderDemand()
     onStatsChanged: _syncReaderDemand()
     Component.onCompleted: _syncReaderDemand()
-    Component.onDestruction: { if (_demandRegistered && stats) stats.sysmonDemand--; _demandRegistered = false; }
+    Component.onDestruction: { if (_demandStats) _demandStats.sysmonDemand--; }
 
     readonly property string readerScript: decodeURIComponent(Qt.resolvedUrl("sysmon_reader.py").toString().replace(/^file:\/\//, ""))
 

@@ -124,7 +124,7 @@ Item {
                                         Text {
                                             anchors.horizontalCenter: parent.horizontalCenter
                                             textFormat: Text.PlainText
-                                            text: Math.round(Number(modelData.t)) + "\u00b0"
+                                            text: (modelData.t === null || modelData.t === undefined || String(modelData.t).trim() === "" || !isFinite(Number(modelData.t))) ? "\u2014" : Math.round(Number(modelData.t)) + "\u00b0"
                                             color: palRef.fg; font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold
                                             font.features: { "tnum": 1 }
                                         }
