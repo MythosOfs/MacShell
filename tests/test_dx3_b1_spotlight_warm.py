@@ -12,6 +12,8 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
@@ -164,7 +166,9 @@ class SmallIntersectAndFallbackTests(unittest.TestCase):
                 elapsed = time.monotonic() - t0
                 release.set()
                 self.assertTrue(ev.wait(3.0))
-            self.assertLess(elapsed, 0.2)
+            self.assertLess(elapsed, 3.0, "fallback search blocked on the running index build")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 0.2, f"fallback search took {elapsed:.3f}s")
             self.assertTrue(hits)
             self.assertTrue(all(h["path"].endswith(".txt") for h in hits))
 

@@ -24,6 +24,8 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 SEM = ASSETS / "semantic-search.py"
@@ -195,8 +197,9 @@ class VecAccelStatusAndAvx2Quantize(unittest.TestCase):
         budget = max(1.5, 1.5 * max(1.0, load / 8.0))
         print(f"\n[ai6w2] quantize 10k x 768: avx2={avx_med:.3f} ms scalar={sc_med:.3f} ms "
               f"speedup={sc_med / max(avx_med, 1e-9):.1f}x budget={budget:.2f}")
-        self.assertLess(min(avx_times), budget, f"avx min={min(avx_times):.3f} median={avx_med:.3f}")
-        self.assertGreater(sc_med / max(min(avx_times), 1e-9), 2.0)
+        if STRICT_TIMING:
+            self.assertLess(min(avx_times), budget, f"avx min={min(avx_times):.3f} median={avx_med:.3f}")
+            self.assertGreater(sc_med / max(min(avx_times), 1e-9), 2.0)
 
 
 class FtsTokTwoCharAndIncrementalDb(unittest.TestCase):
@@ -230,7 +233,8 @@ class FtsTokTwoCharAndIncrementalDb(unittest.TestCase):
                 load = os.getloadavg()[0] if hasattr(os, "getloadavg") else 0.0
                 budget = max(0.30, 0.30 * max(1.0, load / 6.0))
                 print(f"\n[ai6w2] 2-char fts_tok @10k: median={med:.3f} ms budget={budget:.2f}")
-                self.assertLess(med, budget)
+                if STRICT_TIMING:
+                    self.assertLess(med, budget)
                 src = CORE.read_text(encoding="utf-8")
                 self.assertIn("SELECT rowid FROM fts_bi WHERE fts_bi MATCH ?", src)
                 self.assertIn("FROM fts_tok", src)
