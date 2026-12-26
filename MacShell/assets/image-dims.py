@@ -36,6 +36,8 @@ def _jpeg(f):
         if n < 2:
             return None
         if m in (0xC0, 0xC1, 0xC2, 0xC3, 0xC5, 0xC6, 0xC7, 0xC9, 0xCA, 0xCB, 0xCD, 0xCE, 0xCF):
+            if n < 7:
+                return None
             d = f.read(5)
             if len(d) < 5:
                 return None
@@ -73,7 +75,7 @@ def dims(path):
             os.close(fd)
     with f:
         head = f.read(30)
-        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[12:16] == b"IHDR":
+        if head[:8] == b"\x89PNG\r\n\x1a\n" and head[8:16] == b"\x00\x00\x00\x0dIHDR":
             return struct.unpack(">II", head[16:24])
         if head[:3] == b"\xff\xd8\xff":
             return _jpeg(f)

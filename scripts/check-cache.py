@@ -1359,9 +1359,9 @@ def _cached_node_version(node_bin: str, node_real: str, sig: object) -> str:
     except OSError:
         ver = ""
     if cache_path is not None:
+        tmp = f"{cache_path}.tmp.{os.getpid()}"
         try:
             cache_path.parent.mkdir(parents=True, exist_ok=True)
-            tmp = f"{cache_path}.tmp.{os.getpid()}"
             with open(tmp, "w", encoding="utf-8") as fh:
                 fh.write(f"{key}\n{ver}")
             os.replace(tmp, cache_path)

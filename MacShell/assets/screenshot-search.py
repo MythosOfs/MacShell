@@ -69,14 +69,17 @@ def _help_text():
 
 
 def _tag_arguments():
-    tokens = sys.argv[2:]
-    if tokens and tokens[0] == "--":
-        tokens = tokens[1:]
+    tokens = []
+    end_of_options = False
+    for token in sys.argv[2:]:
+        if not end_of_options and token == "--":
+            end_of_options = True
+            continue
+        if not end_of_options and not _positional_token(token):
+            return None
+        tokens.append(token)
     if not 2 <= len(tokens) <= 5 or tokens[1] not in _MODES:
         return None
-    for token in tokens:
-        if token == "--" or not _positional_token(token):
-            return None
     return tokens + [""] * (5 - len(tokens))
 
 
@@ -136,7 +139,10 @@ def _client_fast_entry() -> int:
                 break
             except (ValueError, UnicodeDecodeError):
                 pass
-    ready, _, _ = select.select([0], [], [], idle)
+    try:
+        ready, _, _ = select.select([0], [], [], idle)
+    except (OSError, ValueError):
+        return 0
     if not ready or not _stdin_waiting():
         return 0
     return _core().client_loop(ready_emitted=True)

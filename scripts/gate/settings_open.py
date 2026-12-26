@@ -5,7 +5,8 @@ def ipc(*a):
 def client():
     try: cl = json.loads(subprocess.run(["hyprctl", "clients", "-j"], capture_output=True, text=True, timeout=5).stdout)
     except Exception: return None
-    return next((c for c in cl if not c.get("class", "").startswith("fw-")), None)
+    if not isinstance(cl, list): return None
+    return next((c for c in cl if isinstance(c, dict) and not str(c.get("class") or "").startswith("fw-")), None)
 def wait(pred, t=6.0):
     t0 = time.monotonic()
     while time.monotonic() - t0 < t:
