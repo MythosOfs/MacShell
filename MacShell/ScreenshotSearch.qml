@@ -246,7 +246,13 @@ Scope {
             root.failedFor = root.request;
             return;
         }
-        if (!msg || typeof msg !== "object") return;
+        if (!msg || typeof msg !== "object") {
+            root.pending = false;
+            root.hits = [];
+            root.failed = true;
+            root.failedFor = root.request;
+            return;
+        }
         if (msg.type === "ready") {
             root.clientReady = true;
             var pr = root.pendingRequest || root.request;

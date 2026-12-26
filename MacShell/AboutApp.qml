@@ -97,7 +97,9 @@ Scope {
 
     // seconds → "2d 4h 12m" (days and hours only appear once they are non-zero)
     function formatUptime(seconds) {
-        var minutes = Math.floor(seconds / 60);
+        var s = Number(seconds);
+        if (!isFinite(s) || s < 0) s = 0;
+        var minutes = Math.floor(s / 60);
         var days = Math.floor(minutes / 1440);
         var hours = Math.floor(minutes % 1440 / 60);
         var parts = [];

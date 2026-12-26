@@ -45,7 +45,12 @@ Item {
     readonly property bool beating: visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && !barRef.reduceMotion && !barRef.gaming && !(win.modelData ? barRef.screenFullscreen[win.modelData.name] : false) && activities.some(a => a.pulse)
     Timer { interval: liveActBtn.beatMs; repeat: true; running: liveActBtn.beating; onTriggered: liveActBtn.beat++ }
     // 0 → 1 → 0 over periodMs
-    function swing(periodMs, phase) { return 1 - Math.abs(2 * ((beat * beatMs / periodMs + phase) % 1) - 1); }
+    function swing(periodMs, phase) {
+        var period = Number(periodMs), ph = Number(phase || 0);
+        if (!(period > 0) || !isFinite(period) || !isFinite(ph)) return 0;
+        var t = ((beat * beatMs / period + ph) % 1 + 1) % 1;
+        return 1 - Math.abs(2 * t - 1);
+    }
 
     Row {
         id: liveActRow

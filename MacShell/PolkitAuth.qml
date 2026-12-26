@@ -376,7 +376,8 @@ Scope {
     }
     // IPC entry point: only fixed action IDs, never a caller-supplied command line.
     function promptAction(action, msg) {
-        var act = allowedActions[String(action || "")];
+        var id = String(action || "");
+        var act = Object.prototype.hasOwnProperty.call(allowedActions, id) ? allowedActions[id] : null;
         if (act && act.reload) {
             // a reload ends every child process, a running command included
             if (close()) { refuse(msg || act.message, action, I18n.tr("Another administrator task is still running.")); return; }

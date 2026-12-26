@@ -134,7 +134,7 @@ function forward(s) {
 function escapeAction(st) {
     var s = st || {};
     if (s.updateDialogOpen) return "closeUpdateDialog";
-    if (s.searchQuery) return "clearSearch";
+    if (String(s.searchQuery || "").trim()) return "clearSearch";
     if (s.inlineEditing) return "blurInput";
     return "closeWindow";
 }
