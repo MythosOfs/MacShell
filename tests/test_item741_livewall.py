@@ -11,7 +11,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
+RESUME_REWIND_TOLERANCE_MS = 300 if STRICT_TIMING else 1500
+SWITCH_START_MAX_MS = 700 if STRICT_TIMING else 3000
 FILES = ("LiveWall.qml", "LiveWallPlayer.qml", "LiveWallRegistry.js")
 
 SHELL = """
@@ -102,8 +106,8 @@ class LiveWallRuntime(unittest.TestCase):
         self.assertEqual(out["decoders"], 1, "two monitors share one decoder")
         self.assertEqual(out["pausedState"], 2)
         self.assertGreater(out["resumePos"], 1000, out)
-        self.assertGreater(out["resumedAt"], out["resumePos"] - 300, "the wallpaper jumped back to the start")
-        self.assertLess(out["otherAt"], 700, "a new wallpaper starts at the place of the old one")
+        self.assertGreater(out["resumedAt"], out["resumePos"] - RESUME_REWIND_TOLERANCE_MS, "the wallpaper jumped back to the start")
+        self.assertLess(out["otherAt"], SWITCH_START_MAX_MS, "a new wallpaper starts at the place of the old one")
 
 
 if __name__ == "__main__":

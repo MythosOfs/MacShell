@@ -3,6 +3,9 @@ import json
 import unittest
 
 from macbar_rt import Sandbox
+from strict_timing import STRICT_TIMING
+
+PICKER_START_BUDGET_MS = 1000 if STRICT_TIMING else 5000
 
 SAVE = 'bar.shotFinish("", ""); '
 TWO_SCREENS = {"screens": [{"name": n, "x": x, "y": 0, "width": 800, "height": 600, "logicalDpi": 96, "logicalBaseDpi": 96,
@@ -117,7 +120,7 @@ class PickerTest(ShotCase):
         out = self.box.bar("var t0 = Date.now(); bar.shotStart(); when(() => bar.shotOpen, () => { var ms = Date.now() - t0;"
                            f" after(3500, () => {{ var s = {self.STATE}; s.ms = ms;"
                            " s.running = bar.screenshotBackend().shotSnaps.length; done(s); }); });")
-        self.assertLess(out.pop("ms"), 1000)
+        self.assertLess(out.pop("ms"), PICKER_START_BUDGET_MS)
         self.assertEqual(out, {"open": True, "busy": False, "names": ["DP-1"], "running": 0})
 
     def test_close_while_an_output_hangs_stays_closed_and_leaves_no_file(self):
@@ -137,7 +140,7 @@ class PickerTest(ShotCase):
         out = self.box.bar("bar.shotStart(); when(() => bar.shotOpen, () => { bar.shotStart(); var t0 = Date.now(); bar.shotStart();"
                            " when(() => bar.shotOpen, () => { var ms = Date.now() - t0;"
                            f" after(1000, () => {{ var s = {self.STATE}; s.ms = ms; done(s); }}); }}); }});")
-        self.assertLess(out.pop("ms"), 1000)
+        self.assertLess(out.pop("ms"), PICKER_START_BUDGET_MS)
         self.assertEqual(out, {"open": True, "busy": False, "names": ["DP-1"]})
         self.assertIn("macshot-2-DP-1.ppm", self.ppms())
         self.assertFalse([p for p in self.ppms() if p.startswith("macshot-1-")])

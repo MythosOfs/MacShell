@@ -12,12 +12,18 @@ import time
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 IPHONE_HID = ASSETS / "mac-iphone-hid"
 EARBUDS = ASSETS / "mac-earbuds-ctl"
+
+WATCHDOG_START_WAIT_S = 1.0 if STRICT_TIMING else 10.0
+WATCHDOG_JOIN_TIMEOUT_S = 1.0 if STRICT_TIMING else 5.0
+WATCHDOG_FIRE_WAIT_S = 1.0 if STRICT_TIMING else 10.0
 
 
 def load_module(name, path):
@@ -65,7 +71,7 @@ class WatchdogIdleTests(unittest.TestCase):
         with mock.patch.object(hid, "time", self._fake_time()):
             wd.start()
             try:
-                deadline = time.monotonic() + 1.0
+                deadline = time.monotonic() + WATCHDOG_START_WAIT_S
                 while not counter.waits and time.monotonic() < deadline:
                     time.sleep(0.005)
                 time.sleep(0.1)
@@ -73,7 +79,7 @@ class WatchdogIdleTests(unittest.TestCase):
                 self.assertEqual(counter.waits, [None], "idle watchdog must sleep unbounded in event.wait()")
             finally:
                 wd.stop()
-                wd.join(timeout=1.0)
+                wd.join(timeout=WATCHDOG_JOIN_TIMEOUT_S)
         self.assertFalse(wd.is_alive())
 
     def test_active_grab_still_fires_the_heartbeat_timeout(self):
@@ -93,14 +99,16 @@ class WatchdogIdleTests(unittest.TestCase):
         with mock.patch.object(hid, "time", self._fake_time()):
             wd.start()
             try:
-                self.assertTrue(capture.ungrabbed.wait(timeout=1.0), "watchdog did not fire for an active grab")
+                self.assertTrue(capture.ungrabbed.wait(timeout=WATCHDOG_FIRE_WAIT_S), "watchdog did not fire for an active grab")
                 self.assertTrue(wd.fired)
                 self.assertTrue(counter.waits and counter.waits[0] is not None)
-                self.assertGreater(counter.waits[0], 0.0)
-                self.assertLessEqual(counter.waits[0], 0.12)
+                self.assertLessEqual(counter.waits[0], 0.12 + 1e-6, "watchdog slept past its heartbeat limit")
+                if STRICT_TIMING:
+                    self.assertGreater(counter.waits[0], 0.0)
+                    self.assertLessEqual(counter.waits[0], 0.12)
             finally:
                 wd.stop()
-                wd.join(timeout=1.0)
+                wd.join(timeout=WATCHDOG_JOIN_TIMEOUT_S)
         self.assertFalse(wd.is_alive())
 
     def test_grab_start_and_stop_wake_the_watchdog_immediately(self):

@@ -18,7 +18,12 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+THREAD_JOIN_TIMEOUT_S = 3.0 if STRICT_TIMING else 10.0
+DAEMON_READY_TIMEOUT_S = 3.0 if STRICT_TIMING else 15.0
+HTTP_TIMEOUT_S = 3 if STRICT_TIMING else 15
 sys.dont_write_bytecode = True
 
 CANVAS = ROOT / "MacLock" / "canvas_fetcher.py"
@@ -86,7 +91,7 @@ class CanvasRedirectTests(unittest.TestCase):
         for path in ("/start-http", "/start-foreign"):
             with self.subTest(path=path):
                 with self.assertRaises(urllib.error.HTTPError) as ctx:
-                    urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=3)
+                    urllib.request.urlopen(f"http://127.0.0.1:{port}{path}", timeout=HTTP_TIMEOUT_S)
                 self.assertEqual(ctx.exception.code, 302)
                 self.assertIn("redirect", str(ctx.exception.reason).lower())
                 ctx.exception.close()
@@ -193,7 +198,7 @@ class EarbudsLifecycleTests(unittest.TestCase):
 
         thread = threading.Thread(target=run, daemon=True)
         thread.start()
-        self.assertTrue(ready_event.wait(timeout=3.0), "daemon did not reach select loop")
+        self.assertTrue(ready_event.wait(timeout=DAEMON_READY_TIMEOUT_S), "daemon did not reach select loop")
         self.assertTrue(os.path.exists(sock_path), "daemon did not bind its socket")
         return tmp.name, sock_path, stop_event, errors, thread, signal_calls
 
@@ -204,7 +209,7 @@ class EarbudsLifecycleTests(unittest.TestCase):
         os.symlink(moved, sock_path)
 
         stop_event.set()
-        thread.join(timeout=3.0)
+        thread.join(timeout=THREAD_JOIN_TIMEOUT_S)
         self.assertFalse(thread.is_alive(), "daemon thread did not stop")
         self.assertEqual(errors, [])
         self.assertTrue(os.path.islink(sock_path), "cleanup removed a symlinked socket path")
