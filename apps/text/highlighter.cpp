@@ -73,13 +73,13 @@ int Highlighter::code(const Language &l, const QString &s, int state) {
     const bool json = l.kind == Language::Json, markup = l.kind == Language::Markup;
     const qsizetype n = std::min<qsizetype>(s.size(), 5000);
     qsizetype i = 0;
-    int open = state & 15, level = state >> 4 & 63;
+    int open = state & 15, level = state >> 4 & 255;
     QString before;  // the word before this one
     bool inTag = false;
     // continues something from the line above; returns false if it goes on
     const auto resume = [&](const QString &end, int kind, bool escapes) {
         qsizetype e = -1;
-        for (qsizetype k = i; k < n; k++) {
+        for (qsizetype k = i; k < s.size(); k++) {
             if (escapes && s[k] == '\\') { k++; continue; }
             if (QStringView(s).sliced(k).startsWith(end)) { e = k + end.size(); break; }
         }
@@ -91,13 +91,13 @@ int Highlighter::code(const Language &l, const QString &s, int state) {
     switch (open) {
     case InComment:
         if (rust) {  // nested
-            while (i < n && level > 0) {
+            while (i < s.size() && level > 0) {
                 if (QStringView(s).sliced(i).startsWith(u"*/")) { level--; i += 2; }
                 else if (QStringView(s).sliced(i).startsWith(u"/*")) { level++; i += 2; }
                 else i++;
             }
             put(0, level ? s.size() : i, Comment);
-            if (level) return InComment | std::min(level, 63) << 4;
+            if (level) return InComment | std::min(level, 255) << 4;
         } else if (!resume(l.close, Comment, false)) return state;
         break;
     case InTriple1: if (!resume("\"\"\"", String, true)) return state; break;
@@ -127,7 +127,7 @@ int Highlighter::code(const Language &l, const QString &s, int state) {
                 const qsizetype from = i, e = s.indexOf(longEnd(), k);
                 i = e < 0 ? n : e + level + 2;
                 put(from, e < 0 ? s.size() : i, comment ? Comment : String);
-                if (e < 0) return (comment ? InLongComment : InLongString) | std::min(level, 63) << 4;
+                if (e < 0) return (comment ? InLongComment : InLongString) | std::min(level, 255) << 4;
                 continue;
             }
         }
@@ -136,13 +136,13 @@ int Highlighter::code(const Language &l, const QString &s, int state) {
             i += l.open.size();
             if (rust) {
                 level = 1;
-                while (i < n && level > 0) {
+                while (i < s.size() && level > 0) {
                     if (QStringView(s).sliced(i).startsWith(u"*/")) { level--; i += 2; }
                     else if (QStringView(s).sliced(i).startsWith(u"/*")) { level++; i += 2; }
                     else i++;
                 }
                 put(from, level ? s.size() : i, Comment);
-                if (level) return InComment | level << 4;
+                if (level) return InComment | std::min(level, 255) << 4;
                 continue;
             }
             const qsizetype e = s.indexOf(l.close, i);
@@ -161,7 +161,7 @@ int Highlighter::code(const Language &l, const QString &s, int state) {
                 const qsizetype e = s.indexOf(end, k + 1), from = i;
                 i = e < 0 ? n : e + end.size();
                 put(from, e < 0 ? s.size() : i, String);
-                if (e < 0) return InRawString | std::min(level, 63) << 4;
+                if (e < 0) return InRawString | std::min(level, 255) << 4;
                 continue;
             }
         }

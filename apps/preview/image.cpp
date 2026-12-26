@@ -34,7 +34,7 @@ Decoded decode(const ImageInfo &info, QSize target) {
     open(r, info.path);
     QSize full = info.size;
     if (target.isEmpty()) target = full;
-    if (!info.vector && target.width() > full.width()) target = full;
+    if (!info.vector && (target.width() > full.width() || target.height() > full.height())) target = full;
     const double pixels = double(target.width()) * target.height();
     if (pixels > MaxPixels) target *= std::sqrt(MaxPixels / pixels);
     if (full.isValid() && target != full) r.setScaledSize(turned(r) ? target.transposed() : target);
@@ -122,7 +122,7 @@ QList<QPair<const char *, QString>> exif(const QString &path) {
     const auto fmt = [](double v) { return QString::number(std::round(v * 10) / 10); };
     if (const double v = t.num(sub[0x920A])) shot << fmt(v) + " mm";
     if (const double v = t.num(sub[0x829D])) shot << "ƒ/" + fmt(v);
-    if (const double v = t.num(sub[0x829A])) shot << (v < 0.4 ? QString("1/%1 s").arg(qRound(1 / v)) : fmt(v) + " s");
+    if (const double v = t.num(sub[0x829A])) shot << (v < 0.4 ? QString("1/%1 s").arg(qRound64(1 / v)) : fmt(v) + " s");
     if (const double v = t.num(sub[0x8827])) shot << QString("ISO %1").arg(v);
     if (!shot.isEmpty()) out << qMakePair("Exposure", shot.join("  "));
     const QDateTime when = QDateTime::fromString(t.str(sub.contains(0x9003) ? sub[0x9003] : main[0x0132]), "yyyy:MM:dd HH:mm:ss");
@@ -163,8 +163,10 @@ bool naturalLess(const QString &a, const QString &b) {
 QStringList imagesIn(const QString &dir) {
     static const QSet<QString> known = {"png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp", "svg", "svgz", "ico", "tif", "tiff", "tga", "avif", "heic", "heif", "jxl", "psd", "exr", "qoi", "pnm", "ppm", "pgm", "pbm"};
     QStringList names;
-    for (const QString &n : QDir(dir).entryList(QDir::Files | QDir::Readable, QDir::Unsorted))
-        if (known.contains(n.section('.', -1).toLower())) names << n;
+    for (const QString &n : QDir(dir).entryList(QDir::Files | QDir::Readable, QDir::Unsorted)) {
+        const QString suffix = QFileInfo(n).suffix().toLower();
+        if (!suffix.isEmpty() && known.contains(suffix)) names << n;
+    }
     std::sort(names.begin(), names.end(), naturalLess);
     for (QString &n : names) n = QDir(dir).filePath(n);
     return names;
