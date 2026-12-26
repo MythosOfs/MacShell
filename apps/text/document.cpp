@@ -24,7 +24,7 @@ FileData decodeText(const QByteArray &raw) {
     else if (!decodeWith(QStringConverter::Utf8, raw, f.text)) { f.text = QString::fromLatin1(raw); f.encoding = "Latin-1"; }
     const qsizetype pairs = f.text.count("\r\n"), loneLf = f.text.count('\n') - pairs, loneCr = f.text.count('\r') - pairs;
     f.crlf = pairs > 0 && pairs >= loneLf && pairs >= loneCr;
-    f.cr = !f.crlf && loneCr > loneLf;
+    f.cr = loneCr > 0 && pairs == 0 && loneLf == 0;
     f.text.replace("\r\n", "\n").replace('\r', '\n');
     // QTextDocument uses these characters itself, saving would change them
     if (f.text.contains(QChar(0x2029)) || f.text.contains(QChar(0xFDD0)) || f.text.contains(QChar(0xFDD1))) f.readOnly = "Read-only";

@@ -328,6 +328,14 @@ class MacTextFiles(DeskTests):
         self.d.type("X")
         self.assert_saved(p, b"Xeins\rzwei\r")
 
+    def test_mixed_lf_and_cr_progress_output_keeps_lf(self):
+        lines = b"".join(b"line %d\n" % i for i in range(103))
+        progress = b"".join(b"\rprogress %d" % i for i in range(150))
+        p = self.file("misch.log", lines + progress)
+        self.open(p)
+        self.d.type("X")
+        self.assert_saved(p, b"X" + lines + b"".join(b"\nprogress %d" % i for i in range(150)))
+
     def test_too_large_and_special_files_are_refused(self):
         huge = self.file("riesig.log", b"")
         os.truncate(huge, (200 << 20) + 1)
