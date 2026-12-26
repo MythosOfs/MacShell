@@ -13,7 +13,7 @@ base() { s=$(stat -Lc '%i-%s-%.Y-%.Z' -- "$1" 2>/dev/null) && printf '%s' "$dir/
 
 if [ "$mode" = lookup ]; then
     for f; do
-        b=$(base "$f") && [ -s "$b.jpg" ] && printf '%s' "$b.jpg"
+        b=$(base "$f") && [ -s "$b.jpg" ] && touch -c "$b.jpg" && printf '%s' "$b.jpg"
         echo
     done
     exit 0
@@ -36,4 +36,5 @@ case $opaque in
     *) : >"$b.none" ;;
 esac
 # shellcheck disable=SC2012  # only our own names in there
+# the 24 used last stay
 ls -t "$dir" | tail -n +25 | while IFS= read -r old; do rm -f "$dir/$old"; done

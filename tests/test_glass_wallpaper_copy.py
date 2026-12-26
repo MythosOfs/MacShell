@@ -25,12 +25,24 @@ ShellRoot {
     property var small: paths.map(p => FileUrl.fromPath(GlassWall.file(hub, p, 1)))
     property var wide: paths.map(p => FileUrl.fromPath(GlassWall.file(hub, p, 100000)))
     property var seen: []
+    property string shown: paths[0]
+    property string back: FileUrl.fromPath(GlassWall.file(hub, shown, 1))
+    property int step: 0
+    Timer {     // another wallpaper, then the first one again
+        interval: 700; repeat: true; running: Quickshell.env("SWITCH") !== ""
+        onTriggered: {
+            step++;
+            if (step === 1) shown = paths[1];
+            else if (step === 2) Quickshell.execDetached(["sh", "-c", Quickshell.env("SWITCH")]);
+            else if (step === 3) shown = paths[0];
+        }
+    }
     onSmallChanged: seen.push(small[0])
     Component.onCompleted: seen.push(small[0])
     Timer {
         interval: Number(Quickshell.env("WAIT")); running: true
         onTriggered: {
-            console.log("RESULT:" + JSON.stringify({ small: small, wide: wide, seen: seen, accent: paths.map(p => gw.fileFor(p)),
+            console.log("RESULT:" + JSON.stringify({ small: small, wide: wide, seen: seen, back: back, accent: paths.map(p => gw.fileFor(p)),
                                                      nohub: FileUrl.fromPath(GlassWall.file(null, paths[0], 1)) }));
             Qt.quit();
         }
@@ -107,7 +119,11 @@ class GlassWallpaperCopy(unittest.TestCase):
         self.assertFalse(self.cache.exists())
 
     def test_old_copies_go(self):
-        self.cache.mkdir(parents=True)
+        used = self.picture("used.jpg", "xc:#00ff00")
+        self.sh("make", 400, used)
+        for f in self.cache.iterdir():
+            os.utime(f, (0, 0))
+        self.assertNotEqual(self.lookup(used), [""])
         for i in range(40):
             f = self.cache / f"400-{i}.jpg"
             f.write_bytes(b"x")
@@ -115,9 +131,9 @@ class GlassWallpaperCopy(unittest.TestCase):
         wall = self.picture("wall.jpg")
         self.sh("make", 400, wall)
         self.assertEqual(len(list(self.cache.iterdir())), 24)
-        self.assertNotEqual(self.lookup(wall), [""])
+        self.assertNotIn("", self.lookup(wall, used), "a copy in use was dropped")
 
-    def qs(self, paths, wait):
+    def qs(self, paths, wait, switch=""):
         conf = self.tmp / "conf"
         shutil.rmtree(conf, ignore_errors=True)
         (conf / "assets").mkdir(parents=True)
@@ -130,7 +146,7 @@ class GlassWallpaperCopy(unittest.TestCase):
         shutil.copytree(ROOT / "shared", conf / "shared")
         (conf / "shell.qml").write_text(SHELL)
         run = subprocess.run(["quickshell", "-p", str(conf / "shell.qml")], capture_output=True, text=True, timeout=60,
-                             env={**self.env, "PATHS": json.dumps([str(p) for p in paths]), "WAIT": str(wait)})
+                             env={**self.env, "PATHS": json.dumps([str(p) for p in paths]), "WAIT": str(wait), "SWITCH": switch})
         found = re.search(r"RESULT:(\{.*\})", run.stdout + run.stderr)
         self.assertTrue(found, (run.stdout + run.stderr)[-3000:])
         return json.loads(found.group(1))
@@ -150,6 +166,16 @@ class GlassWallpaperCopy(unittest.TestCase):
         self.assertNotIn(original, again["seen"], "the full picture was read as well")
         self.assertEqual("file://" + again["accent"][0], again["small"][0])
         self.assertEqual(again["wide"], [original, f"file://{second}", f"file://{svg}"], "a copy too small for this surface")
+
+    def test_picture_that_comes_back_is_looked_up_again(self):
+        a, b, other = self.picture("a.jpg"), self.picture("b.jpg", "xc:#0000ff"), self.picture("other.jpg", "xc:#ff0000")
+        self.qs([a, b], 4000)
+        copy = self.qs([a, b], 4000, "true")
+        self.assertTrue(copy["back"].startswith(f"file://{self.cache}/"), copy)
+        edited = self.qs([a, b], 4000, f"cp '{other}' '{a}'")
+        self.assertEqual(edited["back"], f"file://{a}", "the copy of the old picture is still shown")
+        gone = self.qs([a, b], 4000, f"rm '{self.cache}'/*")
+        self.assertEqual(gone["back"], f"file://{a}", "a deleted copy is still read")
 
 
 if __name__ == "__main__":

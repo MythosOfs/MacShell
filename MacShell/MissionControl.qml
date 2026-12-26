@@ -5,6 +5,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Io
 import "WindowMgmt.js" as WM
+import "GlassWall.js" as GlassWall
 import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/BatchSplit.js" as BatchSplit
@@ -510,10 +511,10 @@ Scope {
         return out;
     }
 
-    function wallpaperUrlFor(screenName) {
+    function wallpaperUrlFor(screenName, width) {
         if (dock && dock.wallpaperFor && dock.fileUrl) {
             var p = dock.wallpaperFor(screenName);
-            return p ? dock.fileUrl(p) : "";
+            return p ? dock.fileUrl(GlassWall.file(hub, p, width)) : "";
         }
         return "";
     }
@@ -662,7 +663,7 @@ Scope {
                 readonly property var mon: root.resolveMonitor(modelData.name)
                 readonly property int activeWsId: (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) ? mon.activeWorkspace.id : 1
                 readonly property int viewWsId: WM.missionWorkspace(root.pickedWs, modelData.name, activeWsId)
-                readonly property string wpUrl: root.wallpaperUrlFor(modelData.name)
+                readonly property string wpUrl: root.wallpaperUrlFor(modelData.name, wpImg.sourceSize.width)
 
                 readonly property var spaces: {
                     var _t = root.snapshotTick, _e = root.extraSpaces, _em = root.extraSpaceMon, _c = root.hub ? root.hub.glassClients : null;
