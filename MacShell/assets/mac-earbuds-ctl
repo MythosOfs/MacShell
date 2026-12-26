@@ -98,8 +98,14 @@ def load_state():
         try:
             with open(STATE_PATH, "r", encoding="utf-8") as f:
                 data = json.load(f)
-                if isinstance(data, dict):
-                    st.update(data)
+            if isinstance(data, dict):
+                for k, v in data.items():
+                    if k in DEFAULT_STATE:
+                        if type(v) is not type(DEFAULT_STATE[k]):
+                            continue
+                        if k == "rfcommChannel" and not 1 <= v <= 30:
+                            continue
+                    st[k] = v
         except Exception:
             pass
     return st
@@ -168,11 +174,13 @@ def load_drivers():
                 d_regex = re.search(r'MATCH_REGEX="([^"]+)"', txt)
                 d_modes = re.search(r"SUPPORTED_MODES='([^']+)'", txt)
                 d_eq = re.search(r"SUPPORTED_EQ='([^']+)'", txt)
+                rx = d_regex.group(1) if d_regex else ".*"
+                re.compile(rx)
                 drivers.append(
                     {
                         "id": d_id.group(1) if d_id else os.path.basename(p),
                         "brand": d_brand.group(1) if d_brand else "Generic",
-                        "regex": d_regex.group(1) if d_regex else ".*",
+                        "regex": rx,
                         "modes": json.loads(d_modes.group(1)) if d_modes else ["off", "ambient", "adaptive", "anc"],
                         "eq": json.loads(d_eq.group(1)) if d_eq else DEFAULT_EQ,
                     }

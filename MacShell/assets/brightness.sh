@@ -13,9 +13,17 @@ bl_line() { command -v brightnessctl >/dev/null 2>&1 && brightnessctl -m -c back
 has_bl() { [ -n "$(bl_line)" ]; }
 has_ddc() { command -v ddcutil >/dev/null 2>&1; }
 
+# ddcutil blocks on an unresponsive monitor's I2C bus; cap every call (tests shorten it)
+ddc_timeout=${MACSHELL_DDC_TIMEOUT:-4}
+case $ddc_timeout in '' | .* | *. | *[!0-9.]* | *.*.*) ddc_timeout=4 ;; esac
+case $ddc_timeout in *[1-9]*) ;; *) ddc_timeout=4 ;; esac
+ddc() {
+    if command -v timeout >/dev/null 2>&1; then timeout "$ddc_timeout" ddcutil "$@"; else ddcutil "$@"; fi
+}
+
 ddc_displays() {
     if [ -s "$cache" ]; then cat "$cache"; return; fi
-    d=$(ddcutil detect --brief 2>/dev/null | sed -n 's/^Display \([0-9][0-9]*\).*/\1/p')
+    d=$(ddc detect --brief 2>/dev/null | sed -n 's/^Display \([0-9][0-9]*\).*/\1/p')
     if [ -n "$d" ]; then
         if [ -z "${XDG_RUNTIME_DIR:-}" ]; then mkdir -p "$run" && chmod 700 "$run"; fi
         tmp="$cache.tmp.$$"
@@ -38,7 +46,7 @@ get)
         n=$(ddc_displays | head -n1)
         [ -z "$n" ] && { echo "none 50"; exit 0; }
         # terse output: "VCP 10 C <current> <max>"
-        r=$(ddcutil --display "$n" getvcp 10 -t --sleep-multiplier .1 2>/dev/null | awk '$1=="VCP" && $3=="C" && $5>0 { printf "%d", $4*100/$5 }')
+        r=$(ddc --display "$n" getvcp 10 -t --sleep-multiplier .1 2>/dev/null | awk '$1=="VCP" && $3=="C" && $5>0 { printf "%d", $4*100/$5 }')
         [ -z "$r" ] && { rm -f "$cache"; echo "none 50"; exit 0; }
         echo "ddc $r"
     else
@@ -65,7 +73,7 @@ set)
         fail=0
         pids=""
         for n in $(ddc_displays); do
-            ddcutil --display "$n" setvcp 10 "$v" --noverify --sleep-multiplier .1 >/dev/null 2>&1 &
+            ddc --display "$n" setvcp 10 "$v" --noverify --sleep-multiplier .1 >/dev/null 2>&1 &
             pids="$pids $!"
         done
         for pid in $pids; do

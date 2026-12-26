@@ -7,6 +7,7 @@ microphone mute, call audio deafen, and window focus / launch without requiring 
 Discord API tokens or plugins.
 """
 import json
+import math
 import os
 import subprocess
 import sys
@@ -90,7 +91,8 @@ def _parse_pw_state(raw):
                         muted = bool(p["mute"])
                     if "channelVolumes" in p and p["channelVolumes"]:
                         v = float(p["channelVolumes"][0])
-                        vol = round(v ** (1.0 / 3.0), 2) if v > 0 else 0.0
+                        if math.isfinite(v):
+                            vol = round(v ** (1.0 / 3.0), 2) if v > 0 else 0.0
 
                 entry = {
                     "id": o.get("id"),
@@ -112,16 +114,26 @@ def get_pw_state():
     return _parse_pw_state(run_cmd(["pw-dump"], timeout=1.5))
 
 
+def _finite_number(value, default):
+    try:
+        v = float(value)
+    except (TypeError, ValueError):
+        return default
+    return v if math.isfinite(v) else default
+
+
 def _parse_default_mic(out):
     out = out or ""
     muted = "[MUTED]" in out
     vol = 1.0
     for part in out.split():
         try:
-            vol = float(part)
-            break
+            v = float(part)
         except ValueError:
-            pass
+            continue
+        if math.isfinite(v):
+            vol = v
+            break
     return muted, vol
 
 
@@ -133,7 +145,14 @@ def load_saved_state():
     try:
         if os.path.exists(STATE_FILE):
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+            if isinstance(data, dict):
+                mbd = data.get("muteBeforeDeafen")
+                if "muteBeforeDeafen" in data and not isinstance(mbd, dict):
+                    data.pop("muteBeforeDeafen", None)
+                elif isinstance(mbd, dict) and not isinstance(mbd.get("streams"), dict):
+                    mbd["streams"] = {}
+                return data
     except Exception:
         pass
     return {"deafened": False, "muted": False}
@@ -186,7 +205,6 @@ def _state_lock():
 
 def _parse_volume(val):
     try:
-        import math
         v = float(val)
     except (TypeError, ValueError):
         return None
@@ -336,7 +354,9 @@ def get_status(pw_state=None, default_mic=None):
     in_call = len(in_streams) > 0
     stream_muted = any(s["muted"] for s in in_streams) if in_streams else False
     out_muted = all(s["muted"] for s in out_streams) if out_streams else st.get("deafened", False)
-    voice_vol = out_streams[0]["volume"] if out_streams else st.get("voiceVolume", 1.0)
+    voice_vol = _finite_number(
+        out_streams[0].get("volume", 1.0) if out_streams else st.get("voiceVolume", 1.0), 1.0)
+    mic_vol = _finite_number(mic_vol, 1.0)
 
     channel_label = "Connected" if in_call else ("Standby" if proc_running else "Offline")
     if win and win.get("title"):
@@ -437,9 +457,13 @@ def toggle_deaf(explicit=None, mic_before=None):
                 run_cmd(["wpctl", "set-mute", str(s["id"]), "1"], timeout=0.8)
         elif saved.get("muteBeforeDeafen"):      # without it the microphone stays as it is: it may be muted on purpose
             prev = saved.pop("muteBeforeDeafen")
+            if not isinstance(prev, dict):
+                prev = {}
             if not set_source_mute(bool(prev.get("source"))):
                 return {"ok": False, "error": "microphone not changed"}
-            prev_streams = prev.get("streams") or {}
+            prev_streams = prev.get("streams")
+            if not isinstance(prev_streams, dict):
+                prev_streams = {}
             for s in in_streams:
                 sid = str(s["id"])
                 val = "1" if prev_streams.get(sid, False) else "0"
