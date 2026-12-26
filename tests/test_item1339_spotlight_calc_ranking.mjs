@@ -25,6 +25,13 @@ assert.equal(SP.parseDurationMs("10"), 600000);
 for (let r = 0; r < 3; r++) assert.equal(SP.parseDurationMs("1h30m"), 5400000, "no lastIndex leak");
 assert.deepEqual(SP.parseQuickAction("t 1h30m Tea"), { kind: "timer", ms: 5400000, label: "Tea" });
 assert.deepEqual(SP.parseQuickAction("timer 1,5h Pause"), { kind: "timer", ms: 5400000, label: "Pause" });
+assert.deepEqual(SP.parseQuickAction("t 2h15m30s Lauf"), { kind: "timer", ms: 8130000, label: "Lauf" });
+assert.deepEqual(SP.parseQuickAction("t 1h2h"), { kind: "timer", ms: 10800000, label: "" });
+assert.deepEqual(SP.parseQuickAction("t 5 h264 render"), { kind: "timer", ms: 300000, label: "h264 render" });
+assert.deepEqual(SP.parseQuickAction("t 30 h264 export"), { kind: "timer", ms: 1800000, label: "h264 export" });
+assert.deepEqual(SP.parseQuickAction("t 10 s3 sync"), { kind: "timer", ms: 600000, label: "s3 sync" });
+assert.equal(SP.parseQuickAction("t 1.5.2h"), null, "malformed decimals are not a timer");
+assert.equal(SP.parseDurationMs("1.5.2h"), 0, "malformed decimals do not match a partial duration");
 
 // ── data units: SI decimal vs IEC binary ──
 assert.equal(SP.convertUnit(1, "GB", "MB"), 1000, "SI GB is decimal");

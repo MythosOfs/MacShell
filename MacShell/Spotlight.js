@@ -7,7 +7,7 @@ var BARE_DURATION_RE = /^\d+(?:[.,]\d+)?$/;
 var CURRENCY_QUERY_RE = /^([$€£¥])?\s*(\d+(?:[.,]\d+)*)\s*([$€£¥]|[a-zA-Z]{3,7})?\s+(?:to|in|=)\s+([$€£¥]|[a-zA-Z]{3,7})$/i;
 var DIMENSION_RE = /^(\d+(?:\.\d+)?)\s*[x×]\s*(\d+(?:\.\d+)?)$/i;
 var DIVIDE_SIGN_RE = /÷/g;
-var DURATION_MS_RE = /(\d+(?:[.,]\d+)?)\s*(h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)(?![a-z])/g;
+var DURATION_MS_RE = /(\d+(?:[.,]\d+)?)\s*(h(?:r|rs|our|ours)?|m(?:in|ins|inute|inutes)?|s(?:ec|ecs|econd|econds)?)(?![a-z])(?:(?!\d)|(?=\d+(?:[.,]\d+)?\s*(?:h(?:r|rs|our|ours)?|m(?:in|ins|inute|inutes)?|s(?:ec|ecs|econd|econds)?)(?![a-z])))/g;
 var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|decimal|hex|bin|binary|oct|octal)$/i;
 var LEADING_EQ_RE = /^=\s*/;
 var SEPARATED_NUMBER_RE = /\d*(?:[.,]\d+)+/g;
@@ -28,7 +28,7 @@ var QA_FOCUS_RE = /^focus(?:\s+(.*))?$/i;
 var QA_NOTE_RE = /^(?:note|n)\s+(.+)$/i;
 var QA_REMIND_RE = /^(?:remind|reminder|r)\s+(.+)$/i;
 var QA_STOCK_RE = /^(?:stock\s+|\$)([a-zA-Z.\-]{1,10})$/i;
-var QA_TIMER_DUR_RE = /^((?:\d+(?:[.,]\d+)?\s*(?:h|hr|hrs|hour|hours|m|min|mins|minute|minutes|s|sec|secs|second|seconds)(?![a-z])\s*)+|\d+(?:[.,]\d+)?)\s*(.*)$/i;
+var QA_TIMER_DUR_RE = /^((?:\d+(?:[.,]\d+)?\s*(?:h(?:r|rs|our|ours)?|m(?:in|ins|inute|inutes)?|s(?:ec|ecs|econd|econds)?)(?![a-z])(?:(?!\d)|(?=\d+(?:[.,]\d+)?\s*(?:h(?:r|rs|our|ours)?|m(?:in|ins|inute|inutes)?|s(?:ec|ecs|econd|econds)?)(?![a-z])))\s*)+|\d+(?:[.,]\d+)?(?![.,]\d))\s*(.*)$/i;
 var QA_TIMER_RE = /^(?:timer|t)\s+(.+)$/i;
 var QA_WEATHER_RE = /^(?:weather|wetter)(?:\s+.*)?$/i;
 var QUICKLINK_RE = /^([a-zA-Z][a-zA-Z0-9]{0,7})(?:\s+([\s\S]*))?$/;
@@ -105,6 +105,8 @@ function parseDurationMs(str) {
     var m;
     DURATION_MS_RE.lastIndex = 0;   // module-scope /g regex: reset so repeated calls never start mid-string
     while ((m = DURATION_MS_RE.exec(s)) !== null) {
+        var prev = m.index > 0 ? s.charAt(m.index - 1) : "";
+        if ((prev >= "0" && prev <= "9") || prev === "." || prev === ",") continue;
         var n = parseFloat(m[1].replace(",", "."));
         var u = m[2].charAt(0);
         if (u === "h") total += n * 3600000;
