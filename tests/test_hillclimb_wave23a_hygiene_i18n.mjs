@@ -51,6 +51,21 @@ const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") +
     }
 }
 
+// ── recording tile/pill and Spotlight texts: a text the dictionaries translate is never shown as a bare literal ──
+{
+    const es = loadLang("shared/lang/es.js"), ru = loadLang("shared/lang/ru.js");
+    for (const [file, keys] of [["MacShell/ControlCenterPanel.qml", ["Stop", "Record", "Screen Recording"]],
+                                ["MacShell/MacDock.qml", ["Trash"]],
+                                ["MacShell/SpotlightPanel.qml", ["No Results", "Click again to confirm"]]]) {
+        const bare = read(file).replace(/I18n\.tr\("[^"]*"\)/g, "");
+        for (const k of keys) {
+            assert.ok(k in es && k in ru, `${k} is not translated`);
+            assert.ok(!new RegExp(`"${k} ?"`).test(bare), `${file}: "${k}" bypasses I18n.tr`);
+        }
+    }
+    assert.doesNotMatch(read("MacShell/ClockApp.qml"), /label: [^\n]*[?:] "Stop"/, "the stopwatch button is translated");
+}
+
 // ── AI-BUG-010: the Settings dropdown ships only chat models ──
 {
     const qml = Object.values(loadSources()).join("\n");

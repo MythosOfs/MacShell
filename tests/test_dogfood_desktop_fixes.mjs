@@ -200,3 +200,26 @@ test("Notification property-change redelivery declares closure variable before u
     assert.ok(declAt >= 0 && useAt >= 0, "redeliver hook missing");
     assert.ok(declAt < useAt, `redeliver declared at ${declAt} after use at ${useAt}`);
 });
+
+test("Dock fan stands on the clicked folder, above the Dock, with room for all eight entries", () => {
+    const stack = read("DockStackPopover.qml"), dock = read("MacDock.qml"), logic = read("DockLogic.js");
+    const expr = (src, re) => re.exec(src)[1].replace(/\/\/.*/g, "");
+    const at = new Function(logic.match(/function fanItemTransform[^]*?\n\}/)[0] + "; return fanItemTransform;")();
+    const n = 8, width = 300, bgHeight = 68, margin = 6, dockHeight = 184;
+    const room = Number(expr(dock, /property int stackRoom: (\d+)/));
+    const surface = new Function("dockHeight", "menuRoom", "isVertical", "margin", "bgHeight", "stackRoom",
+        "return " + expr(dock, /property int windowHeight: (.*)/))(dockHeight, 300, false, margin, bgHeight, room);
+    const barItem = { x: 500, y: surface - margin - bgHeight, width: 1500 };
+    const app = { stackItems: Array(n).fill(0), stackAnchorX: 1645, dockPosition: "bottom", isVertical: false };
+    const env = { app, barItem, hostUi: { width: 2560, height: surface }, isFan: true, isGrid: false, width,
+                  stackGridCol: {}, stackListCol: {} };
+    const run = (code) => new Function(...Object.keys(env), "return " + code)(...Object.values(env));
+    const top = stack.slice(0, stack.indexOf("// Fan view"));
+    env.height = run(expr(top, /\n\s+height: ([^]*?)\n\s+x: /));
+    const x = run(expr(top, /\n\s+x: ([^]*?)\n\s+y: /));
+    const y = run(expr(top, /\n\s+y: ([^]*?)\n\s*\n/));
+
+    assert.equal(x + 272, 1645, "icon column over the folder");
+    assert.ok(y + env.height <= barItem.y - 8, `fan ends above the Dock (${y + env.height} / ${barItem.y})`);
+    assert.ok(env.height + at(n - 1, n).offsetY >= 28 + 4, "the last entry clears the button on top");
+});

@@ -337,7 +337,7 @@ Item {
                                 t: ccPalCtx; gx: ccg
                                 on: barCtx.recording
                                 kind: barCtx.recording ? "stoprec" : "record"; onTint: "#FF453A"
-                                title: barCtx.recording ? "Stop" : I18n.tr("Record")
+                                title: barCtx.recording ? I18n.tr("Stop") : I18n.tr("Record")
                                 subtitle: barCtx.recording ? barCtx.recTime() : I18n.tr("Screen")
                                 onClicked: barCtx.toggleRecording()
                             }
@@ -981,14 +981,14 @@ Item {
                                 readonly property string names: {
                                     var all = barCtx.privacy.mic.concat(barCtx.privacy.cam).concat(barCtx.privacy.share), out = [];
                                     for (var i = 0; i < all.length; i++) if (out.indexOf(all[i]) < 0) out.push(all[i]);
-                                    if (out.length === 0 && barCtx.recording) return "Screen Recording " + barCtx.recTime();
+                                    if (out.length === 0 && barCtx.recording) return I18n.tr("Screen Recording") + " " + barCtx.recTime();
                                     return out.join(", ");
                                 }
                                 Item {
                                     id: privPill
                                     anchors.horizontalCenter: parent.horizontalCenter
                                     height: 32
-                                    width: Math.min(parent.width, 14 + privIcons.width + 8 + privText.implicitWidth + (barCtx.recording ? 8 + 44 : 0) + 14)
+                                    width: Math.min(parent.width, 14 + privIcons.width + 8 + privText.implicitWidth + (barCtx.recording ? 8 + privStop.width : 0) + 14)
                                     CCTile { barCtx: cc.barCtx; anchors.fill: parent; t: ccPalCtx; gx: ccg; radius: 16 }
                                     Row {
                                         id: privIcons
@@ -1009,7 +1009,7 @@ Item {
                                         id: privText
                                         x: 14 + privIcons.width + 8
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: Math.min(implicitWidth, privPill.width - x - 14 - (barCtx.recording ? 52 : 0))
+                                        width: Math.min(implicitWidth, privPill.width - x - 14 - (barCtx.recording ? 8 + privStop.width : 0))
                                         elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: ccPriv.names
@@ -1018,12 +1018,13 @@ Item {
                                     }
                                     // while recording, the pill also carries the Stop button
                                     Rectangle {
+                                        id: privStop
                                         visible: barCtx.recording
                                         anchors.right: parent.right; anchors.rightMargin: 7
                                         anchors.verticalCenter: parent.verticalCenter
-                                        width: 44; height: 20; radius: 10
+                                        width: Math.max(44, privStopText.implicitWidth + 16); height: 20; radius: 10
                                         color: "#FF453A"
-                                        Text { anchors.centerIn: parent; text: "Stop"; color: "white"; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 11; font.weight: Font.DemiBold }
+                                        Text { id: privStopText; textFormat: Text.PlainText; anchors.centerIn: parent; text: I18n.tr("Stop"); color: "white"; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 11; font.weight: Font.DemiBold }
                                         MouseArea { anchors.fill: parent; onClicked: barCtx.toggleRecording() }
                                     }
                                 }

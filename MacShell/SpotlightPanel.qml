@@ -877,11 +877,12 @@ Item {
                                                 }
                                             }
                                             Text {
+                                                id: rowMain
                                                 x: 50
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? -8 : 0
                                                 width: rr.twoLine ? parent.width - 50 - 16
-                                                       : parent.width - 50 - 16 - Math.min(rowSub.implicitWidth, parent.width * 0.56) - 12
+                                                       : parent.width - 50 - 16 - rowSub.width - 12
                                                 elide: Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.armedNow ? I18n.tr("Press Return again to confirm")
@@ -895,7 +896,8 @@ Item {
                                                 x: rr.twoLine ? 50 : parent.width - 16 - width
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
-                                                width: rr.twoLine ? parent.width - 50 - 16 : Math.min(implicitWidth, parent.width * 0.56)
+                                                width: rr.twoLine ? parent.width - 50 - 16
+                                                       : Math.min(implicitWidth, Math.max(parent.width * 0.28, parent.width - 50 - 16 - 12 - rowMain.implicitWidth))   // the title goes first
                                                 elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.rowSub
@@ -942,7 +944,7 @@ Item {
                                 readonly property string emptyTitle: barCtx.clipState === "missing" ? "Clipboard history isn't set up"
                                     : (!barCtx.clipHistory ? "Clipboard history is off"
                                     : (barCtx.clipLoading && barCtx.clipEntries.length === 0 ? "Loading\u2026"
-                                    : (uiCtx.spQuery.trim() !== "" ? "No Results" : "Nothing copied yet")))
+                                    : (uiCtx.spQuery.trim() !== "" ? I18n.tr("No Results") : "Nothing copied yet")))
                                 readonly property string emptySub: barCtx.clipState === "missing" ? "Install cliphist and wl-clipboard, then open this tab again"
                                     : (!barCtx.clipHistory ? "Turn it on in System Settings \u2192 Menu Bar"
                                     : (uiCtx.spQuery.trim() === "" && !barCtx.clipLoading ? "Copy some text or an image and it will show up here" : ""))
@@ -1214,8 +1216,8 @@ Item {
                                                     anchors.verticalCenter: parent.verticalCenter
                                                     textFormat: Text.PlainText
                                                     text: cm.modelData === "auto" ? I18n.tr("Paste Automatically")
-                                                          : I18n.tr(cm.modelData === "del" ? "Delete Selected"
-                                                          : (cm.armedNow ? "Click again to confirm" : "Clear History"))
+                                                          : (cm.modelData === "del" ? I18n.tr("Delete Selected")
+                                                          : (cm.armedNow ? I18n.tr("Click again to confirm") : I18n.tr("Clear History")))
                                                     color: cmMa.containsMouse ? "white" : ((cm.modelData === "clear") ? "#FF453A" : panelPalCtx.fg)
                                                     font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                                 }

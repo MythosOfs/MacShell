@@ -22,14 +22,14 @@ Item {
                         readonly property int moreCount: Math.max(0, app.stackTotal - Math.min(app.stackItems.length, isFan ? 8 : (isGrid ? 24 : app.stackItems.length)))
                         readonly property string moreText: I18n.tr("%1 more in Files \u2197").arg(moreCount)
                         width: isFan ? 300 : (isGrid ? 356 : 272)
-                        height: isFan ? Math.min(440, Math.max(120, Math.min(8, app.stackItems.length) * 56 + 62))
+                        height: isFan ? Math.max(120, Math.min(8, app.stackItems.length) * 56 + 62)
                                       : (isGrid ? Math.min(360, stackGridCol.implicitHeight + 24)
                                                 : Math.min(340, stackListCol.implicitHeight + 24))
                         x: app.dockPosition === "left"
                            ? (barItem.x + barItem.width + 12)
                            : (app.dockPosition === "right"
                               ? Math.max(8, barItem.x - width - 12)
-                              : Math.max(8, Math.min(hostUi.width - width - 8, app.stackAnchorX - width / 2)))
+                              : Math.max(8, Math.min(hostUi.width - width - 8, app.stackAnchorX - (isFan ? width - 28 : width / 2))))   // the fan's icon column stands on the folder
                         y: app.isVertical
                            ? Math.max(12, Math.min(hostUi.height - height - 12, app.stackAnchorY - height / 2))
                            : Math.max(8, barItem.y - height - 12)

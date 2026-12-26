@@ -62,7 +62,7 @@ Item {
             spacing: 1
             MorphText {
                 animateWidth: false; duration: 420
-                width: parent.width; elide: Text.ElideRight
+                width: parent.width; elide: Text.ElideRight; maximumLineCount: 2
                 text: btn.title; color: btn.fg
                 font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
             }

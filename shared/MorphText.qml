@@ -13,6 +13,7 @@ Item {
     property color color: "white"
     property int horizontalAlignment: Text.AlignLeft
     property int elide: Text.ElideNone
+    property int maximumLineCount: 1       // > 1 wraps at words, for a fixed width with elide set
     property int renderType: Text.QtRendering
     property int duration: 420
     property int alignDuration: 650
@@ -81,6 +82,8 @@ Item {
             text: ly.text
             horizontalAlignment: Text.AlignLeft
             elide: mt.elide
+            wrapMode: mt.maximumLineCount > 1 ? Text.WordWrap : Text.NoWrap
+            maximumLineCount: mt.maximumLineCount
             font: mt.font
             color: mt.color
             renderType: mt.renderType
@@ -103,6 +106,8 @@ Item {
                     textFormat: Text.PlainText
                     text: ly.text
                     elide: mt.elide
+                    wrapMode: crisp.wrapMode
+                    maximumLineCount: mt.maximumLineCount
                     font: mt.font
                     color: mt.color
                     renderType: mt.renderType

@@ -59,11 +59,21 @@ for (const [expr, decimal, want] of [
     [",5*2", ".", 1], [".5*2", ",", 1], ["1.00.000*2", ",", null], ["1,00,5*2", ".", null],
 ]) assert.equal(SP.evalMath(expr, decimal), want, `${expr} with decimal "${decimal}"`);
 assert.equal(SP.parseCalculator("1.000*2", null, ",").detail, "= 1000*2", "the result shows how the number was read");
-assert.equal(SP.parseCalculator("1.000 USD to EUR", null, ",").valueText, "920.00 EUR");
-assert.equal(SP.parseCalculator("1,000.50 USD to EUR", null, ",").valueText, "920.46 EUR");
+assert.equal(SP.parseCalculator("1.000 USD to EUR", null, ",").valueText, "920,00 EUR");
+assert.equal(SP.parseCalculator("1,000.50 USD to EUR", null, ",").valueText, "920,46 EUR");
 assert.ok(SP.parseCalculator("1,000 USD to EUR", null, ".").detail.startsWith("1000 USD"));
 assert.equal(SP.parseCalculator("1.000 km in m", null, ",").valueText, "1000000 m");
 assert.equal(SP.parseCalculator("1.000 + 10%", null, ",").valueText, "1100");
+// a result typed or pasted back in is the same number: the locale's decimal separator, no lost digits
+for (const [q, value] of [["9/8", 1.125], ["10,5% of 10,5", 1.1025], ["1125 m in km", 1.125]]) {
+    for (const decimal of [",", "."]) {
+        const copy = SP.parseCalculator(q, null, decimal).copy.split(" ")[0];
+        assert.equal(copy, String(value).replace(".", decimal), q);
+        assert.equal(SP.evalMath(copy + "*2", decimal), value * 2, `${q}: ${copy} read back`);
+    }
+}
+for (const [q, want] of [["1234567*1234567", "1524155677489"], ["99999999999999*9", "899999999999991"], ["1 gib in b", "1073741824 b"], ["7÷2", "3.5"], ["1e18*10", "1e+19"]])
+    assert.equal(SP.parseCalculator(q, null, ".")?.copy, want, q);
 assert.equal(SP.evalMath("2^99999"), null, "Infinity is not a result");
 assert.equal(SP.evalMath("9^9^9"), null);
 assert.equal(SP.evalMath("(".repeat(500) + "1" + ")".repeat(500)), null, "length/depth capped");

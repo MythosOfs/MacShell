@@ -181,6 +181,15 @@ function queryHome(q, { apps = [], wins = [], enabled = true, translate = I18n.t
 }
 
 // Short, punctuation-only, and disabled settings queries return nothing
+// Several words name an action without its verb; a single inner word does not flood the list
+{
+    const titles = q => queryHome(q).items.map(i => i.title);
+    assert.ok(titles("dark mode").includes("Toggle Dark Mode"), "dark mode finds the action");
+    assert.ok(titles("screen recording").includes("Start Screen Recording"), "screen recording finds the action");
+    assert.ok(!titles("ark mode").includes("Toggle Dark Mode"), "only at the start of a word");
+    assert.ok(!titles("mode").includes("Toggle Dark Mode"), "a single inner word stays quiet");
+}
+
 assert.deepEqual(query("").items, []);
 assert.deepEqual(query("w").items, []);
 assert.deepEqual(query("---").items, []);

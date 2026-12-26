@@ -410,7 +410,8 @@ Scope {
     readonly property real magRadius: (iconSize + spacing) * 2.6
     readonly property int menuRoom: 300
     readonly property int dockHeight: Math.ceil(margin + bgHeight + iconSize * (effMag - 1) + 72)
-    readonly property int windowHeight: dockHeight + menuRoom
+    readonly property int stackRoom: 530          // a full fan (8 entries) plus its gaps to the Dock and the surface edge
+    readonly property int windowHeight: Math.max(dockHeight + menuRoom, isVertical ? 0 : Math.ceil(margin + bgHeight + stackRoom))
     readonly property string configDir: Quickshell.env("HOME") + "/.config/macdock"
 
     property var items: []
@@ -1063,7 +1064,7 @@ Scope {
                         folderPath: ff.path, folderView: ff.view });
         }
         if (showTrash) {
-            list.push({ kind: "app", key: "__trash", name: "Trash", icon: "user-trash",
+            list.push({ kind: "app", key: "__trash", name: I18n.tr("Trash"), icon: "user-trash",
                         entry: null, running: false, pinned: true, special: "trash" });
         }
 

@@ -173,8 +173,17 @@ const settings = Object.values(loadSources()).join("\n");
         }
     }
     assert.doesNotMatch(pill, /0\.9\)|Math\.max\(0\.8/);
-    assert.match(spot, /Math\.min\(implicitWidth, parent\.width \* 0\.56\)/);
-    assert.match(spot, /Math\.min\(rowSub\.implicitWidth, parent\.width \* 0\.56\)/);
+    const subExpr = spot.match(/id: rowSub[^]*?\n\s*width: ([^]*?)\n\s*elide:/)[1].replace(/\/\/.*/g, "");
+    const mainExpr = spot.match(/id: rowMain[^]*?\n\s*width: ([^]*?)\n\s*elide:/)[1];
+    const rowWidths = (row, title, sub) => {
+        const rr = { twoLine: false }, parent = { width: row }, rowMain = { implicitWidth: title };
+        const subW = new Function("rr", "parent", "rowMain", "implicitWidth", `return ${subExpr};`)(rr, parent, rowMain, sub);
+        return [new Function("rr", "parent", "rowSub", `return ${mainExpr};`)(rr, parent, { width: subW }), subW];
+    };
+    assert.ok(rowWidths(400, 170, 600)[0] >= 170, "a long subtitle never cuts a title that fits");
+    assert.deepEqual(rowWidths(400, 60, 90)[1], 90, "a short subtitle shows whole");
+    const [mainW, subW] = rowWidths(400, 900, 900);
+    assert.ok(mainW > subW && subW > 100 && 50 + mainW + 12 + subW + 16 <= 400, `long texts share the row without overlap (${mainW}/${subW})`);
     assert.doesNotMatch(spot, /parent\.width \* 0\.4\)/);
     assert.match(spot, /color: rr\.sel \? Qt\.rgba\(1, 1, 1, 0\.86\) : spotRoot\.hintInk/);
 }

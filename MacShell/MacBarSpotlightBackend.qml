@@ -499,7 +499,9 @@ Scope {
             var action = all[i];
             var preferred = !!action.aliases && action.aliases.indexOf(s) >= 0;
             var match = action.title.toLowerCase().indexOf(s);
-            if (!preferred && (match < 0 || (prefixOnly && match !== 0))) continue;
+            // several words name an action without its verb: "dark mode" finds "Toggle Dark Mode"
+            var named = match === 0 || (s.indexOf(" ") > 0 && action.title.charAt(match - 1) === " ");
+            if (!preferred && (match < 0 || (prefixOnly && !named))) continue;
             var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
                          confirm: action.confirm === true, run: action.run, preferred: preferred };
             if (preferred) out.unshift(item);

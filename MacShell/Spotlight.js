@@ -14,7 +14,7 @@ var SEPARATED_NUMBER_RE = /\d*(?:[.,]\d+)+/g;
 var THOUSANDS_RE = /^\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*$/;
 var MATH_CHARSET_RE = /^[0-9a-z+\-*/%^!.()\s]+$/;
 var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/;
-var MATH_OPERATOR_RE = /[+\-*/%^!()]/;
+var MATH_OPERATOR_RE = /[+\-*/÷×%^!()]/;
 var MATH_WORD_RE = /^[a-z]+/;
 var MATH_MAX_DEPTH = 64;
 var MATH_MAX_LENGTH = 200;
@@ -395,6 +395,7 @@ function evalMath(expr, decimal) {
 
 function fmtNumber(v) {
     if (v === null || v === undefined || !isFinite(v)) return "";
+    if (Number.isSafeInteger(v)) return String(v);      // exact: rounding would copy a wrong result
     var a = Math.abs(v);
     if (a !== 0 && (a >= 1e12 || a < 1e-6)) return v.toExponential(4).replace(/\.?0+e/, "e");
     var s = String(Number(v.toPrecision(12)));
@@ -437,7 +438,11 @@ function evalPercent(expr) {
 function parseCalculator(q, liveRates, decimal) {
     var s = String(q || "").trim();
     if (!s || s.length > 80) return null;
+    // results use the locale's decimal separator, so one that is typed or pasted back in is read as the same number
+    var loc = function (t) { return decimal === "," ? String(t).split(".").join(",") : String(t); };
+    var num = function (n) { return loc(fmtNumber(n)); };
     var fx = parseCurrencyQuery(s, liveRates, decimal);
+    if (fx) { fx.formatted = loc(fx.formatted); fx.amount = loc(fx.amount); fx.rateText = loc(fx.rateText); }
     if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.amount + " " + fx.from + " · " + fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
     var dim = parseDimension(s);
     if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: "Resolution", body: dim.detail } };
@@ -446,8 +451,8 @@ function parseCalculator(q, liveRates, decimal) {
         var val = Number(plainNumbers(um[1], decimal));
         var r = convertUnit(val, um[2], um[3]);
         if (r !== null && isFinite(r)) {
-            var to = um[3].toLowerCase(), txt = fmtNumber(Number(r.toPrecision(8))) + " " + to;
-            return { kind: "unit", valueText: txt, detail: val + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: val + " " + um[2].toLowerCase() + " = " + txt } };
+            var to = um[3].toLowerCase(), txt = num(Number.isSafeInteger(r) ? r : Number(r.toPrecision(8))) + " " + to;
+            return { kind: "unit", valueText: txt, detail: loc(val) + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: loc(val) + " " + um[2].toLowerCase() + " = " + txt } };
         }
     }
     var hx = HEX_CONVERT_RE.exec(s);
@@ -462,11 +467,11 @@ function parseCalculator(q, liveRates, decimal) {
     }
     var shown = plainNumbers(s, decimal).replace(LEADING_EQ_RE, "");       // the numbers as they were read
     var pc = evalPercent(shown);
-    if (pc) return { kind: "percent", valueText: fmtNumber(pc.value), detail: pc.label, copy: fmtNumber(pc.value), card: { kind: "percent", title: fmtNumber(pc.value), subtitle: pc.label, body: pc.label + " = " + fmtNumber(pc.value) } };
+    if (pc) return { kind: "percent", valueText: num(pc.value), detail: loc(pc.label), copy: num(pc.value), card: { kind: "percent", title: num(pc.value), subtitle: loc(pc.label), body: loc(pc.label) + " = " + num(pc.value) } };
     var v = evalMath(shown, ".");
     if (v === null) return null;
     if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s) && !MATH_IMPLICIT_RE.test(s)) return null;      // a bare number is not a calculation
-    return { kind: "math", valueText: fmtNumber(v), detail: "= " + shown, copy: fmtNumber(v), card: { kind: "math", title: fmtNumber(v), subtitle: "Calculator", body: shown + " = " + fmtNumber(v) + "\nReturn copies the result" } };
+    return { kind: "math", valueText: num(v), detail: "= " + loc(shown), copy: num(v), card: { kind: "math", title: num(v), subtitle: "Calculator", body: loc(shown) + " = " + num(v) + "\nReturn copies the result" } };
 }
 
 // ── Quicklinks / bangs: "<word> <query>" opens a site; configured ones win over the defaults ────────────────────────

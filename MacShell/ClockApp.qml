@@ -833,7 +833,7 @@ Scope {
                         onClicked: root.sw.running ? root.swLap() : root.swReset()
                     }
                     RoundBtn {
-                        label: root.sw.running ? "Stop" : I18n.tr("Start")
+                        label: root.sw.running ? I18n.tr("Stop") : I18n.tr("Start")
                         fill: root.sw.running ? Qt.rgba(1, 0.27, 0.23, 0.28) : Qt.rgba(0.19, 0.82, 0.35, 0.28)
                         ink: root.sw.running ? "#FF453A" : "#30D158"
                         onClicked: root.sw.running ? root.swStop() : root.swStart()
