@@ -5,9 +5,13 @@
 # Microphone and system audio together go through a temporary null sink both are looped into; wf-recorder records
 # its monitor. The mix is removed after every recording (MacBar) and at shell start-up (after a crash).
 mix=macbar_rec_mix
+run_timeout() {
+    _to=$1; shift
+    if command -v timeout >/dev/null 2>&1; then timeout -k 1 "$_to" "$@"; else "$@"; fi
+}
 cleanup() {
-    pactl list short modules 2>/dev/null | awk -v m="$mix" 'index($0, m) { print $1 }' | while read -r id; do
-        pactl unload-module "$id" 2>/dev/null
+    run_timeout 5 pactl list short modules 2>/dev/null | awk -v m="$mix" 'index($0, m) { print $1 }' | while read -r id; do
+        run_timeout 5 pactl unload-module "$id" 2>/dev/null
     done
 }
 if [ "$1" = --cleanup ]; then cleanup; exit 0; fi
@@ -45,23 +49,23 @@ set -- -f "$f" -p preset=veryfast -p crf=20
 # with more than one monitor wf-recorder stops to ask which one (and fails with no terminal): record the focused one
 [ -n "$out" ] && set -- "$@" -o "$out"
 # wf-recorder records at the monitor refresh rate (144 fps on a 144 Hz screen): cap it at 60
-if wf-recorder --help 2>&1 | grep -q -- "--framerate"; then set -- "$@" -r 60; fi
+if run_timeout 2 wf-recorder --help 2>&1 | grep -q -- "--framerate"; then set -- "$@" -r 60; fi
 
 # ── audio ──
-if [ -n "$mic" ] && ! pactl list short sources 2>/dev/null | cut -f2 | grep -qxF -- "$mic"; then
+if [ -n "$mic" ] && ! run_timeout 5 pactl list short sources 2>/dev/null | cut -f2 | grep -qxF -- "$mic"; then
     echo "microphone $mic is not connected: recording without it" >&2; mic=""
 fi
 mon=""
 if [ "$sys" = 1 ]; then
-    s=$(pactl get-default-sink 2>/dev/null)
+    s=$(run_timeout 5 pactl get-default-sink 2>/dev/null)
     if [ -n "$s" ]; then mon="$s.monitor"; else echo "no default output: recording without system audio" >&2; fi
 fi
 src=""
 if [ -n "$mic" ] && [ -n "$mon" ]; then
     cleanup
-    if pactl load-module module-null-sink sink_name="$mix" sink_properties=device.description=MacShell-Recording >/dev/null \
-        && pactl load-module module-loopback source="$mic" sink="$mix" latency_msec=30 source_dont_move=true sink_dont_move=true >/dev/null \
-        && pactl load-module module-loopback source="$mon" sink="$mix" latency_msec=30 source_dont_move=true sink_dont_move=true >/dev/null; then
+    if run_timeout 5 pactl load-module module-null-sink sink_name="$mix" sink_properties=device.description=MacShell-Recording >/dev/null \
+        && run_timeout 5 pactl load-module module-loopback source="$mic" sink="$mix" latency_msec=30 source_dont_move=true sink_dont_move=true >/dev/null \
+        && run_timeout 5 pactl load-module module-loopback source="$mon" sink="$mix" latency_msec=30 source_dont_move=true sink_dont_move=true >/dev/null; then
         src="$mix.monitor"
     else
         cleanup; src="$mic"; echo "could not mix microphone and system audio: recording the microphone only" >&2

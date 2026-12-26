@@ -129,10 +129,31 @@ def installed_games(root):
 
 
 # ── saved choice ──
+def read_state_text(path, limit=1024 * 1024):
+    flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_CLOEXEC", 0) | getattr(os, "O_NOFOLLOW", 0)
+    fd = os.open(path, flags)
+    try:
+        st = os.fstat(fd)
+        if (st.st_mode & 0o170000) != 0o100000 or st.st_size > limit:
+            raise OSError("not a regular state file")
+        chunks, total = [], 0
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            total += len(chunk)
+            if total > limit:
+                raise OSError("state file too large")
+            chunks.append(chunk)
+    finally:
+        os.close(fd)
+    return b"".join(chunks).decode("utf-8")
+
+
 def load():
     """{appid: name}. A missing or damaged file means no exceptions: every game stays in the VPN."""
     try:
-        games = json.loads(STORE.read_text("utf-8"))["games"]
+        games = json.loads(read_state_text(STORE))["games"]
         return {k: str(v) for k, v in games.items() if k.isdecimal()}
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}
@@ -197,7 +218,7 @@ def sync_service(wanted):
         return ""
     text = unit_text()
     try:
-        current = UNIT.read_text("utf-8")
+        current = read_state_text(UNIT, limit=256 * 1024)
     except OSError:
         current = None
     if current == text and systemctl("is-active", "--quiet", SERVICE).returncode == 0:

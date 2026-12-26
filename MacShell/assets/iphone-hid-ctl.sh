@@ -34,9 +34,17 @@ prepare_dir() {
         [ -f "$dir/lock" ] || return 1
         [ "$("$stat_bin" -c '%u' -- "$dir/lock" 2>/dev/null)" = "$(id -u)" ] || return 1
     fi
+    for f in "$pidf" "$log" "$dir/state"; do
+        [ ! -L "$f" ] || return 1
+        if [ -e "$f" ]; then
+            [ -f "$f" ] || return 1
+            [ "$("$stat_bin" -c '%u' -- "$f" 2>/dev/null)" = "$(id -u)" ] || return 1
+        fi
+    done
 }
 
 ours() {   # prints the pid of the bridge we started, if it is still that process
+    [ -f "$pidf" ] && [ ! -L "$pidf" ] || return 1
     local pid
     pid=$(cat "$pidf" 2>/dev/null) || return 1
     case $pid in '' | *[!0-9]*) return 1 ;; esac
@@ -54,7 +62,9 @@ alive() {   # running and not yet a zombie waiting to be reaped
 status() {
     local need
     if ours >/dev/null; then
-        grep -E '^(link|capture|pairing|passkey)=' "$dir/state" 2>/dev/null
+        if [ -f "$dir/state" ] && [ ! -L "$dir/state" ]; then
+            grep -E '^(link|capture|pairing|passkey)=' "$dir/state" 2>/dev/null
+        fi
         echo running
     elif ! command -v python3 >/dev/null 2>&1; then
         echo need=python
@@ -93,7 +103,9 @@ start() {
     printf '%s\n' "$pid" >"$pidf"
     for _ in $(seq 50); do   # up to 5 s for BlueZ to take the GATT app and the advertisement
         alive "$pid" || break
-        grep -qx 'ready=1' "$dir/state" 2>/dev/null && return 0
+        if [ -f "$dir/state" ] && [ ! -L "$dir/state" ] && grep -qx 'ready=1' "$dir/state" 2>/dev/null; then
+            return 0
+        fi
         sleep 0.1
     done
     if alive "$pid"; then

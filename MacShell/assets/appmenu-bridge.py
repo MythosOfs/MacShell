@@ -11,6 +11,7 @@ from __future__ import annotations
 import codecs
 import concurrent.futures
 import json
+import math
 import os
 import re
 import signal
@@ -198,6 +199,21 @@ def match_registration(
 
 def valid_pid(pid: Any) -> bool:
     return not isinstance(pid, bool) and isinstance(pid, int) and pid > 0
+
+
+def parse_int_arg(value: Any, default: int = 0) -> int | None:
+    if value is None or value == "":
+        return default
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, float):
+        if not math.isfinite(value) or not value.is_integer():
+            return None
+        return int(value)
+    try:
+        return int(value)
+    except (TypeError, ValueError, OverflowError):
+        return None
 
 
 _LAUNCHER_BOOT: dict[str, Any] | None = None
@@ -662,12 +678,13 @@ def run_watch() -> int:
             msg = json.loads(line)
         except Exception:
             return
+        if not isinstance(msg, dict):
+            return
         cmd = msg.get("cmd")
         if cmd == "query":
-            try:
-                pid = int(msg.get("pid") or 0)
-                xid = int(msg.get("xid") or 0)
-            except (TypeError, ValueError):
+            pid = parse_int_arg(msg.get("pid"))
+            xid = parse_int_arg(msg.get("xid"))
+            if pid is None or xid is None:
                 return
             entry = match_registration(by_win, pid=pid, xid=xid)
             if not entry:
@@ -701,9 +718,8 @@ def run_watch() -> int:
         elif cmd == "activate":
             service = str(msg.get("service") or "")
             path = str(msg.get("path") or "")
-            try:
-                item_id = int(msg.get("id") or 0)
-            except (TypeError, ValueError):
+            item_id = parse_int_arg(msg.get("id"))
+            if item_id is None:
                 return
             # Only the service that actually registered a menu for this (service, path) may be driven, with a sane
             # object path and item id. This keeps a foreign/rogue service from being activated through the bridge.
@@ -736,9 +752,8 @@ def run_watch() -> int:
         elif cmd == "aboutToShow":
             service = str(msg.get("service") or "")
             path = str(msg.get("path") or "")
-            try:
-                item_id = int(msg.get("id") or 0)
-            except (TypeError, ValueError):
+            item_id = parse_int_arg(msg.get("id"))
+            if item_id is None:
                 return
             if not valid_menu_target(service, path):
                 return
@@ -794,7 +809,10 @@ def run_watch() -> int:
         )
         for line in lines:
             if line.strip():
-                handle_cmd(line)
+                try:
+                    handle_cmd(line)
+                except Exception:
+                    pass
         if cond & (GLib.IOCondition.HUP | GLib.IOCondition.ERR):
             loop.quit()
             return False

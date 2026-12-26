@@ -27,9 +27,17 @@ prepare_dir() {
         [ -f "$dir/lock" ] || return 1
         [ "$("$stat_bin" -c '%u' -- "$dir/lock" 2>/dev/null)" = "$(id -u)" ] || return 1
     fi
+    for f in "$pidf" "$log" "$dir/state"; do
+        [ ! -L "$f" ] || return 1
+        if [ -e "$f" ]; then
+            [ -f "$f" ] || return 1
+            [ "$("$stat_bin" -c '%u' -- "$f" 2>/dev/null)" = "$(id -u)" ] || return 1
+        fi
+    done
 }
 
 ours() {   # prints the pid of the uxplay we started, if it is still that process
+    [ -f "$pidf" ] && [ ! -L "$pidf" ] || return 1
     local pid
     pid=$(cat "$pidf" 2>/dev/null) || return 1
     case $pid in '' | *[!0-9]*) return 1 ;; esac
