@@ -23,6 +23,8 @@ import "shared/I18n.js" as I18n
                         return (t || "").replace(/__/g, "\u0001").replace(/_/g, "").replace(/\u0001/g, "_");
                     }
                     property var trayModel: SystemTray.items
+                    property var traySeenTop: null
+                    property bool traySubHadEntries: false
                     function trayModelEntries(model) {
                         if (!model) return [];
                         if (Array.isArray(model)) return model;
@@ -47,7 +49,8 @@ import "shared/I18n.js" as I18n
                     }
                     function trayPickFirst() { if (uiRef.trayKbFirst && trayEntries().length > 0) { uiRef.trayKbFirst = false; trayStep(1); } }
                     function trayRevalidate() {
-                        if (!uiRef || uiRef.pop !== "tray") return;
+                        if (!uiRef) return;
+                        if (uiRef.pop !== "tray") { traySeenTop = null; traySubHadEntries = false; return; }
                         if (uiRef.trayItem && !trayRegistered()) {
                             uiRef.trayStack = []; uiRef.trayItem = null; uiRef.trayKbIdx = -1; uiRef.trayKbFirst = false; uiRef.pop = "";
                             return;
@@ -72,10 +75,16 @@ import "shared/I18n.js" as I18n
                             if (valid) break;
                             uiRef.trayStack = uiRef.trayStack.slice(0, uiRef.trayStack.length - 1);
                         }
-                        if (uiRef.trayStack.length > 0 && trayEntries().length === 0) {
-                            uiRef.trayStack = uiRef.trayStack.slice(0, uiRef.trayStack.length - 1);
-                        }
                         var list = trayEntries();
+                        var top = uiRef.trayStack.length > 0 ? uiRef.trayStack[uiRef.trayStack.length - 1] : null;
+                        if (top !== traySeenTop) { traySeenTop = top; traySubHadEntries = false; }
+                        if (top !== null && list.length === 0 && traySubHadEntries) {
+                            uiRef.trayStack = uiRef.trayStack.slice(0, uiRef.trayStack.length - 1);
+                            uiRef.trayKbIdx = -1;
+                            traySeenTop = null; traySubHadEntries = false;
+                            return;
+                        }
+                        if (top !== null && list.length > 0) traySubHadEntries = true;
                         var idx = uiRef.trayKbIdx;
                         if (idx >= list.length || (idx >= 0 && (list[idx].isSeparator || !list[idx].enabled))) uiRef.trayKbIdx = -1;
                         trayPickFirst();

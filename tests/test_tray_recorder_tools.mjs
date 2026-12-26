@@ -111,13 +111,40 @@ check("tray stack reset", () => {
     assert.match(barScreen, /onTrayItemChanged:\s*\{[^}]*trayKbIdx\s*=\s*-1[^}]*trayKbFirst\s*=\s*false/, "icon changes reset the highlight and first-row flag");
 });
 
+// ── Tray: a lazy DBusMenu submenu is initially empty when opened and only populated afterwards ──
+check("tray lazy dbusmenu submenu", () => {
+    const sub = { isSeparator: false, enabled: true, hasChildren: true, text: "Lazy" };
+    const child = { isSeparator: false, enabled: true, hasChildren: false, text: "Child" };
+    const item = { menu: {} };
+    const uiRef = { pop: "tray", trayItem: item, trayStack: [], trayKbIdx: -1, trayKbFirst: true };
+    const env = {
+        uiRef, traySeenTop: null, traySubHadEntries: false,
+        SystemTray: { items: { values: [item] } },
+        trayOpener: { children: { values: [] } },
+        trayRootOpener: { children: { values: [sub] } },
+        MenuBar: { nextMenuRow(items, idx, d) { return items.length > 0 ? 0 : -1; } },
+        Qt: { callLater() {} },
+    };
+    scope(tray, ["trayModelEntries", "trayEntries", "trayRootEntries", "trayRegistered", "trayStep", "trayActivate", "trayPickFirst", "trayRevalidate"], env);
+    uiRef.trayStack = [sub];
+    env.trayRevalidate();
+    assert.deepEqual(uiRef.trayStack, [sub], "opening an initially empty lazy submenu keeps it open");
+    env.trayOpener.children.values = [child];
+    env.trayRevalidate();
+    assert.deepEqual(uiRef.trayStack, [sub], "lazy submenu stays open when dbusmenu fills it after opening");
+    assert.equal(uiRef.trayKbIdx, 0, "the first populated row gets keyboard focus");
+    env.trayOpener.children.values = [];
+    env.trayRevalidate();
+    assert.deepEqual(uiRef.trayStack, [], "a submenu that loses its entries after being populated falls back");
+});
+
 // ── Tray: unregistering the item or its submenu must not leave an empty/stale popup ──
 check("tray unregister", () => {
     const entries = [{ isSeparator: false, enabled: true, hasChildren: false, text: "Leaf" }];
     const item = { menu: {} }, other = { menu: {} };
     const uiRef = { pop: "tray", trayItem: item, trayStack: [], trayKbIdx: 0, trayKbFirst: false };
     const env = {
-        uiRef,
+        uiRef, traySeenTop: null, traySubHadEntries: false,
         SystemTray: { items: { values: [other] } },
         trayOpener: { children: { values: entries } },
         trayRootOpener: { children: { values: entries } },
@@ -155,7 +182,13 @@ check("tray unregister", () => {
     env.trayRootOpener.children.values = [sub];
     env.trayOpener.children.values = [];
     env.trayRevalidate();
-    assert.deepEqual(uiRef.trayStack, [], "an empty submenu falls back to its parent instead of a blank popup");
+    assert.deepEqual(uiRef.trayStack, [sub], "an initially empty submenu is not popped before lazy entries arrive");
+    env.trayOpener.children.values = [child];
+    env.trayRevalidate();
+    assert.deepEqual(uiRef.trayStack, [sub], "the lazy submenu remains open after its entries arrive");
+    env.trayOpener.children.values = [];
+    env.trayRevalidate();
+    assert.deepEqual(uiRef.trayStack, [], "an emptied submenu falls back to its parent");
     const nested = { isSeparator: false, enabled: true, hasChildren: true, text: "Nested" };
     const nestedChild = { isSeparator: false, enabled: true, hasChildren: false, text: "Deep" };
     uiRef.pop = "tray"; uiRef.trayStack = [sub, nested]; uiRef.trayKbIdx = 0;
