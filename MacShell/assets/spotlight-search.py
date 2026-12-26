@@ -81,11 +81,15 @@ def main(argv: list[str]) -> int:
                     break
                 except ValueError:
                     pass
-        try:
-            import select
-            ready_fds, _, _ = select.select([0], [], [], timeout)
-        except (OSError, ValueError):
-            return 0
+        import select
+        while True:
+            try:
+                ready_fds, _, _ = select.select([0], [], [], timeout)
+                break
+            except InterruptedError:
+                continue
+            except (OSError, ValueError):
+                return 0
         if not ready_fds or not _stdin_waiting():
             return 0
         try:

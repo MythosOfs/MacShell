@@ -342,7 +342,7 @@ def open_lock_fd(path, mode: int = 0o600) -> int:
     fd = os.open(os.fspath(path), flags, mode)
     try:
         st = os.fstat(fd)
-        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid():
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != os.getuid() or st.st_nlink != 1:
             raise PermissionError(f"insecure lock file: {path}")
         if stat.S_IMODE(st.st_mode) != mode:
             os.fchmod(fd, mode)

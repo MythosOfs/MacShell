@@ -99,8 +99,9 @@ def _embed_server_argv(prefix, model, flags, port, key_file) -> list[str]:
         if skip:
             skip = False
             continue
-        if flag in ("--device", "-ngl") and index + 1 < len(flags):
-            skip = True
+        if flag in ("--device", "-ngl"):
+            if index + 1 < len(flags):
+                skip = True
             continue
         cleaned.append(flag)
     argv = [*prefix, "-m", model, *cleaned, "-ngl", "0", "--device", "none",

@@ -344,6 +344,8 @@ def snapshot_marshal_head_paths(path: str) -> list[str] | None:
 
 
 def decode_snapshot_head(buf: bytes) -> list[str] | None:
+    if not buf:
+        return None
     if (buf[0] & 0x7F) == 0x28:
         pos = 5
     elif (buf[0] & 0x7F) == 0x29:
