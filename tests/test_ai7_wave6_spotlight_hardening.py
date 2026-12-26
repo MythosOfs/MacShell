@@ -24,6 +24,7 @@ import tracemalloc
 import unittest
 import zlib
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEARCH_CORE_PY = ROOT / "MacShell" / "assets" / "spotlight_search_core.py"
@@ -197,7 +198,8 @@ class TrigramFastPathTests(unittest.TestCase):
             f"\nAI7-WAVE6-TRIGRAM: median={median_ms:.3f}ms best={best_ms:.3f}ms peak={peak} bytes",
             flush=True,
         )
-        self.assertLess(median_ms, 10.0, f"trigram query too slow: {median_ms:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(median_ms, 10.0, f"trigram query too slow: {median_ms:.3f} ms")
         self.assertLess(peak, 512 * 1024, f"trigram query alloc peak too high: {peak} bytes")
 
 

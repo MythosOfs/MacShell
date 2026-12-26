@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 # Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh [--strict]
+# MACSHELL_STRICT_TIMING=1 also enforces the latency budgets; they need a quiet host.
 # --strict (or MACSHELL_STRICT=1) turns "tool not installed" skips into failures, for CI.
 cd "$(dirname "$0")/.." || exit 1
 fail=0
@@ -19,6 +20,8 @@ for arg in "$@"; do
     esac
 done
 [ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
+# A pass cached from a functional run never measured the budgets.
+[ "${MACSHELL_STRICT_TIMING:-0}" = 1 ] && export MACSHELL_CHECK_NOCACHE=1
 # Queue in worker-job (the one queue for heavy work on this host) unless a job of it already holds us: its ticket file
 # exists exactly as long as that job. MACSHELL_NO_WORKER_JOB=1 is for isolated tests and sub-calls.
 if [ "${MACSHELL_NO_WORKER_JOB:-0}" != 1 ] && [ ! -e "${WORKER_JOB_TICKET:-}" ] && command -v worker-job >/dev/null 2>&1; then

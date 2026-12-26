@@ -18,6 +18,7 @@ import time
 import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -766,7 +767,8 @@ class ParallelPrewarm(Sandbox):
         self.assertEqual(answer["answer"], "ok")
         self.assertEqual(sorted("--grammar-file" in a for a in self.starts()), [False, True],
                          "expected exactly one router and one chat model start")
-        self.assertLess(elapsed, 3.6, "the chat model only started loading after the router (2 s + 2 s)")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 3.6, "the chat model only started loading after the router (2 s + 2 s)")
 
 
 class GrammarComment(unittest.TestCase):

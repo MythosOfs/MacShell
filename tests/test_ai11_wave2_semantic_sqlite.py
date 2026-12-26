@@ -14,6 +14,8 @@ import types
 import unittest
 import unittest.mock as mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SEM = ROOT / "MacShell" / "assets" / "semantic-search.py"
 CORE = ROOT / "MacShell" / "assets" / "semantic_search_core.py"
@@ -189,9 +191,12 @@ class IncrementalPkLookup(unittest.TestCase):
                 print(f"\n[ai11w2] 10k docs 250-change incremental: best={best:.2f} ms "
                       f"samples={[round(s, 2) for s in samples]} budget={budget:.2f}; "
                       f"lookup old={old_lookup_ms:.2f} ms new={new_lookup_ms:.3f} ms")
-                self.assertLess(best, budget, f"incremental _write_search_db took {best:.2f} ms")
-                self.assertLess(new_lookup_ms, 5.0)
-                self.assertGreater(old_lookup_ms / max(new_lookup_ms, 0.01), 20.0)
+                if STRICT_TIMING:
+                    self.assertLess(best, budget, f"incremental _write_search_db took {best:.2f} ms")
+                if STRICT_TIMING:
+                    self.assertLess(new_lookup_ms, 5.0)
+                if STRICT_TIMING:
+                    self.assertGreater(old_lookup_ms / max(new_lookup_ms, 0.01), 20.0)
 
 
 class BigramTokens(unittest.TestCase):

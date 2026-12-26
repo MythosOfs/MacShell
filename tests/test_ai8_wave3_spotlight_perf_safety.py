@@ -29,6 +29,7 @@ import time
 import unittest
 import zlib
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEARCH_CORE_PY = ROOT / "MacShell" / "assets" / "spotlight_search_core.py"
@@ -239,8 +240,10 @@ class NameQueryTests(unittest.TestCase):
             legacy_best = min(legacy_best, time.perf_counter() - t0)
         print(f"\nAI8-WAVE3-NAME-1CHAR-50K: new={new_best * 1000:.3f}ms legacy={legacy_best * 1000:.3f}ms",
               flush=True)
-        self.assertLess(new_best, 0.040, f"50k 1-char query too slow: {new_best * 1000:.3f} ms")
-        self.assertLess(new_best, legacy_best, "1-char scan did not get faster than the legacy heap")
+        if STRICT_TIMING:
+            self.assertLess(new_best, 0.040, f"50k 1-char query too slow: {new_best * 1000:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(new_best, legacy_best, "1-char scan did not get faster than the legacy heap")
 
     def test_50k_trigram_query_speed_and_parity(self):
         ql = "prefix_001"

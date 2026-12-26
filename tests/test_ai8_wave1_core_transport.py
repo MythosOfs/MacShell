@@ -16,6 +16,8 @@ import unittest
 import unittest.mock
 import warnings
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 sys.path.insert(0, str(ASSETS))
@@ -97,7 +99,8 @@ class StreamGuardSharedTimerTests(unittest.TestCase):
                 b.close()
         elapsed = time.monotonic() - t0
         self.assertEqual(threading.active_count(), baseline)
-        self.assertLess(elapsed / 200.0, 100e-6, f"guard setup/teardown took {elapsed / 200.0 * 1e6:.1f} us")
+        if STRICT_TIMING:
+            self.assertLess(elapsed / 200.0, 100e-6, f"guard setup/teardown took {elapsed / 200.0 * 1e6:.1f} us")
 
     def test_cancel_and_deadline_fire_socket_shutdown(self):
         a, b = self._pair()

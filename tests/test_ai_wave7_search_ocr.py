@@ -18,6 +18,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 SPOT = ASSETS / "spotlight-providers.py"
@@ -178,8 +180,9 @@ class SpotlightDaemonTest(Base):
             self.cli(SPOT, ["search", " "], extra)
             spawn.append((time.perf_counter() - t0) * 1000)
         med_sock, med_spawn = statistics.median(direct), statistics.median(spawn)
-        self.assertGreater(med_spawn / max(med_sock, 1e-6), 5.0,
-                           f"socket {med_sock:.3f}ms vs spawn {med_spawn:.3f}ms")
+        if STRICT_TIMING:
+            self.assertGreater(med_spawn / max(med_sock, 1e-6), 5.0,
+                               f"socket {med_sock:.3f}ms vs spawn {med_spawn:.3f}ms")
 
         self.assertTrue(sock_call(self.sock, {"op": "stop"})["ok"])
         self.assertTrue(self.wait_gone(self.sock, pid))

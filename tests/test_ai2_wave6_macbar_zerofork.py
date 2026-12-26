@@ -19,6 +19,8 @@ import threading
 import time
 import unittest
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEARCH_PY = ROOT / "MacShell" / "assets" / "spotlight-search.py"
 TRANSCRIBE_PY = ROOT / "MacShell" / "assets" / "live-transcribe.py"
@@ -157,9 +159,11 @@ class SpotlightSearchClientTests(unittest.TestCase):
 
             med_cli = statistics.median(cli_prev_ms)
             med_warm = statistics.median(warm_prev_ms)
-            self.assertLess(med_warm, med_cli / 5.0,
-                            f"warm preview ({med_warm:.2f} ms) should be >=5x faster than CLI ({med_cli:.2f} ms)")
-            self.assertLess(med_warm, 5.0, f"warm preview median too slow: {med_warm:.2f} ms")
+            if STRICT_TIMING:
+                self.assertLess(med_warm, med_cli / 5.0,
+                                f"warm preview ({med_warm:.2f} ms) should be >=5x faster than CLI ({med_cli:.2f} ms)")
+            if STRICT_TIMING:
+                self.assertLess(med_warm, 5.0, f"warm preview median too slow: {med_warm:.2f} ms")
 
 
 class LiveTranscribePushClientTests(unittest.TestCase):

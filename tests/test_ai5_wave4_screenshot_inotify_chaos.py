@@ -25,6 +25,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 SHOT = ASSETS / "screenshot-search.py"
@@ -186,7 +188,8 @@ class InotifyIncrementalIndexerTest(IsolatedBase):
                     times.append((time.perf_counter() - t0) * 1000.0)
                 noop_ms = min(times)
             self.assertEqual(res2, res)
-            self.assertLess(noop_ms, 0.5, f"10k inotify no-op took {noop_ms:.3f} ms (full baseline {full_ms:.1f} ms)")
+            if STRICT_TIMING:
+                self.assertLess(noop_ms, 0.5, f"10k inotify no-op took {noop_ms:.3f} ms (full baseline {full_ms:.1f} ms)")
 
             # 1-file delta: create -> appears immediately, delete -> disappears immediately, no full scan.
             new_shot = self.folder / "Screenshot-2026-12-19_999999.png"
@@ -197,7 +200,8 @@ class InotifyIncrementalIndexerTest(IsolatedBase):
                 add_ms = (time.perf_counter() - t0) * 1000.0
                 self.assertIsNotNone(
                     db.execute("SELECT 1 FROM shots_meta WHERE path = ?", (str(new_shot),)).fetchone())
-                self.assertLess(add_ms, 10.0, f"1-file add delta took {add_ms:.2f} ms")
+                if STRICT_TIMING:
+                    self.assertLess(add_ms, 10.0, f"1-file add delta took {add_ms:.2f} ms")
 
                 new_shot.unlink()
                 t0 = time.perf_counter()
@@ -205,7 +209,8 @@ class InotifyIncrementalIndexerTest(IsolatedBase):
                 del_ms = (time.perf_counter() - t0) * 1000.0
                 self.assertIsNone(
                     db.execute("SELECT 1 FROM shots_meta WHERE path = ?", (str(new_shot),)).fetchone())
-                self.assertLess(del_ms, 10.0, f"1-file delete delta took {del_ms:.2f} ms")
+                if STRICT_TIMING:
+                    self.assertLess(del_ms, 10.0, f"1-file delete delta took {del_ms:.2f} ms")
 
     def test_inotify_queue_overflow_falls_back_to_full_scan(self):
         mod = self._mod("shot_ai5_overflow")

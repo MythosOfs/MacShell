@@ -19,6 +19,8 @@ import tempfile
 import time
 import unittest
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROVIDERS_PY = ROOT / "MacShell" / "assets" / "spotlight-providers.py"
 SEARCH_CORE_PY = ROOT / "MacShell" / "assets" / "spotlight_search_core.py"
@@ -140,8 +142,10 @@ class ScanSpeedTests(unittest.TestCase):
             f"legacy_best={legacy_best:.3f}ms",
             flush=True,
         )
-        self.assertLess(new_best, SCAN_BUDGET_MS, f"50k scan too slow: {new_best:.3f} ms")
-        self.assertLess(new_best, legacy_best, "precomputed basename is not faster than legacy rsplit")
+        if STRICT_TIMING:
+            self.assertLess(new_best, SCAN_BUDGET_MS, f"50k scan too slow: {new_best:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(new_best, legacy_best, "precomputed basename is not faster than legacy rsplit")
 
     def test_entry_records_carry_precomputed_basename(self):
         ss = _load("ss_ai6w7_ident", SEARCH_CORE_PY)

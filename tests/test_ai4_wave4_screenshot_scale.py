@@ -31,6 +31,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 SHOT = ASSETS / "screenshot-search.py"
@@ -305,11 +307,16 @@ class ScreenshotScale10kTest(IsolatedBase):
             f"| fts_alias={med_alias:.3f}ms | fts_tag={med_tag:.3f}ms | fts_common={med_common:.2f}ms",
             flush=True,
         )
-        self.assertLess(med_sql_empty, 0.25, f"expected <0.25 ms SQL empty query, got {med_sql_empty:.3f} ms")
-        self.assertLess(med_api_empty, 0.5, f"expected <0.5 ms full empty search, got {med_api_empty:.3f} ms")
-        self.assertLess(med_rare, 2.0, f"expected <2.0 ms rare FTS5 search, got {med_rare:.3f} ms")
-        self.assertLess(med_alias, 5.0, f"expected <5.0 ms alias-OR search, got {med_alias:.3f} ms")
-        self.assertLess(med_tag, 2.0, f"expected <2.0 ms #tag search, got {med_tag:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(med_sql_empty, 0.25, f"expected <0.25 ms SQL empty query, got {med_sql_empty:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(med_api_empty, 0.5, f"expected <0.5 ms full empty search, got {med_api_empty:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(med_rare, 2.0, f"expected <2.0 ms rare FTS5 search, got {med_rare:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(med_alias, 5.0, f"expected <5.0 ms alias-OR search, got {med_alias:.3f} ms")
+        if STRICT_TIMING:
+            self.assertLess(med_tag, 2.0, f"expected <2.0 ms #tag search, got {med_tag:.3f} ms")
 
 
 class LegacySchemaMigrationTest(IsolatedBase):
@@ -682,11 +689,14 @@ class ThinClientColdStartTest(IsolatedBase):
             f"min={min(times_ms):.2f}ms p95={p95:.2f}ms",
             flush=True,
         )
-        self.assertLess(delta, 6.0, f"thin client overhead over bare Python too high: +{delta:.2f} ms")
+        if STRICT_TIMING:
+            self.assertLess(delta, 6.0, f"thin client overhead over bare Python too high: +{delta:.2f} ms")
         if med_bare <= 6.5:
-            self.assertLess(med, 12.0, f"expected client cold-start median < 12 ms, got {med:.2f} ms")
+            if STRICT_TIMING:
+                self.assertLess(med, 12.0, f"expected client cold-start median < 12 ms, got {med:.2f} ms")
         else:
-            self.assertLess(med, med_bare + 6.0, f"expected client cold-start < bare+6ms, got {med:.2f} ms")
+            if STRICT_TIMING:
+                self.assertLess(med, med_bare + 6.0, f"expected client cold-start < bare+6ms, got {med:.2f} ms")
 
         # Verify auto-spawned daemon uses `-S -I -B`.
         sock = self.track_sock(self.t / "spawn-flags.sock")

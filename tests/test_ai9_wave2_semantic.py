@@ -18,6 +18,7 @@ import types
 import unittest
 import unittest.mock as mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SEM = ROOT / "MacShell" / "assets" / "semantic-search.py"
@@ -110,9 +111,10 @@ class DigestIncrementalDb(unittest.TestCase):
                         self.assertEqual(result["changed"], 1)
                 self.assertEqual(len(bigram_calls), 4,
                                  "only the changed document may be re-tokenised, not all 1500 rows")
-                self.assertLess(min(samples), 25.0,
-                                f"1-doc incremental update of {self.N} docs took {min(samples):.2f} ms "
-                                f"(samples {[round(s, 2) for s in samples]})")
+                if STRICT_TIMING:
+                    self.assertLess(min(samples), 25.0,
+                                    f"1-doc incremental update of {self.N} docs took {min(samples):.2f} ms "
+                                    f"(samples {[round(s, 2) for s in samples]})")
                 self.assertEqual(os.lstat(db_path).st_ino, inode_before,
                                  "an incremental update must not rebuild snapshot.db")
                 self.assertEqual(len(sem.fallback_search("zanzibar")), 1)

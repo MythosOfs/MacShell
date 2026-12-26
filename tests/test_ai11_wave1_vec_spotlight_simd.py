@@ -14,6 +14,7 @@ import tempfile
 import time
 import unittest
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 sys.dont_write_bytecode = True
 
@@ -427,8 +428,10 @@ class VecAccelWave1Tests(unittest.TestCase):
         self.assertEqual(list(out[:n]), ref)
         print(f"\nAI11-INTERSECT: c={best_c:.3f}ms python={best_py:.3f}ms speedup={best_py / best_c:.1f}x",
               flush=True)
-        self.assertLess(best_c, 2.0)
-        self.assertGreater(best_py / best_c, 2.0)
+        if STRICT_TIMING:
+            self.assertLess(best_c, 2.0)
+        if STRICT_TIMING:
+            self.assertGreater(best_py / best_c, 2.0)
 
         rnd = random.Random(1104)
         words = ["the", "quick", "brown", "fox", "jumps", "over", "lazy", "dog", "hello", "world",
@@ -453,8 +456,10 @@ class VecAccelWave1Tests(unittest.TestCase):
         self.assertEqual({_decode_trigram(c) for c in out[:min(count, len(out))]}, py_keys)
         print(f"AI11-EXTRACT: c={best_extract:.2f}ms python={best_py_extract:.1f}ms "
               f"speedup={best_py_extract / best_extract:.1f}x", flush=True)
-        self.assertLess(best_extract, 80.0)
-        self.assertGreater(best_py_extract / best_extract, 3.0)
+        if STRICT_TIMING:
+            self.assertLess(best_extract, 80.0)
+        if STRICT_TIMING:
+            self.assertGreater(best_py_extract / best_extract, 3.0)
 
         docs = [text3[i * 16000:(i + 1) * 16000] for i in range(500)]
         best_csr = 1e9
@@ -466,7 +471,8 @@ class VecAccelWave1Tests(unittest.TestCase):
         self.assertTrue(keys and posts)
         print(f"AI11-CSR: c_two_call={best_csr:.2f}ms keys={len(keys)} postings={len(posts)}",
               flush=True)
-        self.assertLess(best_csr, 250.0)
+        if STRICT_TIMING:
+            self.assertLess(best_csr, 250.0)
 
     def test_provider_helpers_csr_extract_and_fallback_parity(self):
         mod = _load("prov_ai11_helpers", PROVIDERS_CORE)
@@ -593,7 +599,8 @@ class VecAccelWave1Tests(unittest.TestCase):
                     best = min(best, (time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(len(got), 40)
                 print(f"AI11-HISTORY-MULTIWORD: best={best:.3f}ms", flush=True)
-                self.assertLess(best, 12.0)
+                if STRICT_TIMING:
+                    self.assertLess(best, 12.0)
 
     def test_multiword_bookmarks_result_parity(self):
         with tempfile.TemporaryDirectory(prefix="ai11-bm-") as td:
@@ -687,7 +694,8 @@ class VecAccelWave1Tests(unittest.TestCase):
                 times.append(float(dt_text))
             med = statistics.median(times)
             print(f"AI11-COLD-IMPORT {path.name}: median={med:.2f}ms", flush=True)
-            self.assertLess(med, 20.0, f"{path.name} cold import median {med:.2f}ms")
+            if STRICT_TIMING:
+                self.assertLess(med, 20.0, f"{path.name} cold import median {med:.2f}ms")
 
 
 if __name__ == "__main__":

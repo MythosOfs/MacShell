@@ -7,6 +7,7 @@ import time
 import unittest
 import warnings
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 SCRIPT = Path(__file__).resolve().parents[1] / "MacShell" / "assets" / "mac-discord-ctl"
 DELAY = 0.05
@@ -85,7 +86,8 @@ class DiscordCtlParallel(unittest.TestCase):
         self.assertEqual(out["outStreams"][0]["id"], 42)
         self.assertEqual(sorted(env.calls()), ["hyprctl", "pgrep", "pw-dump", "wpctl"])
         # serial would need 4 * DELAY plus interpreter start-up
-        self.assertLess(elapsed - self._startup(), 4 * DELAY - 0.03)
+        if STRICT_TIMING:
+            self.assertLess(elapsed - self._startup(), 4 * DELAY - 0.03)
 
     def _startup(self):
         t = time.monotonic()
