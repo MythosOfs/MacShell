@@ -32,6 +32,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import subprocess
 import sys
 
 SYSTEM_PROMPT = (
@@ -421,7 +422,6 @@ def _patch_pre_tokenizer(llama_cpp: str, pre: str) -> None:
 
 def convert_to_gguf(merged_dir: str, llama_cpp: str, out_dir: str, quant_to: dict,
                     base: str | None = None) -> dict:
-    import subprocess
     results = {}
     if not llama_cpp or not os.path.isdir(llama_cpp):
         return {"error": "llama.cpp path not set; run convert manually"}

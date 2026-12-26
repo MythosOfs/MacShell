@@ -54,7 +54,7 @@ def load_prompts(path: str) -> list[dict]:
     return prompts
 
 
-_NUMBERING = re.compile(r"^\s*(?:[-*•]|\(?\d{1,2}[.)])\s*")
+_NUMBERING = re.compile(r"^\s*(?:[-*•]|\(?\d{1,2}[.)])\s+")
 
 
 def clean_line(raw: str) -> str:

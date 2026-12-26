@@ -6,7 +6,7 @@
 set -eu
 REPO=$(cd "$(dirname "$0")/../../.." && pwd); OUT=$(realpath -m "${1:?outdir}"); W=$(mktemp -d); mkdir -p "$OUT"
 export HYPR_TEST_CONF="$W/hyprland.lua" XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-trap 'pkill -f "^kitty --class gh_" 2>/dev/null; hypr-test stop >/dev/null 2>&1; rm -rf "$W"' EXIT
+trap 'pkill -f "^kitty --class gh_" 2>/dev/null || true; hypr-test stop >/dev/null 2>&1 || true; rm -rf "$W"' EXIT
 python3 - "$W/wall.png" <<'PY'
 import sys
 from PIL import Image, ImageDraw

@@ -26,15 +26,18 @@ WINDOWS = 3   # floating 2400x1300, about 16 MiB of snapshot each at downscale 1
 def vram_mib(pid: int) -> float:
     """VRAM of the process, each DRM client counted once (several fds can share one)."""
     clients = {}
-    for f in Path(f"/proc/{pid}/fdinfo").iterdir():
-        try:
-            text = f.read_text()
-        except OSError:
-            continue
-        cid = re.search(r"^drm-client-id:\s*(\d+)", text, re.M)
-        mem = re.search(r"^drm-(?:memory|total)-vram\d*:\s*(\d+) KiB", text, re.M)
-        if cid and mem:
-            clients[cid[1]] = int(mem[1]) / 1024
+    try:
+        for f in Path(f"/proc/{pid}/fdinfo").iterdir():
+            try:
+                text = f.read_text()
+            except OSError:
+                continue
+            cid = re.search(r"^drm-client-id:\s*(\d+)", text, re.M)
+            mem = re.search(r"^drm-(?:memory|total)-vram\d*:\s*(\d+) KiB", text, re.M)
+            if cid and mem:
+                clients[cid[1]] = int(mem[1]) / 1024
+    except OSError:
+        pass
     return sum(clients.values())
 
 

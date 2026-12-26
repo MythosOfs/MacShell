@@ -15,6 +15,7 @@ if [ -n "${XDG_RUNTIME_DIR:-}" ] && [ -d "$XDG_RUNTIME_DIR" ]; then
     run="$XDG_RUNTIME_DIR"
 else
     run="${XDG_STATE_HOME:-$HOME/.local/state}/macshell"
+    mkdir -p "$run" && chmod 700 "$run" || exit 1
 fi
 
 # Only OUR players: the mpvpaper processes in the process group of the MacShell wallpaper supervisor (pid in $supfile,
