@@ -209,6 +209,7 @@ function cleanTimerLabel(rest) {
     l = l.replace(LABEL_LEAD, "").trim();
     l = l.replace(LABEL_TAIL, "").trim();
     if (!l) return "";
+    if (SLOT_BAD_CHARS.test(l)) return null;
     if (LABEL_NUMERIC_START.test(l)) return null; // numeric / duration-looking leftovers belong to the timer, not a label
     if (l.length > 40 || l.split(WS_SPLIT).length > 4) return null; // looks like a complex sentence -> LLM
     if (LABEL_UND.test(l)) return null;

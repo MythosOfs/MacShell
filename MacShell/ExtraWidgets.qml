@@ -63,7 +63,8 @@ Item {
     // data is only fetched for widgets that are on the desktop
     function wants(type) { return host ? (host.rev >= 0 && host.count(type) > 0) : false; }
     function comp(type) {
-        return ({ batteries: cBatteries, notes: cNotes, photos: cPhotos, reminders: cReminders, alarms: cAlarms, stocks: cStocks })[type] || null;
+        var comps = { batteries: cBatteries, notes: cNotes, photos: cPhotos, reminders: cReminders, alarms: cAlarms, stocks: cStocks };
+        return Object.prototype.hasOwnProperty.call(comps, type) ? comps[type] : null;
     }
 
     // stocks (Yahoo chart API) every 10 min

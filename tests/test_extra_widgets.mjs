@@ -8,7 +8,7 @@ const extraQml = read("../MacShell/ExtraWidgets.qml");
 const widgetsQml = read("../MacShell/MacWidgets.qml");
 const settingsQml = Object.values(loadSources()).join("\n");
 
-const compMatch = extraQml.match(/function comp\(type\)\s*\{\s*return \(\{([^}]+)\}\)\[type\]/);
+const compMatch = extraQml.match(/function comp\(type\)\s*\{\s*var comps = \{([^}]+)\};\s*return Object\.prototype\.hasOwnProperty\.call\(comps, type\) \? comps\[type\] : null;/);
 assert.ok(compMatch, "ExtraWidgets.comp(type) mapping must exist");
 const extraTypes = [...compMatch[1].matchAll(/(\w+)\s*:/g)].map((m) => m[1]);
 assert.deepEqual(

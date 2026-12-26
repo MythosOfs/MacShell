@@ -30,7 +30,9 @@ Scope {
     function menuModelFor(name) {
         var m = [], i;
         if (String(name).indexOf("dbus:") === 0) {
-            var dIdx = parseInt(String(name).substring(5), 10);
+            var rawIdx = String(name).substring(5);
+            if (!/^\d+$/.test(rawIdx)) return [];
+            var dIdx = parseInt(rawIdx, 10);
             if (!isNaN(dIdx) && dIdx >= 0 && dIdx < barCtx.dbusMenus.length) {
                 return convertDbusItems(barCtx.dbusMenus[dIdx].items || []);
             }

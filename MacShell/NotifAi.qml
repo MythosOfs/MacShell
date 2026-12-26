@@ -85,7 +85,8 @@ Item {
         else if (key === "notifAiReplies") repliesOn = value === true;
         else if (key === "notifAiModel") model = String(value || "");
         else return;
-        cfgQueue = cfgQueue.concat([[key, String(value === true ? "true" : value)]]);
+        var queued = value === true ? "true" : value === false ? "false" : (value === null || value === undefined ? "" : String(value));
+        cfgQueue = cfgQueue.concat([[key, queued]]);
         configChanged();
         if (!cfgSet.running) cfgNext();
     }

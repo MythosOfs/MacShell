@@ -58,10 +58,15 @@ Scope {
         root.loading = false;
         try {
             var o = JSON.parse(text);
+            if (!o || typeof o !== "object" || Array.isArray(o)) {
+                root.previewData = null;
+                root.previewError = I18n.tr("Preview failed");
+                return;
+            }
             root.previewData = o;
             root.previewError = "";
-            if (o && o.kind === "dir") root.fileKind = "dir";
-            if (o && o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
+            if (o.kind === "dir") root.fileKind = "dir";
+            if (o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
         } catch (e) {
             root.previewData = null;
             root.previewError = I18n.tr("Preview failed") + (String(text).trim() !== "" ? ": " + String(e.message || e) : "");
