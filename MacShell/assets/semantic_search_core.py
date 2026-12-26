@@ -209,8 +209,10 @@ def configured_dirs() -> list[str]:
         dirs = _json().loads((base / "macbar" / "spotlight-content.json").read_text(encoding="utf-8")).get("contentDirs")
     except (OSError, ValueError, AttributeError):
         dirs = None
-    if isinstance(dirs, list) and dirs:
-        return [d for d in dirs if isinstance(d, str) and d.strip()]
+    if isinstance(dirs, list):
+        clean = [d for d in dirs if isinstance(d, str) and d.strip()]
+        if clean:
+            return clean
     return [str(_Path(os.path.expanduser("~")) / d) for d in DEFAULT_DIRS]
 
 

@@ -187,7 +187,8 @@ def _safe_preview_path(p: str) -> str | None:
     parts = real.split(os.sep)
     if parts and any(part in SENSITIVE_DIR_PARTS for part in parts):
         return None
-    if real.startswith(SENSITIVE_PREFIXES) or any(part in real for part in SENSITIVE_SUBSTRINGS):
+    if any(real == prefix or real.startswith(prefix + "/") for prefix in SENSITIVE_PREFIXES) \
+            or any(part in real for part in SENSITIVE_SUBSTRINGS):
         return None
     return real
 

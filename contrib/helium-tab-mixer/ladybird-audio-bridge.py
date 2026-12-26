@@ -18,6 +18,7 @@ Security model:
 
 import argparse
 import base64
+import binascii
 import hashlib
 import hmac
 import importlib.util
@@ -205,6 +206,12 @@ def parse_ws_upgrade(raw_headers, expected_token, allowed_origin=None):
     ws_key = headers.get("sec-websocket-key", "")
     if not ws_key or headers.get("sec-websocket-version") != "13":
         return None, (400, "Bad Request")
+    try:
+        key_bytes = base64.b64decode(ws_key.encode("ascii"), validate=True)
+    except (UnicodeEncodeError, ValueError, binascii.Error):
+        return None, (400, "Bad Request")
+    if len(key_bytes) != 16:
+        return None, (400, "Bad Request")
 
     origin = headers.get("origin", "")
     if not origin.startswith(ALLOWED_ORIGIN_PREFIX):
@@ -214,7 +221,8 @@ def parse_ws_upgrade(raw_headers, expected_token, allowed_origin=None):
 
     tokens = parse_qs(url.query).get("token", [])
     supplied = tokens[0] if len(tokens) == 1 else ""
-    if not expected_token or not supplied or not hmac.compare_digest(supplied, expected_token):
+    if not expected_token or not supplied or not hmac.compare_digest(
+            supplied.encode("utf-8"), expected_token.encode("utf-8")):
         return None, (403, "Forbidden")
 
     return ws_accept_value(ws_key), None
@@ -419,11 +427,13 @@ class LadybirdBridge(core.Bridge):
 
 def load_token(token_file):
     try:
-        fd = os.open(token_file, os.O_RDONLY | os.O_NOFOLLOW)
+        fd = os.open(token_file, os.O_RDONLY | os.O_NOFOLLOW | getattr(os, "O_NONBLOCK", 0))
     except OSError as exc:
         raise ValueError(f"cannot read token file {token_file}: {exc}") from exc
     try:
         st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode):
+            raise ValueError(f"token file {token_file} must be a regular file")
         if stat.S_IMODE(st.st_mode) & 0o077 != 0:
             raise ValueError(f"token file {token_file} must not be group/world accessible")
         with os.fdopen(fd, "r", encoding="utf-8") as fh:
