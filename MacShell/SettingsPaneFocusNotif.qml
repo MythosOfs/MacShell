@@ -3,6 +3,7 @@
 import QtQuick
 import Quickshell
 import "shared/I18n.js" as I18n
+import "shared/Contrast.js" as Contrast
 import "FocusModes.js" as FocusModes
 
 Loader {
@@ -47,11 +48,6 @@ Loader {
             property string openId: ""
             property bool timeRejected: false
             readonly property bool neverRuns: !!(curProf && curProf.schedule) && FocusModes.parseHHMM(curProf.schedule.start) === FocusModes.parseHHMM(curProf.schedule.end)
-            function accentText(c) {
-                function lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
-                var l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-                return l > 0.35 ? "#000000" : "#FFFFFF";
-            }
             function savedText(prof, key) {
                 if (!prof) return "";
                 if (key === "allowApps") return FocusModes.formatAllowApps(prof.allowApps);
@@ -232,7 +228,7 @@ Loader {
                                     anchors.centerIn: parent
                                     textFormat: Text.PlainText
                                     text: fDayBtn.modelData
-                                    color: fDayBtn.picked ? focusPaneCol.accentText(pal.accent) : pal.text2
+                                    color: fDayBtn.picked ? Contrast.textFor(pal.accent) : pal.text2
                                     font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                 }
                                 MouseArea {

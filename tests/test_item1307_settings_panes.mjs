@@ -35,28 +35,38 @@ const read = (name) => readFileSync(new URL(`../MacShell/${name}`, import.meta.u
     assert.match(row, /color: scaleRow\.customScaleInvalid \? pal\.danger : pal\.cardBorder/, "invalid custom scale must be visibly marked");
     assert.match(row, /Not saved: enter a number between 0\.50 and/, "invalid custom scale must explain the valid range");
     assert.match(row, /var v = parseFloat\(text\.replace\(",", "\."\)\)/, "custom scale must accept decimal comma");
-    assert.match(row, /isFinite\(v\) && v >= 0\.5 && v <= scaleRow\.maxScale && dispPane\.selectedMonitor/, "custom scale must validate the range before applying");
+    assert.match(row, /isFinite\(v\) && v >= 0\.5 && v <= scaleRow\.maxScale/, "custom scale must validate the range before applying");
     assert.doesNotMatch(row, /DisplayLayout\.clamp\(v, 0\.5, scaleRow\.maxScale\)/, "custom scale must not silently clamp invalid values");
     assert.match(row, /customScale\.focusInput\(\)/, "choosing Custom must focus the input");
-    assert.match(row, /scaleRow\.customScaleInvalid = false;\s*if \(i < opts\.length\)/, "picking a preset must clear a previous validation error");
+    assert.match(src, /function dismissCustomScale\(\)\s*\{/, "monitor switch/preset needs a cleanup helper");
+    assert.match(src, /customScale\.discardInput\(\);\s*customScale\.visible = false;/, "cleanup must discard text and hide");
+    assert.match(src, /onSelectedChanged:\s*dismissCustomScale\(\)/, "monitor switch must dismiss the custom field");
+    assert.match(row, /if \(!visible \|\| scaleRow\.customScaleTarget === "" \|\| !dispPane\.selectedMonitor[\s\S]*?dispPane\.selectedMonitor\.name !== scaleRow\.customScaleTarget\) return;/, "commit must be guarded by visibility and target monitor");
+    assert.match(row, /customScale\.discardInput\(\);[\s\S]*?customScale\.visible = true;/, "reopening Custom must start from a clean field");
+    assert.match(row, /onCancelled:\s*scaleRow\.customScaleInvalid = false/, "Escape must clear the validation marker");
     const controls = read("SettingsControls.qml");
     assert.match(controls, /function focusInput\(\)\s*\{\s*fin\.forceActiveFocus\(\);/, "SField must expose focusInput()");
+    assert.match(controls, /function discardInput\(\)\s*\{\s*fin\.text = Qt\.binding/, "SField must discard uncommitted text");
+    assert.match(controls, /signal cancelled\(\)/, "SField must report Escape cancellation");
+    assert.match(controls, /Keys\.onEscapePressed:[\s\S]*?f\.cancelled\(\);/, "Escape must emit cancelled()");
+    assert.match(controls, /onEditingFinished:[\s\S]*?escapeCancel[\s\S]*?return;/, "Escape must not commit on focus loss");
 }
 
-// Light accents need dark foreground; white text on yellow/orange/green is unreadable.
+// Light accents need dark foreground; one shared helper avoids diverging copies.
 {
-    const extract = (src) => {
-        const m = src.match(/function accentText\(c\) \{([\s\S]*?)\n            \}/);
-        assert.ok(m, "accentText helper missing");
-        return new Function("c", m[1]);
-    };
+    const contrast = readFileSync(new URL("../shared/Contrast.js", import.meta.url), "utf8");
+    const m = contrast.match(/function textFor\(c\) \{([\s\S]*?)\n\}/);
+    assert.ok(m, "Contrast.textFor helper missing");
+    const textFor = new Function("c", m[1]);
     const focus = read("SettingsPaneFocusNotif.qml");
     const displays = read("SettingsPaneDisplays.qml");
-    const fn = extract(focus);
-    const fn2 = extract(displays.replace(/\n    /g, "\n            "));
-    assert.match(focus, /color: fDayBtn\.picked \? focusPaneCol\.accentText\(pal\.accent\) : pal\.text2/);
-    assert.match(displays, /color: chip\.active \? dispPane\.accentText\(root\.accent\) : pal\.text/);
-    assert.match(displays, /color: dispPane\.accentText\(root\.accent\); font\.family: pal\.fam; font\.pixelSize: 9/);
+    for (const [name, src] of [["Focus", focus], ["Displays", displays]]) {
+        assert.match(src, /import "shared\/Contrast\.js" as Contrast/, `${name} must import shared Contrast helper`);
+        assert.doesNotMatch(src, /function accentText\(/, `${name} must not duplicate the accent contrast helper`);
+    }
+    assert.match(focus, /color: fDayBtn\.picked \? Contrast\.textFor\(pal\.accent\) : pal\.text2/);
+    assert.match(displays, /color: chip\.active \? Contrast\.textFor\(root\.accent\) : pal\.text/);
+    assert.match(displays, /color: Contrast\.textFor\(root\.accent\); font\.family: pal\.fam; font\.pixelSize: 9/);
     assert.doesNotMatch(focus, /fDayBtn\.picked \? "white"/);
     assert.doesNotMatch(displays, /chip\.active \? "white"/);
 
@@ -72,12 +82,10 @@ const read = (name) => readFileSync(new URL(`../MacShell/${name}`, import.meta.u
     const accents = [["blue", "#0a84ff"], ["purple", "#bf5af2"], ["pink", "#ff375f"], ["red", "#ff453a"],
                      ["orange", "#ff9f0a"], ["yellow", "#ffd60a"], ["green", "#30d158"], ["graphite", "#8e8e93"]];
     for (const [name, color] of accents) {
-        for (const f of [fn, fn2]) {
-            const fg = f(hex(color));
-            assert.ok(ratio(hex(color), hex(fg)) >= 3, `${name}: accentText contrast below 3:1`);
-            if (["orange", "yellow", "green"].includes(name))
-                assert.ok(ratio(hex(color), hex(fg)) >= 4.5, `${name}: light accent needs >= 4.5:1 contrast`);
-        }
+        const fg = textFor(hex(color));
+        assert.ok(ratio(hex(color), hex(fg)) >= 3, `${name}: contrast below 3:1`);
+        if (["orange", "yellow", "green"].includes(name))
+            assert.ok(ratio(hex(color), hex(fg)) >= 4.5, `${name}: light accent needs >= 4.5:1 contrast`);
     }
 }
 console.log("ok item1307 settings panes");

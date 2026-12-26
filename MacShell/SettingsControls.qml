@@ -243,11 +243,13 @@ QtObject {
         property string value: ""
         property string placeholder: ""
         signal committed(string text)
+        signal cancelled()
         width: 240; height: 24; radius: 6
         color: t.ctrl
         border.width: 1
         border.color: t.cardBorder
         function focusInput() { fin.forceActiveFocus(); }
+        function discardInput() { fin.text = Qt.binding(function () { return f.value; }); fin.focus = false; }
         TextInput {
             id: fin
             anchors.fill: parent
@@ -261,11 +263,17 @@ QtObject {
             font.pixelSize: 12
             text: f.value
             onEditingFinished: {
-                if (f.t.win.escapeCancel) { f.t.win.escapeCancel = false; text = f.value; return; }
+                if (f.t.win.escapeCancel) { f.t.win.escapeCancel = false; fin.text = Qt.binding(function () { return f.value; }); return; }
                 if (text !== f.value) f.committed(text.trim());
             }
             // Escape cancels the edit: restore the saved value before the focus loss can commit it
-            Keys.onEscapePressed: ev => { f.t.win.escapeCancel = true; text = f.value; f.t.frame.forceActiveFocus(); ev.accepted = true; }
+            Keys.onEscapePressed: ev => {
+                f.t.win.escapeCancel = true;
+                fin.text = Qt.binding(function () { return f.value; });
+                f.cancelled();
+                f.t.frame.forceActiveFocus();
+                ev.accepted = true;
+            }
         }
         Text {
             visible: fin.text === ""

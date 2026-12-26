@@ -1,6 +1,7 @@
 // The Displays page of System Settings. SettingsWindow loads it by URL into its content Loader.
 import QtQuick
 import "shared/I18n.js" as I18n
+import "shared/Contrast.js" as Contrast
 import "DisplayLayout.js" as DisplayLayout
 
 Column {
@@ -32,12 +33,13 @@ Column {
     readonly property var selectedModes: DisplayLayout.pickableModes(selectedMonitor)
     readonly property var selectedEntry: selectedMonitor ? entryOf(selectedMonitor.name) : ({ enabled: true, mode: "", position: "auto", scale: 1, transform: 0, vrr: 0 })
 
-    function accentText(c) {
-        function lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
-        var l = 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-        return l > 0.35 ? "#000000" : "#FFFFFF";
+    function dismissCustomScale() {
+        scaleRow.customScaleInvalid = false;
+        scaleRow.customScaleTarget = "";
+        customScale.discardInput();
+        customScale.visible = false;
     }
-    onSelectedChanged: { customScale.visible = false; scaleRow.customScaleInvalid = false; }
+    onSelectedChanged: dismissCustomScale()
 
     Component.onCompleted: { root.refreshMons(); initDraft(); }
     Connections {
@@ -238,7 +240,7 @@ Column {
                     anchors.top: parent.top; anchors.left: parent.left; anchors.margins: 4
                     width: 32; height: 14; radius: 7
                     color: root.accent
-                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Main"); color: dispPane.accentText(root.accent); font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
+                    Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Main"); color: Contrast.textFor(root.accent); font.family: pal.fam; font.pixelSize: 9; font.weight: Font.DemiBold }
                 }
                 Rectangle {
                     visible: !monBox.entry.enabled && monBox.height >= 64
@@ -316,7 +318,7 @@ Column {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
                             text: chip.modelData.name
-                            color: chip.active ? dispPane.accentText(root.accent) : pal.text
+                            color: chip.active ? Contrast.textFor(root.accent) : pal.text
                             font.family: pal.fam; font.pixelSize: 12; font.weight: chip.active ? Font.DemiBold : Font.Normal
                         }
                         MouseArea {
@@ -434,6 +436,7 @@ Column {
             id: scaleRow
             readonly property real maxScale: DisplayLayout.maxScaleOf(dispPane.selectedEntry.mode)
             property bool customScaleInvalid: false
+            property string customScaleTarget: ""
             t: pal; title: I18n.tr("Scale")
             subtitle: customScale.visible || dispPane.selectedEntry.scale >= maxScale
                       ? (customScaleInvalid
@@ -450,11 +453,13 @@ Column {
                     current: { var s = dispPane.selectedEntry.scale, i = opts.indexOf(s); return i < 0 ? opts.length : i; }
                     onPicked: i => {
                         if (!dispPane.selectedMonitor) return;
-                        scaleRow.customScaleInvalid = false;
                         if (i < opts.length) {
-                            customScale.visible = false;
+                            dispPane.dismissCustomScale();
                             dispPane.setEntry(dispPane.selectedMonitor.name, { scale: opts[i] });
                         } else {
+                            scaleRow.customScaleInvalid = false;
+                            customScale.discardInput();
+                            scaleRow.customScaleTarget = dispPane.selectedMonitor.name;
                             customScale.visible = true;
                             customScale.focusInput();
                         }
@@ -464,12 +469,14 @@ Column {
                     id: customScale
                     t: pal; width: 70; visible: false; placeholder: "1.30"
                     border.color: scaleRow.customScaleInvalid ? pal.danger : pal.cardBorder
+                    onCancelled: scaleRow.customScaleInvalid = false
                     onCommitted: text => {
+                        if (!visible || scaleRow.customScaleTarget === "" || !dispPane.selectedMonitor
+                                || dispPane.selectedMonitor.name !== scaleRow.customScaleTarget) return;
                         var v = parseFloat(text.replace(",", "."));
-                        if (isFinite(v) && v >= 0.5 && v <= scaleRow.maxScale && dispPane.selectedMonitor) {
-                            dispPane.setEntry(dispPane.selectedMonitor.name, { scale: v });
-                            scaleRow.customScaleInvalid = false;
-                            visible = false;
+                        if (isFinite(v) && v >= 0.5 && v <= scaleRow.maxScale) {
+                            dispPane.setEntry(scaleRow.customScaleTarget, { scale: v });
+                            dispPane.dismissCustomScale();
                         } else {
                             scaleRow.customScaleInvalid = true;
                         }
