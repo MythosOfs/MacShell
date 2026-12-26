@@ -171,5 +171,20 @@ var strings = {
     "Nothing is playing": "Es läuft nichts",
     "The window is already closed": "Das Fenster ist schon geschlossen",
     "Focused": "Im Vordergrund:",
-    "Wi-Fi": "WLAN"
+    "Wi-Fi": "WLAN",
+    "Memory": "Arbeitsspeicher",
+    "Quit": "Beenden",
+    "Could not stop process": "Prozess konnte nicht beendet werden",
+    "Force Quit Applications": "Programme sofort beenden",
+    "If an app doesn't respond, select its name and click Force Quit.": "Wenn eine App nicht reagiert, wähle ihren Namen und klicke auf „Sofort beenden“.",
+    "No open applications": "Keine geöffneten Apps",
+    "Confirm: ": "Bestätigen: ",
+    "Force Quit": "Sofort beenden",
+    "Activity Monitor": "Aktivitätsanzeige",
+    "Filter…": "Filtern…",
+    "Disk": "Festplatte",
+    "Process Name": "Prozessname",
+    "Disk I/O": "Festplatten-E/A",
+    "1 process shown": "1 Prozess angezeigt",
+    "%1 processes shown": "%1 Prozesse angezeigt"
 };

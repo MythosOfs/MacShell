@@ -334,6 +334,16 @@ Scope {
                 }
                 return out;
             }
+            onRunningAppsChanged: {
+                if (runningApps.length === 0) root.fqSelected = 0;
+                else if (root.fqSelected >= runningApps.length) root.fqSelected = runningApps.length - 1;
+                if (root.fqConfirmArmed) {
+                    var armedPresent = false;
+                    for (var ai = 0; ai < runningApps.length; ai++)
+                        if (runningApps[ai].key === root.fqArmedKey && runningApps[ai].pid === root.fqArmedPid) { armedPresent = true; break; }
+                    if (!armedPresent) root.clearFqArm();
+                }
+            }
 
             Item {
                 anchors.fill: parent
@@ -380,8 +390,11 @@ Scope {
                             border.width: 1; border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.08)
                             clip: true
                             ListView {
+                                id: fqList
                                 anchors.fill: parent; anchors.margins: 6
                                 model: runningApps
+                                currentIndex: root.fqSelected
+                                onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                                 delegate: Rectangle {
                                     id: fqRow; required property var modelData; required property int index
                                     width: ListView.view.width; height: 34; radius: 8
@@ -600,7 +613,7 @@ Scope {
                                 anchors.left: parent.left; anchors.verticalCenter: parent.verticalCenter
                                 width: parent.width - 210; elide: Text.ElideRight
                                 textFormat: Text.PlainText
-                                text: root.actError !== "" ? root.actError : (filteredProcs.length + " " + I18n.tr("processes shown"))
+                                text: root.actError !== "" ? root.actError : I18n.tr(filteredProcs.length === 1 ? "1 process shown" : "%1 processes shown").arg(filteredProcs.length)
                                 color: root.actError !== "" ? "#FF453A" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.70) : Qt.rgba(0, 0, 0, 0.64)); font.pixelSize: 12
                             }
                             Row {

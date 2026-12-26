@@ -68,14 +68,18 @@ Scope {
         return timer.left;
     }
     function fmtDur(ms, tenths) {
-        var s = Math.ceil(ms / 1000);
-        if (tenths) s = Math.floor(ms / 1000);
+        var n = Number(ms);
+        if (!isFinite(n) || n < 0) n = 0;
+        var s = Math.ceil(n / 1000);
+        if (tenths) s = Math.floor(n / 1000);
         var h = Math.floor(s / 3600), m = Math.floor((s % 3600) / 60), x = s % 60;
         return (h > 0 ? h + ":" + pad(m) : pad(m)) + ":" + pad(x);
     }
     function swElapsed() { return sw.acc + (sw.running ? nowMs - sw.startAt : 0); }
     function fmtSw(ms) {
-        var cs = Math.floor(ms / 10) % 100, s = Math.floor(ms / 1000), m = Math.floor(s / 60) % 60, h = Math.floor(s / 3600);
+        var n = Number(ms);
+        if (!isFinite(n) || n < 0) n = 0;
+        var cs = Math.floor(n / 10) % 100, s = Math.floor(n / 1000), m = Math.floor(s / 60) % 60, h = Math.floor(s / 3600);
         return (h > 0 ? h + ":" : "") + pad(m) + ":" + pad(s % 60) + "," + pad(cs);
     }
     function repeatText(days) {

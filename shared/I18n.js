@@ -12,17 +12,19 @@
 var dicts = { ru: Ru.strings, es: Es.strings, de: De.strings };
 
 function code() {
-    // Qt.uiLanguage can carry a region ("es_ES"); the dictionaries are keyed by language only.
+    // Qt.uiLanguage can carry a region ("es_ES") or upper-case tag; the dictionaries are keyed by language only.
     var l = Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en");
-    return String(l || "en").split(/[_-]/)[0];
+    return String(l || "en").split(/[_-]/)[0].toLowerCase();
 }
 
 function tr(text) {
-    var d = dicts[code()];
-    if (!d || typeof text !== "string")
+    if (typeof text !== "string")
+        return text;
+    var c = code(), d = Object.prototype.hasOwnProperty.call(dicts, c) ? dicts[c] : null;
+    if (!d || !Object.prototype.hasOwnProperty.call(d, text))
         return text;
     var t = d[text];
-    return t !== undefined ? t : text;
+    return typeof t === "string" && t !== "" ? t : text;
 }
 
 // The locale for day and month names: the chosen language, or the system locale.
