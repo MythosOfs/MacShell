@@ -278,8 +278,13 @@ Item {
                                         Connections {
                                             target: barCtx
                                             function onNotifDustAll() {
-                                                hcd.dissolve(hcd.index * 55);
-                                                collapseT.interval = 120 + hcd.index * 55; collapseT.restart();
+                                                // staggered by place in the list: cards folded into a group take no turn, and the ones
+                                                // past the 12th go together (notifClearAnimated empties the list then)
+                                                var turn = 0;
+                                                for (var i = 0; i < hcd.index && turn < 12; i++)
+                                                    if (!barCtx.notifGrouped || barCtx.notifGroupState.visibleIds[notifHistory.get(i).nid]) turn++;
+                                                hcd.dissolve(turn * 55);
+                                                collapseT.interval = 120 + turn * 55; collapseT.restart();
                                             }
                                         }
                                     Rectangle {

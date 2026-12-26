@@ -36,10 +36,10 @@ Item {
 
         readonly property string agoText: {
             var now = Number(nb.nowMs), stamp = Number(nb.stamp);
-            if (!isFinite(now) || !isFinite(stamp)) return "now";
+            if (!isFinite(now) || !isFinite(stamp)) return I18n.tr("now");
             var m = Math.floor((now - stamp) / 60000);
-            if (!isFinite(m) || m < 1) return "now";
-            return m < 60 ? m + "m ago" : (m < 1440 ? Math.floor(m / 60) + "h ago" : Math.floor(m / 1440) + "d ago");
+            if (!isFinite(m) || m < 1) return I18n.tr("now");
+            return m < 60 ? m + I18n.tr("m ago") : (m < 1440 ? Math.floor(m / 60) + I18n.tr("h ago") : Math.floor(m / 1440) + I18n.tr("d ago"));
         }
 
         // without a loadable icon the tile still tells apps apart: a glyph and colour picked from the app name

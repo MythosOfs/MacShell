@@ -805,7 +805,8 @@ Scope {
     property bool trayCollapse: false   // keep the tray icons behind a double arrow until it is clicked
     property bool showSearch: true
     property bool showAudioHub: true
-    property bool weekStartsMonday: false
+    property string weekStart: "auto"         // "auto" (the language's custom) | "mon" | "sun"
+    readonly property bool weekStartsMonday: weekStart === "auto" ? I18n.locale().firstDayOfWeek === Locale.Monday : weekStart === "mon"
     property string terminal: "kitty"
     property string launcher: ""              // "" = built-in Spotlight; set a command (rofi, fuzzel, ...) to use an external launcher instead
     property string filesCmd: "xdg-open \"$HOME\""
@@ -941,7 +942,7 @@ Scope {
     readonly property var settingKeys: ["barEnabled", "darkMode", "appearanceMode", "accent", "fontFamily", "barHeight", "uiScaleAuto", "uiScaleManual", "glassOpacity",
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBattery", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
-        "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStartsMonday", "terminal", "launcher",
+        "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStart", "terminal", "launcher",
         "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "ccMigTv", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
@@ -3513,7 +3514,7 @@ Scope {
             case "spotlightEnabled": root.spotlightEnabled = v; break; case "reduceMotion": root.reduceMotion = v; break; case "reduceTransparency": root.reduceTransparency = v; break; case "showBorders": root.showBorders = v; break;
             case "increaseContrast": root.increaseContrast = v; break; case "ccEnabled": root.ccEnabled = v; break; case "notificationsEnabled": root.notificationsEnabled = v; break; case "clockAppEnabled": root.clockAppEnabled = v; break;
             case "ccStyle": root.ccStyle = v; break; case "barLogoMode": root.barLogoMode = v; break; case "barCustomLogoPath": root.barCustomLogoPath = v; break; case "barWidgets": root.barWidgets = v; break;
-            case "weekStartsMonday": root.weekStartsMonday = v; break; case "terminal": root.terminal = v; break; case "launcher": root.launcher = v; break; case "filesCmd": root.filesCmd = v; break;
+            case "weekStart": root.weekStart = v; break; case "terminal": root.terminal = v; break; case "launcher": root.launcher = v; break; case "filesCmd": root.filesCmd = v; break;
             case "clipboardCmd": root.clipboardCmd = v; break; case "appUsage": root.appUsage = v; break; case "clipHistory": root.clipHistory = v; break; case "clipAutoPaste": root.clipAutoPaste = v; break;
             case "emojiRecent": root.emojiRecent = v; break; case "screenshotDir": root.screenshotDir = v; break; case "screenshotDesktop": root.screenshotDesktop = v; break; case "screenshotSave": root.screenshotSave = v; break;
             case "screenshotClipboard": root.screenshotClipboard = v; break; case "screenshotNotify": root.screenshotNotify = v; break; case "screenshotSearchEnabled": root.screenshotSearchEnabled = v; break; case "screenshotAutoRename": root.screenshotAutoRename = v; break;
@@ -3580,6 +3581,8 @@ Scope {
         } catch (err) { }
         if (barSettingsFailed) { root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
         try { root.applySettings(JSON.parse(barSettingsText), root.settingKeys); } catch (err) { }
+        // older files hold weekStartsMonday: true was chosen, false is only the old default
+        if (barObj && barObj.weekStart === undefined && barObj.weekStartsMonday === true) root.weekStart = "mon";
         if (!root.ccMigGame) {
             root.ccMigGame = true;
             var cg = root.ccControls.slice();
@@ -3787,7 +3790,9 @@ Scope {
     property bool notifGrouped: true
     property var notifExpandedApps: ({})
     property bool sidebarWidgets: true       // clicking clock opens combined Notification Center + Widgets Sidebar
+    property int notifHistMoves: 0
     readonly property var notifGroupState: {
+        void notifHistMoves;                 // a replaced notification moves to the top without a count change
         var _c = notifHist.count;
         var list = [];
         for (var i = 0; i < _c; i++) {
@@ -3909,7 +3914,7 @@ Scope {
     // ── lock screen: the unread notifications, privacy-safe (app name, app icon, time — never the text) ──
     // written to ~/.cache/macshell/lock-notifs.json, which MacLock watches
     onNotifUnreadChanged: lockNotifSave.restart()
-    Connections { target: notifHist; function onCountChanged() { lockNotifSave.restart(); } }
+    Connections { target: notifHist; function onCountChanged() { lockNotifSave.restart(); } function onRowsMoved() { root.notifHistMoves++; } }
     Timer { id: lockNotifSave; interval: 300; onTriggered: root.lockNotifWrite() }
     function lockNotifWrite() { var b = root.hubBackend(); return b ? b.lockNotifWrite() : undefined; }
     // One writer at a time, through its own temp file renamed over the target: MacLock never reads half a file, two writes

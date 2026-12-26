@@ -99,7 +99,7 @@ test("NotifBody.agoText: missing or non-finite timestamps render as now", () => 
     const at = src.indexOf(needle);
     assert.notEqual(at, -1, "agoText binding not found");
     const expr = block(src, needle).slice(1, -1);
-    const render = (nb) => new Function("nb", `with (nb) { ${expr} }`)(nb);
+    const render = (nb) => new Function("nb", "I18n", `with (nb) { ${expr} }`)(nb, { tr: s => s });
     assert.equal(render({ nowMs: 0, stamp: 0 }), "now");
     assert.equal(render({ nowMs: 300000, stamp: 0 }), "5m ago");
     assert.equal(render({ nowMs: 7200000, stamp: 0 }), "2h ago");

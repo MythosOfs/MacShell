@@ -53,7 +53,10 @@ PanelWindow {
             // copy / caps / input / micmute: a smaller capsule sized to its label, concentric padding (glyph inset = vertical inset)
             readonly property bool copy: !OsdKinds.isLevel(barRef.osdKind)
             width: copy ? copyRow.implicitWidth + 2 * 16 + 4 : 256; height: copy ? 48 : 67
-            x: osdRoot.width - width - 22
+            // notifications and the right-aligned panels use the same corner: the capsule stands to their left while one is up
+            property real aside: uiRef.toastsShown || ["notif", "cc", "cal"].indexOf(uiRef.pop) >= 0 ? 380 * Math.max(1, barRef.barPopupScale) : 0
+            Behavior on aside { enabled: levelOsd.visible; NumberAnimation { duration: 200; easing.type: Easing.OutCubic } }
+            x: Math.max(8, osdRoot.width - width - 22 - aside)
             y: barRef.barH + 14
             visible: uiRef.toastScreen && opacity > 0
             opacity: barRef.osdVisible ? 1 : 0

@@ -288,7 +288,7 @@ Column {
             SettingsControls.SSwitch {
                 t: pal
                 checked: root.bar ? root.bar.weekStartsMonday : false
-                onToggled: v => { if (root.bar) root.bar.weekStartsMonday = v; }
+                onToggled: v => { if (root.bar) root.bar.weekStart = v ? "mon" : "sun"; }
             }
         }
     }

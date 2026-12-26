@@ -995,7 +995,7 @@ Scope {
         barCtx.barHeight = 28; barCtx.barGlass = true; barCtx.glassRim = 0.45; barCtx.glassGrain = 0.015; barCtx.glassLiquid = 1.0; barCtx.glassDebug = false;
         barCtx.language = "auto";
         barCtx.showCpu = true; barCtx.showRam = true; barCtx.showGpu = true; barCtx.showDisk = false; barCtx.showTemp = false; barCtx.showNet = false;
-        barCtx.reduceMotion = false; barCtx.reduceTransparency = false; barCtx.showBorders = false; barCtx.increaseContrast = false; barCtx.weekStartsMonday = false;
+        barCtx.reduceMotion = false; barCtx.reduceTransparency = false; barCtx.showBorders = false; barCtx.increaseContrast = false; barCtx.weekStart = "auto";
         barCtx.terminal = "kitty"; barCtx.launcher = ""; barCtx.filesCmd = "xdg-open \"$HOME\"";
         barCtx.clipboardCmd = "cliphist list | (fuzzel --dmenu || wofi --dmenu || rofi -dmenu) | cliphist decode | wl-copy";
         barCtx.appUsage = ({}); barCtx.clipHistory = true; barCtx.clipAutoPaste = true; barCtx.emojiRecent = [];
