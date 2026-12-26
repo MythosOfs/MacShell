@@ -305,8 +305,9 @@ Loader {
                 spacing: 8
                 // a 6-second look at the lock screen (no real lock) with the settings above
                 SettingsControls.SButton {
-                    t: pal; text: I18n.tr("Preview")
+                    t: pal; text: I18n.tr("Preview"); enabled: !!root.bar
                     onClicked: {
+                        if (!root.bar) return;
                         var b = root.bar;
                         var cfg = JSON.stringify({ f: b.lockClockFont, w: b.lockClockWeight, m: b.lockClockMaterial, i: b.lockClockIntensity, c: b.lockClockTint, d: b.lockClockDate, s: b.lockClockScope });
                         Quickshell.execDetached(["sh", "-c", "MACLOCK_PREVIEW=1 MACLOCK_CLOCK=\"$1\" timeout 6 qs -c MacLock >/dev/null 2>&1", "sh", cfg]);

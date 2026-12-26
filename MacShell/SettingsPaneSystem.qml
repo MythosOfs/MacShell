@@ -16,6 +16,18 @@ Loader {
     readonly property var root: ctx ? ctx.dock : null
     readonly property var pal: ctx ? ctx.settingsPal : null
     sourceComponent: ({ storage: paneStorage, sysupdate: paneSysUpdate, datetime: paneDateTime, loginitems: paneLoginItems, sharing: paneSharing, accessibility: paneAccessibility, privacy: panePrivacy, printers: panePrinters, apps: paneApps, about: paneAbout })[paneId]
+    function _lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
+    function _lum(c) { return 0.2126 * _lin(c.r) + 0.7152 * _lin(c.g) + 0.0722 * _lin(c.b); }
+    function _ratio(a, b) { var la = _lum(a), lb = _lum(b); return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); }
+    function contrastOn(c) { return _lum(c) > 0.35 ? "#000000" : "#FFFFFF"; }
+    function accentOnCard(c, bg) {
+        if (_ratio(c, bg) >= 4.5) return c;
+        for (var f = 2; f <= 5; f += 0.5) {
+            var d = Qt.darker(c, f);
+            if (_ratio(d, bg) >= 4.5) return d;
+        }
+        return _lum(bg) > 0.35 ? "#000000" : "#FFFFFF";
+    }
 
     // ── Applications ──
     Component {
@@ -981,7 +993,15 @@ Loader {
                             font.family: root.fontForWeight(Font.Normal, pal.fam)
                             font.pixelSize: 12
                             text: root.bar ? root.bar.iphoneMirroringName : ""
-                            onEditingFinished: { if (root.bar && root.bar.iphoneMirroringName !== text.trim()) root.bar.iphoneMirroringName = text.trim(); }
+                            function sync() { text = Qt.binding(function () { return root.bar ? root.bar.iphoneMirroringName : ""; }); }
+                            onEditingFinished: {
+                                if (root.bar && root.bar.iphoneMirroringName !== text.trim()) root.bar.iphoneMirroringName = text.trim();
+                                mirrorName.sync();
+                            }
+                            Connections {
+                                target: root ? root.bar : null
+                                function onIphoneMirroringNameChanged() { mirrorName.sync(); }
+                            }
                         }
                         Text {
                             visible: mirrorName.text === "" && !mirrorName.activeFocus
@@ -1303,7 +1323,7 @@ Loader {
                             anchors.right: parent.right; anchors.rightMargin: 14; anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
                             text: "@" + cr.modelData.gh
-                            color: pal.accent; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
+                            color: accentOnCard(pal.accent, pal.card); font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                             font.underline: crMa.containsMouse
                             MouseArea { id: crMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor; onClicked: Quickshell.execDetached(["xdg-open", "https://github.com/" + cr.modelData.gh]) }
                         }
@@ -1358,7 +1378,7 @@ Loader {
                         color: careMa.pressed ? Qt.darker(pal.accent, 1.15) : pal.accent
                         scale: careMa.pressed ? 0.96 : 1
                         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutQuint } }
-                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Add AppleCare+"); color: "white"; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Add AppleCare+"); color: contrastOn(pal.accent); font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
                         MouseArea { id: careMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor }
                     }
                 }

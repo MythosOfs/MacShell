@@ -245,16 +245,22 @@ Column {
             }
         }
         SettingsControls.SRow {
+            id: cityRow
             t: pal
             visible: wgPane.wdg && wgPane.wdg.locMode === "city"
             title: I18n.tr("City")
             subtitle: I18n.tr("For example: Riyadh, Dubai, London")
+            onVisibleChanged: if (!visible) {
+                cityInput.sync();
+                if (cityInput.activeFocus && pal && pal.frame) pal.frame.forceActiveFocus();
+            }
             Rectangle {
                 width: 210; height: 26; radius: 6
                 color: pal.ctrl
                 border.width: 1
                 border.color: pal.cardBorder
                 TextInput {
+                    id: cityInput
                     anchors.fill: parent
                     anchors.leftMargin: 8; anchors.rightMargin: 8
                     verticalAlignment: TextInput.AlignVCenter
@@ -265,7 +271,16 @@ Column {
                     font.family: root.fontForWeight(Font.Normal, pal.fam)
                     font.pixelSize: 12
                     text: wgPane.wdg ? wgPane.wdg.cityName : ""
-                    onEditingFinished: { if (wgPane.wdg) wgPane.wdg.cityName = text; }
+                    function sync() { text = Qt.binding(function () { return wgPane.wdg ? wgPane.wdg.cityName : ""; }); }
+                    onEditingFinished: {
+                        if (!cityRow.visible) { cityInput.sync(); return; }
+                        if (wgPane.wdg && wgPane.wdg.cityName !== text) wgPane.wdg.cityName = text;
+                        cityInput.sync();
+                    }
+                    Connections {
+                        target: wgPane.wdg
+                        function onCityNameChanged() { cityInput.sync(); }
+                    }
                 }
             }
         }

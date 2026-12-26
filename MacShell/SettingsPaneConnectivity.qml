@@ -30,6 +30,16 @@ Loader {
                 joinSsid = "";
                 root.bar.connectWifi(ssid, password);
             }
+            function cancelJoin() {
+                joinSsid = "";
+                if (pal && pal.frame) pal.frame.forceActiveFocus();
+            }
+            Connections {
+                target: root ? root.bar : null
+                function onWifiOnChanged() {
+                    if (wifiPane.joinSsid !== "" && (!root || !root.bar || !root.bar.wifiOn)) wifiPane.cancelJoin();
+                }
+            }
             Component.onCompleted: { if (root.bar) { root.bar.wifiError = ""; root.bar.scanWifi(); } ethProc.running = true; }
             Timer { interval: 4000; repeat: true; running: prefsWindow.visible && prefsWindow.panes[prefsWindow.cur].id === "wifi"; onTriggered: if (!ethProc.running) ethProc.running = true }
             Process {
@@ -97,7 +107,7 @@ Loader {
                                     font.pixelSize: 12
                                     onVisibleChanged: { clear(); if (visible) forceActiveFocus(); }
                                     onAccepted: if (text !== "") wifiPane.join(netRow.modelData.ssid, text)
-                                    Keys.onEscapePressed: ev => { wifiPane.joinSsid = ""; pal.frame.forceActiveFocus(); ev.accepted = true; }
+                                    Keys.onEscapePressed: ev => { wifiPane.cancelJoin(); ev.accepted = true; }
                                 }
                                 Text {
                                     visible: pwInput.text === ""
@@ -108,7 +118,7 @@ Loader {
                                     font: pwInput.font
                                 }
                             }
-                            SettingsControls.SButton { visible: netRow.joining; t: pal; text: I18n.tr("Cancel"); onClicked: { wifiPane.joinSsid = ""; pal.frame.forceActiveFocus(); } }
+                            SettingsControls.SButton { visible: netRow.joining; t: pal; text: I18n.tr("Cancel"); onClicked: wifiPane.cancelJoin() }
                             SettingsControls.SButton { visible: netRow.joining; t: pal; text: I18n.tr("Join"); opacity: pwInput.text !== "" ? 1 : 0.45; onClicked: if (pwInput.text !== "") wifiPane.join(netRow.modelData.ssid, pwInput.text) }
                             SettingsControls.SButton {
                                 visible: !netRow.joining
