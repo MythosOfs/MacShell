@@ -145,13 +145,14 @@ Item {
     FileView { id: notesFile; path: root.cfgDir + "/notes.md"; watchChanges: true; printErrors: false
                onFileChanged: { if (!notesCool.running) root.reloadNotes(); }
                onLoaded: root._reloadingNotes = false
-               onLoadFailed: function(error) { root._reloadingNotes = false; if (error === FileViewError.FileNotFound) Qt.callLater(root.wantSeed, true); }
+               // two functions on purpose: callLater merges two calls of the same one, and a fresh setup needs both seeds
+               onLoadFailed: function(error) { root._reloadingNotes = false; if (error === FileViewError.FileNotFound) Qt.callLater(function () { root.wantSeed(true); }); }
                onSaved: { root._writingNotes = false; notesCool.restart(); if (root._seedingNotes) { root._seedingNotes = false; root._notesSeeded = true; } Qt.callLater(root.reloadNotes); }
                onSaveFailed: { root._writingNotes = false; root._seedingNotes = false; } }
     FileView { id: remFile; path: root.cfgDir + "/reminders.md"; atomicWrites: true; blockWrites: true; watchChanges: true; printErrors: false
                onFileChanged: { if (!remCool.running) root.reloadRem(); }
                onLoaded: { root._reloadingRem = false; root.flushRem(); }
-               onLoadFailed: function(error) { root._reloadingRem = false; if (error === FileViewError.FileNotFound) Qt.callLater(root.wantSeed, false); root.flushRem(); }
+               onLoadFailed: function(error) { root._reloadingRem = false; if (error === FileViewError.FileNotFound) Qt.callLater(function () { root.wantSeed(false); }); root.flushRem(); }
                onSaved: {
                    root._writingRem = false; remCool.restart();
                    if (root._seedingRem) { root._seedingRem = false; root._remSeeded = true; }

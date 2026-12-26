@@ -109,7 +109,7 @@ esac
 """
 
 
-def run_shell(js: str, widgets=(), covered="{}", gaming=False, dark=True, timeout: int = 40, zone="Europe/Berlin") -> dict:
+def run_shell(js: str, widgets=(), covered="{}", gaming=False, dark=True, timeout: int = 40, zone="Europe/Berlin", reminders=None) -> dict:
     """Run the harness; returns what `js` put into `out`, plus the logged requests as `curl`."""
     qs = shutil.which("qs")
     if not qs:
@@ -127,6 +127,8 @@ def run_shell(js: str, widgets=(), covered="{}", gaming=False, dark=True, timeou
         (t / "home/.config/macwidgets/settings.json").write_text(json.dumps({"widgets": [
             {"id": f"w{i}", "type": ty, "style": "normal", "size": "small", "screen": scr, "x": 30 + 200 * i, "y": 60}
             for i, (ty, scr) in enumerate(widgets)]}))
+        if reminders:
+            (t / "home/.config/macwidgets/reminders.md").write_text(reminders)
         (t / "screens.json").write_text(json.dumps({"screens": [
             {"name": n, "x": x, "y": 0, "width": 1920, "height": 1080, "logicalDpi": 96, "logicalBaseDpi": 96, "dpr": 1}
             for n, x in (("DP-1", 0), ("DP-2", 1920))]}))
@@ -226,6 +228,15 @@ class NetworkPolls(unittest.TestCase):
         self.assertEqual((r["covered"], r["uncovered"]), (0, 1))
 
 
+class FirstRun(unittest.TestCase):
+    def test_notes_and_reminders_both_get_their_examples(self):
+        r = run_shell("""after(2500, function () {
+                          out.notes = mw.extra.notesText.length; out.reminders = mw.extra.reminders.length; done();
+                      });""", [("notes", "DP-1"), ("reminders", "DP-1")])
+        self.assertGreater(r["notes"], 0)
+        self.assertEqual(r["reminders"], 3)
+
+
 class LightCards(unittest.TestCase):
     def test_text_is_readable_on_light_and_dark_cards(self):
         r = run_shell("""
@@ -236,7 +247,7 @@ class LightCards(unittest.TestCase):
                                   stopwatch: c("alarms", /^Stopwatch$/, "large"), stocks: c("stocks", /^\\+100/) };
                 });
                 done();
-            });""", [("stocks", "DP-1")])
+            });""", [("stocks", "DP-1")], reminders="# Reminders\n- [ ] Call mum\n")
         for what, ratio in r["light"].items():
             self.assertGreaterEqual(ratio, 4.5, f"light card: {what} {r['light']}")
         for what, ratio in r["dark"].items():
