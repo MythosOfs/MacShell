@@ -10,6 +10,9 @@
   B8 Settings -> Storage bar covers the whole used space, not only the listed folders
   B9 Settings -> Battery hides the charge level on a computer without a battery
   B10 Notification Center: a long app name ends before the time stamp
+  B11 Dock stays magnified under a resting pointer after the first click on a folder
+  B12 Dock folder list tells file types apart and says when the folder is empty
+  B13 Live transcription follows the system language and keeps the Stop button readable in light mode
   python3 -I tests/e2e_dogfood_fixes.py --out <dir> [--src <MacShell dir>]
 """
 from __future__ import annotations
@@ -352,6 +355,19 @@ def b3_cc_edit_suggested_tiles(ctx, sc):
         {"clearance_px": clearance_px, "panel_height": ey1 - ey0},
     )
 
+    # The whole search capsule takes the click, not only the line of text in it
+    results = (ex0 + 8, ey1 - 172, ex1 - ex0 - 16, 130)
+    before = np.asarray(ctx.grab(results), dtype=np.int16)
+    ctx.inp.click(ex0 + 30, ey1 - 191 + 12)
+    ctx.inp.type("zzz", 40)
+    time.sleep(0.6)
+    sc.shot("b3-cc-edit-search", crop_box)
+    changed = float((np.abs(np.asarray(ctx.grab(results), dtype=np.int16) - before).max(axis=2) > 30).mean())
+    sc.check("A click on the edge of the search field focuses it instead of closing the panel",
+             ctx.menu_open() and changed > 0.1, {"open": ctx.menu_open(), "changed": changed})
+    ctx.inp.key("Escape")
+    time.sleep(0.3)
+
     ctx.inp.key("Escape")
     time.sleep(0.3)
     if ctx.menu_open():
@@ -657,6 +673,154 @@ def b10_notification_time(ctx, sc):
     time.sleep(0.4)
 
 
+def b11_dock_magnified_after_click(ctx, sc):
+    import numpy as np
+
+    move_fakewins_to_ws(ctx, "2")
+    # Dock icons beside the folder; the opened fan does not cover them
+    strip = (1380, 1366, 230, 70)
+    ctx.move_neutral()
+    time.sleep(0.8)
+    rest = np.asarray(ctx.grab(strip), dtype=np.int16)
+    ctx.inp.move(FOLDER_BOTTOM[0] - 3, FOLDER_BOTTOM[1])
+    time.sleep(0.1)
+    ctx.inp.move(*FOLDER_BOTTOM)
+    time.sleep(0.8)
+    hover = np.asarray(ctx.grab(strip), dtype=np.int16)
+    ctx.inp.click(*FOLDER_BOTTOM)
+    time.sleep(1.0)
+    sc.shot("b11-first-click", (1380, 880, 430, 560))
+    clicked = np.asarray(ctx.grab(strip), dtype=np.int16)
+    diff = {n: round(float(np.abs(a - b).mean()), 2)
+            for n, a, b in (("hover_rest", hover, rest), ("click_hover", clicked, hover))}
+    sc.info["strip_diff"] = diff
+    sc.check("Hovering the folder magnifies the Dock", diff["hover_rest"] > 3, diff)
+    sc.check("The Dock keeps its magnification after the first click",
+             diff["click_hover"] < diff["hover_rest"] * 0.3, diff)
+    ctx.inp.move(1000, 600)
+    time.sleep(0.8)
+    left = round(float(np.abs(np.asarray(ctx.grab(strip), dtype=np.int16) - rest).mean()), 2)
+    sc.check("The Dock shrinks again when the pointer leaves it with the folder open", left < diff["hover_rest"] * 0.3, left)
+    ctx.inp.key("Escape")
+    ctx.move_neutral()
+    time.sleep(0.6)
+
+
+def b12_stack_types_and_empty(ctx, sc):
+    import numpy as np
+
+    downloads = Path(os.environ["HOME"]) / "Downloads"
+    downloads.rename(downloads.with_name("Downloads-full"))
+    downloads.mkdir()
+    names = ("notes.txt", "report.pdf", "song.mp3")
+    for idx, name in enumerate(names):
+        (downloads / name).write_text("x")
+        os.utime(downloads / name, (1_700_000_010 + idx, 1_700_000_010 + idx))
+    set_folder_view_bottom(ctx, "list")
+
+    def open_list(name):
+        """The list below its header row, as an array."""
+        area = (1480, 1000, 400, 365)
+        ctx.move_neutral()
+        time.sleep(0.6)
+        before = np.asarray(ctx.grab(area), dtype=np.int16)
+        ctx.inp.click(*FOLDER_BOTTOM)
+        time.sleep(1.1)
+        after = np.asarray(ctx.grab(area), dtype=np.int16)
+        sc.shot(name, (1480, 1000, 400, 440))
+        ctx.inp.key("Escape")
+        time.sleep(0.4)
+        ys, xs = np.nonzero(np.abs(after - before).max(axis=2) > 22)
+        if len(xs) < 2000:
+            return None
+        return after[int(ys.min()) + 34:, int(xs.min()):int(xs.max()) + 1]
+
+    rows = open_list("b12-list-types")
+    sc.check("The folder list opens", rows is not None)
+    if rows is not None:
+        icons = [rows[5 + 30 * i:23 + 30 * i, 17:35] for i in range(len(names))]
+        delta = [round(float(np.abs(icons[a] - icons[b]).mean()), 1) for a, b in ((0, 1), (1, 2), (0, 2))]
+        sc.info["icon_delta"] = delta
+        sc.check("Text, PDF and audio files have different icons", min(delta) > 5, delta)
+
+    for name in names:
+        (downloads / name).unlink()
+    body = open_list("b12-list-empty")
+    ink = 0
+    if body is not None:
+        line = body[4:52, 40:-40].max(axis=2)
+        # text on the dark panel; without the text the panel ends here and the Dock shows through
+        ink = int((line > 100).sum()) if (line < 70).mean() > 0.7 else 0
+    sc.info["empty_text_ink_px"] = ink
+    sc.check("An empty folder says so", ink > 120, ink)
+    set_folder_view_bottom(ctx, "fan")
+    ctx.move_neutral()
+    time.sleep(0.6)
+    area = (1480, 1200, 400, 130)
+    before = np.asarray(ctx.grab(area), dtype=np.int16)
+    ctx.inp.click(*FOLDER_BOTTOM)
+    time.sleep(1.1)
+    sc.shot("b12-fan-empty", (1480, 1000, 400, 440))
+    pill = np.abs(np.asarray(ctx.grab(area), dtype=np.int16) - before).max(axis=2) > 40
+    width = int((pill.sum(axis=0) > 8).sum())
+    # the folder name alone needs about 90 px
+    sc.check("The fan of an empty folder says so too", width > 120, width)
+    ctx.inp.key("Escape")
+    time.sleep(0.4)
+    move_fakewins_to_ws(ctx, "1")
+
+
+FAKE_TRANSCRIBER = """import json, sys
+STATE = {"state": "recording", "transcript": "", "summary": "", "file": "", "seconds": 73,
+         "running": True, "available": True, "summaryAvailable": True}
+if sys.argv[1:2] == ["client"]:
+    print(json.dumps({"type": "ready"}), flush=True)
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if msg.get("cmd") != "subscribe":
+            print(json.dumps({**STATE, "type": "done", "id": msg.get("id"), "ok": True}), flush=True)
+else:
+    print(json.dumps({**STATE, "ok": True}))
+"""
+
+
+def b13_transcribe_language_and_contrast(ctx, sc):
+    import numpy as np
+
+    cfg_file("quickshell/MacShell/assets/live-transcribe.py").write_text(FAKE_TRANSCRIBER)
+    set_theme(ctx, "light")
+
+    def stop_button(lang):
+        """Cut-out of the red main button."""
+        ctx.stop_shell()
+        ctx.start_shell({"LANG": lang, "LC_ALL": lang})
+        time.sleep(1.5)
+        ctx.ipc("transcribe", "open")
+        time.sleep(1.5)
+        area = (SW - 640, 0, 640, 560)
+        sc.shot(f"b13-{lang[:2]}", area)
+        img = np.asarray(ctx.grab(area), dtype=np.int16)
+        ctx.inp.key("Escape")
+        time.sleep(0.5)
+        red = (img[..., 0] > 200) & (img[..., 1] < 120) & (img[..., 2] < 120)
+        rows = np.flatnonzero(red.sum(axis=1) > 40)
+        if not len(rows):
+            return None
+        red[:rows[0]] = red[rows[-1] + 1:] = False
+        cols = np.flatnonzero(red.any(axis=0))
+        return img[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1]
+
+    english, german = stop_button("en_US.UTF-8"), stop_button("de_DE.UTF-8")
+    sc.check("The recording shows a red main button", english is not None and german is not None)
+    if english is None or german is None:
+        return
+    dark = int((english.max(axis=2) < 80).sum())
+    sc.check("Symbol and label on the red button are white in light mode", dark == 0, dark)
+    same = english.shape == german.shape and int((np.abs(english - german).max(axis=2) > 80).sum()) < 20
+    sc.check("The button label follows the system language", not same,
+             {"en": english.shape, "de": german.shape})
+
+
 e2e.prepare = prepare
 e2e.PARTS = {}
 e2e.SCENARIOS = [
@@ -670,8 +834,11 @@ e2e.SCENARIOS = [
     ("B8", "Settings Storage bar covers the used space", b8_storage_bar),
     ("B9", "Settings Battery without a battery", b9_battery_absent),
     ("B10", "Notification Center long app name and time stamp", b10_notification_time),
+    ("B11", "Dock magnification after the first folder click", b11_dock_magnified_after_click),
+    ("B12", "Dock folder list file types and empty folder", b12_stack_types_and_empty),
+    ("B13", "Live transcription language and light mode contrast", b13_transcribe_language_and_contrast),
 ]
-e2e.SHARDS = [["B1", "B2", "B3", "B4", "B5"], ["B6", "B7", "B8", "B9"], ["B10"]]
+e2e.SHARDS = [["B1", "B2", "B3", "B4", "B5"], ["B6", "B7", "B8", "B9"], ["B10"], ["B11", "B12", "B13"]]
 
 if __name__ == "__main__":
     sys.exit(e2e.main())

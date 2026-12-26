@@ -1465,10 +1465,14 @@ Scope {
             property bool popupRoom: false
             onPopupOpenChanged: {
                 if (popupOpen) { popupRoom = true; popupLeave.stop(); }
-                else if (!hh.hovered) popupLeave.restart();
+                else {
+                    ui.hoverHeld = false;
+                    if (!hh.hovered) popupLeave.restart();
+                }
             }
             Timer { id: popupLeave; interval: 350; onTriggered: if (!win.popupOpen && !hh.hovered) win.popupRoom = false }
             readonly property int effDepth: (popupOpen || popupRoom) ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
+            onEffDepthChanged: if (popupOpen) ui.grownMs = Date.now()
             implicitWidth: root.isVertical ? effDepth : modelData.width
             implicitHeight: root.isVertical ? Math.max(100, modelData.height - root.marginTopOf(win)) : effDepth
             color: "transparent"
@@ -1503,6 +1507,8 @@ Scope {
                 MouseArea {
                     anchors.fill: parent
                     acceptedButtons: Qt.AllButtons
+                    hoverEnabled: true
+                    onEntered: ui.hoverHeld = false
                     onPressed: {
                         ui.closeMenu();
                         if (ui.stackOpen) root.closeFolderStack();
@@ -1688,7 +1694,7 @@ Scope {
                 property real my: 0
                 property real rawMy: 0
                 FrameAnimation {
-                    readonly property bool moveX: ui.mx !== ui.rawMx && (!ui.menuOpen || hh.point.position.y > ui.activeTop)
+                    readonly property bool moveX: ui.mx !== ui.rawMx && (!ui.menuOpen || ui.height - ui.edgeDist > ui.activeTop)
                     running: hh.hovered && !ui.dragging && (moveX || ui.my !== ui.rawMy)
                     onTriggered: {
                         if (moveX) ui.mx = ui.rawMx;
@@ -2021,10 +2027,16 @@ Scope {
                 readonly property real refTop: (height - root.totalW0) / 2
                 readonly property real activeTop: height - root.margin - root.bgHeight
                                                   - root.iconSize * (root.effMag - 1) - 12
-                readonly property bool active: dragging || (hh.hovered && !tucked && (root.isVertical
-                                                  ? (root.dockPosition === "left" ? hh.point.position.x < root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16
-                                                                                  : hh.point.position.x > width - (root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16))
-                                                  : (hh.point.position.y > activeTop || (menuOpen && hh.point.position.y > menu.y))))
+                // Pointer distance to the Dock's screen edge. A popup grows the surface away from that edge without a new pointer
+                // event, so the last surface position is off by the growth while this distance still holds.
+                property real edgeDist: 0
+                // Growing the surface for a popup makes the compositor send a leave although the pointer rests on the Dock.
+                // The hover is held until the next pointer event, the popup closes or the pointer shows up beside the Dock.
+                property real grownMs: 0
+                property bool hoverHeld: false
+                readonly property bool active: dragging || ((hh.hovered || hoverHeld) && !tucked && (root.isVertical
+                                                  ? edgeDist < root.margin + root.bgHeight + root.iconSize * (root.effMag - 1) + 16
+                                                  : (height - edgeDist > activeTop || (menuOpen && height - edgeDist > menu.y))))
                 property real strength: active ? 1 : 0
                 Behavior on strength { NumberAnimation { duration: 140; easing.type: Easing.OutCubic } }
 
@@ -2049,7 +2061,10 @@ Scope {
                     id: hh
                     onPointChanged: {
                         ui.lastHoverMs = Date.now();
-                        if (!hovered || ui.dragging) return;
+                        if (!hovered) return;
+                        ui.edgeDist = root.dockPosition === "left" ? point.position.x
+                                    : (root.dockPosition === "right" ? ui.width - point.position.x : ui.height - point.position.y);
+                        if (ui.dragging) return;
                         ui.pokeGlass();
                         if (!ui.revealed) { hideTimer.stop(); ui.revealed = true; }     // the pointer is really inside: keep the Dock open
                         ui.rawMx = point.position.x;
@@ -2059,6 +2074,7 @@ Scope {
                     onHoveredChanged: {
                         ui.lastHoverMs = Date.now();
                         ui.pokeGlass();
+                        ui.hoverHeld = !hovered && win.popupOpen && Date.now() - ui.grownMs < 250;
                         if (hovered) { hideTimer.stop(); ui.revealed = true; }
                         else hideTimer.restart();
                     }

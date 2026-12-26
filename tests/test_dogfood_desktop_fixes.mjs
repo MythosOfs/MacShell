@@ -167,7 +167,7 @@ test("Dock stack popover mirrors Fan geometry for Left Dock, themes Light pills,
 
     assert.match(stack, /readonly property bool isLeft:\s*app\.dockPosition === "left"/);
     assert.match(stack, /transformOrigin:\s*stackPop\.isLeft \? Item\.Left : Item\.Right/);
-    assert.match(stack, /slRow\.modelData\.isImage \? FileUrl\.fromPath\(slRow\.modelData\.path\)/);
+    assert.match(stack, /source: slRow\.modelData\.isImage \? FileUrl\.fromPath\(slRow\.modelData\.path\)/);
     assert.match(stack, /anchors\.right:\s*listOpenTxt\.left/);
     assert.match(stack, /anchors\.right:\s*gridOpenTxt\.left/);
 

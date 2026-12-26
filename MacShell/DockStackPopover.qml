@@ -18,6 +18,20 @@ Item {
                         // only from a trusted location or after the user confirms it, like the Desktop does
                         readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
                         function openPath(p) { Quickshell.execDetached(["bash", openPathScript, p]); app.closeFolderStack(); }
+                        readonly property var typeIcons: ({
+                            "application-pdf": ["pdf"], "package-x-generic": ["zip", "gz", "tgz", "xz", "zst", "bz2", "7z", "rar", "tar", "deb", "rpm"],
+                            "audio-x-generic": ["mp3", "flac", "ogg", "opus", "m4a", "wav", "aac"], "video-x-generic": ["mp4", "mkv", "webm", "mov", "avi", "m4v"],
+                            "x-office-document": ["doc", "docx", "odt", "rtf"], "x-office-spreadsheet": ["xls", "xlsx", "ods", "csv"],
+                            "x-office-presentation": ["ppt", "pptx", "odp"], "text-html": ["html", "htm"], "application-x-cd-image": ["iso", "img"],
+                            "text-x-script": ["sh", "py", "js", "rb", "pl"], "application-x-executable": ["appimage", "run", "exe"]
+                        })
+                        function iconName(item) {
+                            if (item.isDir) return "folder";
+                            for (var name in typeIcons)
+                                if (typeIcons[name].indexOf(item.ext) >= 0) return name;
+                            return "text-x-generic";
+                        }
+                        readonly property bool empty: !app.stackLoading && app.stackItems.length === 0
                         // entries of the folder that this view does not show
                         readonly property int moreCount: Math.max(0, app.stackTotal - Math.min(app.stackItems.length, isFan ? 8 : (isGrid ? 24 : app.stackItems.length)))
                         readonly property string moreText: I18n.tr("%1 more in Files \u2197").arg(moreCount)
@@ -43,6 +57,7 @@ Item {
                                 delegate: Item {
                                     id: fanItem
                                     required property var modelData
+                                    readonly property string iconName: stackPop.iconName(modelData)
                                     required property int index
                                     readonly property var tf: fanItemTransform(index, Math.min(8, app.stackItems.length))
                                     width: stackPop.width - 12
@@ -79,8 +94,7 @@ Item {
                                         border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
                                         Image {
                                             anchors.centerIn: parent; width: 32; height: 32
-                                            source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path)
-                                                    : (fanItem.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
+                                            source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path) : Quickshell.iconPath(String(fanItem.iconName).replace(/[^A-Za-z0-9_-]/g, "_"), "text-x-generic")
                                             sourceSize: Qt.size(64, 64); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                         }
                                     }
@@ -99,7 +113,7 @@ Item {
                                 Text {
                                     id: fanOpenTxt; anchors.centerIn: parent
                                     textFormat: Text.PlainText
-                                    text: stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
+                                    text: stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.empty ? I18n.tr("This folder is empty") : (stackPop.folder ? stackPop.folder.name : "")) + " \u2197"
                                     color: (fanOpenMa.containsMouse || app.darkMode) ? "#FFFFFF" : "#1D1D1F"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
                                 }
                                 MouseArea {
@@ -141,6 +155,15 @@ Item {
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); } }
                                     }
                                 }
+                                Text {
+                                    visible: stackPop.empty
+                                    width: parent.width; height: 56
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: I18n.tr("This folder is empty")
+                                    color: app.darkMode ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
+                                    font.family: app.fontForWeight(Font.Normal, app.fontFamily); font.pixelSize: 12
+                                }
                                 Flickable {
                                     width: parent.width; height: Math.min(280, sgGrid.implicitHeight)
                                     contentHeight: sgGrid.implicitHeight; clip: true
@@ -150,16 +173,17 @@ Item {
                                             model: stackPop.isGrid ? app.stackItems.slice(0, 24) : []
                                             delegate: Rectangle {
                                                 id: sgCell; required property var modelData
+                                                readonly property string iconName: stackPop.iconName(modelData)
                                                 width: Math.floor((sgGrid.width - 24) / 4); height: 76; radius: 10
                                                 color: sgMa.containsMouse ? Qt.rgba(app.accent.r, app.accent.g, app.accent.b, 0.25) : "transparent"
                                                 Image {
                                                     anchors.horizontalCenter: parent.horizontalCenter; y: 8; width: 38; height: 38
-                                                    source: sgCell.modelData.isImage ? FileUrl.fromPath(sgCell.modelData.path)
-                                                            : (sgCell.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
+                                                    source: sgCell.modelData.isImage ? FileUrl.fromPath(sgCell.modelData.path) : Quickshell.iconPath(String(sgCell.iconName).replace(/[^A-Za-z0-9_-]/g, "_"), "text-x-generic")
                                                     sourceSize: Qt.size(76, 76); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                                 }
                                                 Text {
                                                     x: 4; y: 50; width: parent.width - 8; horizontalAlignment: Text.AlignHCenter; elide: Text.ElideRight
+                                                    wrapMode: Text.Wrap; maximumLineCount: 2
                                                     textFormat: Text.PlainText
                                                     text: sgCell.modelData.name
                                                     color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
@@ -199,6 +223,15 @@ Item {
                                         MouseArea { anchors.fill: parent; cursorShape: Qt.PointingHandCursor; onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); } }
                                     }
                                 }
+                                Text {
+                                    visible: stackPop.empty
+                                    width: parent.width; height: 56
+                                    horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter
+                                    textFormat: Text.PlainText
+                                    text: I18n.tr("This folder is empty")
+                                    color: app.darkMode ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
+                                    font.family: app.fontForWeight(Font.Normal, app.fontFamily); font.pixelSize: 12
+                                }
                                 Flickable {
                                     width: parent.width; height: Math.min(280, slCol.implicitHeight)
                                     contentHeight: slCol.implicitHeight; clip: true
@@ -208,12 +241,12 @@ Item {
                                             model: (!stackPop.isFan && !stackPop.isGrid) ? app.stackItems : []
                                             delegate: Rectangle {
                                                 id: slRow; required property var modelData
+                                                readonly property string iconName: stackPop.iconName(modelData)
                                                 width: slCol.width; height: 28; radius: 7
                                                 color: slMa.containsMouse ? app.accent : "transparent"
                                                 Image {
                                                     x: 7; anchors.verticalCenter: parent.verticalCenter; width: 18; height: 18
-                                                    source: slRow.modelData.isImage ? FileUrl.fromPath(slRow.modelData.path)
-                                                            : (slRow.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
+                                                    source: slRow.modelData.isImage ? FileUrl.fromPath(slRow.modelData.path) : Quickshell.iconPath(String(slRow.iconName).replace(/[^A-Za-z0-9_-]/g, "_"), "text-x-generic")
                                                     sourceSize: Qt.size(36, 36); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                                 }
                                                 Text {

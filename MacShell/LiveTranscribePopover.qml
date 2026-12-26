@@ -1,4 +1,5 @@
 import QtQuick
+import "shared/I18n.js" as I18n
 
 Item {
     id: txPop
@@ -29,10 +30,10 @@ Item {
     readonly property bool recording: !!barRef && barRef.txState === "recording"
     readonly property bool busy: !!barRef && (barRef.txState === "transcribing" || barRef.txState === "summarizing")
     readonly property string statusText: !barRef ? ""
-        : barRef.txState === "recording" ? "Recording"
-        : barRef.txState === "transcribing" ? "Transcribing\u2026"
-        : barRef.txState === "summarizing" ? "Summarizing\u2026"
-        : String(barRef.txTranscript || "") !== "" ? "Ready" : "Idle"
+        : barRef.txState === "recording" ? I18n.tr("Recording")
+        : barRef.txState === "transcribing" ? I18n.tr("Transcribing\u2026")
+        : barRef.txState === "summarizing" ? I18n.tr("Summarizing\u2026")
+        : String(barRef.txTranscript || "") !== "" ? I18n.tr("Ready") : I18n.tr("Idle")
     readonly property color tint: recording ? "#FF453A" : "#5E5CE6"
     function clockText(secs) {
         var total = Math.max(0, Math.floor(secs || 0));
@@ -136,7 +137,7 @@ Item {
                 anchors.leftMargin: 9
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Live Transcription"
+                text: I18n.tr("Live Transcription")
                 color: txPop._pal.fg
                 font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 13
@@ -179,7 +180,7 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Source"
+                text: I18n.tr("Source")
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
@@ -201,7 +202,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
-                            text: modelData.label
+                            text: I18n.tr(modelData.label)
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
@@ -224,7 +225,7 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Mode"
+                text: I18n.tr("Mode")
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
@@ -246,7 +247,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
-                            text: modelData.label
+                            text: I18n.tr(modelData.label)
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
@@ -269,7 +270,7 @@ Item {
             Text {
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Language"
+                text: I18n.tr("Language")
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
@@ -291,7 +292,7 @@ Item {
                         Text {
                             anchors.centerIn: parent
                             textFormat: Text.PlainText
-                            text: modelData.label
+                            text: I18n.tr(modelData.label)
                             color: parent.active ? "white" : txPop._pal.fg
                             font.family: txPop._font(parent.active ? Font.DemiBold : Font.Normal)
                             font.pixelSize: 11
@@ -326,8 +327,8 @@ Item {
                 }
                 Text {
                     textFormat: Text.PlainText
-                    text: txPop.recording ? (barRef && barRef.txSource === "system" ? "Call monitor" : "Microphone")
-                                         : (barRef && String(barRef.txTranscript || "") !== "" ? "Transcript saved" : "Ready when you are")
+                    text: txPop.recording ? (barRef && barRef.txSource === "system" ? I18n.tr("System Audio") : I18n.tr("Microphone"))
+                                         : (barRef && String(barRef.txTranscript || "") !== "" ? I18n.tr("Transcript saved") : I18n.tr("Ready when you are"))
                     color: txPop._pal.fg2
                     font.family: txPop._font(Font.Normal)
                     font.pixelSize: 11
@@ -349,13 +350,13 @@ Item {
                     Rectangle {
                         width: 10; height: 10; radius: txPop.recording ? 2 : 5
                         anchors.verticalCenter: parent.verticalCenter
-                        color: txPop._pal.dark ? "white" : "#1D1D1F"
+                        color: txPop.recording || txPop._pal.dark ? "white" : "#1D1D1F"
                     }
                     Text {
                         anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
-                        text: txPop.recording ? "Stop" : "Record"
-                        color: txPop.recording ? "white" : (txPop._pal.dark ? "white" : "#1D1D1F")
+                        text: txPop.recording ? I18n.tr("Stop") : I18n.tr("Record")
+                        color: txPop.recording || txPop._pal.dark ? "white" : "#1D1D1F"
                         font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 12
                         font.weight: Font.DemiBold
@@ -403,8 +404,8 @@ Item {
                     width: parent.width
                     text: txPop.visible
                           ? (barRef && String(barRef.txTranscript || "") !== "" ? String(barRef.txTranscript || "")
-                             : (txPop.recording ? "Listening\u2026 live transcript will appear here."
-                             : (txPop.busy ? "Working\u2026" : "The transcript appears here after you stop recording.")))
+                             : (txPop.recording ? I18n.tr("Listening\u2026 live transcript will appear here.")
+                             : (txPop.busy ? I18n.tr("Working\u2026") : I18n.tr("The transcript appears here after you stop recording."))))
                           : ""
                     color: (barRef && String(barRef.txTranscript || "") !== "") ? txPop._pal.fg : txPop._pal.fg3
                     wrapMode: Text.Wrap
@@ -426,7 +427,7 @@ Item {
                 anchors.left: parent.left
                 anchors.verticalCenter: parent.verticalCenter
                 textFormat: Text.PlainText
-                text: "Summary"
+                text: I18n.tr("Summary")
                 color: txPop._pal.fg2
                 font.family: txPop._font(Font.DemiBold)
                 font.pixelSize: 11
@@ -446,7 +447,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
-                        text: (barRef && String(barRef.txSummary || "") !== "") ? "Regenerate" : "Summarize"
+                        text: (barRef && String(barRef.txSummary || "") !== "") ? I18n.tr("Regenerate") : I18n.tr("Summarize")
                         color: txPop._pal.fg
                         font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 11
@@ -469,7 +470,7 @@ Item {
                     Text {
                         anchors.centerIn: parent
                         textFormat: Text.PlainText
-                        text: "Copy"
+                        text: I18n.tr("Copy")
                         color: txPop._pal.fg
                         font.family: txPop._font(Font.DemiBold)
                         font.pixelSize: 11
@@ -510,7 +511,7 @@ Item {
             visible: !!barRef && String(barRef.txFile || "") !== ""
             width: parent.width
             textFormat: Text.PlainText
-            text: barRef ? ("Saved to " + String(barRef.txFile || "")) : ""
+            text: barRef ? I18n.tr("Saved to %1").arg(String(barRef.txFile || "")) : ""
             elide: Text.ElideMiddle
             color: txPop._pal.fg3
             font.family: txPop._font(Font.Normal)

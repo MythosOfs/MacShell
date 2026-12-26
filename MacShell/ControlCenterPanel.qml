@@ -1270,6 +1270,7 @@ Item {
                                 color: ccPalCtx.dark ? Qt.rgba(1, 1, 1, 0.10) : Qt.rgba(0, 0, 0, 0.06)
                                 border.width: ccQueryIn.activeFocus ? 1.5 : 0
                                 border.color: barCtx.accent
+                                MouseArea { anchors.fill: parent; cursorShape: Qt.IBeamCursor; onClicked: ccQueryIn.forceActiveFocus() }
                                 Glyph { id: ccSearchIco; x: 11; anchors.verticalCenter: parent.verticalCenter; width: 14; height: 14; kind: "search"; color: ccPalCtx.fg2 }
                                 TextInput {
                                     id: ccQueryIn
@@ -1422,8 +1423,9 @@ Item {
                                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 12
                                                 }
                                             }
-                                            opacity: barCtx.ccCanAdd(chip.modelData.id) ? 1 : 0.4
-                                            MouseArea { anchors.fill: parent; onClicked: barCtx.ccAdd(chip.modelData.id) }
+                                            clickable: barCtx.ccCanAdd(chip.modelData.id)
+                                            opacity: clickable ? 1 : 0.4
+                                            onClicked: barCtx.ccAdd(chip.modelData.id)
                                         }
                                     }
                                 }

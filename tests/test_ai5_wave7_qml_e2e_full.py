@@ -1411,6 +1411,8 @@ class FullSixFlowHeadlessQmlE2ETests(unittest.TestCase):
         test_path = str(bin_dir) + os.pathsep + os.pathsep.join(clean_path_parts)
 
         env = _clean_offscreen_env({
+            "LANG": "C.UTF-8",
+            "LC_ALL": "C.UTF-8",
             "PATH": test_path,
             "HOME": str(home),
             "XDG_CONFIG_HOME": str(cfg),

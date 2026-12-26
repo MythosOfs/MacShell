@@ -19,4 +19,13 @@ for (const lang of ["ru", "es"])
 // The lock screen's auth strings must still be translated after the merge.
 for (const key of ["Incorrect password", "Caps Lock is on", "Authenticating…", "Shut Down", "Restart"])
     assert.ok(key in ru && key in es, `missing lock translation for ${JSON.stringify(key)}`);
+
+// Every text of the lock screen exists in every language, including what it hands to fail().
+const dicts = { ru, es, de: load("../shared/lang/de.js") };
+const lock = ["shell.qml", "LockScreen.qml"].map(f => fs.readFileSync(new URL("../MacLock/" + f, import.meta.url), "utf8")).join("\n");
+const used = [...lock.matchAll(/(?:I18n\.tr|\bfail)\("((?:[^"\\]|\\.)*)"\)/g)].map(m => JSON.parse(`"${m[1]}"`))
+    .concat("Incorrect password", "Too many attempts, try again shortly");
+assert.ok(used.length > 20, "found no lock screen texts");
+for (const [lang, dict] of Object.entries(dicts))
+    assert.deepEqual(used.filter(k => !(k in dict)), [], `${lang}: untranslated lock screen texts`);
 console.log(`ok: ru/es share ${ruKeys.length} keys`);
