@@ -273,6 +273,18 @@ const cases = {
             verify(shownPart(text("Alpha0")) > 0.9, "wraps to the top");
             keyClick(Qt.Key_Return); wait(30);
             compare(bar.launched[1], "Alpha0");`,
+    // a typo in the query can still be reached with Left; the hits are walked from the end of the text
+    left_right_still_edit_the_app_query: `
+            openApps(); type("beta"); wait(80);
+            keyClick(Qt.Key_Left); keyClick(Qt.Key_Left); type("x"); wait(60);
+            compare(ui.spQuery, "bexta", "Left moves the text cursor");
+            keyClick(Qt.Key_Backspace); keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); wait(60);
+            compare(ui.spQuery, "beta");
+            keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); keyClick(Qt.Key_Left); wait(40);
+            keyClick(Qt.Key_Return, Qt.ShiftModifier); wait(30);
+            compare(bar.launched[0], "Beta3", "Return with Shift launches the marked app too");
+            ui.pop = "spot"; ui.spSetMode("home"); wait(80); openApps(); type("zz"); keyClick(Qt.Key_Left); type("y"); wait(40);
+            compare(ui.spQuery, "zyz", "without hits the arrows stay with the field");`,
     apps_list_returns_to_the_top: `
             openApps();
             ui.spToggleSection("Utilities"); wait(40);

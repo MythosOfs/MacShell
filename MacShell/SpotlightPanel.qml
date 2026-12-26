@@ -166,6 +166,8 @@ Item {
                                 contentHeight: cardCol.height
                                 clip: true                                  // long answers scroll inside the pane
                                 boundsBehavior: Flickable.StopAtBounds
+                                readonly property string cardTitle: spPreviewPane.isCard ? String(spPreviewPane.item.card.title || "") : ""
+                                onCardTitleChanged: contentY = 0            // another card starts at its top; a streaming answer keeps its place
                             Column {
                                 id: cardCol
                                 width: parent.width
@@ -1475,11 +1477,15 @@ Item {
                                     else if (bottom > appsFlick.contentY + appsFlick.height) appsFlick.contentY = bottom - appsFlick.height;
                                 }
                                 function key(ev) {
-                                    var k = ev.key;
-                                    if (uiCtx.spActionOpen || (ev.modifiers & ~Qt.KeypadModifier)) { uiCtx.spKey(ev); return; }
+                                    var k = ev.key, ret = k === Qt.Key_Return || k === Qt.Key_Enter;
+                                    if (uiCtx.spActionOpen || (ev.modifiers & (ret ? Qt.AltModifier : ~Qt.KeypadModifier))) { uiCtx.spKey(ev); return; }
+                                    // while a query is edited, Left / Right move its cursor; only from the end of the text do they walk the hits
+                                    if ((k === Qt.Key_Left || k === Qt.Key_Right) && appsInput.text !== ""
+                                        && (appsRep.count === 0 || appsInput.cursorPosition < appsInput.length || appsInput.selectedText !== ""
+                                            || (k === Qt.Key_Left && selSec === 0 && selApp === 0))) return;
                                     if (k === Qt.Key_Down || k === Qt.Key_Up) moveSel(0, k === Qt.Key_Down ? 1 : -1);
                                     else if (k === Qt.Key_Right || k === Qt.Key_Left) moveSel(k === Qt.Key_Right ? 1 : -1, 0);
-                                    else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !ev.isAutoRepeat && appsRep.count > 0) {
+                                    else if (ret && !ev.isAutoRepeat && appsRep.count > 0) {
                                         var sc = secAt(Math.min(selSec, appsRep.count - 1));
                                         var bar = barCtx, app = sc.modelData.apps[Math.min(selApp, sc.shown - 1)];
                                         uiCtx.pop = "";
