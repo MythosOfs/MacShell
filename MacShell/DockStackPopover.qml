@@ -13,6 +13,7 @@ Item {
                         readonly property string viewMode: folder ? (folder.view || "fan") : "fan"
                         readonly property bool isFan: viewMode === "fan"
                         readonly property bool isGrid: viewMode === "grid"
+                        readonly property bool isLeft: app.dockPosition === "left"
                         // a file from a Dock folder can come from anywhere (Downloads): open-path.sh runs a .desktop or AppImage
                         // only from a trusted location or after the user confirms it, like the Desktop does
                         readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
@@ -46,18 +47,18 @@ Item {
                                     readonly property var tf: fanItemTransform(index, Math.min(8, app.stackItems.length))
                                     width: stackPop.width - 12
                                     height: 46
-                                    x: stackPop.width - 60 + tf.offsetX - (width - 54)
+                                    x: stackPop.isLeft ? (6 - tf.offsetX) : (stackPop.width - 60 + tf.offsetX - (width - 54))
                                     y: stackPop.height + tf.offsetY
-                                    rotation: tf.rotation
-                                    transformOrigin: Item.Right
+                                    rotation: stackPop.isLeft ? -tf.rotation : tf.rotation
+                                    transformOrigin: stackPop.isLeft ? Item.Left : Item.Right
 
                                     Rectangle {
-                                        anchors.right: fanIconBox.left; anchors.rightMargin: 10
+                                        x: stackPop.isLeft ? (fanIconBox.width + 10) : (fanIconBox.x - width - 10)
                                         anchors.verticalCenter: parent.verticalCenter
                                         height: 24; radius: 12
                                         width: Math.min(200, fanLbl.implicitWidth + 18)
-                                        color: fanMa.containsMouse ? app.accent : Qt.rgba(0.10, 0.10, 0.12, 0.84)
-                                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.18)
+                                        color: fanMa.containsMouse ? app.accent : (app.darkMode ? Qt.rgba(0.10, 0.10, 0.12, 0.84) : Qt.rgba(0.96, 0.96, 0.98, 0.94))
+                                        border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
                                         Text {
                                             id: fanLbl
                                             anchors.centerIn: parent
@@ -65,17 +66,17 @@ Item {
                                             elide: Text.ElideRight
                                             textFormat: Text.PlainText
                                             text: fanItem.modelData.name
-                                            color: "#FFFFFF"
+                                            color: (fanMa.containsMouse || app.darkMode) ? "#FFFFFF" : "#1D1D1F"
                                             font.family: app.fontForWeight(Font.Medium, app.fontFamily)
                                             font.pixelSize: 12
                                         }
                                     }
                                     Rectangle {
                                         id: fanIconBox
-                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
+                                        x: stackPop.isLeft ? 0 : (parent.width - width); anchors.verticalCenter: parent.verticalCenter
                                         width: 44; height: 44; radius: 10
                                         color: app.darkMode ? Qt.rgba(0.18, 0.18, 0.22, 0.94) : Qt.rgba(0.96, 0.96, 0.98, 0.96)
-                                        border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.22)
+                                        border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
                                         Image {
                                             anchors.centerIn: parent; width: 32; height: 32
                                             source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path)
@@ -90,16 +91,16 @@ Item {
                                 }
                             }
                             Rectangle {
-                                anchors.right: parent.right; anchors.rightMargin: 12
+                                x: stackPop.isLeft ? 12 : (parent.width - width - 12)
                                 anchors.top: parent.top; anchors.topMargin: 4
                                 height: 24; radius: 12; width: fanOpenTxt.implicitWidth + 18
-                                color: fanOpenMa.containsMouse ? app.accent : Qt.rgba(0.10, 0.10, 0.12, 0.84)
-                                border.width: 1; border.color: Qt.rgba(1, 1, 1, 0.2)
+                                color: fanOpenMa.containsMouse ? app.accent : (app.darkMode ? Qt.rgba(0.10, 0.10, 0.12, 0.84) : Qt.rgba(0.96, 0.96, 0.98, 0.94))
+                                border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(0, 0, 0, 0.12)
                                 Text {
                                     id: fanOpenTxt; anchors.centerIn: parent
                                     textFormat: Text.PlainText
                                     text: stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.folder ? stackPop.folder.name : "") + " \u2197"
-                                    color: "#FFFFFF"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
+                                    color: (fanOpenMa.containsMouse || app.darkMode) ? "#FFFFFF" : "#1D1D1F"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
                                 }
                                 MouseArea {
                                     id: fanOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
@@ -121,16 +122,19 @@ Item {
                                 id: stackGridCol
                                 visible: stackPop.isGrid
                                 x: 12; y: 12; width: parent.width - 24; spacing: 8
-                                Row {
-                                    width: parent.width; spacing: 8
+                                Item {
+                                    width: parent.width; height: 20
                                     Text {
+                                        anchors.left: parent.left; anchors.right: gridOpenTxt.left; anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: stackPop.folder ? stackPop.folder.name : ""
                                         color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
                                         font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
-                                    Item { width: 1; height: 1 }
                                     Text {
+                                        id: gridOpenTxt
+                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                         textFormat: Text.PlainText
                                         text: stackPop.moreCount > 0 ? stackPop.moreText : I18n.tr("Open in Files \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
@@ -176,15 +180,19 @@ Item {
                                 id: stackListCol
                                 visible: !stackPop.isFan && !stackPop.isGrid
                                 x: 10; y: 10; width: parent.width - 20; spacing: 4
-                                Row {
-                                    width: parent.width; spacing: 8
+                                Item {
+                                    width: parent.width; height: 20
                                     Text {
+                                        anchors.left: parent.left; anchors.right: listOpenTxt.left; anchors.rightMargin: 8
+                                        anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight
                                         textFormat: Text.PlainText
                                         text: stackPop.folder ? stackPop.folder.name : ""
                                         color: app.darkMode ? "#FFFFFF" : "#1D1D1F"
                                         font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Text {
+                                        id: listOpenTxt
+                                        anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
                                         textFormat: Text.PlainText
                                         text: stackPop.moreCount > 0 ? stackPop.moreText : I18n.tr("Open \u2197")
                                         color: app.accent; font.family: app.fontForWeight(Font.Medium, app.fontFamily); font.pixelSize: 12
@@ -203,9 +211,10 @@ Item {
                                                 width: slCol.width; height: 28; radius: 7
                                                 color: slMa.containsMouse ? app.accent : "transparent"
                                                 Image {
-                                                    x: 8; anchors.verticalCenter: parent.verticalCenter; width: 16; height: 16
-                                                    source: slRow.modelData.isDir ? Quickshell.iconPath("folder", "application-x-executable") : Quickshell.iconPath("text-x-generic", "application-x-executable")
-                                                    sourceSize: Qt.size(32, 32); fillMode: Image.PreserveAspectFit
+                                                    x: 7; anchors.verticalCenter: parent.verticalCenter; width: 18; height: 18
+                                                    source: slRow.modelData.isImage ? FileUrl.fromPath(slRow.modelData.path)
+                                                            : (slRow.modelData.isDir ? Quickshell.iconPath("folder", true) : Quickshell.iconPath("text-x-generic", true))
+                                                    sourceSize: Qt.size(36, 36); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                                 }
                                                 Text {
                                                     x: 30; anchors.verticalCenter: parent.verticalCenter; width: parent.width - 38; elide: Text.ElideRight

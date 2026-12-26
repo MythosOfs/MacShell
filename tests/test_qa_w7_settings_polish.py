@@ -50,7 +50,7 @@ class QaW7SettingsPolishTest(unittest.TestCase):
         self.assertIn("Repeater {\n            model: root.monList\n            delegate: Rectangle {\n                id: monBox", src)
         self.assertIn("for (var i = 0; i < root.monList.length; i++) if (root.monList[i].name === selected) return root.monList[i];", src)
         self.assertIn("for (var i = 0; i < root.monList.length; i++) out.push(rectOf(root.monList[i]));", src)
-        self.assertIn('if (selected === "") selected = root.monList[0].name;', src)
+        self.assertIn('if (!live[selected]) selected = defaultSelected();', src)
         self.assertIn('visible: !monBox.entry.enabled && monBox.height >= 64', src)
         self.assertIn('(!monBox.entry.enabled && monBox.height < 64) ? " · " + I18n.tr("Off") : ""', src)
         # Only the Main display picker filters to active outputs.

@@ -58,7 +58,7 @@ test("R2-BUG-010: post-commit pointerRefocus fires once after frameSwapped+settl
     assert.equal(MB.shouldDispatchPostCommitRefocus(true, false, 0, 1440, 28), false, "layerH not yet shrunk");
 
     // Wiring in MacBar.qml
-    assert.match(barSrc, /onModalOpenChanged:\s*if \(modalOpen\) win\.cancelPointerRefocusPostCommit\(\)/);
+    assert.match(barSrc, /onModalOpenChanged:\s*if \(modalOpen\) (?:\{ )?win\.cancelPointerRefocusPostCommit\(\)/);
     assert.match(barSrc, /target:\s*win\.pointerRefocusWaitingSwap \? ui\.Window\.window : null/);
     const swapFn = extractFn(barSrc, "onFrameSwapped");
     const flushFn = extractFn(barSrc, "flushPointerRefocusPostCommit");

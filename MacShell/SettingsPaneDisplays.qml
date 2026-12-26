@@ -40,6 +40,12 @@ Column {
         }
         function onPendingLayoutChanged() { if (root.pendingLayout !== null) dispPane.edited = []; }
     }
+    // the primary display, else the first one that is on: a switched-off output is only picked when nothing else is there
+    function defaultSelected() {
+        var on = root.monList.filter(function (m) { return entryOf(m.name).enabled; }).map(function (m) { return m.name; });
+        var pri = root.monitorPrimary || root.monitor;
+        return on.indexOf(pri) >= 0 ? pri : on.length > 0 ? on[0] : root.monList[0].name;
+    }
     function mergeNewMonitors() {
         if (root.monList.length === 0) return;
         var live = root.monitorLayout(), o = {}, occupied = [];
@@ -63,6 +69,7 @@ Column {
             right = Math.max(right, r.x + r.w);
         }
         draft = o;
+        if (!live[selected]) selected = defaultSelected();
     }
 
     function posOf(entry) {
@@ -111,7 +118,7 @@ Column {
         draft = o;
         edited = [];
         draftReady = true;
-        if (selected === "") selected = root.monList[0].name;
+        if (!live[selected]) selected = defaultSelected();
     }
     function rectOf2(name, e) {
         var m = null;

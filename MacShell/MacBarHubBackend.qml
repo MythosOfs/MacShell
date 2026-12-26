@@ -1270,8 +1270,8 @@ Scope {
         if (!update) {
             try { n.closed.connect(function () { if (barCtx.notifRefs[id] === n) barCtx.notifHandleClosed(id); }); } catch (e) {}
             // one update changes several properties one after the other: deliver it once, when all of them are set
-            var changed = function () { Qt.callLater(redeliver); };
             var redeliver = function () { if (barCtx.notifRefs[id] === n) barCtx.notifReceive(n, id); };
+            var changed = function () { Qt.callLater(redeliver); };
             [n.summaryChanged, n.bodyChanged, n.urgencyChanged, n.appIconChanged, n.imageChanged, n.expireTimeoutChanged, n.hintsChanged,
              n.actionsChanged, n.hasInlineReplyChanged, n.inlineReplyPlaceholderChanged].forEach(function (sig) { if (sig) sig.connect(changed); });
         }

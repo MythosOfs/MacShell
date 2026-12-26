@@ -777,7 +777,7 @@ Scope {
                     readonly property bool modalVisible: [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, mediaPopL, kbPopL, hubPopL, sysPopL, txPopL].some(function (l) { return !!barRef.loaderProp(l, "visible"); })
                     readonly property bool anyVisible: modalVisible || toastArea.visible
                     readonly property bool modalOpen: (pop !== "" && pop !== "spot") || modalVisible
-                    onModalOpenChanged: if (modalOpen) win.cancelPointerRefocusPostCommit()
+                    onModalOpenChanged: if (modalOpen) { win.cancelPointerRefocusPostCommit(); barRef.modalOpened(); }
                     onAnyVisibleChanged: barRef.popCount = Math.max(0, barRef.popCount + (anyVisible ? 1 : -1))
                     Component.onDestruction: { if (anyVisible) barRef.popCount = Math.max(0, barRef.popCount - 1); if (hubVisible) barRef.hubOpenCount = Math.max(0, barRef.hubOpenCount - 1); if (sysOpen) barRef.sysOpenCount = Math.max(0, barRef.sysOpenCount - 1); }
                     // only the audio hub needs the 3-s Discord/earbuds live poll; other popovers keep the 15-s background poll

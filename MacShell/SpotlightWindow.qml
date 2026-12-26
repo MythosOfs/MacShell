@@ -13,7 +13,7 @@ PanelWindow {
     readonly property var panel: barRef.loaderItem(spotUi)
     property bool countedPop: false
     function syncPopCount() {
-        if (openish && !countedPop) { countedPop = true; barRef.popCount += 1; }
+        if (openish && !countedPop) { countedPop = true; barRef.popCount += 1; barRef.modalOpened(); }
         else if (!openish && countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
     }
     Component.onCompleted: syncPopCount()

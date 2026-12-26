@@ -18,6 +18,33 @@ PanelWindow {
     function beginRename(it) { renameSheet.begin(it); }
     function beginLink() { linkSheet.begin(); }
     function closeSheets() { renameSheet.open = false; linkSheet.open = false; }
+    // Like any menu it closes as soon as something else comes up: a window, a popover, Spotlight, Settings, another workspace or screen.
+    function dismissMenu() { if (ov.ctx.open) ov.ctx.item = undefined; }
+    property real openedAt: Date.now()
+    Connections {
+        target: ov.ctx
+        function onShown() { ov.openedAt = Date.now(); }
+    }
+    Connections {
+        target: ov.app.hasHyprHub ? ov.app.hub : null
+        function onHyprRawEvent(name, data) {
+            if (!ov.ctx.open) return;
+            if (name === "openwindow" || name === "workspace" || name === "fullscreen") { ov.dismissMenu(); return; }
+            // the right-click itself moves the focus: its events can arrive just after the menu opened
+            if (Date.now() - ov.openedAt <= 80) return;
+            if (name === "activewindowv2" && data.trim() !== "") ov.dismissMenu();
+            else if (name === "focusedmon" && data.indexOf(ov.host.modelData.name + ",") !== 0) ov.dismissMenu();
+        }
+    }
+    Connections {
+        target: ov.app.bar
+        function onModalOpened() { ov.dismissMenu(); }
+    }
+    Connections {
+        target: ov.app.dock
+        function onPrefsShownChanged() { if (ov.app.dock.prefsShown) ov.dismissMenu(); }
+        function onStackFolderChanged() { if (ov.app.dock.stackFolder !== null) ov.dismissMenu(); }
+    }
     readonly property bool glassNeeded: ctx.open || renameSheet.visible || linkSheet.visible
     // hidden while the folder picker (an app window, under this layer) is up, so it is not covered; back with the picked path
     visible: glassNeeded && !app.picking

@@ -1317,14 +1317,14 @@ Item {
                                             readonly property bool canAdd: barCtx.ccCanAdd(modelData)
                                             t: ccPalCtx; gx: ccg
                                             radius: 20
-                                            width: ccSuggestRow.cellW; height: 76
+                                            width: ccSuggestRow.cellW; height: 92
                                             clickable: canAdd
                                             opacity: canAdd ? 1 : 0.4
                                             onClicked: barCtx.ccAdd(modelData)
                                             Rectangle {      // the icon in its circle, like a small control
                                                 id: sugIcon
                                                 anchors.horizontalCenter: parent.horizontalCenter
-                                                y: 11
+                                                y: 10
                                                 width: 32; height: 32; radius: 16
                                                 color: ccPalCtx.dark ? Qt.rgba(1, 1, 1, 0.12) : Qt.rgba(0, 0, 0, 0.08)
                                                 Glyph { anchors.centerIn: parent; width: 17; height: 17; kind: sug.def.glyph; color: ccPalCtx.fg }
@@ -1335,6 +1335,8 @@ Item {
                                                 horizontalAlignment: Text.AlignHCenter
                                                 wrapMode: Text.WordWrap
                                                 maximumLineCount: 2
+                                                elide: Text.ElideRight
+                                                lineHeight: 1.05
                                                 textFormat: Text.PlainText
                                                 text: I18n.tr(sug.def.label)
                                                 color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.weight: Font.DemiBold; font.pixelSize: 11

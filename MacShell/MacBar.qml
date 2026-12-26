@@ -3740,6 +3740,7 @@ Scope {
     readonly property var monData: hub ? hub.monData : []
     readonly property var glassClients: hub ? hub.glassClients : []
     property int popCount: 0
+    signal modalOpened()          // a popover, Spotlight, the window switcher or the wallpaper picker came up (popCount also counts banners and OSDs)
     property int hubOpenCount: 0
     onBarEnabledChanged: { if (!barEnabled) { popCount = 0; hubOpenCount = 0; sysOpenCount = 0; } clipStart(); }
     Binding { target: root.hub; property: "barWantsGeo"; value: root.liquidActive }

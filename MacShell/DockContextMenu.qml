@@ -12,7 +12,9 @@ DockGlassPanel {
                     visible: opacity > 0
                     opacity: hostUi && hostUi.menuOpen ? 1 : 0
                     scale: hostUi && hostUi.menuOpen ? 1 : 0.96
-                    transformOrigin: Item.Bottom
+                    readonly property bool vertical: !!(app && app.isVertical)
+                    transformOrigin: app && app.dockPosition === "left" ? Item.Left
+                                   : (app && app.dockPosition === "right" ? Item.Right : Item.Bottom)
                     Behavior on opacity { NumberAnimation { duration: 110 } }
                     Behavior on scale { NumberAnimation { duration: 110; easing.type: Easing.OutCubic } }
 
@@ -22,9 +24,9 @@ DockGlassPanel {
                     dark: app ? !!app.darkMode : false
                     k: app ? app.labelK : 1
                     radius: 16 * k
-                    tailW: 24 * k
-                    tailH: 9 * k
-                    tailTipR: 3.6 * k
+                    tailW: vertical ? 0 : 24 * k
+                    tailH: vertical ? 0 : 9 * k
+                    tailTipR: vertical ? 0 : 3.6 * k
                     readonly property real pad: Math.round(5 * k)
 
                     width: hostUi ? hostUi.menuW : 0

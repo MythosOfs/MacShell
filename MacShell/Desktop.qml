@@ -92,6 +92,7 @@ Scope {
     property var places: ({})               // "screen::name" → { x, y }
     property bool anySheetOpen: false
     property bool desktopMenuOpen: false
+    property var menuOwner: null           // the screen menu (dctx) that opened last: only one is open at a time
     property bool dragActive: false
     readonly property bool hasHyprHub: !!(hub && hub.hyprRawEvent)
     property var pendingMenu: null
@@ -892,6 +893,10 @@ Scope {
                 var pm = root.takePendingMenu(modelData.name);
                 if (pm) dctx.show(pm.item, pm.x, pm.y);
             }
+            Connections {
+                target: root
+                function onMenuOwnerChanged() { if (root.menuOwner !== dctx) dctx.item = undefined; }
+            }
             // unplugged with its menu, a sheet or a drag open: nothing else would clear the shared flags, and the desktop menu stays blocked
             Component.onDestruction: {
                 if (dctx.open) root.desktopMenuOpen = false;
@@ -1358,7 +1363,11 @@ Scope {
                     id: dctx
                     property var item: undefined
                     readonly property bool open: item !== undefined
-                    onOpenChanged: root.desktopMenuOpen = open
+                    onOpenChanged: {
+                        if (open) root.menuOwner = dctx;
+                        else if (root.menuOwner !== dctx) return;      // another screen's menu took over and is still open
+                        root.desktopMenuOpen = open;
+                    }
                     property real clickX: 0
                     property real clickY: 0
                     signal shown()          // a new right-click: the overlay places the menu for it

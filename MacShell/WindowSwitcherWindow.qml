@@ -13,7 +13,7 @@ PanelWindow {
     readonly property bool shown: (barRef.swOpen && uiRef.toastScreen) || (!!panel && panel.opacity > 0)
     property bool countedPop: false
     function syncPopCount() {
-        if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; }
+        if (shown && !countedPop) { countedPop = true; barRef.popCount += 1; barRef.modalOpened(); }
         else if (!shown && countedPop) { countedPop = false; barRef.popCount = Math.max(0, barRef.popCount - 1); }
     }
     visible: shown

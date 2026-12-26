@@ -39,7 +39,7 @@ class DesktopDockVramTests(unittest.TestCase):
         )
         self.assertIn("onSheetOpenChanged: root.anySheetOpen = sheetOpen", src)
         self.assertIn("onDragActiveChanged: root.dragActive = dragActive", src)
-        self.assertIn("onOpenChanged: root.desktopMenuOpen = open", src)
+        self.assertRegex(src, r"onOpenChanged: \{\s+if \(open\) root\.menuOwner = dctx;[^}]*root\.desktopMenuOpen = open;\s+\}")
 
     def test_dock_lazy_split_files_and_loaders(self):
         dock = read("MacDock.qml")

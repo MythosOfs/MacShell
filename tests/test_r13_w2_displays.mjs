@@ -128,7 +128,7 @@ function pane(monList) {
     const root = { monList, pendingLayout: null };
     const c = vm.createContext({ DisplayLayout: D, root, draft: {}, edited: [], draftReady: false, selected: "" });
     vm.runInContext(fns(read("DockDisplaysBackend.qml"), ["monitorLayout"]).replace("monList", "root.monList")
-        + fns(src, ["posOf", "entryOf", "setEntry", "rectOf", "allRects", "initDraft", "rectOf2", "draftLayout"]), c);
+        + fns(src, ["defaultSelected", "posOf", "entryOf", "setEntry", "rectOf", "allRects", "initDraft", "rectOf2", "draftLayout"]), c);
     root.monitorLayout = c.monitorLayout;
     c.initDraft();
     return c;

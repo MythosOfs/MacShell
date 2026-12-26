@@ -67,7 +67,7 @@ function pane(monList) {
     vm.runInContext(fns(read("DockDisplaysBackend.qml"), ["monitorLayout"]).replace("monList", "root.monList"), c);
     root.monitorLayout = c.monitorLayout;
     const at = src.indexOf("Connections {");
-    vm.runInContext(fns(src, ["mergeNewMonitors", "posOf", "entryOf", "setEntry", "initDraft", "rectOf2", "draftLayout", "applyDraft"])
+    vm.runInContext(fns(src, ["defaultSelected", "mergeNewMonitors", "posOf", "entryOf", "setEntry", "initDraft", "rectOf2", "draftLayout", "applyDraft"])
         + "\n" + braced(src, at).replace(/target:.*/, ""), c);
     c.live = (l) => { root.monList = l; c.onMonListChanged(); };
     c.pending = (l) => { root.pendingLayout = l; if (c.onPendingLayoutChanged) c.onPendingLayoutChanged(); };
