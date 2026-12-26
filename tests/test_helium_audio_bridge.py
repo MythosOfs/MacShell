@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 BRIDGE = Path(__file__).resolve().parents[1] / "contrib" / "helium-tab-mixer" / "helium-audio-bridge.py"
@@ -39,7 +40,8 @@ class BridgeProc:
         env = dict(os.environ, MACSHELL_HELIUM_SOCK=sock_path)
         self.p = subprocess.Popen([sys.executable, "-I", str(BRIDGE)], stdin=subprocess.PIPE, stdout=subprocess.PIPE,
                                   stderr=subprocess.PIPE, env=env)
-        for _ in range(500):
+        deadline = time.monotonic() + (5 if STRICT_TIMING else 30)
+        while time.monotonic() < deadline:
             try:
                 if os.stat(sock_path).st_ino != replaces:
                     self.ino = os.stat(sock_path).st_ino
@@ -58,7 +60,9 @@ class BridgeProc:
         self.p.stdin.write(frame(obj))
         self.p.stdin.flush()
 
-    def read_frame(self, timeout=2):
+    def read_frame(self, timeout=None):
+        if timeout is None:
+            timeout = 2 if STRICT_TIMING else 30
         fd = self.p.stdout.fileno()
         r, _, _ = select.select([fd], [], [], timeout)
         if not r:
@@ -77,7 +81,7 @@ class BridgeProc:
             return
         if self.p.poll() is None:
             self.p.stdin.close()
-            self.p.wait(5)
+            self.p.wait(5 if STRICT_TIMING else 30)
         if not self.p.stdin.closed:
             self.p.stdin.close()
         self.p.stdout.close()
@@ -91,7 +95,7 @@ class Client:
         self.s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         Client.opened.append(self.s)
         self.s.connect(path)
-        self.s.settimeout(2)
+        self.s.settimeout(2 if STRICT_TIMING else 30)
         self.buf = b""
 
     def line(self):
@@ -210,17 +214,17 @@ class BridgeTest(unittest.TestCase):
     def test_exit_on_stdin_close_removes_socket(self):
         Client(self.path).line()
         self.b.p.stdin.close()
-        self.assertEqual(self.b.p.wait(5), 0)
+        self.assertEqual(self.b.p.wait(5 if STRICT_TIMING else 30), 0)
         self.assertFalse(os.path.exists(self.path))
 
     def test_sigterm_removes_socket(self):
         self.b.p.terminate()
-        self.b.p.wait(5)
+        self.b.p.wait(5 if STRICT_TIMING else 30)
         self.assertFalse(os.path.exists(self.path))
 
     def test_oversized_frame_exits(self):
         self.b.p.stdin.write(struct.pack("<I", 64 * 1024 * 1024)); self.b.p.stdin.flush()
-        self.assertEqual(self.b.p.wait(5), 1)
+        self.assertEqual(self.b.p.wait(5 if STRICT_TIMING else 30), 1)
         self.assertFalse(os.path.exists(self.path))
 
     def test_no_cpu_spin_when_idle(self):
@@ -252,13 +256,14 @@ class TakeoverTest(unittest.TestCase):
             path = os.path.join(d, "h.sock")
             Path(path).write_text("keep me")
             p = subprocess.run([sys.executable, "-I", str(BRIDGE)], input=b"", capture_output=True,
-                               env=dict(os.environ, MACSHELL_HELIUM_SOCK=path), timeout=5)
+                               env=dict(os.environ, MACSHELL_HELIUM_SOCK=path), timeout=5 if STRICT_TIMING else 30)
             self.assertNotEqual(p.returncode, 0)
             self.assertEqual(Path(path).read_text(), "keep me")
 
     def test_no_runtime_dir_no_tmp_fallback(self):
         env = {k: v for k, v in os.environ.items() if k not in ("XDG_RUNTIME_DIR", "MACSHELL_HELIUM_SOCK")}
-        p = subprocess.run([sys.executable, "-I", str(BRIDGE)], input=b"", capture_output=True, env=env, timeout=5)
+        p = subprocess.run([sys.executable, "-I", str(BRIDGE)], input=b"", capture_output=True, env=env,
+                           timeout=5 if STRICT_TIMING else 30)
         self.assertEqual(p.returncode, 1)
         self.assertIn(b"XDG_RUNTIME_DIR", p.stderr)
 

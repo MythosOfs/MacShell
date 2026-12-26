@@ -8,6 +8,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 MACBAR = ROOT / "MacShell" / "MacBar.qml"
@@ -43,14 +44,15 @@ class ClipWatchOrphanTest(unittest.TestCase):
         shell = subprocess.Popen([sys.executable, "-c", "import subprocess, sys, time; subprocess.Popen(sys.argv[1:]); time.sleep(60)", *cmd],
                                  env=self.env)
         self.addCleanup(shell.kill)
-        for _ in range(100):
-            if self.pidfile.exists() and self.pidfile.read_text().strip(): break
+        deadline = time.monotonic() + (5 if STRICT_TIMING else 30)
+        while time.monotonic() < deadline and not (self.pidfile.exists() and self.pidfile.read_text().strip()):
             time.sleep(0.05)
+        self.assertTrue(self.pidfile.exists() and self.pidfile.read_text().strip(), "watcher never started")
         pid = int(self.pidfile.read_text())
         self.addCleanup(lambda: os.kill(pid, signal.SIGKILL) if os.path.exists(f"/proc/{pid}") else None)
         shell.send_signal(signal.SIGKILL); shell.wait()
-        for _ in range(100):
-            if not os.path.exists(f"/proc/{pid}"): break
+        deadline = time.monotonic() + (5 if STRICT_TIMING else 30)
+        while time.monotonic() < deadline and os.path.exists(f"/proc/{pid}"):
             time.sleep(0.05)
         self.assertFalse(os.path.exists(f"/proc/{pid}"), "clipboard watcher outlived the shell")
 

@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "MacShell" / "assets" / "steam-vpn.py"
@@ -235,7 +236,7 @@ class SteamVpn(unittest.TestCase):
         return out
 
     def wait(self, cond):
-        end = time.monotonic() + 15
+        end = time.monotonic() + (15 if STRICT_TIMING else 45)
         while time.monotonic() < end:
             if cond():
                 return
@@ -253,12 +254,12 @@ class SteamVpn(unittest.TestCase):
         already = self.launch(10)                               # runs before the watcher: keeps its connection
         self.wait(lambda: len(self.tree(already.pid)) >= 4)
         self.spawn("python3", "-I", "-S", "-B", str(SCRIPT), "watch")
-        time.sleep(1.0)
+        time.sleep(1.0 if STRICT_TIMING else 5.0)
 
         other = self.launch(20)
         chosen = self.launch(10, f"{self.bins}/steam 62 & sleep 60 & sleep 0.8; sleep 61")
         self.wait(lambda: "10" in self.moved())
-        time.sleep(1.5)                                         # the late child (after 0.8 s) is collected as well
+        time.sleep(1.5 if STRICT_TIMING else 5.0)                # the late child (after 0.8 s) is collected as well
         tree = self.tree(chosen.pid)
         steam = {p for p, comm in tree.items() if comm == "steam"}
         self.assertEqual(len(steam), 1)

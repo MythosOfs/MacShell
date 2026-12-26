@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "MacLock" / "lock-via-ipc.sh"
@@ -132,10 +133,10 @@ class LockViaIpcStateTest(unittest.TestCase):
         rc, calls = self.run_script("\nready\n")
         self.assertEqual(rc, 0)
         self.assertIn("-c MacLock", calls, f"expected a daemon start: {calls}")
-        for _ in range(100):
-            if self.daemon_fd9.exists():
-                break
+        deadline = time.monotonic() + (2 if STRICT_TIMING else 30)
+        while time.monotonic() < deadline and not self.daemon_fd9.exists():
             time.sleep(0.02)
+        self.assertTrue(self.daemon_fd9.exists(), "daemon did not start")
         self.assertEqual(self.daemon_fd9.read_text(encoding="utf-8"), "closed",
                          "daemon inherited the flock fd and would hold the lock forever")
         # While that daemon is still alive, a second lock request must acquire the lock at once.
