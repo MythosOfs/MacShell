@@ -212,7 +212,7 @@ def load_predictions(path: str) -> dict[str, str]:
 
 
 def predict_endpoint(items: list[dict], endpoint: str, model: str, use_grammar: bool,
-                     allow_remote: bool = False) -> tuple[dict[str, str], int]:
+                     allow_remote: bool = False, grammar_path: str = GRAMMAR) -> tuple[dict[str, str], int]:
     """Query a llama-server over one persistent keep-alive HTTPConnection.
 
     Refuses non-loopback endpoints unless ``allow_remote`` is explicitly set. Returns
@@ -228,7 +228,11 @@ def predict_endpoint(items: list[dict], endpoint: str, model: str, use_grammar: 
     host = parsed.hostname
     port = parsed.port or (443 if parsed.scheme == "https" else 80)
     path = (parsed.path.rstrip("/") or "") + "/v1/chat/completions"
-    grammar_text = open(GRAMMAR, encoding="utf-8").read() if use_grammar else ""
+    if use_grammar:
+        with open(grammar_path, encoding="utf-8") as f:
+            grammar_text = f.read()
+    else:
+        grammar_text = ""
     conn_cls = (http.client.HTTPSConnection if parsed.scheme == "https"
                 else http.client.HTTPConnection)
     conn = conn_cls(host, port, timeout=60)
@@ -297,7 +301,8 @@ def main(argv: list[str]) -> int:
         preds = load_predictions(args.predictions)
     elif args.endpoint:
         preds, errors = predict_endpoint(items, args.endpoint, args.model,
-                                         not args.no_grammar, allow_remote=args.allow_remote)
+                                         not args.no_grammar, allow_remote=args.allow_remote,
+                                         grammar_path=args.grammar)
     else:
         ap.error("choose --oracle, --predictions or --endpoint")
 

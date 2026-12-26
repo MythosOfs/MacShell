@@ -7,7 +7,29 @@ import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const lit = String.raw`I18n\.tr\("((?:[^"\\]|\\.)*)"\)`;
-const unq = s => JSON.parse(`"${s}"`);
+const unq = s => {
+    try { return JSON.parse(`"${s}"`); } catch {}
+    let out = "";
+    for (let i = 0; i < s.length; i++) {
+        if (s[i] !== "\\") { out += s[i]; continue; }
+        const c = s[++i];
+        if (c === "u" && s[i + 1] === "{") {
+            const end = s.indexOf("}", i + 2);
+            out += String.fromCodePoint(parseInt(s.slice(i + 2, end), 16));
+            i = end;
+        } else if (c === "u") {
+            out += String.fromCharCode(parseInt(s.slice(i + 1, i + 5), 16));
+            i += 4;
+        } else if (c === "x") {
+            out += String.fromCharCode(parseInt(s.slice(i + 1, i + 3), 16));
+            i += 2;
+        } else if (c === "\n") {
+        } else {
+            out += { n: "\n", r: "\r", t: "\t", b: "\b", f: "\f", v: "\v", "0": "\0" }[c] ?? c;
+        }
+    }
+    return out;
+};
 
 // SettingsWindow.qml, its shared controls SettingsControls.qml and every MacShell/SettingsPane*.qml, as { fileName: source }
 export function loadSources(dir = new URL("../MacShell/", import.meta.url)) {

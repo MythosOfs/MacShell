@@ -163,7 +163,10 @@ def live_metrics(seconds=20):
 
 
 def materialize(rev, tmp):
-    subprocess.run(f"git archive {rev} | tar -x -C {tmp}", shell=True, cwd=REPO, check=True)
+    archive = subprocess.run(
+        ["git", "archive", "--format=tar", rev], cwd=REPO, check=True, stdout=subprocess.PIPE,
+    )
+    subprocess.run(["tar", "-x", "-C", tmp], input=archive.stdout, check=True)
     return tmp
 
 

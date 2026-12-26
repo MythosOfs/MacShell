@@ -42,8 +42,13 @@ if [[ "$mode" == refresh && -x "$target" ]] || [[ "$mode" == recover && -x "$tar
 fi
 
 version="$(pacman -Q quickshell | cut -d' ' -f2)"; version="${version%%-*}"
+src=""
 job="$(mktemp -d "$state/job.XXXXXX")"
-trap '[[ "$job" == "$state"/job.* ]] && rm -r -- "$job"' EXIT
+cleanup() {
+    [ -z "$src" ] || rm -f -- "$src.part"
+    [[ "$job" == "$state"/job.* ]] && rm -r -- "$job"
+}
+trap cleanup EXIT
 log="$state/last-build.log"
 : > "$log"
 fail() {
