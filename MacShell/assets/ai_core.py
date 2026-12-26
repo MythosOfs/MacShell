@@ -310,10 +310,10 @@ def free_port() -> int:
 def endpoint_ok(url: str):
     try:
         parts = lazy("urllib.parse").urlsplit(url)
-        port = parts.port or 80
+        port = 80 if parts.port is None else parts.port
     except ValueError:
         return None
-    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1"):
+    if parts.scheme != "http" or parts.hostname not in ("127.0.0.1", "localhost", "::1") or not 1 <= port <= 65535:
         return None
     return ("127.0.0.1" if parts.hostname == "localhost" else parts.hostname, port)
 

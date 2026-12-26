@@ -10,21 +10,19 @@
 function fromPath(path) {
     if (!path || typeof path !== "string") return "";
     if (path.indexOf("\u0000") >= 0 || /%00/i.test(path)) return "";
+    var isFileUrl = path.indexOf("file://") === 0;
     var decoded = path;
-    if (path.indexOf("file://") === 0) {
-        if (/%/.test(decoded) && /%(?![0-9A-Fa-f]{2})/.test(decoded)) return "";
-        try {
-            while (/%[0-9A-Fa-f]{2}/.test(decoded)) {
-                var next = decodeURIComponent(decoded);
-                if (next === decoded) break;
-                decoded = next;
-            }
-        } catch (e) {
-            return "";
+    if (decoded.indexOf("%") >= 0) {
+        if (isFileUrl && /%(?![0-9A-Fa-f]{2})/.test(decoded)) return "";
+        while (/%[0-9A-Fa-f]{2}/.test(decoded)) {
+            var next = decoded.replace(/%([0-9A-Fa-f]{2})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); });
+            if (next === decoded) break;
+            decoded = next;
         }
     }
     if (decoded.indexOf("\u0000") >= 0) return "";
-    var stripped = decoded.replace(/[?#].*$/, "").replace(/\/+$/, "").toLowerCase();
+    var check = isFileUrl ? decoded.replace(/[?#].*$/, "") : decoded;
+    var stripped = check.replace(/\/+$/, "").toLowerCase();
     if (/\.(?:qml|js|mjs|frag|qsb)$/.test(stripped)) return "";
     if (path.indexOf("file://") === 0) return path;
     if (path.charAt(0) !== "/") return "";

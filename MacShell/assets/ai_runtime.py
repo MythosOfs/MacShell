@@ -101,12 +101,21 @@ def _value(key: str, env: str, default):
     return default if value is None or value == "" else value
 
 
-def _int(key: str, env: str, default: int, low: int, high: int) -> int:
+def _int_value(raw, default: int) -> int:
+    if isinstance(raw, bool):
+        return default
+    if isinstance(raw, float):
+        if not raw.is_integer():
+            return default
+        raw = int(raw)
     try:
-        value = int(_value(key, env, default))
-    except (TypeError, ValueError):
-        value = default
-    return max(low, min(high, value))
+        return int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return default
+
+
+def _int(key: str, env: str, default: int, low: int, high: int) -> int:
+    return max(low, min(high, _int_value(_value(key, env, default), default)))
 
 
 def _bool(key: str, env: str, default: bool) -> bool:
@@ -165,10 +174,7 @@ def stt_native_threads(nano: bool = False) -> int:
         default = min(12, max(1, cpus - 2))
         if raw is None or raw == "":
             return default
-        try:
-            val = int(raw)
-        except (TypeError, ValueError):
-            val = default
+        val = _int_value(raw, default)
         return max(1, min(256, val))
     raw = os.environ.get("MACSHELL_AI_STT_NATIVE_THREADS")
     if raw is None or raw == "":
@@ -181,10 +187,7 @@ def stt_native_threads(nano: bool = False) -> int:
     default = min(10, cpus)
     if raw is None or raw == "":
         return max(1, min(12, default))
-    try:
-        val = int(raw)
-    except (TypeError, ValueError):
-        val = default
+    val = _int_value(raw, default)
     return max(1, min(12, val))
 
 

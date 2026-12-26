@@ -483,11 +483,8 @@ def validate_action(name, args) -> dict | None:
         return None
     if isinstance(args, str):
         try:
-            try:
-                args = _json().loads(args or "{}")
-            except (ValueError, RecursionError):
-                args = {}
-        except ValueError:
+            args = _json().loads(args or "{}")
+        except (ValueError, RecursionError):
             return None
     if args is None:
         args = {}
@@ -593,7 +590,7 @@ def _wire_split_pairs(body: str) -> list[str]:
         raise WireError("unterminated string")
     if buf or body.strip():
         parts.append("".join(buf).strip())
-    return [p for p in parts if p]
+    return parts
 
 
 def _wire_value(raw: str):
