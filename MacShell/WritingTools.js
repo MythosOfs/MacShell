@@ -7,8 +7,9 @@ function escapeHtml(s) {
         .replace(/>/g, "&gt;");
 }
 
+// Words are Latin, Greek and Cyrillic letters incl. combining accents; a surrogate pair (emoji) is one token.
 function tokens(s) {
-    return String(s || "").match(/\s+|[A-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF]+|[^\sA-Za-z0-9_\u00C0-\u024F\u1E00-\u1EFF]/g) || [];
+    return String(s || "").match(/\s+|[A-Za-z0-9_\u00C0-\u036F\u0370-\u0373\u0376\u0377\u037B-\u037D\u0386\u0388-\u03FF\u0400-\u0481\u0483-\u052F\u1E00-\u1FFF]+|[\uD800-\uDBFF][\uDC00-\uDFFF]|[^\s]/g) || [];
 }
 
 function popcount(v) {

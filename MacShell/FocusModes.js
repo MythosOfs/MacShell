@@ -208,7 +208,7 @@ function shouldAllowNotification(profile, appName, urgency) {
 
 function parseAllowAppsText(text) {
     var parts = String(text || "").split(/[,;\n]/);
-    var out = [], seen = {};
+    var out = [], seen = Object.create(null);
     for (var i = 0; i < parts.length; i++) {
         var t = parts[i].trim();
         var low = t.toLowerCase();

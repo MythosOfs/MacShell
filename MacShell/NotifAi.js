@@ -12,6 +12,7 @@ var WS_SPLIT = /\s+/;
 var CHIP_QUOTE_LEAD = /^["'`]+/;
 var CHIP_QUOTE_TRAIL = /["'`]+$/;
 var CHIP_TRAILING_WORD = /\s+\S*$/;
+var LONE_HIGH_SURROGATE = /[\uD800-\uDBFF]$/;
 var UMLAUT_RE = /[äöüß]/;
 var DE_WORDS_RE = /\b(?:der|die|das|und|nicht|ist|hast|hallo|danke|bitte|neue|nachricht)\b/;
 var EN_WORDS_RE = /\b(?:the|and|you|your|new|message|thanks|please|hello)\b/;
@@ -20,7 +21,7 @@ function appKey(app) { return String(app || "").trim().toLowerCase(); }
 
 // rows: newest first, each { nid, app, summary, body, time }. Returns the apps in first-seen order with their rows.
 function groups(list) {
-    var byKey = {}, order = [];
+    var byKey = Object.create(null), order = [];
     var rows = Array.isArray(list) ? list : [];
     for (var i = 0; i < rows.length; i++) {
         var r = rows[i] || {};
@@ -65,13 +66,13 @@ function allowsBanner(level) { return normalizeLevel(level) === "urgent"; }
 
 // Smart-reply chips: trimmed, de-duplicated, at most MAX_CHIPS short lines.
 function chips(replies, max) {
-    var out = [], seen = {};
+    var out = [], seen = Object.create(null);
     var arr = Array.isArray(replies) ? replies : [];
     var cap = max > 0 ? max : MAX_CHIPS;
     for (var i = 0; i < arr.length && out.length < cap; i++) {
         var s = String(arr[i] || "").split(WS_SPLIT).join(" ").trim().replace(CHIP_QUOTE_LEAD, "").replace(CHIP_QUOTE_TRAIL, "");
         if (s === "") continue;
-        if (s.length > 90) s = s.slice(0, 88).replace(CHIP_TRAILING_WORD, "") + "…";
+        if (s.length > 90) s = s.slice(0, 88).replace(LONE_HIGH_SURROGATE, "").replace(CHIP_TRAILING_WORD, "") + "…";
         var low = s.toLowerCase();
         if (seen[low]) continue;
         seen[low] = true;

@@ -90,6 +90,9 @@ var LOADED_SAVED = (typeof WeakSet === "function") ? new WeakSet() : null;
 function normalizeSaved(saved, tvMode) {
     if (tvMode === false) return null;
     if (!saved || typeof saved !== "object" || Array.isArray(saved)) return null;
+    // Number(null) and Number("") are 0: a damaged snapshot would restore a 14 px bar at half scale.
+    var raw = [saved.barHeight, saved.uiScaleManual, saved.dockIconSize];
+    if (raw.indexOf(null) >= 0 || raw.indexOf("") >= 0) return null;
     var barHeight = Number(saved.barHeight);
     var uiScaleManual = Number(saved.uiScaleManual);
     var dockIconSize = Number(saved.dockIconSize);

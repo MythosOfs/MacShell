@@ -2,7 +2,7 @@
 
 function groupNotifications(list, expandedMap) {
     if (!Array.isArray(list)) return { visibleIds: {}, extraCounts: {}, appOrder: [] };
-    var byApp = {}, order = [], i;
+    var byApp = Object.create(null), order = [], i;
     for (i = 0; i < list.length; i++) {
         var it = list[i];
         if (!it) continue;
