@@ -121,6 +121,7 @@ class Forwarder:
         self.sent_buttons = 0
         self.dx = self.dy = self.wheel = self.pan = 0
         self.flush_pending = False
+        self.escape_latched = False
 
     def feed(self, etype, code, value):
         if etype == EV_KEY:
@@ -131,12 +132,17 @@ class Forwarder:
                 return                                       # autorepeat: iOS repeats on its own
             if value:
                 self.held.add(code)
-                if code == KEY_ESC and self.held & {KEY_LEFTCTRL, KEY_RIGHTCTRL} and self.held & {KEY_LEFTALT, KEY_RIGHTALT}:
-                    self.on_escape()
-                    return
+                if KEY_ESC in self.held and self.held & {KEY_LEFTCTRL, KEY_RIGHTCTRL} and self.held & {KEY_LEFTALT, KEY_RIGHTALT}:
+                    if not self.escape_latched:
+                        self.escape_latched = True
+                        self.on_escape()
+                        return
+                self._key(code, True)
             else:
                 self.held.discard(code)
-            self._key(code, bool(value))
+                if not (KEY_ESC in self.held and self.held & {KEY_LEFTCTRL, KEY_RIGHTCTRL} and self.held & {KEY_LEFTALT, KEY_RIGHTALT}):
+                    self.escape_latched = False
+                self._key(code, False)
         elif etype == EV_REL:
             if code == REL_X:
                 self.dx += value
@@ -317,6 +323,9 @@ class Capture:
         tries = [0]
 
         def try_ungrab():
+            if not self.devices:
+                self.busy = False
+                return False
             tries[0] += 1
             try:
                 held = any(d.active_keys() for d in self.devices)
@@ -796,11 +805,11 @@ class Bridge:
     def device_changed(self, iface, changed, invalidated, path=None):
         if iface != "org.bluez.Device1" or not str(path).startswith(self.adapter + "/"):
             return
-        if changed.get("Connected") is False and self.app.linked:
+        if "Connected" in changed and not changed["Connected"] and self.app.linked:
             # BlueZ does not always call StopNotify on a dropped link: recheck which devices are still there
             om = dbus.Interface(self.bus.get_object("org.bluez", "/"), "org.freedesktop.DBus.ObjectManager")
             om.GetManagedObjects(reply_handler=self._recheck_link, error_handler=lambda e: None)
-        if changed.get("Paired") is True and self.pairing and str(path) == self.passkey_device:
+        if "Paired" in changed and changed["Paired"] and self.pairing and str(path) == self.passkey_device:
             props = dbus.Interface(self.bus.get_object("org.bluez", path), "org.freedesktop.DBus.Properties")
             props.Set("org.bluez.Device1", "Trusted", True, reply_handler=lambda: None, error_handler=lambda e: None)
             self.show_passkey("")
@@ -869,11 +878,14 @@ class Bridge:
         self.passkey_device = ""
         try:
             self.agents.UnregisterAgent(dbus.ObjectPath(self.agent.PATH))
-            if self.restore_pairable:
-                self.adapter_props.Set("org.bluez.Adapter1", "Pairable", False)
-                self.restore_pairable = False
         except dbus.DBusException:
             pass
+        if self.restore_pairable:
+            try:
+                self.adapter_props.Set("org.bluez.Adapter1", "Pairable", False)
+                self.restore_pairable = False
+            except dbus.DBusException:
+                pass
         self.adv.discoverable = False         # bonded iPhones still reconnect: the advertisement stays connectable
         self.readvertise()
         self.write_state()
