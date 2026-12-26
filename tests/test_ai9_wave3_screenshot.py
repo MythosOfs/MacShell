@@ -260,7 +260,9 @@ class PortOwnershipTest(Base):
             self.assertFalse(result)
         offline_ms = statistics.median(samples)
         print(f"\n[PortOwner] offline_closed={offline_ms:.4f}ms")
-        self.assertLess(offline_ms, 0.05)
+        self.assertLess(offline_ms, 5.0, f"port owner probe stalled: {offline_ms:.4f} ms")
+        if STRICT_TIMING:
+            self.assertLess(offline_ms, 0.05)
 
         listener.listen(64)
         listener.settimeout(0.05)
@@ -297,7 +299,9 @@ class PortOwnershipTest(Base):
             warm.append((time.perf_counter() - t0) * 1000.0)
         warm_ms = statistics.median(warm)
         print(f"[PortOwner] warm_owned={warm_ms:.4f}ms")
-        self.assertLess(warm_ms, 0.2)
+        self.assertLess(warm_ms, 5.0, f"port owner warm probe stalled: {warm_ms:.4f} ms")
+        if STRICT_TIMING:
+            self.assertLess(warm_ms, 0.2)
 
         stop_listener()
         self.assertFalse(core._port_owned_by_current_uid(port))
@@ -559,7 +563,8 @@ class DaemonAsyncIndexTest(Base):
                         break
                     replies.append(json.loads(line))
                 elapsed = time.perf_counter() - started_at
-                self.assertTrue(started.wait(1.0), "background worker must receive the async index job")
+                self.assertTrue(started.wait(1.0 if STRICT_TIMING else 5.0),
+                                "background worker must receive the async index job")
                 if STRICT_TIMING:
                     self.assertLess(elapsed, 0.5, f"lookup socket blocked for {elapsed:.2f}s")
                 by_id = {reply.get("id"): reply for reply in replies}

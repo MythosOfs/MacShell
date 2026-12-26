@@ -111,7 +111,10 @@ class StreamGuardSharedTimerTests(unittest.TestCase):
             cancel.set()
             a.settimeout(1.0)
             self.assertEqual(a.recv(16), b"")
-            self.assertLess(time.monotonic() - t0, 0.05)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 2.0, "cancel did not wake the stream guard")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 0.05)
             done.set()
         finally:
             a.close()
@@ -123,7 +126,10 @@ class StreamGuardSharedTimerTests(unittest.TestCase):
             a.settimeout(1.0)
             t0 = time.monotonic()
             self.assertEqual(a.recv(16), b"")
-            self.assertLess(time.monotonic() - t0, 0.5)
+            elapsed = time.monotonic() - t0
+            self.assertLess(elapsed, 2.0, "deadline did not wake the stream guard")
+            if STRICT_TIMING:
+                self.assertLess(elapsed, 0.5)
             done.set()
         finally:
             a.close()
@@ -230,7 +236,9 @@ class NdjsonTransportTests(unittest.TestCase):
         self.assertTrue(all(x["id"] == 9 and x["type"] == "delta" for x in lines))
         self.assertIn(sock, client._streams)
         self.assertEqual(len(client._streams[sock][0]), 0)
-        self.assertLess(elapsed, 0.5, f"burst pump took {elapsed * 1000:.2f} ms")
+        self.assertLess(elapsed, 5.0, f"burst pump took {elapsed * 1000:.2f} ms")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 0.5, f"burst pump took {elapsed * 1000:.2f} ms")
 
     def test_blocking_io_and_interrupted_are_not_eof(self):
         for exc in (BlockingIOError(), InterruptedError()):
