@@ -686,7 +686,7 @@ Item {
                 font.family: ls.ckFamily; font.pixelSize: ls.clockPx; font.weight: Font.Bold
                 font.variableAxes: ({ "wght": ls.clockWght })
                 font.letterSpacing: (ls.ckWeight < 330 ? 0 : -1.5) * ls.u
-                renderType: Text.QtRendering
+                renderType: Text.CurveRendering   // the distance field of QtRendering turns digits this large into polygons
                 // Primary uses the glass FBO pipeline below (hidden via hideSource); secondary monitors render MorphText directly with 0 FBOs.
                 visible: !ls.isPrimary || !timeGlassLoader.active || !!loaderProp(timeGlassLoader, "shaderError")
                 // soft drop shadow whenever the digits render directly (secondary monitor / shader fallback)
@@ -2004,6 +2004,7 @@ Item {
             anchors.horizontalCenter: parent.horizontalCenter
             text: ls.st.message !== "" ? ls.st.message
                   : (ls.st.busy ? I18n.tr("Authenticating…")
+                     : ls.st.submitPending ? I18n.tr("Trying again in a moment…")
                      : (ls.st.capsLock ? I18n.tr("Caps Lock is on")
                         : I18n.tr("Enter your password to unlock")))
             color: ls.st.message !== "" ? Qt.rgba(1, 0.82, 0.80, 0.98) : ls.ink(0.92)
@@ -2035,9 +2036,12 @@ Item {
         ls.st.poke();
         if (event.key === Qt.Key_CapsLock) capsSoon.restart();
         if (ls.st.busy) {
-            // Escape cancels the in-flight attempt; other edits are buffered so the next attempt is not lost.
+            // Escape cancels the in-flight attempt; everything else is buffered so the next attempt is not lost.
             if (event.key === Qt.Key_Escape) {
                 if (typeof ls.st.cancelAuth === "function") ls.st.cancelAuth();
+                event.accepted = true;
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (!event.isAutoRepeat) ls.st.submit();
                 event.accepted = true;
             } else if (event.key === Qt.Key_Backspace) {
                 ls.st.backspacePass(Boolean(event.modifiers & Qt.ControlModifier));

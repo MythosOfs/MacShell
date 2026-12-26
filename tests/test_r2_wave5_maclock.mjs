@@ -51,6 +51,8 @@ function makeState(over = {}) {
         message: "",
         pass: "",
         queuedPass: "",
+        submitPending: false,
+        pamNotice: "",
         fails: 0,
         authSeq: 0,
         activeSeq: 0,
@@ -274,6 +276,50 @@ function assertDots(state, sync, dots, context) {
     assert.equal(st.unlockTimer.unlockFor, st.unlockGen);
     assertDots(st, sync, dots, "after a successful unlock");
     assert.equal(dots.count, 0, "no dot survives a successful unlock");
+}
+
+// ── Enter pressed too early (check still running, or backoff) is kept until the next attempt may start ──
+{
+    const make = () => {
+        const st = makeState();
+        for (const fn of ["submit", "typePass", "backspacePass", "fail", "cancelAuth"]) st[fn] = bind(shell, fn, st);
+        return st;
+    };
+    const st = make();
+    st.typePass("wrong");
+    st.submit();
+    st.submit();                           // Enter again without new keys must not retry the same password
+    assert.equal(st.submitPending, false);
+    st.typePass("right");
+    st.submit();
+    assert.equal(st.pam.started, 1, "no second PAM round while one is running");
+    st.busy = false;
+    st.fail("Incorrect password");
+    assert.equal(st.submitPending, true, "Enter during the check survives its failure");
+    st.submit();
+    assert.equal(st.pam.started, 1, "the backoff still holds");
+    st.cooldown = false;
+    st.submit();                           // what cooldownTimer does for a pending submit
+    assert.equal(st.pam.started, 2);
+    assert.equal(st.pass, "right");
+    assert.equal(st.submitPending, false);
+
+    for (const edit of [(s) => s.typePass("x"), (s) => s.backspacePass(false), (s) => s.backspacePass(true)]) {
+        const s = make();
+        s.typePass("abc");
+        s.cooldown = true;
+        s.submit();
+        assert.equal(s.submitPending, true);
+        edit(s);
+        assert.equal(s.submitPending, false, "editing the password takes the pending Enter back");
+    }
+    const c = make();
+    c.typePass("a");
+    c.submit();
+    c.typePass("b");
+    c.submit();
+    c.cancelAuth();
+    assert.equal(c.submitPending, false, "Escape takes the pending Enter back");
 }
 
 // ── the dot model itself: growing during PAM must not make existing dots blink ──

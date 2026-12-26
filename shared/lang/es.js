@@ -792,7 +792,7 @@ var strings = {
     "Authenticating…": "Autenticando…",
     "Authentication cancelled": "Autenticación cancelada",
     "Caps Lock is on": "Bloq Mayús activado",
-    "Try again shortly": "Inténtalo de nuevo en un momento",
+    "Trying again in a moment…": "Reintentando en un momento…",
     "Incorrect password": "Contraseña incorrecta",
     "Authentication timed out": "Se agotó el tiempo de autenticación",
     "Authentication error": "Error de autenticación",

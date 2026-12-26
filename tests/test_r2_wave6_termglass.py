@@ -185,5 +185,94 @@ class GlassPluginStampTest(unittest.TestCase):
         self.assertNotIn("sed 's# .*##'", body)
 
 
+class GlassPluginRebuildTest(unittest.TestCase):
+    """What `load` does at login when the rebuild for a new Hyprland fails (stubbed compiler, compositor and notifications)."""
+
+    API_ERROR = "/x/src/main.cpp:499:21: error: 'class Render::IHyprRenderer' has no member named 'damageWindow'"
+
+    def setUp(self):
+        holder = tempfile.TemporaryDirectory(prefix="macshell-glass-rebuild-")
+        self.addCleanup(holder.cleanup)
+        self.root = Path(holder.name)
+        self.bin = self.root / "bin"
+        self.bin.mkdir()
+        self.home = self.root / "glass"
+        (self.home / "src").mkdir(parents=True)
+        (self.home / "src/CMakeLists.txt").write_text("")
+        (self.root / "version").write_text("Hyprland 1 commit aaaa\n")
+        self.stub("Hyprland", f'cat "{self.root}/version"')
+        self.stub("hyprctl", f'case "$1" in version) cat "{self.root}/version";; notify) echo "$*" >> "{self.root}/overlay";; esac')
+        self.stub("notify-send", f'echo "$*" >> "{self.root}/notified"')
+        self.stub("sleep", f'echo "$1" >> "{self.root}/slept"')
+        self.stub("pkg-config", "exit 0")
+        self.stub("g++", "exit 0")
+
+    def stub(self, name, body):
+        path = self.bin / name
+        path.write_text(f"#!/bin/sh\n{body}\n")
+        path.chmod(0o755)
+
+    def compiler(self, *outcomes):
+        """One shell snippet per build; the last one repeats. The snippet runs for `cmake --build DIR`."""
+        cases = "\n".join(f"{i}) {body};;" for i, body in enumerate(outcomes[:-1], 1))
+        self.stub("cmake", f'''[ "$1" = --build ] || exit 0
+echo x >> "{self.root}/builds"
+case $(wc -l < "{self.root}/builds") in
+{cases}
+*) {outcomes[-1]};;
+esac''')
+
+    def tool(self, command):
+        env = {"HOME": str(self.root), "MACSHELL_GLASS_HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin",
+               "XDG_RUNTIME_DIR": str(self.root)}
+        r = subprocess.run(["bash", str(GLASS_PLUGIN), command], env=env, capture_output=True, text=True, timeout=60)
+        return r.stdout + r.stderr
+
+    def text(self, name):
+        path = self.root / name
+        return path.read_text() if path.exists() else ""
+
+    def test_api_break_is_named_and_not_retried(self):
+        self.compiler(f'echo "{self.API_ERROR}"; exit 1')
+        out = self.tool("load")
+        self.assertEqual(self.text("builds").count("x"), 1)
+        for where in (out, self.text("notified"), self.tool("status")):
+            self.assertIn("changed its plugin API", where)
+            self.assertIn("damageWindow", where)
+            self.assertIn("macshell-update", where)
+
+    def test_failure_is_shown_by_hyprland_while_no_notification_daemon_runs(self):
+        self.stub("notify-send", "exit 1")
+        self.compiler("exit 1")
+        self.tool("load")
+        self.assertIn("rebuild failed", self.text("overlay"))
+
+    def test_package_update_during_the_build_is_built_again(self):
+        self.compiler(f'echo "Hyprland 2 commit bbbb" > "{self.root}/version"; echo "{self.API_ERROR}"; exit 1',
+                      'touch "$2/termglass.so"')
+        self.tool("load")
+        self.assertEqual(self.text("builds").count("x"), 2)
+        self.assertIn("bbbb", (self.home / "termglass.stamp").read_text())
+        self.assertEqual(self.text("notified"), "")
+        self.assertNotIn("last build failed", self.tool("status"))
+
+    def test_plugin_built_against_replaced_headers_is_not_installed(self):
+        self.compiler(f'touch "$2/termglass.so"; echo "Hyprland 2 commit bbbb" > "{self.root}/version"', "exit 1")
+        self.tool("load")
+        self.assertFalse((self.home / "termglass.so").exists())
+
+    def test_out_of_memory_gives_up_after_three_builds(self):
+        self.compiler('echo "g++: fatal error: Killed signal terminated program cc1plus"; exit 1')
+        self.tool("load")
+        self.assertEqual(self.text("builds").count("x"), 3)
+        self.assertIn("out of memory", self.text("notified"))
+
+    def test_missing_headers_are_named(self):
+        self.stub("pkg-config", "exit 1")
+        self.compiler("exit 1")
+        self.tool("load")
+        self.assertIn("headers are missing", self.text("notified"))
+
+
 if __name__ == "__main__":
     unittest.main()

@@ -90,7 +90,7 @@ function extractTimer(src, id) {
     assert.match(failFn, /message = I18n\.tr\(msg\)/, "fail messages must be translated before display");
     assert.doesNotMatch(failFn, /message = msg;/, "raw fail message must not reach the UI");
     const ru = new Function(read("shared/lang/ru.js").replace(/^\.pragma library/m, "") + ";return strings;")();
-    for (const key of ["Incorrect password", "Authentication timed out", "Authentication error", "Try again shortly"])
+    for (const key of ["Incorrect password", "Authentication timed out", "Authentication error", "Trying again in a moment…"])
         assert.ok(key in ru, `missing translation key ${key}`);
 }
 

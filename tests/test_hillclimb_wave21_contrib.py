@@ -471,7 +471,7 @@ class TermglassWave21Test(unittest.TestCase):
         self.assertIn("glDeleteProgram(g_prog)", src)
         exit_idx = src.index("PLUGIN_EXIT()")
         exit_body = src[exit_idx:]
-        self.assertIn("removeWindowDecoration", exit_body)
+        self.assertIn("removeDecos(toRemove);", exit_body)
         self.assertIn("cleanupGL();", exit_body)
         self.assertIn("g_matcher.clear();", exit_body)
 

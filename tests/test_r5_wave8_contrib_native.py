@@ -89,10 +89,11 @@ class TermglassWave8Test(unittest.TestCase):
         m = re.search(r"void reconcileAll\(\)\s*\{(.*?)\n\}", self.src, re.S)
         self.assertIsNotNone(m, "reconcileAll() missing")
         body = m.group(1)
-        self.assertIn("if (matches(w)) continue;", body)
-        self.assertIn("TermGlassSnap", body)
-        self.assertIn("TermGlassRing", body)
-        self.assertIn("removeWindowDecoration", body)
+        self.assertIn("if (!matches(w)) collectDecos(w, toRemove);", body)
+        self.assertIn("removeDecos(toRemove);", body)
+        helpers = self.src[self.src.index("void collectDecos("):self.src.index("void attach(")]
+        for needed in ("TermGlassSnap", "TermGlassRing", "HyprlandAPI::removeWindowDecoration"):
+            self.assertIn(needed, helpers)
         reload_start = self.src.index("g_lReload  =")
         reload_end = self.src.index("HyprlandAPI::reloadConfig()", reload_start)
         reload_block = self.src[reload_start:reload_end]

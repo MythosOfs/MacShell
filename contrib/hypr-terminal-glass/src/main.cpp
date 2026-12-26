@@ -37,7 +37,7 @@ struct SConfig {
   SP<Config::Values::CIntValue>    downscale;
 } cfg;
 
-// GL objects can only be freed with the render context current: queue them, free in the next draw.
+// GL objects can only be freed with the render context current: queue them, free at the end of the next frame.
 std::vector<GLuint> g_deadTex, g_deadFbo;
 
 struct SShared {
@@ -310,7 +310,6 @@ class CSnapElement : public IPassElement {
  public:
   PHLWINDOWREF w; PHLMONITORREF mon; SP<SShared> sh; Render::SWindowRenderPresentation pres; float a = 1.f;
   std::vector<UP<IPassElement>> draw(Render::CRenderContext& ctx) override {
-    reapGL();
     auto m = mon.lock();
     auto g = geoOf(w.lock(), m, pres, ctx);
     if (!g.ok || !sh) {
@@ -509,7 +508,7 @@ class CGlassDeco : public IHyprWindowDecoration {
 // Registering a Lua function creates the hl.plugin.termglass table, which macshell.lua tests to see that the plugin is loaded.
 int luaVersion(lua_State* L) { lua_pushinteger(L, 1); return 1; }
 
-CHyprSignalListener g_lOpen, g_lClass, g_lClose, g_lDestroy, g_lReload;
+CHyprSignalListener g_lOpen, g_lClass, g_lClose, g_lDestroy, g_lReload, g_lStage;
 
 void cleanupGL() {
   if (Render::GL::gl()) {
@@ -526,8 +525,26 @@ void cleanupGL() {
   g_progFailed = false;
 }
 
+void collectDecos(PHLWINDOW w, std::vector<IHyprWindowDecoration*>& out) {
+  for (auto& d : w->presentation().decorations()) {
+    const auto name = d->getDisplayName();
+    if (name == "TermGlassSnap" || name == "TermGlassRing") out.push_back(d.get());
+  }
+}
+
+void removeDecos(const std::vector<IHyprWindowDecoration*>& decos) {
+  for (auto* d : decos) HyprlandAPI::removeWindowDecoration(PHANDLE, d);
+}
+
+// Gives a matching window its decorations and takes them (and the snapshot texture they own) from any other.
 void attach(PHLWINDOW w) {
-  if (!matches(w)) return;
+  if (!w) return;
+  if (!matches(w)) {
+    std::vector<IHyprWindowDecoration*> decos;
+    collectDecos(w, decos);
+    removeDecos(decos);
+    return;
+  }
   for (auto& d : w->presentation().decorations())
     if (d->getDisplayName() == "TermGlassRing") return;
   auto sh = makeShared<SShared>();
@@ -547,15 +564,9 @@ void reconcileAll() {
   refreshRegex();
   std::vector<IHyprWindowDecoration*> toRemove;
   for (auto& w : Desktop::windowState()->windows()) {
-    if (matches(w)) continue;
-    for (auto& d : w->presentation().decorations()) {
-      const auto name = d->getDisplayName();
-      if (name == "TermGlassSnap" || name == "TermGlassRing")
-        toRemove.push_back(d.get());
-    }
+    if (!matches(w)) collectDecos(w, toRemove);
   }
-  for (auto* d : toRemove)
-    HyprlandAPI::removeWindowDecoration(PHANDLE, d);
+  removeDecos(toRemove);
 }
 
 } // namespace
@@ -610,6 +621,10 @@ APICALL EXPORT PLUGIN_DESCRIPTION_INFO PLUGIN_INIT(HANDLE handle) {
     reconcileAll();
     attachAll();
   });
+  // not in the glass draw: after the last glass window closed there is none, and its texture would stay in VRAM
+  g_lStage   = Event::bus()->m_events.render.stage.listen([](const Event::SRenderStageEvent& e) {
+    if (e.stage == RENDER_LAST_MOMENT) reapGL();
+  });
   HyprlandAPI::reloadConfig();   // the values above exist now: apply the user's hl.config settings
   refreshRegex();
   reconcileAll();
@@ -623,18 +638,12 @@ APICALL EXPORT void PLUGIN_EXIT() {
   g_lClose.reset();
   g_lDestroy.reset();
   g_lReload.reset();
+  g_lStage.reset();
   g_matcher.clear();
   if (Desktop::windowState()) {
     std::vector<IHyprWindowDecoration*> toRemove;
-    for (auto& w : Desktop::windowState()->windows()) {
-      for (auto& d : w->presentation().decorations()) {
-        const auto name = d->getDisplayName();
-        if (name == "TermGlassSnap" || name == "TermGlassRing")
-          toRemove.push_back(d.get());
-      }
-    }
-    for (auto* d : toRemove)
-      HyprlandAPI::removeWindowDecoration(PHANDLE, d);
+    for (auto& w : Desktop::windowState()->windows()) collectDecos(w, toRemove);
+    removeDecos(toRemove);
   }
   cleanupGL();
 }

@@ -149,6 +149,8 @@ ShellRoot {
         property int activeSeq: 0
         property bool responded: false      // the password for the current attempt was already sent
         property string queuedPass: ""       // keys typed while a slow PAM attempt is still running
+        property bool submitPending: false   // Enter pressed during a check or the backoff: sent once the backoff ends
+        property string pamNotice: ""        // what PAM said without asking anything, e.g. pam_faillock's "account is locked"
         // Number of dots the lock screen shows: the password of this attempt plus the keys buffered during a slow
         // PAM round, so typing never goes unseen. It is a plain property written once at the end of each mutator
         // below (never a `pass.length + queuedPass.length` binding): fail() moves queuedPass into pass, and a
@@ -185,8 +187,11 @@ ShellRoot {
             idleTimer.restart();
         }
         function submit() {
-            if (busy || unlocking || pass.length === 0) return;
-            if (cooldown) { message = I18n.tr("Try again shortly"); msgTimer.restart(); return; }
+            if (unlocking || passLen === 0) return;
+            if (busy) { submitPending = queuedPass.length > 0; return; }
+            if (cooldown) { submitPending = true; message = ""; return; }
+            submitPending = false;
+            pamNotice = "";
             if (pam.active) pam.abort();
             authSeq++;
             activeSeq = authSeq;
@@ -206,12 +211,14 @@ ShellRoot {
         function typePass(text) {
             if (busy) queuedPass += text;
             else pass += text;
+            submitPending = false;
             passLen = pass.length + queuedPass.length;
             message = "";
         }
         function backspacePass(all) {
             if (busy) queuedPass = all ? "" : queuedPass.slice(0, -1);
             else pass = all ? "" : pass.slice(0, -1);
+            submitPending = false;
             passLen = pass.length + queuedPass.length;
         }
         function fail(msg) {
@@ -232,6 +239,7 @@ ShellRoot {
         }
         function cancelAuth() {
             if (!busy) return;
+            submitPending = false;
             authSeq++;
             queuedPass = "";
             passLen = pass.length + queuedPass.length;
@@ -243,6 +251,7 @@ ShellRoot {
         }
         function unlock() {
             authSeq++;
+            submitPending = false;
             queuedPass = "";
             passLen = pass.length + queuedPass.length;
             unlocking = true;
@@ -319,9 +328,18 @@ ShellRoot {
         onTriggered: lockState.refreshClock()
     }
     Timer { interval: 1500; repeat: true; running: root.preview && Quickshell.env("MACLOCK_TEST_MORPH") === "1"; onTriggered: lockState.use24h = !lockState.use24h }
-    Timer { id: idleTimer; interval: 9000; onTriggered: if (lockState.passLen === 0 && !lockState.busy) lockState.engaged = false }
-    Timer { id: msgTimer; interval: 3500; onTriggered: lockState.message = "" }
-    Timer { id: cooldownTimer; onTriggered: lockState.cooldown = false }
+    // a half-typed password is dropped too: a stray key must not keep the lock awake or spoil the next attempt
+    Timer {
+        id: idleTimer
+        interval: lockState.passLen > 0 ? 30000 : 9000
+        onTriggered: {
+            if (lockState.busy || lockState.submitPending) { restart(); return; }
+            lockState.backspacePass(true);
+            lockState.engaged = false;
+        }
+    }
+    Timer { id: msgTimer; interval: lockState.pamNotice !== "" ? 8000 : 3500; onTriggered: lockState.message = "" }
+    Timer { id: cooldownTimer; onTriggered: { lockState.cooldown = false; if (lockState.submitPending) lockState.submit(); } }
     // let the exit animation play, then drop the lock and quit
     Timer {
         id: unlockTimer
@@ -368,7 +386,7 @@ ShellRoot {
         config: "hyprlock"
         onPamMessage: {
             if (!lockState.busy || lockState.activeSeq !== lockState.authSeq) return;
-            if (!this.responseRequired) return;
+            if (!this.responseRequired) { lockState.pamNotice = (lockState.pamNotice + " " + this.message).trim(); return; }
             // Answer each prompt at most once. A stack that asks again after we answered with the
             // same password (typo, second factor) must fail the attempt instead of auto-retrying
             // until PAM locks the account or leaking the password into a second factor.
@@ -390,7 +408,7 @@ ShellRoot {
                 lockState.pass = "";
                 lockState.unlock();
             } else {
-                lockState.fail(result === PamResult.MaxTries ? "Too many attempts, try again shortly" : "Incorrect password");
+                lockState.fail(lockState.pamNotice || (result === PamResult.MaxTries ? "Too many attempts, try again shortly" : "Incorrect password"));
             }
         }
         onError: err => {

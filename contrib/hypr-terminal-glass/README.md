@@ -17,7 +17,10 @@ window box is redrawn, so the copy never contains stale pixels.
 ## Safety: a plugin for another Hyprland build can take the session down
 - `macshell-glass-plugin load` (run by the autostart) loads only if the plugin's stamp (Hyprland version line plus a hash of the
   installed Hyprland/hyprutils/aquamarine headers) matches the installed Hyprland **and** the running compositor is the installed
-  build. If the stamp differs it rebuilds first (`nice`, at most 4 jobs); if that fails it does nothing.
+  build. If the stamp differs it rebuilds first (`nice`, at most 4 jobs). A build that lost to a running package update or to low memory is tried up to three times.
+- If the rebuild fails nothing is loaded and a notification says why (through Hyprland itself while no notification daemon is up).
+  `macshell-glass-plugin status` and the doctor repeat the reason until a build succeeds; the compiler output is in `last.log`.
+  "changed its plugin API" means the plugin source is too old for this Hyprland: `macshell-update`.
 - The plugin itself refuses to load when its compile-time ABI hash differs from the compositor's (clean "API version mismatch").
 - Not loaded means: the blur-free terminal glass stays (rim, rounding, hairline), configured in the `else` branch of the generated
   `macshell.lua`.

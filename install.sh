@@ -438,7 +438,7 @@ install_glass_plugin() { # install_glass_plugin <source root>
     elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$tool" build >/dev/null 2>&1; then
         ok "glass plugin built against this Hyprland (loads at the next login)"
     else
-        warn "glass plugin could not be built (needs cmake, g++ and the Hyprland headers; details: macshell-glass-plugin build): the blur-free terminal glass stays, the plugin retries at the next login"
+        warn "glass plugin could not be built (needs cmake, g++ and the Hyprland headers; details: macshell-glass-plugin status): the blur-free terminal glass stays, the plugin retries at the next login"
     fi
     return 0
 }
@@ -1381,7 +1381,8 @@ run_doctor() {
     if [ "$(state_get glass_plugin)" = on ] && glass_capable; then
         if [ ! -x "$BIN_DIR/macshell-glass-plugin" ]; then d_bad "glass plugin is on but its tool is missing: run  macshell-install --glass-plugin"
         elif MACSHELL_GLASS_HOME="$GLASS_PLUGIN_HOME" "$BIN_DIR/macshell-glass-plugin" check; then d_ok "glass plugin is built for this Hyprland"
-        else d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"; fi
+        else d_bad "glass plugin does not match this Hyprland build: it stays unloaded (blur-free terminal glass) until rebuilt, the next login or  macshell-glass-plugin build  does that"
+            [ ! -s "$GLASS_PLUGIN_HOME/last-failure" ] || warn "last glass plugin build failed: $(cat "$GLASS_PLUGIN_HOME/last-failure")"; fi
     fi
     if [ -f "$HYPR_DIR/hyprland.lua" ]; then
         if autostart_present "$HYPR_DIR/hyprland.lua"; then d_ok "autostart is in hyprland.lua"

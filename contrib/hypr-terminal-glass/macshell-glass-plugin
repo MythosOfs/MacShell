@@ -4,7 +4,7 @@
 #   build    compile the plugin against the installed Hyprland headers (atomic replace, stamp written)
 #   load     what Hyprland's autostart runs (log: load.log): rebuild if the Hyprland build changed, then load, but only when it is safe
 #   unload   unload the plugin from the running compositor
-#   status   print what is installed, which Hyprland it was built for, and whether it is loaded
+#   status   print what is installed, which Hyprland it was built for, whether it is loaded, and why the last build failed
 #   check    exit 0 if the built plugin matches the installed Hyprland, 1 if not (used by the doctor)
 #   stamp    print the ABI stamp of the installed Hyprland (version line + hash of the headers)
 #
@@ -14,15 +14,20 @@
 #  3. the plugin itself agrees (it refuses to load when its header hash differs from the compositor's).
 # In every other case nothing is loaded and the kitty glass stays on the blur-free variant (rim and rounding only).
 #
-# Env: MACSHELL_GLASS_HOME (default ~/.local/share/macshell/glass-plugin): src/ (plugin source), build/, termglass.so, termglass.stamp
+# Env: MACSHELL_GLASS_HOME (default ~/.local/share/macshell/glass-plugin): src/ (plugin source), build/, termglass.so, termglass.stamp,
+#      last.log (compiler output), last-failure (date and reason, only while the last build failed)
 set -u
 
 HOME_DIR="${MACSHELL_GLASS_HOME:-${XDG_DATA_HOME:-$HOME/.local/share}/macshell/glass-plugin}"
-SRC="$HOME_DIR/src"; BUILD="$HOME_DIR/build"; SO="$HOME_DIR/termglass.so"; STAMPF="$HOME_DIR/termglass.stamp"; LOG="$HOME_DIR/last.log"
+SRC="$HOME_DIR/src"; BUILD="$HOME_DIR/build"; SO="$HOME_DIR/termglass.so"; STAMPF="$HOME_DIR/termglass.stamp"; LOG="$HOME_DIR/last.log"; FAILF="$HOME_DIR/last-failure"
 HEADER_DIRS=(/usr/include/hyprland /usr/include/hyprutils /usr/include/hyprlang /usr/include/aquamarine /usr/include/hyprgraphics /usr/include/hyprcursor)
 
 say() { printf '%s\n' "$*"; }
-note() { command -v notify-send >/dev/null 2>&1 && notify-send -a MacShell "Terminal glass" "$1" >/dev/null 2>&1; return 0; }
+# at login the notification daemon is often not up yet: Hyprland's own overlay always is
+note() {
+    timeout 5 notify-send -a MacShell "Terminal glass" "$1" >/dev/null 2>&1 || hyprctl notify 3 20000 0 "Terminal glass: $1" >/dev/null 2>&1
+    return 0
+}
 commit_of() { grep -m1 -oE 'commit [0-9a-f]+' | head -n1; }
 
 hypr_stamp() {
@@ -53,21 +58,52 @@ running_is_stale() {
 
 loaded() { hyprctl plugin list 2>/dev/null | grep -q '^Plugin termglass '; }
 
+# Why the build in $LOG failed, in one line. Exit 0: the same build can succeed when it runs again.
+diagnose() { # diagnose <stamp the build started with>
+    if [ "$(hypr_stamp)" != "$1" ]; then say "Hyprland was updated while the plugin was being built"; return 0; fi
+    if grep -qE 'Killed|virtual memory exhausted|Cannot allocate memory' "$LOG"; then say "the compiler ran out of memory"; return 0; fi
+    if grep -q 'No space left on device' "$LOG"; then say "the disk is full"; return 1; fi
+    local err; err=$(grep -m1 -E 'main\.cpp:[0-9]+:([0-9]+:)? (fatal )?error: ' "$LOG" | sed -E 's/.*(main\.cpp:[0-9]+):([0-9]+:)? (fatal )?error: /\1: /')
+    if [ -n "$err" ]; then say "this Hyprland changed its plugin API, run macshell-update for a newer plugin ($err)"; return 1; fi
+    say "the build failed, see $LOG"; return 1
+}
+
+build_failed() { say "$1"; printf '%s: %s\n' "$(date '+%F %T')" "$1" > "$FAILF"; }
+
+# exit 1: failed, 75: failed, but worth another try
 do_build() {
-    command -v cmake >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 || { say "build needs cmake, g++ and pkg-config"; return 1; }
-    pkg-config --exists hyprland || { say "the Hyprland headers are missing (package hyprland or hyprland-git), cannot build"; return 1; }
-    [ -f "$SRC/CMakeLists.txt" ] || { say "no plugin source in $SRC"; return 1; }
-    local stamp; stamp=$(hypr_stamp) || { say "cannot read the installed Hyprland version"; return 1; }
+    command -v cmake >/dev/null 2>&1 && command -v g++ >/dev/null 2>&1 && command -v pkg-config >/dev/null 2>&1 || { build_failed "build needs cmake, g++ and pkg-config"; return 1; }
+    pkg-config --exists hyprland || { build_failed "the Hyprland headers are missing (package hyprland or hyprland-git), cannot build"; return 1; }
+    [ -f "$SRC/CMakeLists.txt" ] || { build_failed "no plugin source in $SRC"; return 1; }
+    local stamp why; stamp=$(hypr_stamp) || { build_failed "cannot read the installed Hyprland version"; return 1; }
     # the headers are not tracked by CMake: a new Hyprland build needs a clean tree
     if [ "$(cat "$BUILD/.stamp" 2>/dev/null)" != "$stamp" ]; then rm -rf "$BUILD"; fi
     mkdir -p "$BUILD"
-    { nice -n 15 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
-        && nice -n 15 cmake --build "$BUILD" -j"$(( $(nproc) > 4 ? 4 : $(nproc) ))"; } >"$LOG" 2>&1 \
-        || { say "build failed, see $LOG"; tail -n 8 "$LOG"; return 1; }
+    # LC_ALL=C: diagnose reads the messages
+    if ! { LC_ALL=C nice -n 15 cmake -S "$SRC" -B "$BUILD" -DCMAKE_BUILD_TYPE=Release \
+        && LC_ALL=C nice -n 15 cmake --build "$BUILD" -j"$(( $(nproc) > 4 ? 4 : $(nproc) ))"; } >"$LOG" 2>&1 \
+        || [ "$(hypr_stamp)" != "$stamp" ]; then
+        tail -n 8 "$LOG"
+        if why=$(diagnose "$stamp"); then build_failed "$why"; return 75; fi
+        build_failed "$why"; return 1
+    fi
     printf '%s\n' "$stamp" > "$BUILD/.stamp"
     # atomic replace: a running compositor may have the old file mapped
-    install -m 755 "$BUILD/termglass.so" "$SO.new" && mv -f "$SO.new" "$SO" && printf '%s\n' "$stamp" > "$STAMPF.new" && mv -f "$STAMPF.new" "$STAMPF" || return 1
+    install -m 755 "$BUILD/termglass.so" "$SO.new" && mv -f "$SO.new" "$SO" && printf '%s\n' "$stamp" > "$STAMPF.new" && mv -f "$STAMPF.new" "$STAMPF" \
+        || { build_failed "cannot write $SO"; return 1; }
+    rm -f "$FAILF"
     say "built $SO for: ${stamp%% | *}"
+}
+
+rebuild() {
+    local rc try
+    for try in 1 2 3; do
+        [ "$try" = 1 ] || sleep 20
+        do_build >"$LOG.build" 2>&1; rc=$?
+        [ "$rc" = 75 ] || return "$rc"
+        say "build $try of 3 failed: $(tail -n 1 "$LOG.build")"
+    done
+    return 1
 }
 
 do_check() {
@@ -80,7 +116,12 @@ do_load() {
     loaded && { say "already loaded"; return 0; }
     if ! do_check; then
         say "Hyprland build changed (or plugin missing): rebuilding"
-        do_build >"$LOG.build" 2>&1 || { note "Plugin rebuild failed, the terminal keeps the blur-free glass (see $LOG)"; say "rebuild failed, staying on the blur-free glass"; return 0; }
+        if ! rebuild; then
+            local why; why=$(tail -n 1 "$LOG.build")
+            note "Plugin rebuild failed, the terminal keeps the blur-free glass: $why"
+            say "rebuild failed, staying on the blur-free glass: $why"
+            return 0
+        fi
     fi
     local running installed
     running=$(hyprctl version 2>/dev/null | commit_of); installed=$(Hyprland --version 2>/dev/null | commit_of)
@@ -119,6 +160,7 @@ case "${1:-}" in
         say "built for          : $(sed 's/ | .*//' "$STAMPF" 2>/dev/null || echo unknown)"
         say "matches installed  : $(do_check && echo yes || echo no)"
         say "loaded now         : $(loaded && echo yes || echo no)"
+        [ ! -s "$FAILF" ] || say "last build failed  : $(cat "$FAILF")"
         ;;
-    *) sed -n 2,16p "$0" | sed 's/^# \{0,1\}//'; [ -z "${1:-}" ] || exit 2 ;;
+    *) sed -n 2,18p "$0" | sed 's/^# \{0,1\}//'; [ -z "${1:-}" ] || exit 2 ;;
 esac

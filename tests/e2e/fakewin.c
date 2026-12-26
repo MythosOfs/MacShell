@@ -1,7 +1,7 @@
 /* Test-only fake application window for tests/e2e_interactive_hyprland.py: a CPU-drawn (wl_shm, no GPU) xdg toplevel that
    reports every input event it receives on stdout, so the harness can prove a click or key really reached the app below a
    shell surface. Same WAYLAND_DISPLAY/VINPUT_ROOT guard as vinput.c.
-   Usage: fakewin <app_id> <title> <rrggbb> [w h]; stdin: "fullscreen" | "unfullscreen" | "quit".
+   Usage: fakewin <app_id> <title> <rrggbb> [w h]; stdin: "fullscreen" | "unfullscreen" | "appid <id>" | "quit".
    stdout (one line each, monotonic ms first): configure W H [fullscreen] | enter X Y | leave | button BTN STATE X Y |
    kbenter | kbleave | key KEY STATE | closed */
 #define _GNU_SOURCE
@@ -151,6 +151,7 @@ int main(int c, char **v) {
             if (!strncmp(line, "fullscreen", 10)) xdg_toplevel_set_fullscreen(top, NULL);
             else if (!strncmp(line, "unfullscreen", 12)) xdg_toplevel_unset_fullscreen(top);
             else if (!strncmp(line, "color ", 6)) { color = (uint32_t)strtoul(line + 6, NULL, 16); draw(); }
+            else if (!strncmp(line, "appid ", 6)) { line[strcspn(line, "\n")] = 0; xdg_toplevel_set_app_id(top, line + 6); }
             else if (!strncmp(line, "quit", 4)) running = 0;
             wl_display_flush(dpy);
         }

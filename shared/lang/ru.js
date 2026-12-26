@@ -790,7 +790,7 @@ var strings = {
     "Authenticating…": "Проверка…",
     "Authentication cancelled": "Аутентификация отменена",
     "Caps Lock is on": "Caps Lock включён",
-    "Try again shortly": "Повторите попытку позже",
+    "Trying again in a moment…": "Повторная попытка через мгновение…",
     "Incorrect password": "Неверный пароль",
     "Authentication timed out": "Время аутентификации истекло",
     "Authentication error": "Ошибка аутентификации",
