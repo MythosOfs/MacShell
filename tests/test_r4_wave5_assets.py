@@ -11,6 +11,8 @@ import tempfile
 import time
 import unittest
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 RECENT = ASSETS / "recent-files.sh"
@@ -211,7 +213,7 @@ printf '%s\\n' "$$" >> "$LOG/wf-recorder.log"
                               env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         try:
             log = self.logs / "wf-recorder.log"
-            deadline = time.monotonic() + 1.0
+            deadline = time.monotonic() + (1.0 if STRICT_TIMING else 5.0)
             while time.monotonic() < deadline:
                 count = len(log.read_text().splitlines()) if log.exists() else 0
                 if count >= 1 and (p1.poll() is not None or p2.poll() is not None):

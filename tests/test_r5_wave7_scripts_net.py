@@ -25,6 +25,8 @@ import unittest.mock
 import urllib.error
 import urllib.request
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 BRIGHT = ASSETS / "brightness.sh"
@@ -286,7 +288,7 @@ class RecordScriptTests(Base):
         shutil.copy2("/bin/bash", stuck_bin)
         stuck = subprocess.Popen([str(stuck_bin), "-c", 'trap "" INT; sleep 5; :'], start_new_session=True)
         self.addCleanup(self._kill, stuck)
-        deadline = time.time() + 3
+        deadline = time.time() + (3 if STRICT_TIMING else 15)
         while time.time() < deadline and pathlib.Path(f"/proc/{stuck.pid}/comm").read_text().strip() != "wf-recorder":
             time.sleep(0.05)
         self.assertEqual(pathlib.Path(f"/proc/{stuck.pid}/comm").read_text().strip(), "wf-recorder")
@@ -299,7 +301,9 @@ class RecordScriptTests(Base):
         elapsed = time.time() - start
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertGreaterEqual(elapsed, 1.8, "must wait in 0.1s polls up to ~2s for SIGINT to take effect")
-        self.assertLess(elapsed, 5.0)
+        self.assertLess(elapsed, 15.0, "the recorder must not hang after the SIGINT polls")
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 5.0)
         self.assertIn("-f", (self.logs / "wf.log").read_text(encoding="utf-8"))
 
     def _kill(self, proc):
@@ -564,7 +568,7 @@ while :; do /bin/sleep 0.2; done
             env=self.env(), start_new_session=True,
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(self._kill_group, proc)
-        deadline = time.time() + 8
+        deadline = time.time() + (8 if STRICT_TIMING else 30)
         while time.time() < deadline:
             if (self.run_dir / "macshell-mpv-DP-2.sup.pid").exists():
                 break
@@ -574,7 +578,7 @@ while :; do /bin/sleep 0.2; done
         paused.write_text("true\n", encoding="utf-8")
         (self.run_dir / "macshell-mpv-DP-2.sock").write_text("", encoding="utf-8")
         monitors.write_text('[{"name":"DP-1"}]\n', encoding="utf-8")
-        deadline = time.time() + 8
+        deadline = time.time() + (8 if STRICT_TIMING else 30)
         while time.time() < deadline:
             if not paused.exists() and not (self.run_dir / "macshell-mpv-DP-2.sup.pid").exists():
                 break

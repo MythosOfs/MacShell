@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 SHELL = ROOT / "MacShell"
 ASSETS = SHELL / "assets"
@@ -68,9 +70,9 @@ class ProvidersDaemonIdleExit(unittest.TestCase):
         return proc
 
     def assert_clean_exit(self, proc, started):
-        rc = proc.wait(timeout=20)
+        rc = proc.wait(timeout=20 if STRICT_TIMING else 60)
         self.assertEqual(rc, 0, proc.stderr.read().decode(errors="replace")[-400:])
-        self.assertLess(time.monotonic() - started, 15)
+        self.assertLess(time.monotonic() - started, 15 if STRICT_TIMING else 45)
         self.assertFalse(self.sock.exists(), "socket left behind")
         # only the persistent bind lock may stay; no `<sock>.t<pid>` temp socket or other debris
         self.assertEqual(sorted(p.name for p in self.sock.parent.iterdir()), ["sp.sock.bind.lock"])
@@ -98,7 +100,7 @@ class ProvidersDaemonIdleExit(unittest.TestCase):
     def test_exits_when_idle_even_with_a_client_connected(self):
         started = time.monotonic()
         proc = self.serve("0.2")
-        for _ in range(200):
+        for _ in range(200 if STRICT_TIMING else 1000):
             if self.sock.exists() or proc.poll() is not None:
                 break
             time.sleep(0.02)
@@ -225,7 +227,7 @@ class ClipboardSingleWatcher(unittest.TestCase):
                               timeout=20).stdout.strip()
 
     def wait_cmdline(self, pid, needle):
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + (10 if STRICT_TIMING else 30)
         while time.monotonic() < deadline:
             try:
                 if needle in Path(f"/proc/{pid}/cmdline").read_bytes():

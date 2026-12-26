@@ -11,6 +11,8 @@ import tempfile
 import time
 import unittest
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 MAIN_CPP = ROOT / "contrib" / "hypr-terminal-glass" / "src" / "main.cpp"
 GENIE = ROOT / "contrib" / "genie" / "macshell-genie"
@@ -142,7 +144,7 @@ class GenieWave8Test(unittest.TestCase):
             proc = subprocess.Popen([sys.executable, "-B", str(GENIE), "min"], env=env,
                                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
             state = rt_dir / "macshell-genie.json"
-            deadline = time.monotonic() + 5.0
+            deadline = time.monotonic() + (5.0 if STRICT_TIMING else 20.0)
             while time.monotonic() < deadline:
                 try:
                     if json.loads(state.read_text()).get("0xabc") == [10, 20]:
@@ -166,7 +168,9 @@ class GenieWave8Test(unittest.TestCase):
                                capture_output=True, text=True, timeout=5)
             self.assertEqual(r.returncode, 0, r.stderr)
             waited = float(r.stdout.strip())
-            self.assertLess(waited, 0.100, f"lock was held during animation sleep: {waited:.3f}s")
+            self.assertLess(waited, 0.9, f"lock was held during animation sleep: {waited:.3f}s")
+            if STRICT_TIMING:
+                self.assertLess(waited, 0.100)
             self.assertIsNone(proc.poll(), "genie should still be sleeping after releasing the lock")
             out, err = proc.communicate(timeout=5)
             self.assertEqual(proc.returncode, 0, err)
