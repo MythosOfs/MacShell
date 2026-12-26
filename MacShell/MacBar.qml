@@ -2069,13 +2069,19 @@ Scope {
     property int btOptSeq: 0
     readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
     Timer { id: btOptTimer; interval: 5000; onTriggered: root.btOpt = -1 }
-    onBtActualChanged: { if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); } rfkillReadT.restart(); }
+    property bool btPowerFailed: false         // the last on / off wish was refused; btError says so on the Bluetooth page
+    onBtActualChanged: { if (btPowerFailed) { btPowerFailed = false; btError = ""; } if (btOpt >= 0 && btActual === (btOpt === 1)) { btOpt = -1; btOptTimer.stop(); } rfkillReadT.restart(); }
     Process {
         id: btToggleProc
         property var queue: []
         onRunningChanged: root.runNext(btToggleProc)
         property int seq: 0
-        onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); } }
+        onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); root.btRefused(command.join(" ").indexOf("power on") >= 0); } }
+    }
+    function btRefused(want) {
+        if (btActual === want) return;      // it got there anyway
+        btPowerFailed = true;
+        btError = want ? I18n.tr("Could not turn Bluetooth on.") : I18n.tr("Could not turn Bluetooth off.");
     }
     readonly property int btConnected: BluetoothModel.connectedCount(omValues(Bluetooth.devices))
     readonly property int btConnectedAudio: BluetoothModel.connectedAudioCount(omValues(Bluetooth.devices))

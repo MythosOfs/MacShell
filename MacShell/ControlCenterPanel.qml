@@ -229,10 +229,10 @@ Item {
                                 kind: "bluetooth"
                                 onTint: String(barCtx.accent)
                                 title: I18n.tr("Bluetooth")
-                                subtitle: !barCtx.btOn ? I18n.tr("Off") : (barCtx.btConnected > 0 ? (barCtx.btConnectedName || (barCtx.btConnected + I18n.tr(" Connected"))) : I18n.tr("Disconnected"))
+                                subtitle: !barCtx.btOn ? (barCtx.btPowerFailed ? I18n.tr("Unavailable") : I18n.tr("Off")) : (barCtx.btConnected > 0 ? (barCtx.btConnectedName || (barCtx.btConnected + I18n.tr(" Connected"))) : I18n.tr("Disconnected"))
                                 hasArrow: true
                                 onClicked: barCtx.toggleBt()
-                                onArrowClicked: { barCtx.btError = ""; barCtx.scanBt(); uiCtx.ccPage = "bt"; }
+                                onArrowClicked: { if (!barCtx.btPowerFailed) barCtx.btError = ""; barCtx.scanBt(); uiCtx.ccPage = "bt"; }
                             }
                         }
                         Component {
@@ -566,6 +566,9 @@ Item {
                         Component {
                             id: cDisplay
                             CCTile { barCtx: cc.barCtx;
+                                // no backlight and no monitor that answers over DDC: nothing here could change the brightness
+                                readonly property bool available: barCtx.brightMode !== "none"
+                                function kbStep(d) { if (available) barCtx.setBrightness(barCtx.brightness + d * 0.05); }
                                 t: ccPalCtx; gx: ccg
                                 radius: 26
                                 Text {
@@ -575,9 +578,18 @@ Item {
                                     textFormat: Text.PlainText
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
                                 }
+                                Text {
+                                    visible: !parent.available
+                                    anchors.right: parent.right; anchors.rightMargin: 14; y: 8
+                                    textFormat: Text.PlainText
+                                    text: I18n.tr("Unavailable")
+                                    color: ccPalCtx.fg2; font.family: Fonts.forWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 11
+                                }
                                 HoverHandler { id: tileHovDisplay }
                                 CCSlider {
                                     tileHover: tileHovDisplay.hovered
+                                    enabled: parent.available
+                                    opacity: parent.available ? 1 : 0.45
                                     t: ccPalCtx
                                     gx: ccg; glassMul: barCtx.ccStyle === "macos" ? 3 : 1
                                     x: 12; y: 28
@@ -592,6 +604,9 @@ Item {
                         Component {
                             id: cSound
                             CCTile { barCtx: cc.barCtx;
+                                // Left on a muted output keeps it muted, Right unmutes it (like the volume keys)
+                                function kbStep(d) { if (d > 0 || !barCtx.muted) barCtx.setVolume(barCtx.volume + d * 0.05); }
+                                onClicked: barCtx.toggleMute()      // Return / Space (the tile itself takes no mouse click)
                                 t: ccPalCtx; gx: ccg
                                 radius: 26
                                 Text {
@@ -627,10 +642,12 @@ Item {
                         Component {
                             id: cKbBacklight
                             CCTile { barCtx: cc.barCtx;
+                                function kbStep(d) { if (barCtx.kbBrightAvailable) barCtx.setKbBrightness(barCtx.kbBrightness + d * 0.05); }
                                 t: ccPalCtx; gx: ccg
                                 radius: 26
                                 Text {
-                                    x: 14; y: 8
+                                    x: 14 + (uiCtx.ccEdit ? 14 : 0); y: 8
+                                    Behavior on x { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 180; easing.type: Easing.OutCubic } }
                                     textFormat: Text.PlainText
                                     text: I18n.tr("Keyboard Brightness")
                                     color: ccPalCtx.fg; font.family: Fonts.forWeight(Font.DemiBold, barCtx.boldFontFamily); font.pixelSize: 12; font.weight: Font.DemiBold
@@ -1121,6 +1138,12 @@ Item {
                                         }
                                         Connections {
                                             target: uiCtx
+                                            function onCcKbStep(d) {
+                                                var it = loaderItem(ctLoader);
+                                                if (!ct.kbFocus || !it) return;
+                                                if (typeof it.kbStep === "function") it.kbStep(d);
+                                                else if (d > 0 && it.hasArrow === true) it.arrowClicked();
+                                            }
                                             function onCcKbFireChanged() { var it = loaderItem(ctLoader); if (ct.kbFocus && it && typeof it.clicked === "function") it.clicked(); }
                                         }
                                         Rectangle {

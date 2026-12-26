@@ -261,7 +261,7 @@ import "shared/I18n.js" as I18n
                             wrapMode: Text.WordWrap
                             textFormat: Text.PlainText
                             text: barRef.wifiError
-                            color: "#FF6961"
+                            color: pp.dark ? "#FF6961" : "#C5000F"
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                         }
 

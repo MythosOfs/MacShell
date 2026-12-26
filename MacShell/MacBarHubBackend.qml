@@ -594,7 +594,12 @@ Scope {
         barCtx.btError = "";
         barCtx.btBusy = mac;
         if (connected) {
-            btActionProc.command = ["sh", "-c", "timeout 20 bluetoothctl disconnect \"$1\" >/dev/null 2>&1 </dev/null; exit 0", "sh", mac];
+            // a refused disconnect only counts while the device is not reported as disconnected (it may have left by itself)
+            btActionProc.command = ["sh", "-c",
+                "timeout 20 bluetoothctl disconnect \"$1\" >/dev/null 2>&1 </dev/null && exit 0; "
+                + "timeout 5 bluetoothctl info \"$1\" 2>/dev/null </dev/null | grep -q 'Connected: no' && exit 0; "
+                + "echo \"$2\" >&2; exit 1",
+                "sh", mac, I18n.tr("Could not disconnect the device.")];
         } else {
             // pair first when needed (with a simple agent, no PIN prompt), trust, then connect
             btActionProc.command = ["sh", "-c",
@@ -603,12 +608,12 @@ Scope {
                 + "[ -n \"$m\" ] || m=\"$2\"; echo \"$m\" >&2; exit 1; }; "
                 + "if ! bluetoothctl info \"$d\" 2>/dev/null </dev/null | grep -qE 'Paired: yes|Bonded: yes'; then "
                 + "o=$(timeout 45 bluetoothctl --agent NoInputNoOutput pair \"$d\" 2>&1 </dev/null); "
-                + "printf '%s\\n' \"$o\" | grep -qi 'Pairing successful' || fail \"$o\" 'Could not pair. Put the device in pairing mode and try again.'; "
+                + "printf '%s\\n' \"$o\" | grep -qi 'Pairing successful' || fail \"$o\" \"$2\"; "
                 + "fi; "
                 + "bluetoothctl trust \"$d\" >/dev/null 2>&1 </dev/null; "
                 + "o=$(timeout 25 bluetoothctl connect \"$d\" 2>&1 </dev/null); "
-                + "printf '%s\\n' \"$o\" | grep -qi 'Connection successful' || fail \"$o\" 'Could not connect to the device.'",
-                "sh", mac];
+                + "printf '%s\\n' \"$o\" | grep -qi 'Connection successful' || fail \"$o\" \"$3\"",
+                "sh", mac, I18n.tr("Could not pair. Put the device in pairing mode and try again."), I18n.tr("Could not connect to the device.")];
         }
         btActionProc.running = true;
         btActionWatchdog.restart();      // a stuck bluetoothctl must not block further clicks forever
@@ -619,7 +624,7 @@ Scope {
         onExited: (code, status) => {
             btActionWatchdog.stop();
             barCtx.btBusy = "";
-            if (code !== 0 && barCtx.btError === "") barCtx.btError = "Failed to connect to device.";
+            if (code !== 0 && barCtx.btError === "") barCtx.btError = I18n.tr("Could not connect to the device.");
         }
     }
     Timer {
@@ -629,7 +634,7 @@ Scope {
             if (!btActionProc.running) return;
             btActionProc.running = false;
             barCtx.btBusy = "";
-            if (barCtx.btError === "") barCtx.btError = "Bluetooth action timed out.";
+            if (barCtx.btError === "") barCtx.btError = I18n.tr("Bluetooth did not respond in time.");
         }
     }
 
@@ -884,6 +889,8 @@ Scope {
     function toggleBt() {
         var want = !barCtx.btOn;
         var s = ++barCtx.btOptSeq;
+        barCtx.btPowerFailed = false;
+        barCtx.btError = "";
         ++barCtx.airplaneOptSeq;
         barCtx.airplaneOpt = -1;
         barCtx.btOpt = want ? 1 : 0;

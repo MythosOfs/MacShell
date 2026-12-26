@@ -415,6 +415,7 @@ Scope {
                     function tipDismiss() { tipShowT.stop(); tipShown = false; tipBlocked = tipItem !== null; }
                     property string ccKbId: ""          // Control Center control that Tab moved to ("" = none)
                     property int ccKbFire: 0            // Return / Space on it: the control with ccKbId clicks itself
+                    signal ccKbStep(int d)              // Left / Right on it: a slider moves, Right opens a control's page
                     Timer { interval: 1500; repeat: true; running: ui.pop === "vol"; onTriggered: barRef.audioTick++ }
                     // Hyprland.focusedMonitor is null for a moment on hotplug / startup: fall back to the primary screen
                     // instead of leaving every screen false (which would kill IPC toasts and popovers).
@@ -835,7 +836,7 @@ Scope {
                         else if (barRef.notifScreen === win.modelData.name) { barRef.notifScreen = ""; barRef.notifOpen = false; }
                         if (pop === "notif" && barRef.notifOpen) barRef.notifUnread = 0;
                         if (pop === "wifi") { barRef.wifiError = ""; if (barRef.wifiOn) barRef.scanWifi(); barRef.refreshConnections(); }
-                        if (pop === "bt") { barRef.btError = ""; barRef.scanBt(); }
+                        if (pop === "bt") { if (!barRef.btPowerFailed) barRef.btError = ""; barRef.scanBt(); }
                         if (pop === "hub") { barRef.refreshHubAll(); }
                         if (pop === "spot") {
                             barRef.spotContent.ensureConfig();
@@ -983,6 +984,7 @@ Scope {
                             if (k === Qt.Key_Tab) ccStep(1);
                             else if (k === Qt.Key_Backtab) ccStep(-1);
                             else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && ccKbId !== "") ccKbFire++;
+                            else if ((k === Qt.Key_Left || k === Qt.Key_Right) && ccKbId !== "") ccKbStep(k === Qt.Key_Right ? 1 : -1);
                             else return;
                         } else if (!isMenu || barRef.loaderProp(menuPopL, "showingHelpSearch")) return;
                         else if (k === Qt.Key_Down) menuStep(1);

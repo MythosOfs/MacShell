@@ -110,6 +110,8 @@ import "shared/I18n.js" as I18n
                                         required property var modelData
                                         readonly property bool busy: barRef.btBusy === modelData.mac
                                         width: btList.width; height: 38
+                                        // one connection change at a time: the other rows wait, visibly
+                                        opacity: barRef.btBusy === "" || busy ? 1 : 0.45
 
                                         Rectangle {
                                             anchors.fill: parent
@@ -199,7 +201,7 @@ import "shared/I18n.js" as I18n
                                             id: bma
                                             anchors.fill: parent
                                             hoverEnabled: true
-                                            enabled: !devRow.busy
+                                            enabled: barRef.btBusy === ""
                                             onClicked: barRef.connectBt(devRow.modelData.mac, devRow.modelData.connected)
                                         }
                                     }
@@ -214,7 +216,7 @@ import "shared/I18n.js" as I18n
                             wrapMode: Text.WordWrap
                             textFormat: Text.PlainText
                             text: barRef.btError
-                            color: "#FF6961"
+                            color: pp.dark ? "#FF6961" : "#C5000F"
                             font.family: barRef.fontForWeight(Font.Normal, pp.fam); font.weight: (inControlCenter ? Font.DemiBold : Font.Normal); font.pixelSize: 12
                         }
 
