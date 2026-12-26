@@ -2529,9 +2529,9 @@ hl.config({
         shadow = { enabled = true, range = 36, render_power = 3, offset = "0 12",
             color = "rgba(0000008c)", color_inactive = "rgba(00000026)" } },
 })
--- mac-preview and mac-text (matched by title): always floating, Dock radius
-hl.window_rule({ name = "macshell-preview", match = { title = "^Preview$" }, float = true, rounding = 18 })
-hl.window_rule({ name = "macshell-text", match = { title = "^.* \u{2014} MacText$" }, float = true, rounding = 18 })
+-- mac-preview and mac-text (matched by title): tiled like a terminal, also when everything else floats; Dock radius
+hl.window_rule({ name = "macshell-preview", match = { title = "^Preview$" }, float = false, rounding = 18 })
+hl.window_rule({ name = "macshell-text", match = { title = "^.* \u{2014} MacText$" }, float = false, rounding = 18 })
 WINLOOK_LUA
         if [ "$glass" = 1 ] && [ "$GLASS_PLUGIN" = 1 ]; then
             cat <<'GLASSPLUGIN_HEAD'

@@ -449,7 +449,7 @@ class MacTextEditing(DeskTests):
 
         def row():                    # first row with text next to the line numbers
             im = self.d.shot().convert("L")
-            return next((y for y in range(52, 300) if max(im.getpixel((x, y)) for x in range(60, 130)) > 150), None)
+            return next((y for y in range(300) if max(im.getpixel((x, y)) for x in range(60, 130)) > 150), 0)
         before = row()
         self.d.key("ctrl+f")
         time.sleep(0.5)
@@ -457,6 +457,57 @@ class MacTextEditing(DeskTests):
         self.d.key("Escape")
         time.sleep(0.5)
         self.assertEqual(row(), before)
+
+    def flat(self, im, box) -> bool:
+        """One colour only (blending may round by a step)."""
+        return all(b - a <= 6 for a, b in im.crop(box).getextrema())
+
+    def test_one_file_shows_text_and_a_quiet_status_line_only(self):
+        for dark in (True, False):
+            with self.subTest(dark=dark):
+                self.d.theme(dark)
+                self.addCleanup(self.d.theme, True)
+                self.open(self.file("ruhig.txt", b"eins\n"))
+                self.d.resize(800, 500)
+                time.sleep(0.5)
+                im = self.d.shot()
+                w, h = im.size
+                self.assertTrue(self.flat(im, (0, 0, w, 11)), "something is drawn above the text")
+                self.assertTrue(self.flat(im, (0, 0, 4, h)) and self.flat(im, (w - 4, 0, w, h)) and self.flat(im, (0, h - 3, w, h)),
+                                "a frame of its own")
+                self.assertTrue(self.flat(im, (120, 40, w, h - 32)), "something is drawn next to the text")
+                self.assertFalse(self.flat(im, (8, h - 26, 80, h - 4)), "the status line names the file")
+                self.d.key("alt+s")
+                self.assertTrue(until(lambda: self.flat(self.d.shot(), (0, h - 28, w, h)), 2), "Alt+S hides the status line")
+                self.d.stop()
+                self.open(self.d.files / "ruhig.txt")
+                self.d.resize(800, 500)
+                time.sleep(0.4)
+                self.assertTrue(self.flat(self.d.shot(), (0, h - 28, w, h)), "it stays hidden the next time")
+                self.d.key("alt+s")
+                self.assertTrue(until(lambda: not self.flat(self.d.shot(), (0, h - 28, w, h)), 2))
+
+    def test_tabs_show_from_the_second_file_on(self):
+        a, b = self.file("eins.txt", b"1\n"), self.file("zwei.txt", b"2\n")
+        self.open(a)
+        self.d.resize(800, 500)
+        self.d.move(400, 300)
+        strip = lambda: not self.flat(self.d.shot(), (0, 0, 800, 11))       # the tint of the open tab
+        time.sleep(0.5)
+        self.assertFalse(strip())
+        self.d.key("ctrl+t")
+        self.assertTrue(until(strip, 2))
+        self.d.key("ctrl+w")
+        self.assertTrue(until(lambda: not strip(), 2))
+        self.d.key("ctrl+o")
+        self.d.pick(b)
+        self.assertTrue(until(strip, 2))
+        self.d.click(100, 16)               # the first tab
+        self.assertTrue(until(lambda: self.d.title == "eins.txt — MacText", 2))
+        self.d.click(100, 16, "m")          # the middle button closes it
+        self.assertTrue(until(lambda: self.d.title == "zwei.txt — MacText", 2))
+        self.assertTrue(until(lambda: not strip(), 2))
+        self.assertTrue(self.d.alive())
 
     def test_find_marks_in_a_large_file_stay_responsive(self):
         p = self.file("gross.py", b"".join(b"def funktion_%d(x):  # Kommentar\n    return x + %d\n" % (i, i) for i in range(100_000)))
@@ -493,8 +544,7 @@ class MacPreview(DeskTests):
     def corners(self) -> list:
         """The colours left-top, right-top, left-bottom, right-bottom of the middle of the picture, by name."""
         im = self.d.shot()
-        # the canvas starts below the 44 px title bar and leaves 12 px at the other sides
-        cx, cy = im.width // 2, (44 + im.height - 12) // 2
+        cx, cy = im.width // 2, im.height // 2
         names = {RED: "R", GREEN: "G", BLUE: "B", YELLOW: "Y"}
         near = lambda p: next((n for c, n in names.items() if max(abs(a - b) for a, b in zip(c, p)) < 24), "?")
         return "".join(near(im.getpixel((cx + x, cy + y))) for x, y in ((-60, -60), (60, -60), (-60, 60), (60, 60)))
@@ -589,13 +639,40 @@ class MacPreview(DeskTests):
         self.d.key("0")
         self.assert_corners("RGBY")
 
+    def test_the_picture_fills_the_window_and_controls_come_on_demand(self):
+        self.open(self.save("voll.png", self.Image.new("RGB", (800, 600), RED)))
+        self.d.resize(800, 600)
+        everywhere = lambda im: all(b - a <= 2 for a, b in im.getextrema())
+        self.assertTrue(until(lambda: everywhere(self.d.shot()), 6), "at rest only the picture is visible, up to the edges")
+        self.d.move(300, 300)
+        self.d.move(330, 310)
+        time.sleep(0.5)
+        im = self.d.shot()
+        self.assertFalse(everywhere(im.crop((300, 0, 500, 60))), "the name label")
+        self.assertFalse(everywhere(im.crop((200, 520, 600, 590))), "the controls")
+        self.assertTrue(everywhere(im.crop((0, 60, 800, 510))), "nothing over the middle")
+        self.assertTrue(until(lambda: everywhere(self.d.shot()), 6), "gone again without the pointer moving")
+
+    def test_the_empty_window_offers_to_open_a_picture(self):
+        p = self.save("wahl.png")
+        self.open()
+        r = self.d.window()["rect"]
+        for y in range(40, 110, 10):
+            self.d.click(r["width"] // 2, r["height"] // 2 + y)
+            if until(self.d.dialog, 0.3):
+                break
+        self.d.pick(p)
+        self.assert_corners("RGBY")
+
     def test_trash_and_undo_with_the_theme_and_info_panel_open(self):
         p = self.save("weg/a.png")
         self.open(p)
         self.d.key("i")
         self.d.theme(False)
         time.sleep(0.6)
-        self.assertGreater(sum(self.d.shot().getpixel((300, 20))), 600, "the window follows the light theme")
+        self.d.resize(700, 700)         # wider than the picture: canvas above it
+        time.sleep(0.4)
+        self.assertGreater(sum(self.d.shot().getpixel((60, 20))), 600, "the window follows the light theme")
         self.d.theme(True)
         self.d.key("i", "Delete")
         self.assertTrue(until(lambda: not p.exists(), 3))
@@ -642,11 +719,13 @@ class MacPreview(DeskTests):
         def panel_top(p: Path) -> int:
             from PIL import ImageChops
             self.open(p)
+            self.d.resize(700, 600)
+            time.sleep(0.4)
             before = self.d.shot()
             self.d.key("i")
             time.sleep(0.9)
             im = self.d.shot()
-            area = (im.width - 300, 44, im.width - 40, im.height - 80)
+            area = (im.width - 300, 60, im.width - 40, im.height - 80)
             return ImageChops.difference(before.crop(area), im.crop(area)).getbbox()[1]
         plain, full = self.save("exif/ohne.jpg", quality=95), self.save("exif/mit.jpg", exif=ex, quality=95)
         self.assertAlmostEqual(panel_top(plain) - panel_top(full), 4 * 24, delta=3)     # camera, lens, exposure, place

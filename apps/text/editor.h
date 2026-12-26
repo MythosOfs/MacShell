@@ -71,7 +71,8 @@ public:
     std::function<void(QWheelEvent *)> zoomWheel;
     std::function<void()> scrolled;
     qint64 seenStamp = 0;  // the outside change the user was already told about
-    int top = ui::Window::TitleHeight, bottom = 28;  // covered by the bars
+    int top = TopPad, bottom = 6;  // room above the first line (more while the search is open) and below the last one
+    static constexpr int TopPad = 12;
     static constexpr int HighlightLimit = 2 << 20;
 
 protected:

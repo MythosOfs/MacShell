@@ -17,7 +17,7 @@ const Theme &theme() { return g_theme; }
 static const QHash<QByteArray, QString> &german() {
     static const QHash<QByteArray, QString> de = {
         {"Save", "Speichern"}, {"Save As", "Speichern unter"}, {"Cancel", "Abbrechen"}, {"Don't Save", "Nicht speichern"}, {"Undo", "Widerrufen"},
-        {"Close", "Schließen"}, {"Minimize", "Im Dock ablegen"}, {"Full Screen", "Vollbild"}, {"Copy", "Kopieren"},
+        {"Close", "Schließen"}, {"Copy", "Kopieren"},
         {"Open Image", "Bild öffnen"}, {"Open File", "Datei öffnen"}, {"Drop an image here", "Bild hierher ziehen"}, {"or press Ctrl+O", "oder Ctrl+O drücken"},
         {"Previous", "Vorheriges"}, {"Next", "Nächstes"}, {"Zoom Out", "Verkleinern"}, {"Zoom In", "Vergrößern"}, {"Fit / Actual Size", "Einpassen / Originalgröße"},
         {"Rotate Left", "Links drehen"}, {"Rotate Right", "Rechts drehen"}, {"Mirror", "Spiegeln"}, {"Info", "Informationen"}, {"Play / Pause", "Abspielen / Anhalten"},
@@ -41,7 +41,7 @@ static const QHash<QByteArray, QString> &german() {
         {"Line Numbers", "Zeilennummern"}, {"Wrap Lines", "Zeilenumbruch"}, {"Monospace / Proportional", "Feste / proportionale Schrift"}, {"New Tab", "Neuer Tab"},
         {"Cut", "Ausschneiden"}, {"Paste", "Einsetzen"}, {"Select All", "Alles auswählen"}, {"Redo", "Wiederholen"},
         {"Overwrite", "Überschreiben"}, {"Another program changed “%1” since you opened it.", "Ein anderes Programm hat „%1“ seit dem Öffnen geändert."},
-        {"Close Tab", "Tab schließen"},
+        {"Close Tab", "Tab schließen"}, {"Lines", "Zeilen"}, {"Wrap", "Umbruch"}, {"Text Size", "Schriftgröße"},
         {"Ln %1, Col %2", "Z %1, Sp %2"}, {"%1 selected", "%1 ausgewählt"}, {"%1 words", "%1 Wörter"}, {"%1 characters", "%1 Zeichen"}, {"Plain Text", "Text"},
     };
     return de;
@@ -173,16 +173,6 @@ void drawIcon(QPainter &p, Icon icon, QPointF c, QColor color, double size) {
         p.drawEllipse(QPointF(0, 0), 6.5, 6.5);
         line(0, -0.4, 0, 3.2);
         p.setBrush(color); p.setPen(Qt::NoPen); p.drawEllipse(QPointF(0, -3.1), 1, 1);
-        break;
-    case Icon::Search: p.drawEllipse(QPointF(-1.2, -1.2), 4.6, 4.6); line(2.3, 2.3, 6, 6); break;
-    case Icon::Wrap:
-        line(-6.5, -5, 6.5, -5); line(-6.5, 5, -3.5, 5);
-        p.drawLine(QPointF(-6.5, 0), QPointF(3.9, 0));
-        p.drawArc(QRectF(1.4, 0, 5, 5), 90 * 16, -180 * 16);
-        line(3.9, 5, 0, 5); poly({{1.8, 3.1}, {-0.1, 5}, {1.8, 6.9}});
-        break;
-    case Icon::Lines:
-        for (int i = -1; i <= 1; i++) { line(-1.8, i * 4.6, 6.5, i * 4.6); line(-6, i * 4.6, -5.4, i * 4.6); }
         break;
     case Icon::Document: {
         QPainterPath d;
@@ -331,6 +321,7 @@ void Button::setName(const QString &name) {
 
 QSize Button::sizeHint() const {
     if (text().isEmpty()) return {34, 32};
+    if (quiet_) return {QFontMetrics(uiFont(12)).horizontalAdvance(text()) + 14, 22};
     return {QFontMetrics(uiFont(13, primary_ || filled_)).horizontalAdvance(text()) + (filled_ || primary_ ? 30 : 20), 32};
 }
 
@@ -369,68 +360,22 @@ void Button::paintEvent(QPaintEvent *) {
         bg.setAlphaF(std::min(1.0, bg.alphaF() * (base + 0.9 * hover_.x * isEnabled() + 0.6 * press_.x)));
         p.setBrush(bg);
         p.drawRoundedRect(r, radius, radius);
-        if (on_) { QColor a = t.accent; a.setAlphaF(t.dark ? 0.26 : 0.16); p.setBrush(a); p.drawRoundedRect(r, radius, radius); }
+        if (on_ && !quiet_) { QColor a = t.accent; a.setAlphaF(t.dark ? 0.26 : 0.16); p.setBrush(a); p.drawRoundedRect(r, radius, radius); }
     }
     if (hasFocus()) {
         p.setBrush(Qt::NoBrush);
         p.setPen(QPen(primary_ ? t.text : t.accent, 2));
         p.drawRoundedRect(r.adjusted(1, 1, -1, -1), radius - 1, radius - 1);
     }
-    QColor fg = primary_ ? (qGray(t.accent.rgb()) > 170 ? QColor("#1D1D1F") : QColor(Qt::white)) : danger_ ? t.danger : on_ ? (t.dark ? t.accent.lighter(135) : t.accent.darker(125)) : t.text;
+    QColor fg = primary_ ? (qGray(t.accent.rgb()) > 170 ? QColor("#1D1D1F") : QColor(Qt::white)) : danger_ ? t.danger : quiet_ ? (on_ ? t.text2 : t.text3) : on_ ? (t.dark ? t.accent.lighter(135) : t.accent.darker(125)) : t.text;
     if (!isEnabled()) fg = t.text3;
     if (icon_ != Icon::None) drawIcon(p, icon_, r.center(), fg);
     if (!text().isEmpty()) {
         p.setPen(fg);
-        p.setFont(uiFont(13, primary_ || filled_));
+        p.setFont(uiFont(quiet_ ? 12 : 13, primary_ || filled_));
         p.drawText(r, Qt::AlignCenter, text());
     }
 }
-
-// Close, minimise, full screen: grey while the window is inactive, glyphs while the pointer is over the group.
-class Lights : public QWidget {
-public:
-    explicit Lights(Window *w) : QWidget(w), win_(w) { setFixedSize(68, 28); setMouseTracking(true); setAccessibleName("Window"); }
-
-protected:
-    static QPointF spot(int i) { return {12 + i * 21.0, 14}; }
-    int at(QPointF pos) const { for (int i = 0; i < 3; i++) if (QLineF(pos, spot(i)).length() <= 10.5) return i; return -1; }
-    void enterEvent(QEnterEvent *) override { over_ = true; update(); }
-    void leaveEvent(QEvent *) override { over_ = false; update(); }
-    void mousePressEvent(QMouseEvent *e) override { down_ = e->button() == Qt::LeftButton ? at(e->position()) : -1; update(); }
-    void mouseReleaseEvent(QMouseEvent *e) override {
-        const int d = std::exchange(down_, -1);
-        update();
-        if (d < 0 || at(e->position()) != d) return;
-        if (d == 0) win_->close(); else if (d == 1) win_->minimize(); else win_->toggleFullscreen();
-    }
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        const QColor on[3] = {"#FF5F57", "#FEBC2E", "#28C840"}, off = g_theme.dark ? QColor(255, 255, 255, 60) : QColor(0, 0, 0, 46);
-        for (int i = 0; i < 3; i++) {
-            const QPointF c = spot(i);
-            const bool lit = over_ || win_->isActiveWindow();
-            const QColor col = lit ? (down_ == i ? on[i].darker(125) : on[i]) : off;
-            p.setPen(QPen(lit ? QColor(0, 0, 0, 34) : QColor(Qt::transparent), 1));
-            p.setBrush(col);
-            p.drawEllipse(c, 6.5, 6.5);
-            if (!over_) continue;
-            p.setPen(QPen(QColor(0, 0, 0, 150), 1.4, Qt::SolidLine, Qt::RoundCap));
-            if (i == 0) { p.drawLine(c + QPointF(-2.1, -2.1), c + QPointF(2.1, 2.1)); p.drawLine(c + QPointF(2.1, -2.1), c + QPointF(-2.1, 2.1)); }
-            if (i == 1) p.drawLine(c + QPointF(-3, 0), c + QPointF(3, 0));
-            if (i == 2) {
-                p.setPen(Qt::NoPen); p.setBrush(QColor(0, 0, 0, 150));
-                p.drawPolygon(QPolygonF({c + QPointF(-2.8, 1.2), c + QPointF(-2.8, -2.8), c + QPointF(1.2, -2.8)}));
-                p.drawPolygon(QPolygonF({c + QPointF(2.8, -1.2), c + QPointF(2.8, 2.8), c + QPointF(-1.2, 2.8)}));
-            }
-        }
-    }
-
-private:
-    Window *win_;
-    bool over_ = false;
-    int down_ = -1;
-};
 
 // ---- toast and tooltip ------------------------------------------------------------------------------------------
 
@@ -473,10 +418,10 @@ private:
 class Tip : public Glass {
 public:
     explicit Tip(Window *w) : Glass(w, 9) { setAttribute(Qt::WA_TransparentForMouseEvents); }
-    void open(QWidget *of, const QString &text) {
+    void open(QWidget *of, const QString &text, QRect part) {
         text_ = text;
         const int w = QFontMetrics(uiFont(12)).horizontalAdvance(text) + 20;
-        const QRect a(of->mapTo(win_, QPoint(0, 0)), of->size());
+        const QRect in = part.isNull() ? of->rect() : part, a(of->mapTo(win_, in.topLeft()), in.size());
         const bool above = a.center().y() > win_->height() / 2;
         origin = {0.5, above ? 1.0 : 0.0};
         setBody(QRect(std::clamp(a.center().x() - w / 2, 6, std::max(6, win_->width() - w - 6)), above ? a.top() - 38 : a.bottom() + 12, w, 26));
@@ -498,16 +443,11 @@ Window::Window(const QString &appId) {
     setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
     setAttribute(Qt::WA_TranslucentBackground);
     setMouseTracking(true);
-    lights_ = new Lights(this);
-    lights_->move(12, 12);
     g_windows << this;
-    qApp->installEventFilter(this);
     tipTimer_.setSingleShot(true);
 }
 
 Window::~Window() { g_windows.removeAll(this); animated_.clear(); }
-
-void Window::placeLights(bool visible) { lights_->setVisible(visible); lights_->raise(); }
 
 void Window::showEvent(QShowEvent *) { windowHandle()->installEventFilter(this); }
 
@@ -529,55 +469,10 @@ bool Window::eventFilter(QObject *o, QEvent *e) {
         if (more) windowHandle()->requestUpdate();
         return true;
     }
-    if (e->type() == QEvent::MouseMove || e->type() == QEvent::MouseButtonPress) {
-        auto *w = qobject_cast<QWidget *>(o);
-        if (!w || w->window() != this) return false;
-        auto *m = static_cast<QMouseEvent *>(e);
-        const Qt::Edges edges = m->buttons() && e->type() == QEvent::MouseMove ? Qt::Edges() : edgesAt(m->globalPosition());
-        if (e->type() == QEvent::MouseButtonPress && edges && m->button() == Qt::LeftButton) { windowHandle()->startSystemResize(edges); return true; }
-        if (edgeCursor_) QGuiApplication::restoreOverrideCursor();
-        edgeCursor_ = bool(edges);
-        if (edges) {
-            const bool h = edges & (Qt::LeftEdge | Qt::RightEdge), v = edges & (Qt::TopEdge | Qt::BottomEdge);
-            const bool falling = edges == (Qt::TopEdge | Qt::LeftEdge) || edges == (Qt::BottomEdge | Qt::RightEdge);
-            QGuiApplication::setOverrideCursor(h && v ? (falling ? Qt::SizeFDiagCursor : Qt::SizeBDiagCursor) : h ? Qt::SizeHorCursor : Qt::SizeVerCursor);
-        }
-    }
-    if (e->type() == QEvent::Leave && o == this && edgeCursor_) { QGuiApplication::restoreOverrideCursor(); edgeCursor_ = false; }
-    if (o == this && (e->type() == QEvent::ActivationChange)) lights_->update();
     return false;
 }
 
-Qt::Edges Window::edgesAt(QPointF global) const {
-    if (filled()) return {};
-    const QPointF pos = mapFromGlobal(global);
-    const int near = 5, corner = 14;
-    const bool l = pos.x() < near, r = pos.x() >= width() - near, t = pos.y() < near, b = pos.y() >= height() - near;
-    if (!(l || r || t || b)) return {};
-    Qt::Edges e;
-    if (l || ((t || b) && pos.x() < corner)) e |= Qt::LeftEdge;
-    if (r || ((t || b) && pos.x() >= width() - corner)) e |= Qt::RightEdge;
-    if (t || ((l || r) && pos.y() < corner)) e |= Qt::TopEdge;
-    if (b || ((l || r) && pos.y() >= height() - corner)) e |= Qt::BottomEdge;
-    return e;
-}
-
-void Window::mousePressEvent(QMouseEvent *e) {
-    if (e->button() == Qt::LeftButton && e->position().y() < TitleHeight) windowHandle()->startSystemMove();
-}
-void Window::mouseDoubleClickEvent(QMouseEvent *e) {
-    if (e->button() == Qt::LeftButton && e->position().y() < TitleHeight) { if (isMaximized()) showNormal(); else showMaximized(); }
-}
-
 void Window::toggleFullscreen() { if (isFullScreen()) showNormal(); else showFullScreen(); }
-
-void Window::minimize() {
-    // Hyprland has no minimised state; MacShell's Dock keeps minimised windows on this special workspace.
-    if (qEnvironmentVariableIsSet("HYPRLAND_INSTANCE_SIGNATURE"))
-        QProcess::startDetached("hyprctl", {"dispatch", QString("hl.dsp.window.move({ workspace = \"special:minimized\", follow = false, window = \"pid:%1\" })").arg(QCoreApplication::applicationPid())});
-    else
-        showMinimized();
-}
 
 void Window::resizeEvent(QResizeEvent *) { if (toast_) toast_->place(size(), toastBottom); hideTip(); }
 
@@ -597,13 +492,13 @@ void Window::toast(const QString &text, const QString &action, std::function<voi
     toast_->reveal(true);
 }
 
-void Window::showTip(QWidget *of, const QString &text) {
+void Window::showTip(QWidget *of, const QString &text, QRect part) {
     tipTimer_.disconnect();
     if (text.isEmpty()) return;
-    connect(&tipTimer_, &QTimer::timeout, of, [this, of, text] {
+    connect(&tipTimer_, &QTimer::timeout, of, [this, of, text, part] {
         if (!of->isVisible() || !of->underMouse()) return;
         if (!tip_) tip_ = new Tip(this);
-        tip_->open(of, text);
+        tip_->open(of, text, part);
     });
     tipTimer_.start(tip_ && tip_->opacity() > 0.3 ? 0 : 550);  // the next one comes at once
 }
@@ -626,48 +521,7 @@ static double windowAlpha() { return g_theme.reduceTransparency || g_theme.contr
 void Window::paintBase(QPainter &p) {
     QColor bg = g_theme.window;
     bg.setAlphaF(isFullScreen() ? 1 : windowAlpha());
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setPen(Qt::NoPen);
-    p.setBrush(bg);
-    if (corner() > 0) p.drawRoundedRect(rect(), corner(), corner()); else p.drawRect(rect());
-    p.restore();
-}
-
-// Bar at the window edge: what scrolls below it turns into blurred glass.
-void Window::paintStrip(QPainter &p, QRect r) {
-    QPainterPath shape, strip;
-    shape.addRoundedRect(rect(), corner(), corner());
-    strip.addRect(r);
-    p.save();
-    p.setRenderHints(QPainter::Antialiasing | QPainter::SmoothPixmapTransform);
-    p.setPen(Qt::NoPen);
-    const QPainterPath path = shape.intersected(strip);
-    const QRect wide = r.adjusted(-24, -24, 24, 24);
-    const QImage back = blurred(backdrop(wide, 6), 3);
-    QBrush b(back);
-    b.setTransform(QTransform::fromScale(double(wide.width()) / back.width(), double(wide.height()) / back.height()) * QTransform::fromTranslate(wide.x(), wide.y()));
-    p.setCompositionMode(QPainter::CompositionMode_Source);
-    p.fillPath(path, b);
-    p.setCompositionMode(QPainter::CompositionMode_SourceOver);
-    QColor tint = g_theme.window;
-    tint.setAlphaF(g_theme.reduceTransparency ? 1 : 0.62);
-    p.fillPath(path, tint);
-    p.fillRect(QRectF(r.x(), r.y() > 0 ? r.y() : r.bottom(), r.width(), 1), g_theme.hairline);
-    p.restore();
-}
-
-void Window::paintRim(QPainter &p) {
-    if (filled()) return;
-    p.save();
-    p.setRenderHint(QPainter::Antialiasing);
-    p.setBrush(Qt::NoBrush);
-    QLinearGradient g(0, 0, 0, height());
-    QColor low = g_theme.rim; low.setAlphaF(low.alphaF() * 0.4f);
-    g.setColorAt(0, g_theme.rim); g.setColorAt(std::min(0.5, 40.0 / height()), low); g.setColorAt(1, low);
-    p.setPen(QPen(g, 1));
-    p.drawRoundedRect(QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5), corner() - 0.5, corner() - 0.5);
-    p.restore();
+    p.fillRect(rect(), bg);
 }
 
 // ---- dialogs ----------------------------------------------------------------------------------------------------
@@ -760,11 +614,7 @@ protected:
     void wheelEvent(QWheelEvent *e) override { e->accept(); }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
-        p.setRenderHint(QPainter::Antialiasing);
-        p.setPen(Qt::NoPen);
-        p.setBrush(QColor(0, 0, 0, g_theme.dark ? 90 : 46));
-        const double c = static_cast<Window *>(parentWidget())->corner();
-        p.drawRoundedRect(rect(), c, c);
+        p.fillRect(rect(), QColor(0, 0, 0, g_theme.dark ? 90 : 46));
     }
 };
 }  // namespace

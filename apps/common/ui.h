@@ -1,4 +1,4 @@
-// Shared look of mac-preview and mac-text: theme, translations, icons, springs, glass and the frameless window.
+// Shared look of mac-preview and mac-text: theme, translations, icons, springs, glass and the bare window (Hyprland draws border, corners and shadow).
 #pragma once
 #include <QtWidgets>
 #include <functional>
@@ -15,7 +15,7 @@ QString i18n(const char *english);
 QFont uiFont(double px, bool semibold = false);  // interface font, tabular digits
 QString number(qint64 n);                      // with the locale's thousands separator
 
-enum class Icon { None, Left, Right, Up, Down, Minus, Plus, Close, RotateLeft, RotateRight, Mirror, Copy, Info, Search, Wrap, Lines, Document, Play, Pause, Picture, Trash, Fit };
+enum class Icon { None, Left, Right, Up, Down, Minus, Plus, Close, RotateLeft, RotateRight, Mirror, Copy, Info, Document, Play, Pause, Picture, Trash, Fit };
 void drawIcon(QPainter &p, Icon icon, QPointF center, QColor color, double size = 16);
 
 // Critically damped spring: never overshoots, can be retargeted at any time without a jump.
@@ -66,6 +66,7 @@ public:
     void setPrimary(bool on) { primary_ = on; update(); }
     void setDanger(bool on) { danger_ = on; update(); }
     void setFilled(bool on) { filled_ = on; update(); }
+    void setQuiet(bool on) { quiet_ = on; update(); }  // small plain text, dimmed while off
     void setName(const QString &name);
     QSize sizeHint() const override;
     bool tick(double dt) override;
@@ -77,50 +78,39 @@ protected:
 private:
     Window *win_;
     Icon icon_ = Icon::None;
-    bool on_ = false, primary_ = false, danger_ = false, filled_ = false;
+    bool on_ = false, primary_ = false, danger_ = false, filled_ = false, quiet_ = false;
     Spring hover_, press_;
 };
 
 class Window : public QWidget, public Animated {
 public:
-    static constexpr int TitleHeight = 52;
     explicit Window(const QString &appId);
     ~Window() override;
     void animate();
     void add(Animated *a) { animated_ << a; }
     void remove(Animated *a) { animated_.removeAll(a); }
     void toggleFullscreen();
-    void minimize();
-    bool filled() const { return isFullScreen() || isMaximized(); }
-    double corner() const { return filled() ? 0 : 18; }
     void toast(const QString &text, const QString &action = {}, std::function<void()> act = {});
     void hideToast();
-    void showTip(QWidget *of, const QString &text);
+    void showTip(QWidget *of, const QString &text, QRect part = {});  // part: the piece of `of` that is meant
     void hideTip();
     // What is below `r` (window coordinates), drawn into an image that is `scale` times smaller.
     virtual void paintBackdrop(QPainter &, QRect) {}
     QImage backdrop(QRect r, double scale);
-    void paintStrip(QPainter &p, QRect r);
     virtual void themeChanged() {}
     bool tick(double) override { return false; }
 
 protected:
-    void placeLights(bool visible);
     void paintBase(QPainter &p);
-    void paintRim(QPainter &p);
     bool eventFilter(QObject *o, QEvent *e) override;
     void resizeEvent(QResizeEvent *) override;
     void showEvent(QShowEvent *) override;
-    void mousePressEvent(QMouseEvent *) override;
-    void mouseDoubleClickEvent(QMouseEvent *) override;
     int toastBottom = 24;
 
 private:
-    Qt::Edges edgesAt(QPointF global) const;
     QList<Animated *> animated_;
     QElapsedTimer clock_;
-    bool running_ = false, edgeCursor_ = false;
-    class Lights *lights_;
+    bool running_ = false;
     class Toast *toast_ = nullptr;
     class Tip *tip_ = nullptr;
     QTimer tipTimer_;

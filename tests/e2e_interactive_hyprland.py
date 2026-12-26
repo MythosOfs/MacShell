@@ -3831,7 +3831,7 @@ def preview_zoom_label(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
 
 
 def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
-    """mac-preview and mac-text start on a real file, float at a sane size, log no faults and exit with their window."""
+    """mac-preview and mac-text start on a real file, tile at a sane size, log no faults and exit with their window."""
     from PIL import Image
     docs = ctx.W / "home/Documents"
     img = docs / "e2e-preview.png"
@@ -3858,7 +3858,7 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
         cl = next((c for c in ctx.clients() if title_ok(c.get("title", ""))), cl)
         (x, y), (w, h) = cl["at"], cl["size"]
         sc.info[f"{app}_geometry"] = [x, y, w, h]
-        sc.check(f"{app} window is floating", cl.get("floating") is True)
+        sc.check(f"{app} window is tiled", cl.get("floating") is False)
         sc.check(f"{app} window has a sensible size and sits on screen",
                  min_w <= w <= mw and min_h <= h <= mh and 0 <= x and 0 <= y and x + w <= mw and y + h <= mh, f"{w}x{h}@{x},{y}")
         if app == "mac-preview":

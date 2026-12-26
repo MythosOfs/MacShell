@@ -142,6 +142,9 @@ class MacAppsInstallTests(unittest.TestCase):
         txt = lua.read_text(encoding="utf-8")
         self.assertIn('name = "macshell-preview"', txt)
         self.assertIn('name = "macshell-text"', txt)
+        for name in ("macshell-preview", "macshell-text"):      # tiled, also when --float-all is on
+            rule = next(ln for ln in txt.splitlines() if f'name = "{name}"' in ln)
+            self.assertIn("float = false", rule)
         for exe in ("lua", "luajit"):
             if shutil.which(exe):
                 r = subprocess.run([exe, "-e", "assert(loadfile(os.getenv('LUA_FILE')))"], capture_output=True, text=True,

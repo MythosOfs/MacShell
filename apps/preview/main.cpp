@@ -1,4 +1,4 @@
-// mac-preview: image viewer. One painted canvas; the bars float above it as glass.
+// mac-preview: image viewer. The picture has the whole window; name and controls float above it only while they are needed.
 #include "image.h"
 #include "ui.h"
 
@@ -45,6 +45,36 @@ private:
     QList<QPair<QString, QString>> rows_;
 };
 
+// File name and place in the folder.
+class NameLabel : public Glass {
+public:
+    explicit NameLabel(Window *w) : Glass(w, 14) {}
+    void set(const QString &name, const QString &place) { name_ = name; place_ = place; setAccessibleName(place.isEmpty() ? name : name + ", " + place); }
+    void show(bool on, bool animated = true) { reveal(on, animated); setAttribute(Qt::WA_TransparentForMouseEvents); }
+    void place(QSize win) {
+        const QFontMetrics nm(uiFont(12.5, true)), pm(uiFont(12.5));
+        placeWidth_ = place_.isEmpty() ? 0 : pm.horizontalAdvance(place_) + 10;
+        const int w = std::min(nm.horizontalAdvance(name_) + placeWidth_ + 29, win.width() - 24);
+        setBody(QRect((win.width() - w) / 2, 12, w, 28));
+        update();
+    }
+
+protected:
+    void paintBody(QPainter &p, QRectF r) override {
+        const QRectF in = r.adjusted(14, 0, -14, 0);
+        p.setFont(uiFont(12.5, true));
+        p.setPen(theme().text);
+        p.drawText(in, Qt::AlignVCenter | Qt::AlignLeft, QFontMetrics(p.font()).elidedText(name_, Qt::ElideMiddle, int(in.width()) - placeWidth_ + 1));
+        p.setFont(uiFont(12.5));
+        p.setPen(theme().text2);
+        p.drawText(in, Qt::AlignVCenter | Qt::AlignRight, place_);
+    }
+
+private:
+    QString name_, place_;
+    int placeWidth_ = 0;
+};
+
 class Bar : public Glass {
 public:
     using Glass::Glass;
@@ -67,6 +97,11 @@ public:
         toastBottom = 76;
         makeBar();
         info_ = new InfoPanel(this);
+        name_ = new NameLabel(this);
+        open_ = new Button(this, this, i18n("Open Image"), {}, [this] { openDialog(); });
+        open_->setFilled(true);
+        open_->hide();
+        setFocus();             // else the first button starts with a focus ring
         const auto key = [this](const QList<QKeySequence> &keys, auto fn) {
             auto *s = new QShortcut(this);
             s->setKeys(keys);
@@ -229,7 +264,7 @@ private:
                 c.modified = modified(path);
                 const ImageInfo info = probe(path);
                 if (info.error.isEmpty() && !info.animated && info.size.isValid()) {
-                    const double z = std::min({double(box.width()) / info.size.width(), double(box.height()) / info.size.height(), info.vector ? 1e9 : 1.0});
+                    const double z = std::min({double(box.width()) / info.size.width(), double(box.height()) / info.size.height(), info.vector ? 1e9 : MaxFit});
                     c.d = decode(info, (QSizeF(info.size) * z).toSize().expandedTo({1, 1}));
                 }
                 return c;
@@ -238,7 +273,7 @@ private:
         cache_ = keep;
     }
 
-    void go(int i) { if (i == index_ || i < 0 || i >= files_.size()) return; index_ = i; load(); }
+    void go(int i) { if (i == index_ || i < 0 || i >= files_.size()) return; index_ = i; load(); showName(); }
     void step(int d) { go(index_ + d); }
 
     void openDialog() {
@@ -247,17 +282,15 @@ private:
     }
 
     // ---- geometry: zoom is device pixels per picture pixel, 1 = every pixel sharp ----
-    QRectF canvas() const {
-        if (isFullScreen()) return rect();
-        return QRectF(rect()).adjusted(12, TitleHeight, -12, -12);
-    }
+    static constexpr double MaxFit = 4;  // small pictures grow to the window edge, but an icon does not turn into fog
+    QRectF canvas() const { return rect(); }
     QSize canvasPixels() const { return (canvas().size() * devicePixelRatioF()).toSize(); }
     QPointF center() const { return canvas().center(); }
     QSizeF turnedSize() const { return turns_ % 2 ? QSizeF(pic_.size.transposed()) : QSizeF(pic_.size); }
     double fitZoom() const {
         const QSizeF s = turnedSize(), c = canvas().size() * devicePixelRatioF();
         if (s.isEmpty()) return 1;
-        return std::max(1e-4, std::min({c.width() / s.width(), c.height() / s.height(), pic_.vector ? 1e9 : 1.0}));
+        return std::max(1e-4, std::min({c.width() / s.width(), c.height() / s.height(), pic_.vector ? 1e9 : MaxFit}));
     }
     QSize targetSize(double zoom) const { return (QSizeF(pic_.size) * zoom).toSize().expandedTo({1, 1}); }
     bool hasPicture() const { return !fit_.isNull() || !frame_.isNull(); }
@@ -271,8 +304,8 @@ private:
         const QSizeF screen = QGuiApplication::primaryScreen()->availableSize();
         if (!pic_.size.isValid()) return {720, 480};
         const QSizeF s = QSizeF(pic_.size) / QGuiApplication::primaryScreen()->devicePixelRatio();
-        const double k = std::min({1.0, (std::min(1200.0, screen.width() * 0.8) - 24) / s.width(), (std::min(900.0, screen.height() * 0.84) - TitleHeight - 12) / s.height()});
-        return QSize(int(std::ceil(s.width() * k)) + 24, int(std::ceil(s.height() * k)) + TitleHeight + 12).expandedTo({560, 420});
+        const double k = std::min({1.0, std::min(1200.0, screen.width() * 0.8) / s.width(), std::min(900.0, screen.height() * 0.84) / s.height()});
+        return QSize(int(std::ceil(s.width() * k)), int(std::ceil(s.height() * k))).expandedTo({560, 420});
     }
 
     void zoomTo(double z, QPointF at, bool fit = false) {
@@ -485,18 +518,30 @@ private:
         bar_->setBody(QRect((width() - w) / 2, height() - 24 - 42, w, 42));
         bar_->update();
         if (files_.isEmpty() || !pic_.error.isEmpty()) bar_->reveal(false);
+        if (files_.isEmpty()) name_->show(false);
+        else name_->set(QFileInfo(files_[index_]).fileName(), many ? QString("%1 / %2").arg(index_ + 1).arg(files_.size()) : QString());
+        name_->place(size());
+        const QSize o = open_->sizeHint();
+        open_->setGeometry((width() - o.width()) / 2, int(center().y()) + 62, o.width(), o.height());
+        open_->setVisible(files_.isEmpty());
+    }
+    void showName(bool animated = false) {
+        if (files_.isEmpty()) return;
+        name_->show(true, animated);
+        idle_.start(2000);
     }
     void showBar() {
+        showName(true);
         if (!hasPicture()) return;
         if (cursor().shape() == Qt::BlankCursor) unsetCursor();
         bar_->reveal(true);
         info_->raise();
-        idle_.start(2000);
     }
     void hideBar() {
         if (info_->revealed() || (bar_->underMouse() && bar_->revealed())) return;
         for (Button *b : buttons_) if (b && b->hasFocus()) return;
         bar_->reveal(false);
+        name_->show(false);
         if (isFullScreen()) setCursor(Qt::BlankCursor);
     }
 
@@ -517,30 +562,12 @@ private:
         const QPointF mid = tl + QPointF(shown.width(), shown.height()) / 2;
         p.save();
         p.scale(1 / dpr, 1 / dpr);
-        const double radius = isFullScreen() ? 0 : 6 * dpr;
-        const bool inside = shown.width() <= canvas().width() * dpr + 1 && shown.height() <= canvas().height() * dpr + 1;
         p.translate(mid);
         p.scale(flip_.x, 1);
         p.rotate(angle_.x);
         p.setRenderHint(QPainter::SmoothPixmapTransform, z < 8);
         const QRectF r(-t.width() / 2.0, -t.height() / 2.0, t.width(), t.height());
-        const bool round = inside && radius > 0 && r.width() > 60 && r.height() > 60;
-        if (round && rest) {
-            QBrush b(*src);
-            b.setTransform(QTransform::fromScale(r.width() / src->width(), r.height() / src->height()) * QTransform::fromTranslate(r.x(), r.y()));
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setPen(Qt::NoPen);
-            p.setBrush(b);
-            p.drawRoundedRect(r, radius, radius);
-        } else {
-            p.drawImage(r, *src);
-        }
-        if (round && !decoded_.alpha) {  // a neutral edge keeps bright pictures apart from the window
-            p.setRenderHint(QPainter::Antialiasing);
-            p.setBrush(Qt::NoBrush);
-            p.setPen(QPen(theme().dark ? QColor(255, 255, 255, 26) : QColor(0, 0, 0, 26), dpr));
-            p.drawRoundedRect(r.adjusted(dpr / 2, dpr / 2, -dpr / 2, -dpr / 2), radius, radius);
-        }
+        p.drawImage(r, *src);
         p.restore();
     }
 
@@ -567,40 +594,15 @@ private:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         paintBase(p);
-        p.save();
-        if (corner() > 0) { QPainterPath c; c.addRoundedRect(rect(), corner(), corner()); p.setRenderHint(QPainter::Antialiasing); p.setClipPath(c); }
         if (files_.isEmpty() && pic_.error.isEmpty()) paintMessage(p, Icon::Picture, i18n("Drop an image here"), i18n("or press Ctrl+O"));
         else if (!pic_.error.isEmpty()) paintMessage(p, Icon::Picture, i18n("Could not open image"), i18n(pic_.error.toUtf8()));
         else paintPicture(p);
-        p.restore();
         if (ring_) {
             p.setRenderHint(QPainter::Antialiasing);
             p.setPen(QPen(theme().text2, 2.4, Qt::SolidLine, Qt::RoundCap));
             p.drawArc(QRectF(center().x() - 12, center().y() - 12, 24, 24), -int(spin_ * 16), 270 * 16);
         }
-        if (!isFullScreen()) {
-            const QRectF pic(center() + off_ - QPointF(turnedSize().width(), turnedSize().height()) * std::exp(zoom_.x) / devicePixelRatioF() / 2, turnedSize() * std::exp(zoom_.x) / devicePixelRatioF());
-            if (hasPicture() && pic.top() < TitleHeight - 1) paintStrip(p, QRect(0, 0, width(), TitleHeight));
-            paintTitle(p);
-        }
-        if (dropping_ && hasPicture()) { p.setRenderHint(QPainter::Antialiasing); p.setBrush(Qt::NoBrush); p.setPen(QPen(theme().accent, 3)); p.drawRoundedRect(QRectF(rect()).adjusted(2, 2, -2, -2), corner() - 2, corner() - 2); }
-        paintRim(p);
-    }
-
-    void paintTitle(QPainter &p) {
-        if (files_.isEmpty()) return;
-        const QString pos = files_.size() > 1 ? QString("%1 / %2").arg(index_ + 1).arg(files_.size()) : QString();
-        const QFontMetrics tm(uiFont(13.5, true)), pm(uiFont(12.5));
-        const int pw = pos.isEmpty() ? 0 : pm.horizontalAdvance(pos) + 10;
-        const QString name = tm.elidedText(QFileInfo(files_[index_]).fileName(), Qt::ElideMiddle, width() - 200 - pw);
-        const int nw = tm.horizontalAdvance(name);
-        const double x = (width() - nw - pw) / 2.0;
-        p.setPen(isActiveWindow() ? theme().text : theme().text2);
-        p.setFont(uiFont(13.5, true));
-        p.drawText(QRectF(x, 0, nw + 2, TitleHeight), Qt::AlignVCenter | Qt::AlignLeft, name);
-        p.setPen(theme().text2);
-        p.setFont(uiFont(12.5));
-        p.drawText(QRectF(x + nw + 10, 0, pw, TitleHeight), Qt::AlignVCenter | Qt::AlignLeft, pos);
+        if (dropping_ && hasPicture()) { p.setRenderHint(QPainter::Antialiasing); p.setBrush(Qt::NoBrush); p.setPen(QPen(theme().accent, 3)); p.drawRoundedRect(QRectF(rect()).adjusted(8, 8, -8, -8), 12, 12); }
     }
 
     // ---- input ----
@@ -624,11 +626,11 @@ private:
         }
         if (e->type() == QEvent::DevicePixelRatioChange) refit();
         if (e->type() == QEvent::Leave && !bar_->underMouse()) idle_.start(500);
-        if (e->type() == QEvent::WindowStateChange) { placeLights(!isFullScreen()); if (!isFullScreen()) unsetCursor(); }
+        if (e->type() == QEvent::WindowStateChange) { if (!isFullScreen()) unsetCursor(); }
         return Window::event(e);
     }
     void mousePressEvent(QMouseEvent *e) override {
-        if (e->button() == Qt::LeftButton && e->position().y() >= (isFullScreen() ? 0 : TitleHeight) && hasPicture()) {
+        if (e->button() == Qt::LeftButton && hasPicture()) {
             const QPointF l = limit();
             if (l.isNull()) return;
             dragging_ = true;
@@ -637,7 +639,7 @@ private:
             track_.start();
             last_ = e->position();
             setCursor(Qt::ClosedHandCursor);
-        } else Window::mousePressEvent(e);
+        }
     }
     void mouseMoveEvent(QMouseEvent *e) override {
         if (dragging_) {
@@ -673,8 +675,7 @@ private:
         animate();
     }
     void mouseDoubleClickEvent(QMouseEvent *e) override {
-        if (!isFullScreen() && e->position().y() < TitleHeight) Window::mouseDoubleClickEvent(e);
-        else if (files_.isEmpty()) openDialog();
+        if (files_.isEmpty()) openDialog();
         else if (e->button() == Qt::LeftButton) toggleFit(e->position());
     }
     void contextMenuEvent(QContextMenuEvent *e) override { e->accept(); toggleInfo(); }
@@ -717,6 +718,8 @@ private:
     QTimer idle_, settle_, dropFull_, show_ring_;
     Bar *bar_;
     InfoPanel *info_;
+    NameLabel *name_;
+    Button *open_;
     QList<Button *> buttons_;
     Button *prev_, *next_, *play_, *zoomLabel_, *infoButton_;
 };

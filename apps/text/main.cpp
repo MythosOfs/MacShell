@@ -1,4 +1,4 @@
-// mac-text: text editor. One Pane per open file; title, status and search float above the text as glass.
+// mac-text: text editor. One Pane per open file, tabs from two files on, one status line; the search floats above the text.
 #include "editor.h"
 
 #include <sys/stat.h>
@@ -8,24 +8,15 @@ using namespace ui;
 
 namespace {
 
-// Bar at the upper or lower window edge; the text shines through.
-class Strip : public QWidget {
+// One quiet line of text on the window itself.
+class Status : public QWidget {
 public:
-    Strip(Window *w, std::function<void(QPainter &)> paint) : QWidget(w), win_(w), paint_(std::move(paint)) {}
+    Status(QWidget *parent, std::function<void(QPainter &)> paint) : QWidget(parent), paint_(std::move(paint)) {}
 
 protected:
-    void paintEvent(QPaintEvent *) override {
-        QPainter p(this);
-        p.save();
-        p.translate(-pos());
-        win_->paintStrip(p, geometry());
-        p.restore();
-        p.setRenderHint(QPainter::Antialiasing);
-        paint_(p);
-    }
+    void paintEvent(QPaintEvent *) override { QPainter p(this); p.setRenderHint(QPainter::Antialiasing); paint_(p); }
 
 private:
-    Window *win_;
     std::function<void(QPainter &)> paint_;
 };
 
@@ -33,7 +24,8 @@ struct Tab { QString name, tip; bool modified; };
 
 class Tabs : public QWidget {
 public:
-    Tabs(QWidget *parent, Window *w) : QWidget(parent), win_(w) { setMouseTracking(true); }
+    static constexpr int Height = 32;
+    explicit Tabs(Window *w) : QWidget(w), win_(w) { setMouseTracking(true); }
     std::function<void(int)> choose, close;
     void set(QList<Tab> tabs, int current) {
         tabs_ = std::move(tabs);
@@ -44,12 +36,11 @@ public:
 
 protected:
     double tabWidth() const { return std::min(220.0, double(width()) / std::max<qsizetype>(1, tabs_.size())); }
-    double left() const { return std::max(0.0, (width() - tabWidth() * tabs_.size()) / 2); }
     int at(QPointF pos) const {
-        const int i = int(std::floor((pos.x() - left()) / tabWidth()));
+        const int i = int(std::floor(pos.x() / tabWidth()));
         return i >= 0 && i < tabs_.size() ? i : -1;
     }
-    QRectF tab(int i) const { return {left() + i * tabWidth() + 1, 0, tabWidth() - 2, double(height())}; }
+    QRectF tab(int i) const { return {i * tabWidth(), 0, tabWidth(), double(height())}; }
     QRectF cross(int i) const { const QRectF r = tab(i); return {r.x() + 6, r.center().y() - 9, 18, 18}; }
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
@@ -61,8 +52,7 @@ protected:
             if (i == current_ || i == hover_) {
                 QColor bg = t.hover;
                 if (i != current_) bg.setAlphaF(bg.alphaF() * 0.5f);
-                p.setBrush(bg);
-                p.drawRoundedRect(r, r.height() / 2, r.height() / 2);
+                p.fillRect(r, bg);
             }
             const bool narrow = r.width() < 64;
             if (i == hover_ && (!narrow || i == current_)) {
@@ -84,7 +74,7 @@ protected:
         if (const int h = at(mouse_); h != hover_) {
             hover_ = h;
             win_->hideTip();
-            if (h >= 0) win_->showTip(this, tabs_[h].tip);
+            if (h >= 0) win_->showTip(this, tabs_[h].tip, tab(h).toRect());
         }
         update();
     }
@@ -92,11 +82,10 @@ protected:
     void mousePressEvent(QMouseEvent *e) override {
         win_->hideTip();
         const int i = at(e->position());
-        if (i < 0) return e->ignore();  // moves the window
+        if (i < 0) return;
         if (e->button() == Qt::MiddleButton || (e->button() == Qt::LeftButton && hover_ == i && cross(i).contains(e->position()))) close(i);
         else if (e->button() == Qt::LeftButton) choose(i);
     }
-    void mouseDoubleClickEvent(QMouseEvent *e) override { if (at(e->position()) < 0) e->ignore(); }
     void wheelEvent(QWheelEvent *e) override {
         turn_ += e->angleDelta().y() + e->angleDelta().x();
         if (std::abs(turn_) < 120) return;
@@ -113,7 +102,7 @@ private:
 
 class FindPanel : public Glass {
 public:
-    explicit FindPanel(Window *w) : Glass(w, 18) {
+    explicit FindPanel(Window *w) : Glass(w, 14) {
         origin = {1, 0};
         for (auto [field, hint] : {std::pair{&find, i18n("Find")}, std::pair{&with, i18n("Replace with")}}) {
             *field = new QLineEdit(this);
@@ -160,9 +149,10 @@ public:
         p.setColor(QPalette::HighlightedText, Qt::white);
         for (QLineEdit *f : {find, with}) { f->setPalette(p); f->setFont(uiFont(13)); }
     }
-    void place(QSize win) {
-        const int w = std::min(480, win.width() - 20), h = replacing ? 86 : 48;
-        setBody(QRect(win.width() - w - 10, Window::TitleHeight + 8, w, h));
+    int bodyHeight() const { return replacing ? 86 : 48; }
+    void place(QSize win, int above) {
+        const int w = std::min(480, win.width() - 20), h = bodyHeight();
+        setBody(QRect(win.width() - w - 8, above + 8, w, h));
         const int x0 = Shadow + 9, y1 = Shadow + 9, y2 = y1 + 38, right = Shadow + w - 9;
         int x = right;
         for (Button *b : {close_, down_, up_, regex_, words_, case_}) { x -= 29; b->setGeometry(x, y1, 28, 30); }
@@ -192,11 +182,11 @@ protected:
             const QRectF r = fields_[i];
             p.setPen(Qt::NoPen);
             p.setBrush(theme().hover);
-            p.drawRoundedRect(r, 9, 9);
+            p.drawRoundedRect(r, 7, 7);
             if ((i ? with : find)->hasFocus()) {
                 QColor a = theme().accent; a.setAlphaF(0.75);
                 p.setPen(QPen(a, 1.5)); p.setBrush(Qt::NoBrush);
-                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 8.5, 8.5);
+                p.drawRoundedRect(r.adjusted(0.5, 0.5, -0.5, -0.5), 6.5, 6.5);
             }
         }
         p.setPen(bad_ ? theme().danger : theme().text2);
@@ -219,28 +209,27 @@ public:
         setMinimumSize(420, 300);
         resize(760, 620);
         setAcceptDrops(true);
-        toastBottom = 46;
         QFile f(prefsPath());
         prefs_ = f.open(QIODevice::ReadOnly) ? QJsonDocument::fromJson(f.readAll()).object() : QJsonObject();
         size_ = std::clamp(prefs_.value("fontSize").toInt(13), 8, 48);
         mono_ = prefs_.value("mono").toBool(true);
         wrap_ = prefs_.value("wrap").toBool(true);
         numbers_ = prefs_.value("lineNumbers").toBool(true);
+        statusOn_ = prefs_.value("statusLine").toBool(true);
 
-        title_ = new Strip(this, [this](QPainter &p) { paintTitle(p); });
-        status_ = new Strip(this, [this](QPainter &p) { paintStatus(p); });
-        tabs_ = new Tabs(title_, this);
+        status_ = new Status(this, [this](QPainter &p) { paintStatus(p); });
+        tabs_ = new Tabs(this);
         tabs_->choose = [this](int i) { select(i); };
         tabs_->close = [this](int i) { closeTab(i); };
-        const auto button = [this](Icon i, const char *name, const char *keys, std::function<void()> act) {
-            auto *b = new Button(title_, this, i, i18n(name) + QString(" (%1)").arg(keys), std::move(act));
+        const auto button = [this](const char *label, const char *name, const char *keys, std::function<void()> act) {
+            auto *b = new Button(status_, this, i18n(label), i18n(name) + QString(" (%1)").arg(keys), std::move(act));
             b->setFocusPolicy(Qt::NoFocus);
+            b->setQuiet(true);
             return buttons_ << b, b;
         };
-        button(Icon::Plus, "New Tab", "Ctrl+T", [this] { add(FileData()); });
-        wrapButton_ = button(Icon::Wrap, "Wrap Lines", "Alt+Z", [this] { setLook(wrap_, !wrap_, "wrap"); });
-        numbersButton_ = button(Icon::Lines, "Line Numbers", "Alt+L", [this] { setLook(numbers_, !numbers_, "lineNumbers"); });
-        button(Icon::Search, "Find", "Ctrl+F", [this] { if (find_ && find_->revealed()) closeFind(); else openFind(false); });
+        sizeButton_ = button("", "Text Size", "Ctrl+0", [this] { zoom(13); });
+        wrapButton_ = button("Wrap", "Wrap Lines", "Alt+Z", [this] { setLook(wrap_, !wrap_, "wrap"); });
+        numbersButton_ = button("Lines", "Line Numbers", "Alt+L", [this] { setLook(numbers_, !numbers_, "lineNumbers"); });
 
         shortcuts();
         connect(&count_, &QTimer::timeout, this, [this] { countWords(); });
@@ -314,8 +303,7 @@ protected:
         if (i < 0 || i >= panes_.size()) return;
         current_ = i;
         Pane *p = pane();
-        p->setGeometry(rect());
-        makeRoom();
+        layout();
         for (Pane *o : std::as_const(panes_)) o->setVisible(o == p);
         p->lower();
         p->edit->setFocus();
@@ -463,19 +451,39 @@ protected:
         from_ = c.selectionStart();
         const QString sel = c.selectedText();
         find_->replacing = replace && !edit()->isReadOnly();
-        find_->place(size());
-        find_->reveal(true);
-        makeRoom();
+        find_->reveal(true, false);  // the keyboard opens and closes it: no waiting for motion
+        layout();
         if (!sel.isEmpty() && sel.size() < 200 && !sel.contains(QChar(0x2029))) find_->find->setText(sel);
         QLineEdit *f = replace && !find_->find->text().isEmpty() && find_->find->hasFocus() ? find_->with : find_->find;
         f->setFocus();
         f->selectAll();
         search(true);
     }
+    // Tabs only from two files on; the text gets everything the tabs and the status line leave.
+    void layout() {
+        const int above = panes_.size() > 1 ? Tabs::Height : 0, below = statusOn_ ? StatusHeight : 0;
+        tabs_->setVisible(above);
+        tabs_->setGeometry(0, 0, width(), Tabs::Height);
+        status_->setVisible(below);
+        status_->setGeometry(0, height() - StatusHeight, width(), StatusHeight);
+        int x = width() - 12;
+        for (Button *b : std::as_const(buttons_)) {
+            const int w = b->sizeHint().width();
+            x -= w;
+            b->setGeometry(x, 3, w, 22);
+            b->setVisible(width() >= 600);
+        }
+        toastBottom = below + 18;
+        if (find_) find_->place(size(), above);
+        if (!pane()) return;
+        pane()->setGeometry(0, above, width(), height() - above - below);
+        makeRoom();
+        status_->update();
+    }
     // The search panel covers no text: the first line starts below it.
-    void makeRoom() { pane()->setTop(find_ && find_->revealed() ? TitleHeight + 8 + (find_->replacing ? 86 : 48) : TitleHeight); }
+    void makeRoom() { pane()->setTop(find_ && find_->revealed() ? find_->bodyHeight() + 16 : Pane::TopPad); }
     void closeFind() {
-        find_->reveal(false);
+        find_->reveal(false, false);
         makeRoom();
         pane()->setMatches({}, -1);
         matches_.clear();
@@ -601,6 +609,9 @@ protected:
         for (Pane *p : std::as_const(panes_)) p->applyLook(size_, mono_, wrap_, numbers_);
         wrapButton_->setOn(wrap_);
         numbersButton_->setOn(numbers_);
+        sizeButton_->setOn(true);
+        sizeButton_->setText(QString("%1 px").arg(size_));
+        layout();
         update();
     }
     void themeChanged() override {
@@ -609,13 +620,13 @@ protected:
         if (find_) find_->restyle();
         look();
     }
-    void overlays() { title_->update(); status_->update(); if (find_ && find_->isVisible()) find_->update(); }
+    void overlays() { if (find_ && find_->isVisible()) find_->update(); }
     void refresh() {
         QList<Tab> t;
         for (Pane *p : std::as_const(panes_)) t << Tab{p->name(), p->file.path.isEmpty() ? p->name() : QString(p->file.path).replace(QRegularExpression("^" + QRegularExpression::escape(QDir::homePath()) + "(?=/)"), "~"), p->modified()};
         tabs_->set(t, current_);
-        tabs_->setVisible(panes_.size() > 1);
         setWindowTitle((pane()->modified() ? "• " : "") + pane()->name() + " — MacText");
+        status_->update();
         overlays();
     }
     void countWords() {
@@ -635,41 +646,42 @@ protected:
         status_->update();
     }
 
-    void paintTitle(QPainter &p) {
-        if (panes_.size() != 1) return;
-        const Pane *one = pane();
-        const int side = std::max(92, width() - buttons_.last()->x() < 0 ? 92 : width() - buttons_.last()->x() + 10);
-        const QRectF r(side, 0, width() - 2 * side, TitleHeight);
-        p.setFont(uiFont(13.5, true));
-        const QFontMetricsF fm(p.font());
-        const QString s = fm.elidedText(one->name(), Qt::ElideMiddle, r.width() - 16);
-        p.setPen(theme().text);
-        p.drawText(r, Qt::AlignCenter, s);
-        if (one->modified()) {
-            p.setPen(Qt::NoPen);
-            p.setBrush(theme().accent);
-            p.drawEllipse(QPointF(r.center().x() + fm.horizontalAdvance(s) / 2 + 11, r.center().y() + 0.5), 3.5, 3.5);
-        }
-    }
+    // File on the left, numbers on the right; what does not fit is left out, the name goes last.
     void paintStatus(QPainter &p) {
         const QTextCursor c = edit()->textCursor();
         const FileData &f = pane()->file;
-        QStringList left{i18n((pane()->highlighter->language() ? pane()->highlighter->language()->name : QString("Plain Text")).toUtf8())}, right;
+        const QString dot = "   ·   ";
+        QStringList left{QString(), i18n((pane()->highlighter->language() ? pane()->highlighter->language()->name : QString("Plain Text")).toUtf8())}, right;
         if (f.encoding != "UTF-8") left << f.encoding;
-        if (f.crlf) left << "CRLF";
+        left << (f.crlf ? "CRLF" : "LF");
         if (!f.readOnly.isEmpty()) left << i18n(f.readOnly.toUtf8());
         if (c.hasSelection()) right << i18n("%1 selected").arg(number(c.selectionEnd() - c.selectionStart()));
         right << i18n("Ln %1, Col %2").arg(number(c.blockNumber() + 1), number(c.positionInBlock() + 1));
-        if (width() > 520) right << i18n("%1 words").arg(number(words_));
-        if (width() > 620) right << i18n("%1 characters").arg(number(characters_));
+        const qsizetype least = right.size();
+        right << i18n("%1 words").arg(number(words_)) << i18n("%1 characters").arg(number(characters_));
+        const QFontMetricsF fm(uiFont(12)), bold(uiFont(12, true));
+        const QRectF r(18, 0, (buttons_.last()->isHidden() ? width() - 18 : buttons_.last()->x() - 8) - 18, status_->height());
+        const double want = std::min(bold.horizontalAdvance(pane()->name()), 160.0) + 14;
+        const auto over = [&] { return want + fm.horizontalAdvance(left.join(dot)) + 24 + fm.horizontalAdvance(right.join(dot)) > r.width(); };
+        while (right.size() > least && over()) right.removeLast();
+        while (left.size() > 1 && over()) left.removeLast();
+        const double rw = fm.horizontalAdvance(right.join(dot)), lw = fm.horizontalAdvance(left.join(dot));
+        const QString name = bold.elidedText(pane()->name(), Qt::ElideMiddle, r.width() - rw - lw - 24 - 14);
+        double x = r.x();
+        p.setFont(uiFont(12, true));
+        p.setPen(theme().text2);
+        p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, name);
+        x += bold.horizontalAdvance(name);
+        if (pane()->modified()) {
+            p.setPen(Qt::NoPen);
+            p.setBrush(theme().accent);
+            p.drawEllipse(QPointF(x + 9, r.center().y() + 0.5), 3, 3);
+            x += 14;
+        }
         p.setFont(uiFont(12));
         p.setPen(theme().text2);
-        const QRectF r = QRectF(status_->rect()).adjusted(18, 0, -18, 0);
-        const QString rs = right.join("   ·   ");
-        const QFontMetricsF fm(p.font());
-        const double w = fm.horizontalAdvance(rs);
-        p.drawText(r, Qt::AlignRight | Qt::AlignVCenter, rs);
-        p.drawText(r, Qt::AlignLeft | Qt::AlignVCenter, fm.elidedText(left.join("   ·   "), Qt::ElideRight, r.width() - w - 20));
+        p.drawText(r.adjusted(x - r.x(), 0, 0, 0), Qt::AlignLeft | Qt::AlignVCenter, left.join(dot));
+        p.drawText(r, Qt::AlignRight | Qt::AlignVCenter, right.join(dot));
     }
     void paintBackdrop(QPainter &p, QRect r) override {
         const Pane *one = pane();
@@ -683,7 +695,6 @@ protected:
     void paintEvent(QPaintEvent *) override {
         QPainter p(this);
         paintBase(p);
-        paintRim(p);
         if (dropping_) {
             p.setRenderHint(QPainter::Antialiasing);
             QColor a = theme().accent;
@@ -694,17 +705,9 @@ protected:
         }
     }
     void resizeEvent(QResizeEvent *e) override {
+        layout();
         Window::resizeEvent(e);
-        title_->setGeometry(0, 0, width(), TitleHeight);
-        status_->setGeometry(0, height() - 28, width(), 28);
-        int x = width() - 12;
-        for (Button *b : std::as_const(buttons_)) { x -= 34; b->setGeometry(x, 10, 34, 32); }
-        tabs_->setGeometry(92, 11, x - 92 - 8, 30);
-        if (Pane *p = pane()) p->setGeometry(rect());
-        if (find_) find_->place(size());
     }
-    void showEvent(QShowEvent *e) override { Window::showEvent(e); placeLights(true); }
-    void changeEvent(QEvent *e) override { Window::changeEvent(e); if (e->type() == QEvent::WindowStateChange) { placeLights(true); overlays(); } }
 
     void dragEnterEvent(QDragEnterEvent *e) override { if (e->mimeData()->hasUrls()) { e->acceptProposedAction(); dropping_ = true; update(); } }
     void dragLeaveEvent(QDragLeaveEvent *) override { dropping_ = false; update(); }
@@ -743,6 +746,7 @@ protected:
         on({Qt::ALT | Qt::Key_Z}, [this] { setLook(wrap_, !wrap_, "wrap"); });
         on({Qt::ALT | Qt::Key_L}, [this] { setLook(numbers_, !numbers_, "lineNumbers"); });
         on({Qt::ALT | Qt::Key_M}, [this] { setLook(mono_, !mono_, "mono"); });
+        on({Qt::ALT | Qt::Key_S}, [this] { setLook(statusOn_, !statusOn_, "statusLine"); });
         on({Qt::CTRL | Qt::Key_Slash, Qt::CTRL | Qt::SHIFT | Qt::Key_7}, [this] { edit()->toggleComment(); });  // the / of a German keyboard
         on({Qt::ALT | Qt::Key_Up}, [this] { edit()->moveLines(-1); });
         on({Qt::ALT | Qt::Key_Down}, [this] { edit()->moveLines(1); });
@@ -756,16 +760,17 @@ private:
     QList<Pane *> panes_;
     int current_ = -1, size_ = 13, turn_ = 0, match_ = -1, from_ = 0;
     qint64 words_ = 0, characters_ = 0;
-    bool mono_ = true, wrap_ = true, numbers_ = true, asking_ = false, dropping_ = false;
+    bool mono_ = true, wrap_ = true, numbers_ = true, statusOn_ = true, asking_ = false, dropping_ = false;
     QJsonObject prefs_;
     QHash<Pane *, int> discarded_;  // "Don't Save" while the window closes, for exactly this revision of the text
     QPointer<Pane> shown_;
     QList<QPair<int, int>> matches_;
-    Strip *title_, *status_;
+    static constexpr int StatusHeight = 28;
+    Status *status_;
     Tabs *tabs_;
     FindPanel *find_ = nullptr;
     QList<Button *> buttons_;
-    Button *wrapButton_, *numbersButton_;
+    Button *sizeButton_, *wrapButton_, *numbersButton_;
     QTimer count_, search_, reload_;
     QFileSystemWatcher watch_;
 };
