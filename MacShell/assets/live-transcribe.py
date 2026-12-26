@@ -95,7 +95,13 @@ def _client() -> int:
     except OSError:
         return 0
     import select
-    idle = float(_env_get(b"MACSHELL_CLIENT_IDLE") or 3660.0)
+    try:
+        idle = float(_env_get(b"MACSHELL_CLIENT_IDLE") or "3660")
+    except ValueError:
+        idle = 3660.0
+    if not (idle > 0) or idle != idle:
+        idle = 3660.0
+    idle = min(idle, 86400.0)
     try:
         ready, _, _ = select.select([0], [], [], idle)
     except (OSError, ValueError):

@@ -25,13 +25,13 @@ desktop_file() {   # name.desktop -> full path
 # a terminal program, even one that is not marked Terminal=true: kitty-open.desktop (kitty) also claims inode/directory, and
 # opens a folder as a shell prompt in that folder
 is_term() {
-    grep -qiE '^Terminal=true' "$1" 2>/dev/null && return 0
-    grep -qiE '^Categories=.*TerminalEmulator' "$1" 2>/dev/null && return 0
-    grep -iE '^Exec=' "$1" 2>/dev/null | head -n1 | grep -qiE '(^|[ /=])(kitty|alacritty|foot|footclient|wezterm|wezterm-gui|ghostty|konsole|xterm|urxvt|rxvt|terminator|tilix|ptyxis|gnome-terminal|xfce4-terminal|st|ranger|yazi|nnn|lf|mc|vifm)( |$)' && return 0
+    grep -qiE '^Terminal[[:space:]]*=[[:space:]]*true' "$1" 2>/dev/null && return 0
+    grep -qiE '^Categories[[:space:]]*=.*TerminalEmulator' "$1" 2>/dev/null && return 0
+    grep -iE '^Exec[[:space:]]*=' "$1" 2>/dev/null | head -n1 | grep -qiE '(^|[ /=])(kitty|alacritty|foot|footclient|wezterm|wezterm-gui|ghostty|konsole|xterm|urxvt|rxvt|terminator|tilix|ptyxis|gnome-terminal|xfce4-terminal|st|ranger|yazi|nnn|lf|mc|vifm)( |$)' && return 0
     return 1
 }
 is_gui() { ! is_term "$1"; }
-is_fm() { is_gui "$1" && grep -qiE '^Categories=.*FileManager' "$1" 2>/dev/null; }
+is_fm() { is_gui "$1" && grep -qiE '^Categories[[:space:]]*=.*FileManager' "$1" 2>/dev/null; }
 launch() {         # desktop file path -> opens $p with it
     local f="$1" n
     n=$(basename "$f")

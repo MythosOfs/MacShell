@@ -538,9 +538,14 @@ def provide_bookmarks(query: str, deadline: float) -> list[dict]:
                 data = json.loads(f.read())
         except (OSError, ValueError):
             return []
+        if not isinstance(data, dict):
+            return []
+        roots = data.get("roots")
+        if not isinstance(roots, dict):
+            return []
         from urllib.parse import urlsplit
         parsed: list[tuple[str, str, str, str, str, str]] = []
-        stack = [r for r in (data.get("roots") or {}).values() if isinstance(r, dict)]
+        stack = [r for r in roots.values() if isinstance(r, dict)]
         completed = True
         while stack:
             if time.monotonic() >= deadline:

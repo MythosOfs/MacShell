@@ -51,11 +51,15 @@ xbel_rows() {
     if [ -r "$xbel" ]; then
         ps=(); tss=()
         while IFS= read -r line; do
-            [[ $line == *'<bookmark href="file://'* ]] || continue
+            [[ $line == *'<bookmark '* ]] || continue
             line=${line#*<bookmark }
-            case "$line" in href=\"file://*) ;; *) continue ;; esac
-            href=${line#href=\"}; href=${href%%\"*}
-            p=${href#file://}
+            [[ $line =~ href=\"file://([^\"]*)\" ]] || continue
+            href=${BASH_REMATCH[1]}
+            case "$href" in
+                /*) p=$href ;;
+                localhost/*) p=${href#localhost} ;;
+                *) continue ;;
+            esac
             # XML attribute entities first (amp last so "&amp;lt;" stays "&lt;"), then URL-decode.
             p=${p//&lt;/<}
             p=${p//&gt;/>}
