@@ -103,7 +103,7 @@ trap 'cleanup; exit 143' TERM
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
-# parallelism (default: worker-job's thread share, else nproc; BLAS/OpenMP threads are pinned to 1 so parallel jobs do not oversubscribe). Slowest jobs of the last run start first; their times live in the git dir.
+# parallelism (default: worker-job's thread share, else nproc; jobs that mostly wait are overbooked on top, see run_main_pool and is_wait_job; BLAS/OpenMP threads are pinned to 1 so parallel jobs do not oversubscribe). Slowest jobs of the last run start first; their times live in the git dir.
 njobs=${MACSHELL_TEST_JOBS:-${WORKER_JOB_THREADS:-$(nproc)}}
 case "$njobs" in '' | *[!0-9]* | 0*) echo "MACSHELL_TEST_JOBS must be a positive integer" >&2; exit 2 ;; esac
 export OMP_NUM_THREADS=1 MKL_NUM_THREADS=1 OPENBLAS_NUM_THREADS=1 GIT_OPTIONAL_LOCKS=0
@@ -692,8 +692,8 @@ SHARD_COUNT = {
     "test_hillclimb_wave15_widgets": (2, False),
     "test_ai_wave345_gpu_server": (2, False),
     "test_r3_wave1_wall_gaming": (5, False),
-    "test_item792_focus": (5, True),
-    "test_item792_wallpaper": (6, True),
+    "test_item792_focus": (7, True),
+    "test_item792_wallpaper": (9, True),
     "test_item792_screenshot": (4, True),
     "test_item792_notifications": (3, True),
     "test_item792_tiles": (3, True),
@@ -2413,7 +2413,9 @@ done
 # - Once static checks finish, expand to full njobs; latency-sensitive (and 10-thread STT) jobs run alone afterwards.
 # - Read the queue into memory via mapfile before spawning so no child job can ever inherit or drain the queue FD.
 run_main_pool() {
-    local order_file=$1
+    # Many jobs wait on children, sockets or disk: half as many again keep the CPU slots busy.
+    local order_file=$1 slots=$njobs
+    [ "$njobs" -ge 4 ] && slots=$((njobs * 3 / 2))
     bg_live() {
         local c=0 f
         for f in "$work"/bg/*.run; do [ -e "$f" ] && c=$((c + 1)); done
@@ -2423,7 +2425,7 @@ run_main_pool() {
         local bgl
         bgl=$(bg_live)
         if [ "$bgl" -gt 0 ]; then
-            local b=$((njobs - bgl))
+            local b=$((slots - bgl))
             if [ "$njobs" -ge 8 ] && [ "$b" -lt 4 ]; then
                 b=4
             elif [ "$b" -lt 1 ]; then
@@ -2431,7 +2433,7 @@ run_main_pool() {
             fi
             echo "$b"
         else
-            echo "$njobs"
+            echo "$slots"
         fi
     }
     local -a queue=()
@@ -2457,17 +2459,19 @@ run_main_pool() {
 ( run_main_pool "$work/order" ) &
 sched=$!
 job_pids=("$sched")
+# 3 jobs per CPU slot once the main pool is done
+wait_cap() { if kill -0 "$sched" 2>/dev/null; then echo $((njobs * 2)); else echo $((njobs * 3)); fi; }
 run_wait_pool() {
-    local cap=$1 wn=0 name
+    local wn=0 name
     local -a queue=()
-    mapfile -t queue < "$2"
+    mapfile -t queue < "$1"
     [ "${#queue[@]}" -gt 0 ] || return 0
     # The static checks fill the CPU slots at the start; then the marker below takes one slot from the main pool.
     while compgen -G "$work/bg/*.run" >/dev/null; do sleep 0.1; done
     : > "$work/bg/wait.run"
     for name in "${queue[@]}"; do
         [ -n "$name" ] || continue
-        while [ "$(jobs -rp | wc -l)" -ge "$cap" ]; do wait -n || true; done
+        while [ "$(jobs -rp | wc -l)" -ge "$(wait_cap)" ]; do wait -n || true; done
         wn=$((wn + 1))
         run_one_job "$name" "w$wn"
     done
@@ -2475,7 +2479,7 @@ run_wait_pool() {
     rm -f -- "$work/bg/wait.run"
 }
 lpt_order_jobs "$times_file" "$work/wait_list" "$work/wait_order"
-( run_wait_pool $((njobs * 2)) "$work/wait_order" ) &
+( run_wait_pool "$work/wait_order" ) &
 wait_sched=$!
 
 step "python syntax"
