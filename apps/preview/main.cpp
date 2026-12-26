@@ -110,8 +110,8 @@ public:
         key({Qt::Key_Escape, Qt::Key_Q, QKeySequence("Ctrl+W"), QKeySequence("Ctrl+Q")}, [this] { close(); });
         key({Qt::Key_Left}, [this] { step(-1); });
         key({Qt::Key_Right}, [this] { step(1); });
-        key({Qt::Key_Home}, [this] { if (!files_.isEmpty()) go(0); });
-        key({Qt::Key_End}, [this] { if (!files_.isEmpty()) go(int(files_.size()) - 1); });
+        key({Qt::Key_Home}, [this] { pruneMissing(); if (!files_.isEmpty()) go(0); });
+        key({Qt::Key_End}, [this] { pruneMissing(); if (!files_.isEmpty()) go(int(files_.size()) - 1); });
         key({Qt::Key_Plus, Qt::Key_Equal, QKeySequence("Ctrl++"), QKeySequence("Ctrl+=")}, [this] { zoomBy(1.25, center()); });
         key({Qt::Key_Minus, QKeySequence("Ctrl+-")}, [this] { zoomBy(0.8, center()); });
         key({Qt::Key_0, QKeySequence("Ctrl+0")}, [this] { zoomTo(fitZoom(), center(), true); });
@@ -274,7 +274,18 @@ private:
     }
 
     void go(int i) { if (i == index_ || i < 0 || i >= files_.size()) return; index_ = i; load(); showName(); }
-    void step(int d) { go(index_ + d); }
+    void pruneMissing() {
+        bool changed = false;
+        for (int i = int(files_.size()) - 1; i >= 0; --i) {
+            if (i == index_ || QFileInfo::exists(files_[i])) continue;
+            cache_.remove(files_[i]);
+            files_.removeAt(i);
+            if (i < index_) index_--;
+            changed = true;
+        }
+        if (changed) updateBar();
+    }
+    void step(int d) { pruneMissing(); go(index_ + d); }
 
     void openDialog() {
         const QString start = files_.isEmpty() ? QStandardPaths::writableLocation(QStandardPaths::PicturesLocation) + "/" : files_[index_];

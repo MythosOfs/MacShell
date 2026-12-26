@@ -22,8 +22,9 @@ FileData decodeText(const QByteArray &raw) {
     else if (raw.startsWith("\xFF\xFE") && raw.size() % 2 == 0 && decodeWith(QStringConverter::Utf16LE, QByteArrayView(raw).sliced(2), f.text)) f.encoding = "UTF-16LE";
     else if (raw.startsWith("\xFE\xFF") && raw.size() % 2 == 0 && decodeWith(QStringConverter::Utf16BE, QByteArrayView(raw).sliced(2), f.text)) f.encoding = "UTF-16BE";
     else if (!decodeWith(QStringConverter::Utf8, raw, f.text)) { f.text = QString::fromLatin1(raw); f.encoding = "Latin-1"; }
-    const qsizetype pairs = f.text.count("\r\n");
-    f.crlf = pairs > f.text.count('\n') - pairs;
+    const qsizetype pairs = f.text.count("\r\n"), loneLf = f.text.count('\n') - pairs, loneCr = f.text.count('\r') - pairs;
+    f.crlf = pairs > 0 && pairs >= loneLf && pairs >= loneCr;
+    f.cr = !f.crlf && loneCr > loneLf;
     f.text.replace("\r\n", "\n").replace('\r', '\n');
     // QTextDocument uses these characters itself, saving would change them
     if (f.text.contains(QChar(0x2029)) || f.text.contains(QChar(0xFDD0)) || f.text.contains(QChar(0xFDD1))) f.readOnly = "Read-only";
@@ -45,8 +46,22 @@ FileData readFile(const QString &path) {
     const bool large = info.size() > ReadOnlyLimit;
     QByteArray raw = large ? file.read(PreviewLimit) : file.readAll();
     if (file.error() != QFile::NoError) return fail("Couldn't read the file.");
-    if (!raw.startsWith("\xFF\xFE") && !raw.startsWith("\xFE\xFF") && QByteArrayView(raw).first(std::min<qsizetype>(raw.size(), 8192)).contains('\0')) return fail("Binary file – can't be shown as text.");
-    if (large) raw.truncate(raw.lastIndexOf('\n') + 1 > 0 ? raw.lastIndexOf('\n') + 1 : raw.size());  // no half character at the end
+    const bool utf16 = raw.startsWith("\xFF\xFE") || raw.startsWith("\xFE\xFF");
+    if (!utf16 && raw.contains('\0')) return fail("Binary file – can't be shown as text.");
+    if (large) {
+        raw.truncate(raw.lastIndexOf('\n') + 1 > 0 ? raw.lastIndexOf('\n') + 1 : raw.size());
+        if (utf16) {
+            if (raw.size() % 2) raw.chop(1);
+        } else {
+            int i = raw.size(), cont = 0;
+            while (i > 0 && cont < 3 && (quint8(raw[i - 1]) & 0xC0) == 0x80) { --i; ++cont; }
+            if (i > 0) {
+                const quint8 lead = quint8(raw[i - 1]);
+                const int need = lead >= 0xC2 && lead <= 0xDF ? 2 : lead >= 0xE0 && lead <= 0xEF ? 3 : lead >= 0xF0 && lead <= 0xF4 ? 4 : 0;
+                if (need > cont + 1) raw.truncate(i - 1);
+            }
+        }
+    }  // no half character at the end
     f = decodeText(raw);
     f.path = info.absoluteFilePath();
     f.exists = true;
@@ -56,9 +71,10 @@ FileData readFile(const QString &path) {
     return f;
 }
 
-QString writeFile(const QString &path, const QString &text, const QString &encoding, bool crlf) {
+QString writeFile(const QString &path, const QString &text, const QString &encoding, bool crlf, bool cr) {
     QString t = text;
     if (crlf) t.replace('\n', "\r\n");
+    else if (cr) t.replace('\n', '\r');
     QByteArray raw;
     if (encoding == "Latin-1") {
         for (QChar c : std::as_const(t)) if (c.unicode() > 0xFF) return "encoding";

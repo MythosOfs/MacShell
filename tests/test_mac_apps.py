@@ -298,6 +298,36 @@ class MacTextFiles(DeskTests):
         until(paste, 10)
         self.assertEqual(paste(), line * ((256 << 10) // len(line)))
 
+    def test_binary_with_nul_after_the_first_8_kib_is_refused(self):
+        p = self.file("spaet.bin", b"a" * 9000 + b"\0\x01\x02")
+        self.open(p)
+        self.assert_title("Untitled — MacText")
+        self.assertEqual(p.read_bytes(), b"a" * 9000 + b"\0\x01\x02")
+
+    def test_large_utf8_preview_does_not_split_a_character(self):
+        p = self.file("lang-utf8.log", "€".encode() * (7 << 20))
+        self.open(p)
+        self.d.key("ctrl+a", "ctrl+c")
+        time.sleep(0.5)
+        out = subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout
+        self.assertEqual(out, ("€" * ((256 << 10) // 3)).encode())
+
+    def test_large_utf16_preview_stays_utf16_and_whole(self):
+        line = ("a" * 1023 + "\n").encode("utf-16-le")
+        p = self.file("lang-utf16.log", b"\xff\xfe" + line * ((21 << 20) // len(line)))
+        self.open(p)
+        self.d.key("ctrl+a", "ctrl+c")
+        self.assertTrue(until(lambda: subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout, 3))
+        out = subprocess.run(["wl-paste", "-n"], env=self.d.env, capture_output=True).stdout
+        self.assertTrue(out.startswith(b"a" * 1023 + b"\n"), "UTF-16 text was decoded as Latin-1")
+        self.assertNotIn(b"\0", out[:1000])
+
+    def test_cr_only_line_ends_survive_an_edit(self):
+        p = self.file("mac.txt", b"eins\rzwei\r")
+        self.open(p)
+        self.d.type("X")
+        self.assert_saved(p, b"Xeins\rzwei\r")
+
     def test_too_large_and_special_files_are_refused(self):
         huge = self.file("riesig.log", b"")
         os.truncate(huge, (200 << 20) + 1)
@@ -617,6 +647,19 @@ class MacPreview(DeskTests):
         types = subprocess.run(["wl-paste", "-l"], env=self.d.env, capture_output=True, text=True).stdout.split()
         png = subprocess.run(["wl-paste", "-t", "image/png"], env=self.d.env, capture_output=True).stdout
         return types, self.Image.open(io.BytesIO(png)).convert("RGB") if png else None
+
+    def test_navigation_skips_files_deleted_after_opening(self):
+        folder = self.d.files / "weg"
+        folder.mkdir()
+        for n, c in (("1.png", RED), ("2.png", GREEN), ("3.png", BLUE)):
+            self.save(f"weg/{n}", self.Image.new("RGB", (400, 300), c))
+        self.open(folder / "1.png")
+        self.assert_corners("RRRR")
+        (folder / "2.png").unlink()
+        self.d.key("Right")
+        self.assert_corners("BBBB")
+        self.d.key("Left")
+        self.assert_corners("RRRR")
 
     def test_formats(self):
         self.save("a.png")

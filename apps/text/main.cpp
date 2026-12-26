@@ -390,7 +390,7 @@ protected:
         write(p, p->file.path, p->file.encoding, then);
     }
     void write(Pane *p, const QString &path, const QString &encoding, std::function<void()> then) {
-        const QString error = writeFile(path, p->plainText(), encoding, p->file.crlf);
+        const QString error = writeFile(path, p->plainText(), encoding, p->file.crlf, p->file.cr);
         if (error == "encoding") {
             question(i18n("Saving failed"), i18n("Some characters don't exist in %1. Save as UTF-8?").arg(encoding), {i18n("Save"), i18n("Cancel")}, [this, p, path, then](int i) {
                 if (i == 0) write(p, path, "UTF-8", then); else discarded_.clear();
@@ -668,7 +668,7 @@ protected:
         const QString dot = "   ·   ";
         QStringList left{QString(), i18n((pane()->highlighter->language() ? pane()->highlighter->language()->name : QString("Plain Text")).toUtf8())}, right;
         if (f.encoding != "UTF-8") left << f.encoding;
-        left << (f.crlf ? "CRLF" : "LF");
+        left << (f.cr ? "CR" : f.crlf ? "CRLF" : "LF");
         if (!f.readOnly.isEmpty()) left << i18n(f.readOnly.toUtf8());
         if (c.hasSelection()) right << i18n("%1 selected").arg(number(c.selectionEnd() - c.selectionStart()));
         right << i18n("Ln %1, Col %2").arg(number(c.blockNumber() + 1), number(c.positionInBlock() + 1));
