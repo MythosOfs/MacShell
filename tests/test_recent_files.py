@@ -36,6 +36,7 @@ class RecentFiles(unittest.TestCase):
         return hits
 
     def test_bookmarks_keep_their_own_timestamp_and_kind(self):
+        midnight_before = int(time.time()) // 86400 * 86400
         hits = self.run_script([
             ("a b.txt", ' visited="2026-01-02T03:04:05Z"'),
             ("missing.txt", ' visited="2026-01-02T03:04:06Z"'),
@@ -44,8 +45,10 @@ class RecentFiles(unittest.TestCase):
             ("nots.txt", ""),
             ("dir", ' added="2026-01-01T00:00:00Z" modified="2026-01-03T00:00:00Z"'),
         ])
-        midnight = int(time.time()) // 86400 * 86400
-        self.assertEqual(hits, {"a b.txt": (1767323045, "f"), "dir": (1767398400, "d"), "nots.txt": (midnight, "f")})
+        midnight_after = int(time.time()) // 86400 * 86400
+        nots = hits.pop("nots.txt")
+        self.assertIn(nots, {(midnight_before, "f"), (midnight_after, "f")})
+        self.assertEqual(hits, {"a b.txt": (1767323045, "f"), "dir": (1767398400, "d")})
 
     def test_a_rejected_date_drops_only_its_own_bookmark(self):
         hits = self.run_script([
