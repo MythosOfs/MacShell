@@ -697,7 +697,6 @@ static inline void heap_sift_down(float *scores, int32_t *indices, size_t size, 
  * Any row containing NaN/Inf is quarantined with out_scales[i] = NAN and zeroed bytes so
  * dot_i8_scaled_topk() discards it cleanly.
  */
-#ifndef __AVX2__
 static void quantize_row_scalar(const float *row, int8_t *dst, size_t dim, float *scale_out) {
     float max_abs = 0.0f;
     for (size_t j = 0; j < dim; ++j) {
@@ -723,6 +722,20 @@ static void quantize_row_scalar(const float *row, int8_t *dst, size_t dim, float
     }
     float inv = 127.0f / max_abs;
     *scale_out = max_abs / 127.0f;
+    if (!isfinite(inv)) {
+        double dinv = 127.0 / (double)max_abs;
+        for (size_t j = 0; j < dim; ++j) {
+            double scaled = (double)row[j] * dinv;
+            int q = (int)(scaled >= 0.0 ? (scaled + 0.5) : (scaled - 0.5));
+            if (q > 127) {
+                q = 127;
+            } else if (q < -127) {
+                q = -127;
+            }
+            dst[j] = (int8_t)q;
+        }
+        return;
+    }
     for (size_t j = 0; j < dim; ++j) {
         float scaled = row[j] * inv;
         int q = (int)(scaled >= 0.0f ? (scaled + 0.5f) : (scaled - 0.5f));
@@ -734,7 +747,6 @@ static void quantize_row_scalar(const float *row, int8_t *dst, size_t dim, float
         dst[j] = (int8_t)q;
     }
 }
-#endif
 
 #ifdef __AVX2__
 static float max_abs_row_avx2(const float *row, size_t dim, int *nonfinite) {
@@ -811,6 +823,10 @@ static void quantize_row_avx2(const float *row, int8_t *dst, size_t dim, float *
         return;
     }
     float inv = 127.0f / max_abs;
+    if (!isfinite(inv)) {
+        quantize_row_scalar(row, dst, dim, scale_out);
+        return;
+    }
     *scale_out = max_abs / 127.0f;
     const __m256 vinv = _mm256_set1_ps(inv);
     const __m256 half = _mm256_set1_ps(0.5f);
@@ -1156,6 +1172,17 @@ static size_t intersect_balanced_avx2_u32(const uint32_t *a, size_t na,
 }
 #endif
 
+#ifdef __AVX2__
+static int has_duplicate_u32(const uint32_t *a, size_t n) {
+    for (size_t i = 1; i < n; ++i) {
+        if (a[i] == a[i - 1]) {
+            return 1;
+        }
+    }
+    return 0;
+}
+#endif
+
 size_t intersect_u32_sorted(const uint32_t *a, size_t na,
                             const uint32_t *b, size_t nb,
                             uint32_t *out, size_t out_cap) {
@@ -1174,6 +1201,9 @@ size_t intersect_u32_sorted(const uint32_t *a, size_t na,
         return intersect_gallop_u32(a, na, b, nb, out, out_cap);
     }
 #ifdef __AVX2__
+    if (has_duplicate_u32(a, na) || has_duplicate_u32(b, nb)) {
+        return intersect_scalar_u32(a, na, b, nb, out, out_cap);
+    }
     return intersect_balanced_avx2_u32(a, na, b, nb, out, out_cap);
 #else
     return intersect_scalar_u32(a, na, b, nb, out, out_cap);

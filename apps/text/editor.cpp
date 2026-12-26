@@ -256,7 +256,10 @@ void CodeEdit::toggleComment() {
             line.setPosition(base + int(at + close.size()), QTextCursor::KeepAnchor);
             line.removeSelectedText();
         }
-        const qsizetype at = s.indexOf(open), n = open.size() + (s.mid(at + open.size(), 1) == " ");
+        const QString current = line.block().text();
+        const qsizetype at = current.indexOf(open);
+        if (at < 0) return;
+        const qsizetype n = open.size() + (current.mid(at + open.size(), 1) == " ");
         line.setPosition(base + int(at));
         line.setPosition(base + int(at + n), QTextCursor::KeepAnchor);
         line.removeSelectedText();

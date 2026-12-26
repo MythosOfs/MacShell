@@ -59,6 +59,7 @@ static int g_enabled = 0;
 static char g_trace_dir[PATH_MAX];
 static size_t g_trace_dir_len = 0;
 #define MAX_MIRROR_DIRS 4
+#define NORM_MAX_DEPTH (PATH_MAX / 2 + 1)
 static char g_mirror_dirs[MAX_MIRROR_DIRS][PATH_MAX];
 static size_t g_mirror_dirs_len[MAX_MIRROR_DIRS];
 static int g_mirror_dir_count = 0;
@@ -79,7 +80,7 @@ static char g_abs_buf[PATH_MAX];
 static char g_base_buf[PATH_MAX];
 static char g_joined_buf[PATH_MAX * 2];
 static char g_cand_buf[PATH_MAX];
-static size_t g_norm_lens[512];
+static size_t g_norm_lens[NORM_MAX_DEPTH];
 static char g_fd_target_buf[PATH_MAX];
 
 static struct dedup_entry g_dedup[DEDUP_SLOTS];
@@ -718,7 +719,7 @@ static int normalize_path_locked(const char *in, char *out, size_t out_sz) {
             }
             continue;
         }
-        if (depth >= (sizeof(g_norm_lens) / sizeof(g_norm_lens[0]))) {
+        if (depth >= NORM_MAX_DEPTH) {
             return -1;
         }
         if (pos + 1 + clen + 1 > out_sz) {
@@ -1003,13 +1004,13 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
     size_t count = 0;
     if (envp) {
         for (; envp[count] != NULL; count++) {
-            if (strncmp(envp[count], "LD_PRELOAD=", 11) == 0) {
+            if (cur_ld == NULL && strncmp(envp[count], "LD_PRELOAD=", 11) == 0) {
                 cur_ld = envp[count] + 11;
-            } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_DIR=", 22) == 0) {
+            } else if (cur_dir == NULL && strncmp(envp[count], "MACSHELL_DEPTRACE_DIR=", 22) == 0) {
                 cur_dir = envp[count] + 22;
-            } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_DIR=", 29) == 0) {
+            } else if (cur_mirror == NULL && strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_DIR=", 29) == 0) {
                 cur_mirror = envp[count] + 29;
-            } else if (strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_NESTED=", 32) == 0) {
+            } else if (cur_mn == NULL && strncmp(envp[count], "MACSHELL_DEPTRACE_MIRROR_NESTED=", 32) == 0) {
                 cur_mn = envp[count] + 32;
             }
         }
