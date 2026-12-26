@@ -62,7 +62,9 @@ Scope {
     // in applyLayout. Displays that are merely switched off stay in the list and change nothing here.
     property string knownNames: ""
     function connectedNames() {
-        return (monList || []).map(function (m) { return m.name }).filter(function (n) { return n !== "FALLBACK" }).sort().join(" ")
+        if (!Array.isArray(monList)) return "";
+        return monList.map(function (m) { return m && typeof m.name === "string" ? m.name : ""; })
+            .filter(function (n) { return n !== "" && n !== "FALLBACK"; }).sort().join(" ");
     }
     Connections { target: Quickshell; function onScreensChanged() { monRefreshSoon.restart() } }
     // Display changes are staged by stageArrangement() below; if the user does not press "Keep Changes"

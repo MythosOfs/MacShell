@@ -427,7 +427,8 @@ PanelWindow {
                     onPressed: mouse => wpTrack.jumpTo(mouse.y - wpTrack.thumbH / 2)
                 }
                 function jumpTo(ty) {
-                    var f = Math.max(0, Math.min(1, ty / wpTrack.maxY));
+                    var maxY = wpTrack.maxY;
+                    var f = maxY > 0 && isFinite(ty) ? Math.max(0, Math.min(1, ty / maxY)) : 0;
                     wpGrid.contentY = wpGrid.originY + f * Math.max(0, wpGrid.contentHeight - wpGrid.height);
                 }
                 Rectangle {

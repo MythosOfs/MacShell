@@ -101,7 +101,7 @@ Scope {
             vis.splice(Math.max(0, Math.min(to, vis.length)), 0, moved);
         }
 
-        var out = [], have = {};
+        var out = [], have = Object.create(null);
         for (var v = 0; v < vis.length; v++) { out.push(vis[v].special === "apps" ? "__apps" : vis[v].entry.id); have[vis[v].key] = true; }
         for (var p = 0; p < dockCtx.pinned.length; p++) {
             var id = String(dockCtx.pinned[p]).replace(/\.desktop$/, "");

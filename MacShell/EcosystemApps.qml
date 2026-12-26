@@ -226,7 +226,15 @@ Scope {
         tmListProc = job;
         if (job) job.running = true;
     }
-    function closeTimeMachine() { timeMachineOpen = false; }
+    function closeTimeMachine() {
+        timeMachineOpen = false;
+        tmListToken++;
+        tmDirToken++;
+        stopProc(tmListProc);
+        stopProc(tmDirProc);
+        tmListProc = null;
+        tmDirProc = null;
+    }
     onTimeMachineOpenChanged: if (!timeMachineOpen) tmKeep.restart()
     Timer { id: tmKeep; interval: 400 }
     function toggleTimeMachine() { if (timeMachineOpen) closeTimeMachine(); else openTimeMachine(); }

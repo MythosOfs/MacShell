@@ -31,7 +31,8 @@ function _isWarmCandidate(item) {
 
 function _better(a, b, currentOwner) {
     if (!b) return true;
-    var pa = Number(a.priority || 0), pb = Number(b.priority || 0);
+    var na = Number(a.priority), nb = Number(b.priority);
+    var pa = isFinite(na) ? na : 0, pb = isFinite(nb) ? nb : 0;
     if (pa !== pb) return pa > pb;
     var fa = !!a.preferred, fb = !!b.preferred;
     if (fa !== fb) return fa;
