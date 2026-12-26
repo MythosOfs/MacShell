@@ -28,6 +28,11 @@ Scope {
     readonly property string dangerLight: "#B3140A"     // red text on the light glass (the dark theme's reds are too pale there)
     readonly property int iconSize: dock ? Math.max(32, Math.min(128, Math.round(dock.desktopIconSize || 48))) : 48
     readonly property string home: Quickshell.env("HOME")
+    function mapFromJson(text) {
+        var o = null;
+        try { o = JSON.parse(text); } catch (e) {}
+        return o && typeof o === "object" && !Array.isArray(o) ? o : {};
+    }
     property string xdgDesktop: ""
     readonly property string dir: xdgDesktop !== "" ? xdgDesktop : home + "/Desktop"
     onDirChanged: { rawItems = []; lastScanText = ""; scan(); }
@@ -395,7 +400,7 @@ Scope {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoaded: { try { root.folderColors = JSON.parse(text()); } catch (e) { root.folderColors = ({}); } }
+        onLoaded: root.folderColors = root.mapFromJson(text())
     }
     // ── folder glyphs (the symbol on a folder: code, music, games, ...) ──
     // The icon pack ships folder_color_<colour>_<glyph>.svg. path → glyph name, kept in ~/.config/macshell/desktop-glyphs.json.
@@ -408,7 +413,7 @@ Scope {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoaded: { try { root.folderGlyphs = JSON.parse(text()); } catch (e) { root.folderGlyphs = ({}); } }
+        onLoaded: root.folderGlyphs = root.mapFromJson(text())
     }
     function setFolderGlyph(paths, name) {
         var m = {}; for (var k in folderGlyphs) m[k] = folderGlyphs[k];
@@ -425,7 +430,7 @@ Scope {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoaded: { try { root.folderEmoji = JSON.parse(text()); } catch (e) { root.folderEmoji = ({}); } }
+        onLoaded: root.folderEmoji = root.mapFromJson(text())
     }
     // the first emoji of a text (a pasted sentence would not fit on a folder): one symbol with its variation selector / skin tone / keycap
     // mark, a flag (two regional indicators) or a whole ZWJ sequence (family, profession, ...)
@@ -659,7 +664,7 @@ Scope {
         watchChanges: true
         printErrors: false
         onFileChanged: reload()
-        onLoaded: { try { root.places = JSON.parse(text()); } catch (e) { root.places = ({}); } }
+        onLoaded: root.places = root.mapFromJson(text())
     }
 
     function savePlaces() {

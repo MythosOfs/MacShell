@@ -5,6 +5,7 @@ import "shared/I18n.js" as I18n
 
 Scope {
     property var barCtx: null
+    property bool wpScanPending: false
     function wpResolveDir() {
         var d = (barCtx.wallpaperDir || "").trim();
         if (d === "") d = "~/Pictures/Wallpapers";
@@ -43,7 +44,8 @@ Scope {
         barCtx.wpRebuild();
     }
     function wpRefresh() {
-        if (wpScan.running) return;
+        if (wpScan.running) { wpScanPending = true; return; }
+        wpScanPending = false;
         var script = [
             'd="$1"; mk="$2"; shift 2',
             '[ "$mk" = "1" ] && [ ! -d "$d" ] && mkdir -p "$d" 2>/dev/null',
@@ -51,6 +53,7 @@ Scope {
             'for f in "$@"; do [ -f "$f" ] && echo "F:$f"; done',
             'exit 0'
         ].join("\n");
+        wpScan.dir = barCtx.wpDirEff;
         wpScan.command = ["sh", "-c", script, "sh", barCtx.wpDirEff, (barCtx.wallpaperDir || "").trim() === "" ? "1" : "0"].concat(barCtx.wallpaperFavs || []);
         wpScan.running = true;
     }
@@ -132,7 +135,12 @@ Scope {
         barCtx.wpOpen = false;                       // the overlay would sit on top of the dialog, so hide it meanwhile
         wpPick.running = true;
     }
-    Process { id: wpScan; stdout: StdioCollector { onStreamFinished: barCtx.wpParse(text) } }
+    Process {
+        id: wpScan
+        property string dir: ""
+        onExited: if (wpScanPending) { wpScanPending = false; wpRefresh(); }
+        stdout: StdioCollector { onStreamFinished: if (wpScan.dir === barCtx.wpDirEff) barCtx.wpParse(text) }
+    }
     Process {
         id: wpPick
         stdout: StdioCollector {

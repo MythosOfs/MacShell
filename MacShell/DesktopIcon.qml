@@ -3,6 +3,7 @@
 // Selected look: a frosted, translucent grey rounded square behind the icon with a light rim (no accent colour).
 import QtQuick
 import QtQuick.Effects
+import Quickshell
 
 Item {
     id: ic
@@ -16,6 +17,11 @@ Item {
     property bool dragging: false
     property string emoji: ""            // emoji shown on a folder ("" = none)
     property bool lightMode: false       // light appearance: the name gets a dark pill, white text vanishes on bright wallpapers
+    property bool iconFailed: false
+    onIconUrlChanged: iconFailed = false
+    readonly property string fallbackGlyph: item === null ? "text-x-generic" : (item.isDir ? "folder" : (item.isApp ? "application-x-executable" : (item.kind === "Image" ? "image-x-generic" : "text-x-generic")))
+    readonly property string fallbackUrl: Quickshell.iconPath(ic.fallbackGlyph, "application-x-executable")
+    readonly property string effectiveIconUrl: ic.iconUrl !== "" && !ic.iconFailed ? ic.iconUrl : ic.fallbackUrl
 
     readonly property int pad: 10
     readonly property int boxSize: iconSize + 2 * pad
@@ -84,7 +90,8 @@ Item {
         asynchronous: true; cache: true; smooth: true; mipmap: true
         fillMode: ic.item && ic.item.kind === "Image" ? Image.PreserveAspectCrop : Image.PreserveAspectFit
         sourceSize: Qt.size(ic.iconSize * 2, ic.iconSize * 2)
-        source: ic.iconUrl
+        source: ic.effectiveIconUrl
+        onStatusChanged: if (status === Image.Error) ic.iconFailed = true
     }
     Rectangle {
         visible: ic.isStack && (ic.item.stackCount || 0) > 1

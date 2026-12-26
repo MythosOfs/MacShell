@@ -524,6 +524,93 @@ ShellRoot {{
         gaps = [b - a for a, b in zip(starts, starts[1:])]
         self.assertTrue(200 <= gaps[0] <= 400 and 400 <= gaps[1] <= 750, f"gaps {gaps}")
 
+    def test_invalid_saved_maps_fall_back_to_empty(self) -> None:
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskinvalid-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        xdg_desk = home / "Schreibtisch"
+        cfg.mkdir(parents=True)
+        xdg_desk.mkdir(parents=True)
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Schreibtisch"\n', encoding="utf-8")
+        state = home / ".config" / "macshell"
+        state.mkdir(parents=True)
+        for name in ("desktop.json", "desktop-colors.json", "desktop-glyphs.json", "desktop-emojis.json"):
+            (state / name).write_text("null\n", encoding="utf-8")
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    MS.Desktop {{ id: desk }}
+    Timer {{
+        interval: 700; running: true
+        onTriggered: {{
+            var maps = [desk.places, desk.folderColors, desk.folderGlyphs, desk.folderEmoji];
+            console.log("MAPS:" + maps.map(function (m) {{ return !!m && typeof m === "object" && !Array.isArray(m); }}).join(","));
+            console.log("ICON:" + desk.iconSourceFor({{ kind: "File", isDir: false, isApp: false, path: "/nonexistent" }}));
+        }}
+    }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "ICON:" in ln, timeout=8.0, collected=lines),
+                        "desktop did not report saved maps:\n" + "\n".join(lines))
+        self.assertIn("MAPS:true,true,true,true", "\n".join(lines))
+        self.assertNotIn("TypeError", "\n".join(lines))
+
+    def test_missing_icon_uses_fallback(self) -> None:
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskicon-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        cfg.mkdir(parents=True)
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    MS.DesktopIcon {{
+        id: bad
+        iconUrl: "file:///nonexistent/macshell-missing-icon.png"
+        item: ({{ name: "x.png", path: "/x.png", isDir: false, isApp: false, kind: "Image" }})
+    }}
+    MS.DesktopIcon {{
+        id: empty
+        iconUrl: ""
+        item: ({{ name: "folder", path: "/folder", isDir: true, isApp: false, kind: "Folder" }})
+    }}
+    Timer {{
+        interval: 700; running: true
+        onTriggered: console.log("ICONS:" + JSON.stringify({{
+            failed: bad.iconFailed,
+            bad: bad.effectiveIconUrl,
+            badGlyph: bad.fallbackGlyph,
+            empty: empty.effectiveIconUrl,
+            emptyFallback: empty.fallbackUrl,
+            emptyGlyph: empty.fallbackGlyph
+        }}))
+    }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "ICONS:" in ln, timeout=8.0, collected=lines),
+                        "icons did not report:\n" + "\n".join(lines))
+        raw = next(ln for ln in lines if "ICONS:" in ln).split("ICONS:", 1)[1]
+        out = json.loads(raw)
+        self.assertTrue(out["failed"], out)
+        self.assertNotIn("macshell-missing-icon.png", out["bad"], out)
+        self.assertEqual(out["badGlyph"], "image-x-generic", out)
+        self.assertEqual(out["emptyGlyph"], "folder", out)
+        self.assertEqual(out["empty"], out["emptyFallback"], out)
+        self.assertNotEqual(out["empty"], "", out)
+
     def test_watcher_retry_default_ladder_without_env(self) -> None:
         """MAC-031: without the env override the retry ladder is exactly 5000 -> 10000 -> ... -> 300000 ms."""
         td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-retry-default-"))

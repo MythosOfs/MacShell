@@ -984,7 +984,7 @@ Scope {
         // stop a running animated wallpaper before clearing its keys, so mpvpaper does not survive the reset
         if (barCtx.wallpaperVideo !== "")
             Quickshell.execDetached(["sh", "-c", barCtx.stopVideoScript]);
-        barCtx.darkMode = true; barCtx.appearanceMode = "dark"; barCtx.accent = "#0a84ff"; barCtx.fontFamily = "Open Runde"; barCtx.glassOpacity = 0.42; barCtx.glassBlur = 5; barCtx.barBgOpacity = 0.10; barCtx.glassRealtime = false; barCtx.liveWallGlass = false;
+        barCtx.setAppearance("dark"); barCtx.accent = "#0a84ff"; barCtx.fontFamily = "Open Runde"; barCtx.glassOpacity = 0.42; barCtx.glassBlur = 5; barCtx.barBgOpacity = 0.10; barCtx.glassRealtime = false; barCtx.liveWallGlass = false;
         barCtx.barStyle = "liquid"; barCtx.use24h = true; barCtx.showDate = true; barCtx.showSeconds = false; barCtx.showBattery = true; barCtx.showBatteryPercent = true;
         barCtx.showTray = true; barCtx.trayCollapse = false; barCtx.showSearch = true; barCtx.showAudioHub = true;
         barCtx.spotlightEnabled = true; barCtx.ccEnabled = true; barCtx.notificationsEnabled = true; barCtx.clockAppEnabled = true; barCtx.ccStyle = "tiles";
