@@ -65,7 +65,13 @@ class FakeDev:
         self.closed = True
 
     def read(self):
-        return []
+        evs, self.events = getattr(self, "events", []), []
+        return evs
+
+
+class Ev:
+    def __init__(self, t, c, v):
+        self.type, self.code, self.value = t, c, v
 
 
 class CaptureRig:
@@ -95,6 +101,33 @@ class StaleUngrabTimer(unittest.TestCase):
         rig.tick()
         self.assertEqual(rig.changes, changes)
         self.assertEqual(rig.notes, notes)
+
+    def test_escape_chord_works_in_a_second_capture_session_after_mouse_use(self):
+        kb = FakeDev(3)
+        rig = CaptureRig([kb])
+
+        def escape():
+            rig.f.escapes += 1
+            rig.cap.give_back()
+        rig.f.fw.on_escape = escape
+        chord = [Ev(EV_KEY, KEY_LEFTCTRL, 1), Ev(EV_KEY, KEY_LEFTALT, 1), Ev(EV_KEY, KEY_ESC, 1)]
+        mouse = [Ev(EV_KEY, hid.BTN_LEFT, 1), Ev(EV_SYN, 0, 0),
+                 Ev(EV_KEY, hid.BTN_LEFT, 0), Ev(EV_SYN, 0, 0)]
+        rig.cap.take()
+        kb.events = mouse
+        rig.watches[3]()
+        kb.events = list(chord)
+        rig.watches[3]()
+        self.assertEqual(rig.f.escapes, 1)
+        self.assertFalse(kb.grabbed)
+        rig.cap.take()
+        self.assertTrue(kb.grabbed)
+        kb.events = mouse
+        rig.watches[3]()
+        kb.events = list(chord)
+        rig.watches[3]()
+        self.assertEqual(rig.f.escapes, 2)
+        self.assertFalse(kb.grabbed, "the second Ctrl+Alt+Esc must release the new grab")
 
 
 class PairingCleanup(unittest.TestCase):

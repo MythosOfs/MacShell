@@ -202,6 +202,7 @@ class Forwarder:
         self.keys, self.mods, self.buttons = [], 0, 0
         self.dx = self.dy = self.wheel = self.pan = 0
         self.held.clear()
+        self.escape_latched = False
         self.sent_buttons = 0
         self.send_keyboard(keyboard_report())
         self.send_mouse(mouse_report())
