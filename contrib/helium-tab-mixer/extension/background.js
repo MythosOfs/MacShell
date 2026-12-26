@@ -125,11 +125,11 @@ function retry() {
 function ensureInjected(tabId) {
     if (injecting.has(tabId)) return injecting.get(tabId);
     if (injectedTabs.has(tabId)) return Promise.resolve(false);
-    injectedTabs.add(tabId);
     const p = (async () => {
         try {
             await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["page-hook.js"], world: "MAIN" });
             await chrome.scripting.executeScript({ target: { tabId, allFrames: true }, files: ["content.js"] });
+            injectedTabs.add(tabId);
             return true;
         } catch (e) {
             /* chrome:// pages, the web store, closed tab */

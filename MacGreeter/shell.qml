@@ -53,7 +53,10 @@ ShellRoot {
         if (sessions.length > 1) sessionIdx = (sessionIdx + 1) % sessions.length;
     }    function launchSession() {
         var s = sessions.length > 0 ? sessions[Math.min(sessionIdx, sessions.length - 1)] : { name: "Hyprland", exec: "Hyprland" };
-        var cmd = String(s.exec).replace(/%[a-zA-Z%]/g, "").trim();
+        var cmd = String(s.exec).replace(/%(.)/g, function (m, c) {
+            if (c === "%") return "%";
+            return "fFuUdDnNickvm".indexOf(c) >= 0 ? "" : m;
+        }).trim();
         // remember the choices for the next boot (detached: this process quits as the session starts).
         // mkdir first (a fresh install may not have the state folder yet) and write a temp file that is renamed:
         // a half-written last-user/last-session would preselect the wrong account at the next login (BUG-042).
@@ -159,6 +162,7 @@ ShellRoot {
             busy = false;
             if (root.underGreetd && !root.preview) Greetd.cancelSession();
             authTimeout.stop();
+            previewTimer.stop();
             message = I18n.tr("Authentication cancelled");
             msgTimer.restart();
         }
