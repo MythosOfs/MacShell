@@ -47,9 +47,9 @@ def write_status(**kw) -> None:
     os.replace(tmp, STATUS)
 
 
-def sh(cmd: str) -> None:
-    print("+ " + cmd, flush=True)
-    subprocess.run(cmd, shell=True, check=True)
+def sh(cmd: list[str]) -> None:
+    print("+ " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
 
 
 def build_soup() -> None:
@@ -249,7 +249,7 @@ def main() -> int:
     write_status(stage="start", pid=os.getpid(), base=BASE)
     try:
         write_status(stage="deps")
-        sh("pip install -q gguf protobuf 'trl>=0.9' datasets accelerate")
+        sh(["pip", "install", "-q", "gguf", "protobuf", "trl>=0.9", "datasets", "accelerate"])
 
         build_soup()
         orpo_dir = run_dpo()
@@ -259,10 +259,10 @@ def main() -> int:
         if not os.path.exists(f"{LLAMA}/build/bin/llama-quantize"):
             write_status(stage="build-llama.cpp")
             if not os.path.isdir(LLAMA):
-                sh(f"git clone --depth 1 https://github.com/ggml-org/llama.cpp {LLAMA}")
-            sh(f"cmake -S {LLAMA} -B {LLAMA}/build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF "
-               "-DCMAKE_BUILD_TYPE=Release")
-            sh(f"cmake --build {LLAMA}/build --target llama-quantize -j 8")
+                sh(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp", LLAMA])
+            sh(["cmake", "-S", LLAMA, "-B", f"{LLAMA}/build", "-DGGML_NATIVE=OFF", "-DLLAMA_CURL=OFF",
+                "-DCMAKE_BUILD_TYPE=Release"])
+            sh(["cmake", "--build", f"{LLAMA}/build", "--target", "llama-quantize", "-j", "8"])
 
         write_status(stage="convert")
         gguf = tc.convert_to_gguf(
@@ -273,7 +273,7 @@ def main() -> int:
             src = os.path.join(OUT, name)
             if os.path.exists(src):
                 dst = f"{GGUF_DIR}/{name}"
-                sh(f"cp -f {src} {dst}")
+                sh(["cp", "-f", src, dst])
                 produced[name] = {"path": dst, "bytes": os.path.getsize(dst)}
         write_status(stage="done", gguf=produced, convert=gguf)
         return 0

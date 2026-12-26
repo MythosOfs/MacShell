@@ -18,6 +18,7 @@ no glassy top end, decays slowly, and ends in a short room tail — deep and flu
 """
 import os
 import sys
+import tempfile
 import wave
 
 try:
@@ -107,13 +108,23 @@ def write(name, x):
         return False
     os.makedirs(OUT, exist_ok=True)
     data = (np.clip(x, -1, 1) * 32767).astype("<i2")
-    tmp = path + ".new"
-    with wave.open(tmp, "wb") as w:
-        w.setnchannels(1)
-        w.setsampwidth(2)
-        w.setframerate(SR)
-        w.writeframes(data.tobytes())
-    os.replace(tmp, path)
+    fd, tmp = tempfile.mkstemp(prefix=name + ".", suffix=".wav", dir=OUT)
+    os.close(fd)
+    try:
+        with wave.open(tmp, "wb") as w:
+            w.setnchannels(1)
+            w.setsampwidth(2)
+            w.setframerate(SR)
+            w.writeframes(data.tobytes())
+        os.chmod(tmp, 0o644)
+        os.replace(tmp, path)
+        tmp = None
+    finally:
+        if tmp is not None:
+            try:
+                os.unlink(tmp)
+            except OSError:
+                pass
     return True
 
 

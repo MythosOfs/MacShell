@@ -38,9 +38,9 @@ def write_status(**kw) -> None:
     os.replace(tmp, STATUS)
 
 
-def sh(cmd: str) -> None:
-    print("+ " + cmd, flush=True)
-    subprocess.run(cmd, shell=True, check=True)
+def sh(cmd: list[str]) -> None:
+    print("+ " + " ".join(cmd), flush=True)
+    subprocess.run(cmd, check=True)
 
 
 def main() -> int:
@@ -50,48 +50,48 @@ def main() -> int:
         write_status(stage="deps")
         # Colab already ships transformers/accelerate/sentencepiece/torch; only add what
         # the GGUF converter needs, and never upgrade the training stack mid-run.
-        sh("pip install -q gguf protobuf")
+        sh(["pip", "install", "-q", "gguf", "protobuf"])
 
         merged = f"{OUT}/merged"
         if not os.path.isdir(merged):
             write_status(stage="train")
-            sh(
-                f"python3 {TOOLS}/train_colab.py "
-                f"--base {os.environ.get('P2C_BASE', 'unsloth/functiongemma-270m-it')} --no-prune "
-                f"--data {DATA} --out {OUT} "
-                f"--seeds {os.environ.get('P2C_SEEDS', '5')} "
-                f"--epochs {os.environ.get('P2C_EPOCHS', '1')} "
-                f"--lr {os.environ.get('P2C_LR', '2e-4')} "
-                f"--batch {os.environ.get('P2C_BATCH', '16')} "
-                f"--grad-accum {os.environ.get('P2C_GRAD_ACCUM', '2')} "
-                f"--max-len {os.environ.get('P2C_MAX_LEN', '256')} "
-                f"--llama-cpp {LLAMA} --tag {os.environ.get('P2C_TAG', 'shell-ai-tiny-phase2c')}"
-            )
+            sh([
+                "python3", f"{TOOLS}/train_colab.py",
+                "--base", os.environ.get("P2C_BASE", "unsloth/functiongemma-270m-it"), "--no-prune",
+                "--data", DATA, "--out", OUT,
+                "--seeds", os.environ.get("P2C_SEEDS", "5"),
+                "--epochs", os.environ.get("P2C_EPOCHS", "1"),
+                "--lr", os.environ.get("P2C_LR", "2e-4"),
+                "--batch", os.environ.get("P2C_BATCH", "16"),
+                "--grad-accum", os.environ.get("P2C_GRAD_ACCUM", "2"),
+                "--max-len", os.environ.get("P2C_MAX_LEN", "256"),
+                "--llama-cpp", LLAMA, "--tag", os.environ.get("P2C_TAG", "shell-ai-tiny-phase2c"),
+            ])
         else:
             write_status(stage="train-skipped-existing")
 
         if not os.path.exists(f"{LLAMA}/build/bin/llama-quantize"):
             write_status(stage="build-llama.cpp")
             if not os.path.isdir(LLAMA):
-                sh(f"git clone --depth 1 https://github.com/ggml-org/llama.cpp {LLAMA}")
-            sh(f"cmake -S {LLAMA} -B {LLAMA}/build -DGGML_NATIVE=OFF -DLLAMA_CURL=OFF "
-               "-DCMAKE_BUILD_TYPE=Release")
-            sh(f"cmake --build {LLAMA}/build --target llama-quantize -j 8")
+                sh(["git", "clone", "--depth", "1", "https://github.com/ggml-org/llama.cpp", LLAMA])
+            sh(["cmake", "-S", LLAMA, "-B", f"{LLAMA}/build", "-DGGML_NATIVE=OFF", "-DLLAMA_CURL=OFF",
+                "-DCMAKE_BUILD_TYPE=Release"])
+            sh(["cmake", "--build", f"{LLAMA}/build", "--target", "llama-quantize", "-j", "8"])
 
         tag = os.environ.get("P2C_TAG", "shell-ai-tiny-phase2c")
         if not os.path.exists(f"{OUT}/{tag}-Q4_K_M.gguf"):
             write_status(stage="convert")
-            sh(
-                f"python3 {TOOLS}/train_colab.py "
-                f"--base {os.environ.get('P2C_BASE', 'unsloth/functiongemma-270m-it')} --no-prune "
-                f"--data {DATA} --out {OUT} --llama-cpp {LLAMA} --tag {tag} --convert-only"
-            )
+            sh([
+                "python3", f"{TOOLS}/train_colab.py",
+                "--base", os.environ.get("P2C_BASE", "unsloth/functiongemma-270m-it"), "--no-prune",
+                "--data", DATA, "--out", OUT, "--llama-cpp", LLAMA, "--tag", tag, "--convert-only",
+            ])
         produced = {}
         for name in (f"{tag}-Q8_0.gguf", f"{tag}-Q4_K_M.gguf"):
             src = f"{OUT}/{name}"
             if os.path.exists(src):
                 dst = f"{GGUF_DIR}/{name}"
-                sh(f"cp -f {src} {dst}")
+                sh(["cp", "-f", src, dst])
                 produced[name] = {"path": dst, "bytes": os.path.getsize(dst)}
         write_status(stage="done", gguf=produced)
         return 0

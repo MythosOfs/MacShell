@@ -68,9 +68,9 @@ def select_ids(tokenizer, counts: Counter, target: int) -> list[int]:
         if i not in seen:
             keep.append(i)
             seen.add(i)
-    budget = max(0, target - len(keep))
+    limit = max(len(keep), target)
     for tid, _ in counts.most_common():
-        if len(keep) >= len(special) + budget:
+        if len(keep) >= limit:
             break
         if tid not in seen:
             keep.append(tid)

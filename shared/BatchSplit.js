@@ -24,8 +24,13 @@ function split(t) {
         else if (ch === "]") {
             depth--;
             if (depth === 0 && start >= 0) {
+                if (!/^\s*$/.test(t.slice(0, start))) return null;
                 var rest = t.slice(i + 1).replace(/^\s+/, "");
-                try { return [JSON.parse(t.slice(start, i + 1)), JSON.parse(rest)]; }
+                try {
+                    var first = JSON.parse(t.slice(start, i + 1));
+                    var second = JSON.parse(rest);
+                    return (Array.isArray(first) && Array.isArray(second)) ? [first, second] : null;
+                }
                 catch (e) { return null; }
             }
         }
