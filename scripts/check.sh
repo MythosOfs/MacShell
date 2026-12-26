@@ -393,7 +393,7 @@ mkdir "$work/jobs" "$work/args"
 # touching the caller's process group. Every test still runs exactly once: the summed "Ran N" is checked against one
 # discover below. A module that cannot be listed falls back to one whole-module job.
 split_mods="test_mac_apps test_item792_focus test_item792_wallpaper test_item792_screenshot test_item792_notifications test_item792_tiles test_item792_microphone test_item792_transcribe test_r13_w2_auth_installer test_r13_w2_apps test_sysmon_pace test_dx1_w1_startup_lazy test_hillclimb_wave19_glass_shaders test_shell_hardening test_hillclimb_wave10_clock_polkit test_hillclimb_wave11_ai_daemons test_hillclimb_wave13_install_greeter test_ai_wave6_stt test_ai3_wave1_zerofork_search test_live_transcribe test_item523_ai_daemons test_hillclimb_wave8_9_22_macbar test_ai_wave7_search_ocr test_hillclimb_wave15_widgets test_ai_wave345_gpu_server test_desktop_watch test_quickshell_capture_fix test_glass_keep test_iphone_hid_ctl test_hillclimb_wave21_contrib test_uxplay_ctl test_repo_invariants test_screenshot_search test_ai4_wave2_spotlight_scale test_ai5_wave1_ipc_llm_chaos test_ai5_wave3_spotlight_snapshot_chaos test_ai6_wave1_notif_fifo test_ai5_wave2_semantic_simd_rrf test_ai2_wave6_macbar_zerofork test_ai2_wave1_semantic test_ai2_wave5_qml_zerofork test_ai4_wave4_screenshot_scale test_ai2_wave2_shell_ai test_ai6_wave3_shell_ai test_r5_wave7_scripts_net test_r3_wave1_wall_gaming test_hillclimb_wave7_shared_backdrop test_m27_b1 test_ai9_wave1_spotlight test_r3_wave2_qml_refactors test_r4_wave5_assets"
-# Micro-latency-sensitive tests (including the 10-thread STT latency suite) run in the quiet tail (few or one at a time, see run_quiet_tail)
+# Micro-latency-sensitive tests (including the 10-thread STT latency suite) run strictly alone (1 job at a time)
 # AFTER all static checks and the main pool have finished, so CPU contention never causes timing flakes without relaxing any threshold.
 is_quiet_job() {
     case "$1" in
@@ -413,6 +413,7 @@ is_quiet_job() {
         py-test_ai_wave6_stt.py|\
         py-test_ai5_wave7_qml_e2e_full.py|\
         py-test_ai6_wave1_notif_fifo.py|\
+        py-test_ai9_wave5_ai_transport.py|\
         py-test_ai6_wave7_spotlight_perf.py|\
         py-test_ai8_wave2_semantic_simd.py|\
         py-test_ai8_wave3_spotlight_perf_safety.py|\
@@ -470,7 +471,8 @@ is_low_cpu_job() {
     return 1
 }
 # Long tests of real windows and bars that mostly wait on timers (0.1-0.3 CPU/wall, 10-120 s): a pool of their own with
-# 2 jobs per CPU slot, next to the main pool, so the waits overlap instead of holding CPU slots (njobs > 1).
+# 1 job per CPU slot, next to the main pool, so the waits overlap instead of holding CPU slots (njobs > 1). With 2 to 3
+# per slot, load-sensitive tests in both pools went red more often.
 is_wait_job() {
     case "$1" in
         py*-test_item792_*|py*-test_r13_w2_auth_installer*|py*-test_r13_w2_apps*|py*-test_sysmon_pace*|\
@@ -495,8 +497,6 @@ run_quiet_tail() {
     local qcap_single qcap=1 qn=0 name
     local -a quiet_jobs=() stt_jobs=()
     qcap_single=$(quiet_cap_single "$njobs")
-    # Without strict budgets two at once are enough distance on 4 to 7 CPU slots too.
-    [ "${MACSHELL_STRICT_TIMING:-0}" != 1 ] && [ "$njobs" -ge 4 ] && [ "$qcap_single" -lt 2 ] && qcap_single=2
     mapfile -t quiet_jobs < "$work/quiet_order"
     for name in "${quiet_jobs[@]}"; do
         [ -n "$name" ] || continue
@@ -2457,8 +2457,8 @@ run_main_pool() {
 ( run_main_pool "$work/order"; : > "$work/main_done" ) &
 sched=$!
 job_pids=("$sched")
-# 3 jobs per CPU slot once the main pool is done
-wait_cap() { if [ -e "$work/main_done" ]; then echo $((njobs * 3)); else echo $((njobs * 2)); fi; }
+# 2 jobs per CPU slot once the main pool is done
+wait_cap() { if [ -e "$work/main_done" ]; then echo $((njobs * 2)); else echo "$njobs"; fi; }
 run_wait_pool() {
     local wn=0 name
     local -a queue=()
