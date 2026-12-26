@@ -36,6 +36,41 @@ def run_kill_group(cmd, *, env, timeout, input=None, **kwargs):
 
 
 class SteamVpnStateFileTests(unittest.TestCase):
+    def test_symlinked_state_file_loads_and_fifo_does_not_hang(self):
+        with self.subTest(case="symlink to regular file"):
+            tmp = Path(tempfile.mkdtemp(prefix="i1344-vpn-link-"))
+            self.addCleanup(shutil.rmtree, tmp, True)
+            home = tmp / "home"
+            store = home / ".config" / "macshell" / "steam-vpn.json"
+            store.parent.mkdir(parents=True)
+            target = tmp / "dotfiles-steam-vpn.json"
+            target.write_text(json.dumps({"games": {"730": "Counter-Strike 2"}}), encoding="utf-8")
+            store.symlink_to(target)
+            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PATH": "/usr/bin:/bin"}
+            rc, out, err = run_kill_group(
+                [sys.executable, "-I", "-S", "-B", str(ASSETS / "steam-vpn.py"), "list"],
+                env=env, timeout=3, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(rc, 0, err)
+            data = json.loads(out)
+            self.assertEqual([(g["appid"], g["name"], g["enabled"]) for g in data["games"]],
+                             [("730", "Counter-Strike 2", True)])
+        with self.subTest(case="fifo does not block"):
+            tmp = Path(tempfile.mkdtemp(prefix="i1344-vpn-fifo-"))
+            self.addCleanup(shutil.rmtree, tmp, True)
+            home = tmp / "home"
+            store = home / ".config" / "macshell" / "steam-vpn.json"
+            store.parent.mkdir(parents=True)
+            os.mkfifo(store)
+            env = {"HOME": str(home), "XDG_CONFIG_HOME": str(home / ".config"), "PATH": "/usr/bin:/bin"}
+            rc, out, err = run_kill_group(
+                [sys.executable, "-I", "-S", "-B", str(ASSETS / "steam-vpn.py"), "list"],
+                env=env, timeout=3, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+            )
+            self.assertEqual(rc, 0, err)
+            data = json.loads(out)
+            self.assertEqual((data["error"], data["games"]), ("no-steam", []))
+
     def test_fifo_state_file_does_not_hang_listing(self):
         tmp = Path(tempfile.mkdtemp(prefix="i1344-vpn-"))
         self.addCleanup(shutil.rmtree, tmp, True)
