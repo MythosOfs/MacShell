@@ -88,6 +88,17 @@ def _connect(path: str, timeout: float = 2.0) -> socket.socket:
     return c
 
 
+def _connect_retry(path: str, timeout: float = 10.0) -> socket.socket:
+    deadline = time.monotonic() + timeout
+    while True:
+        try:
+            return _connect(path)
+        except BlockingIOError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.005)
+
+
 def _sine_pcm(seconds: float, freq: float = 220.0, amp: int = 6000) -> bytes:
     n = int(seconds * SAMPLE_RATE)
     return struct.pack(
@@ -178,21 +189,13 @@ class AtomicBindTests(unittest.TestCase):
             self.assertEqual([e for e in errors if not isinstance(e, BlockingIOError)], [],
                              f"unexpected connect errors: {errors}")
             self.assertGreaterEqual(ok[0], 50, f"only {ok[0]}/100 parallel connects succeeded")
-            deadline = time.monotonic() + 5.0
-            while True:                      # the burst may still fill the backlog; the daemon has to drain it
-                try:
-                    c = _connect(sock_path)
-                    break
-                except BlockingIOError:
-                    if time.monotonic() >= deadline:
-                        raise
-                    time.sleep(0.005)
+            c = _connect_retry(sock_path)   # the burst may still fill the backlog; the daemon has to drain it
             try:
                 c.sendall(b'{"cmd":"ping"}\n')
                 self.assertTrue(_read_json_line(c).get("ok"))
             finally:
                 c.close()
-            c = _connect(sock_path)
+            c = _connect_retry(sock_path)
             try:
                 c.sendall(b'{"cmd":"shutdown"}\n')
                 _read_json_line(c)

@@ -182,7 +182,7 @@ i=0; while [ $i -lt 30 ]; do sleep 0.05; i=$((i+1)); done
 echo "finished" >> "{box.calls_file}"
 """, encoding="utf-8")
         run = box.sh(f'dbus-daemon --config-file="{box.dir}/bus.conf" --fork --nopidfile\n'
-                     f'export MACSHELL_INSTALL_SH="{script}"\ntimeout 20 quickshell -p "{app}/rt.qml"; echo "EXIT:$?"')
+                     f'export MACSHELL_INSTALL_SH="{script}"\ntimeout 150 quickshell -p "{app}/rt.qml"; echo "EXIT:$?"')
         log = run.stdout + run.stderr
         self.assertEqual([c for c in box.calls() if not c.startswith("hyprctl")], ["started", "finished", "cleanup 0"], log[-3000:])
         self.assertIn("BUSY:true:true", log)

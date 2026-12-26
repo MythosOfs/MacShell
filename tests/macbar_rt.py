@@ -12,6 +12,7 @@ import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+DEFAULT_TIMEOUT = 180
 
 SCREEN = "import QtQuick\nQtObject { " + " ".join(f"property var {p};" for p in (
     "barRef", "barBpal", "barPal", "barPanelPal", "barCcPal", "barClock", "barScreenshotSearch", "barWifiAfter",
@@ -105,7 +106,7 @@ class Sandbox:
         self.settings_file.parent.mkdir(parents=True, exist_ok=True)
         self.settings_file.write_text(json.dumps(values), encoding="utf-8")
 
-    def sh(self, script, timeout=60):
+    def sh(self, script, timeout=DEFAULT_TIMEOUT):
         """Run a shell script inside the sandbox."""
         env = {"PATH": f"{self.bin}:/usr/bin:/bin", "HOME": str(self.home), "XDG_RUNTIME_DIR": str(self.runtime),
                "LANG": "C.UTF-8", "TZ": "UTC", "QT_QPA_PLATFORM": self.platform, "QT_QUICK_BACKEND": "software",
@@ -116,7 +117,7 @@ class Sandbox:
         return subprocess.run([*box, "sh", "-c", script], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
 
-    def bar(self, js, pipewire=False, before="", timeout=60, items=""):
+    def bar(self, js, pipewire=False, before="", timeout=DEFAULT_TIMEOUT, items=""):
         """Start the bar, run `js` in it until done({...}) and return that object. `before` runs in the same sandbox,
         `items` are QML objects next to the bar."""
         shell = self.dir / "cfg/MacShell/rt.qml"

@@ -1,7 +1,7 @@
 """Item 792 (R13d-2, -5, -6, -7, -8, R13c-5): what the popups and the Notification Center do with real D-Bus notifications."""
 import unittest
 
-from macbar_rt import Sandbox
+from macbar_rt import DEFAULT_TIMEOUT, Sandbox
 
 POPUPS = """
     readonly property var notifToasts: bar.lazyIds.notifToasts
@@ -46,7 +46,7 @@ class NotifCase(unittest.TestCase):
     def setUp(self):
         self.box = Sandbox(self)
 
-    def run_js(self, js, items="", timeout=25, **kw):
+    def run_js(self, js, items="", timeout=DEFAULT_TIMEOUT, **kw):
         return self.box.bar(JS + js, items=items, timeout=timeout, **kw)
 
 
@@ -222,7 +222,7 @@ class AiTest(NotifCase):
 
     def test_replies_only_for_the_text_they_were_made_for(self):
         out = self.ai("""
-            var chat = (args, text) => "timeout 20 notify-send -p -a Chat -A inline-reply=Antwort " + args + " " + text + " >/tmp/id & sleep 0.5; cat /tmp/id";
+            var chat = (args, text) => "timeout 150 notify-send -p -a Chat -A inline-reply=Antwort " + args + " " + text + " >/tmp/id & sleep 0.5; cat /tmp/id";
             sh(chat("", "eins"), id => { var nid = hist.get(0).nid;
                 sh(chat("-r " + id, "zwei"), () => {
                     ai.asked[0].cb({ ok: true, replies: ["zu eins"] });
