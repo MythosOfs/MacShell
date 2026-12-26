@@ -1169,10 +1169,7 @@ ShellRoot {
         function dismiss(id: int): void {
             var wasUnread = sharedHub.notifWasUnread(macBar.notifSummaryRows(), macBar.notifUnread, id);
             macBar.notifDelete(id, false);
-            if (wasUnread) {
-                macBar.notifUnread = Math.max(0, macBar.notifUnread - 1);
-                if (typeof macBar.recomputeNotifAppCounts === "function") macBar.recomputeNotifAppCounts();
-            }
+            if (wasUnread) macBar.notifUnread = Math.max(0, macBar.notifUnread - 1);
         }
     }
     // qs -c MacShell ipc call gaming toggle | on | off

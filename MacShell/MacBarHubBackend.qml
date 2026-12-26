@@ -744,6 +744,24 @@ Scope {
             else next[k] = barCtx.notifAppCounts[k];
         }
         if (changed) barCtx.notifAppCounts = next;
+        var hist = barCtx.lazyIds.notifHist;
+        for (var i = 0; i < hist.count; i++) {
+            var r = hist.get(i);
+            if (r.badgeCounted === false) continue;
+            var rk = String(r.app || "").trim().toLowerCase();
+            if (rk && (rk === key || rk.indexOf(key) >= 0 || key.indexOf(rk) >= 0))
+                hist.setProperty(i, "badgeCounted", false);
+        }
+    }
+    function notifDecAppCount(app) {
+        var key = String(app || "").trim().toLowerCase();
+        if (!key || !barCtx.notifAppCounts || barCtx.notifAppCounts[key] === undefined) return;
+        var next = {}, left = barCtx.notifAppCounts[key] - 1;
+        for (var k in barCtx.notifAppCounts) {
+            if (k === key) { if (left > 0) next[k] = left; }
+            else next[k] = barCtx.notifAppCounts[k];
+        }
+        barCtx.notifAppCounts = next;
     }
     function toggleNotifGroup(appKey) {
         var next = {};
@@ -1214,22 +1232,27 @@ Scope {
             actionsJson: JSON.stringify(barCtx.notifExtractActions(n)),
             hasReply: Boolean(n.hasInlineReply),
             replyPlaceholder: String(n.inlineReplyPlaceholder || ""),
-            desk: String(n.desktopEntry || ""), stack: stack,
+            desk: String(n.desktopEntry || ""), stack: stack, badgeCounted: false,
             gen: prev >= 0 ? (barCtx.lazyIds.notifHist.get(prev).gen || 0) + 1 : 0      // set last: the popup restarts its clock on it
         };
         var focusAllows = barCtx.activeFocusProfile
             ? FocusModes.shouldAllowNotification(barCtx.activeFocusProfile, rec.app, urg)
             : (!barCtx.notifDnd || urg === 2);
         var countUnread = !barCtx.notifOpen;
+        var prevRec = prev >= 0 ? barCtx.lazyIds.notifHist.get(prev) : null;
+        var prevCounted = prevRec ? prevRec.badgeCounted !== false : false;
+        var prevUnread = prev >= 0 && prev < barCtx.notifUnread;
         if (update && urg <= barCtx.lazyIds.notifHist.get(prev).urgency && n.hints && n.hints.value !== undefined) {
             // a progress step: new text and value only, no banner, no unread
+            rec.badgeCounted = prevCounted;
             rec.gen--;
             for (var r0 in rec) upd(r0, rec[r0]);
             return;
         }
         if (prev >= 0) {
             // replace in place: same card in the centre (moved to the top), same popup if it is still up
-            countUnread = countUnread && prev >= barCtx.notifUnread;   // an unread card stays one unread card
+            countUnread = countUnread && !prevUnread;   // an unread card stays one unread card
+            rec.badgeCounted = prevUnread ? prevCounted : countUnread;
             if (barCtx.notifClearing) {                                 // its card is turning to dust: a new one takes over
                 barCtx.lazyIds.notifHist.remove(prev);
                 barCtx.lazyIds.notifHist.insert(0, rec);
@@ -1243,6 +1266,7 @@ Scope {
             else if (focusAllows && !barCtx.notifOpen) barCtx.lazyIds.notifToasts.insert(0, rec);
             if (!rec.hasReply) barCtx.notifClearReply(id);
         } else {
+            rec.badgeCounted = countUnread;
             barCtx.lazyIds.notifHist.insert(0, rec);
             while (barCtx.lazyIds.notifHist.count > 60) {
                 var old = barCtx.lazyIds.notifHist.get(barCtx.lazyIds.notifHist.count - 1).nid;
@@ -1273,6 +1297,9 @@ Scope {
                 for (var ak in barCtx.notifAppCounts) nc[ak] = barCtx.notifAppCounts[ak];
                 nc[appK] = (nc[appK] || 0) + 1;
                 barCtx.notifAppCounts = nc;
+                var hi = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
+                if (hi >= 0 && barCtx.lazyIds.notifHist.get(hi).badgeCounted !== true)
+                    barCtx.lazyIds.notifHist.setProperty(hi, "badgeCounted", true);
             }
         }
         if (!update) {
@@ -1370,11 +1397,14 @@ Scope {
         var j = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
         if (j >= 0) {
             if (reason === closeReq) {
-                var wasUnread = j < barCtx.notifUnread;
+                var rec = barCtx.lazyIds.notifHist.get(j);
+                var wasUnread = j < barCtx.notifUnread, wasCounted = wasUnread && rec.badgeCounted !== false;
                 barCtx.lazyIds.notifHist.remove(j);
-                if (wasUnread) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+                if (wasUnread) {
+                    barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+                    if (wasCounted && typeof barCtx.notifDecAppCount === "function") barCtx.notifDecAppCount(rec.app);
+                }
                 if (typeof barCtx.notifForget === "function") barCtx.notifForget(id);
-                if (typeof barCtx.recomputeNotifAppCounts === "function") barCtx.recomputeNotifAppCounts();
             } else {
                 barCtx.lazyIds.notifHist.setProperty(j, "actionsJson", "[]");
                 barCtx.lazyIds.notifHist.setProperty(j, "hasReply", false);
@@ -1411,14 +1441,17 @@ Scope {
         var adjust = adjustUnread !== false;
         var i = barCtx.notifIndex(barCtx.lazyIds.notifHist, id);
         if (i >= 0) {
-            var wasUnread = i < barCtx.notifUnread;
+            var rec = barCtx.lazyIds.notifHist.get(i);
+            var wasUnread = i < barCtx.notifUnread, wasCounted = wasUnread && rec.badgeCounted !== false;
             barCtx.lazyIds.notifHist.remove(i);
-            if (adjust && wasUnread) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+            if (wasUnread) {
+                if (wasCounted && typeof barCtx.notifDecAppCount === "function") barCtx.notifDecAppCount(rec.app);
+                if (adjust) barCtx.notifUnread = Math.max(0, barCtx.notifUnread - 1);
+            }
         }
         barCtx.notifClearReply(id);
         var n = barCtx.notifRefs[id];
         if (n) { delete barCtx.notifRefs[id]; try { n.dismiss(); } catch (e) {} }
-        if (adjust && typeof barCtx.recomputeNotifAppCounts === "function") barCtx.recomputeNotifAppCounts();
         if (typeof barCtx.notifRefreshSummaries === "function") barCtx.notifRefreshSummaries();
     }
     function isSystemNotif(n) {
@@ -1431,7 +1464,7 @@ Scope {
         for (var i = 0; i < n; i++) {
             var r = barCtx.lazyIds.notifHist.get(i);
             var app = String(r.app || "").trim().toLowerCase();
-            if (app) counts[app] = (counts[app] || 0) + 1;
+            if (app && r.badgeCounted !== false) counts[app] = (counts[app] || 0) + 1;
         }
         barCtx.notifAppCounts = counts;
     }
