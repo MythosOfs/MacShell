@@ -505,12 +505,17 @@ function usableOpts(mon, cfg) {
     // Pure inset resolver behind WindowMgmt.qml usableOptsFor(): the dock reserves space only when it never
     // auto-hides (hideMode "never"), its margin is `margin`, and the inset lands on the side named by dockPosition.
     var c = cfg || {};
-    var topInset = c.barEnabled ? Math.round(c.barH || 28) : 0;
+    var pick = function (v, fallback) {
+        if (v === undefined || v === null || v === "") return fallback;
+        var n = Number(v);
+        return isFinite(n) ? n : fallback;
+    };
+    var topInset = c.barEnabled ? Math.round(pick(c.barH, 28)) : 0;
     var bottomInset = 0, leftDock = 0, rightDock = 0;
     if (c.dockEnabled && c.hideMode === "never") {
         var dockOnMon = !c.dockMonitor || c.dockMonitor === "" || (mon && c.dockMonitor === mon.name);
         if (dockOnMon) {
-            var dockInset = Math.round((c.bgHeight || 72) + (c.margin || 6) + 8);
+            var dockInset = Math.round(pick(c.bgHeight, 72) + pick(c.margin, 6) + 8);
             if (c.dockPosition === "left") leftDock = dockInset;
             else if (c.dockPosition === "right") rightDock = dockInset;
             else bottomInset = dockInset;
@@ -518,7 +523,7 @@ function usableOpts(mon, cfg) {
     }
     var leftInset = (c.stageManager && !c.stageAutoHide) ? 168 : 0;
     leftInset += leftDock;
-    var titleBarOffset = c.decorEnabled ? Math.round(c.titleBarH || 28) : 0;
+    var titleBarOffset = c.decorEnabled ? Math.round(pick(c.titleBarH, 28)) : 0;
     return {
         topInset: topInset,
         bottomInset: bottomInset,

@@ -55,7 +55,8 @@ function normalizeFolders(raw, home) {
 }
 
 function updateRecentApps(prevRecent, closedKeys, pinnedSet, runningSet, maxCount) {
-    var limit = Math.max(0, Math.min(10, parseInt(maxCount, 10) || 3));
+    var parsed = parseInt(maxCount, 10);
+    var limit = Math.max(0, Math.min(10, isFinite(parsed) ? parsed : 3));
     var out = [], seen = {};
     var add = function (k) {
         var key = String(k || "").trim().toLowerCase();

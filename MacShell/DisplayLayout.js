@@ -333,7 +333,8 @@ function monitorLua(name, cfg, isOff) {
     ]
     if (isOff) fields.splice(1, 0, "disabled = false")      // else Hyprland keeps the earlier "disabled = true" and the display stays off
     if (validTransform(cfg.transform)) fields.push("transform = " + parseInt(cfg.transform, 10))
-    if (cfg.vrr !== undefined && cfg.vrr !== null && cfg.vrr !== "") fields.push("vrr = " + clamp(parseInt(cfg.vrr, 10), 0, 2))
+    var vrr = parseInt(cfg.vrr, 10)
+    if (cfg.vrr !== undefined && cfg.vrr !== null && cfg.vrr !== "" && isFinite(vrr)) fields.push("vrr = " + clamp(vrr, 0, 2))
     return "hl.monitor({ " + fields.join(", ") + " })"
 }
 
@@ -494,7 +495,7 @@ function normalizeProfile(p) {
     var id = String(p.id || "").replace(/[^A-Za-z0-9._-]/g, "")
     if (!id) return null
     var out = baseProfile(id, String(p.name || id).slice(0, 60), !!p.builtin)
-    var src = p.monitors && typeof p.monitors === "object" ? p.monitors : {}
+    var src = p.monitors && typeof p.monitors === "object" && !Array.isArray(p.monitors) ? p.monitors : {}
     var mons = {}
     for (var k in src) {
         var n = sanitizeName(k)
@@ -502,7 +503,7 @@ function normalizeProfile(p) {
         var e = src[k] || {}
         mons[n] = {
             enabled: e.enabled !== false,
-            mode: validMode(e.mode) ? String(e.mode) : "",
+            mode: validMode(e.mode) || String(e.mode) === "preferred" ? String(e.mode) : "",
             position: validPosition(e.position) ? String(e.position) : "auto",
             scale: validScale(e.scale) ? Number(e.scale) : 1,
             transform: validTransform(e.transform) ? parseInt(e.transform, 10) : 0,
