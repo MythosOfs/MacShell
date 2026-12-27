@@ -17,11 +17,8 @@ Item {
     property bool dragging: false
     property string emoji: ""            // emoji shown on a folder ("" = none)
     property bool lightMode: false       // light appearance: the name gets a dark pill, white text vanishes on bright wallpapers
-    property bool iconFailed: false
-    onIconUrlChanged: iconFailed = false
+    readonly property bool iconFailed: iconUrl === "" || img.status === Image.Error
     readonly property string fallbackGlyph: item === null ? "text-x-generic" : (item.isDir ? "folder" : (item.isApp ? "application-x-executable" : (item.kind === "Image" ? "image-x-generic" : "text-x-generic")))
-    readonly property string fallbackUrl: Quickshell.iconPath(ic.fallbackGlyph, "application-x-executable")
-    readonly property string effectiveIconUrl: ic.iconUrl !== "" && !ic.iconFailed ? ic.iconUrl : ic.fallbackUrl
 
     readonly property int pad: 10
     readonly property int boxSize: iconSize + 2 * pad
@@ -90,8 +87,16 @@ Item {
         asynchronous: true; cache: true; smooth: true; mipmap: true
         fillMode: ic.item && ic.item.kind === "Image" ? Image.PreserveAspectCrop : Image.PreserveAspectFit
         sourceSize: Qt.size(ic.iconSize * 2, ic.iconSize * 2)
-        source: ic.effectiveIconUrl
-        onStatusChanged: if (status === Image.Error) ic.iconFailed = true
+        source: ic.iconUrl
+    }
+    // a generic icon while the real one is missing or broken
+    Image {
+        objectName: "fallbackIcon"
+        anchors.fill: img
+        asynchronous: true; smooth: true; mipmap: true
+        fillMode: Image.PreserveAspectFit
+        sourceSize: img.sourceSize
+        source: ic.iconFailed ? Quickshell.iconPath(String(ic.fallbackGlyph).replace(/[^A-Za-z0-9_-]/g, "_"), "application-x-executable") : ""
     }
     Rectangle {
         visible: ic.isStack && (ic.item.stackCount || 0) > 1

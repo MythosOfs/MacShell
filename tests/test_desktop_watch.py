@@ -575,6 +575,16 @@ import Quickshell
 import "{MACSHELL_DIR.as_uri()}" as MS
 
 ShellRoot {{
+    function fallback(icon) {{
+        for (var i = 0; i < icon.children.length; i++)
+            if (icon.children[i].objectName === "fallbackIcon") return String(icon.children[i].source);
+        return "no fallback image";
+    }}
+    MS.DesktopIcon {{
+        id: good
+        iconUrl: "{(MACSHELL_DIR / "assets").as_uri()}/apps-dock.svg"
+        item: ({{ name: "y.png", path: "/y.png", isDir: false, isApp: false, kind: "Image" }})
+    }}
     MS.DesktopIcon {{
         id: bad
         iconUrl: "file:///nonexistent/macshell-missing-icon.png"
@@ -589,10 +599,10 @@ ShellRoot {{
         interval: 700; running: true
         onTriggered: console.log("ICONS:" + JSON.stringify({{
             failed: bad.iconFailed,
-            bad: bad.effectiveIconUrl,
+            bad: fallback(bad),
+            good: fallback(good),
             badGlyph: bad.fallbackGlyph,
-            empty: empty.effectiveIconUrl,
-            emptyFallback: empty.fallbackUrl,
+            empty: fallback(empty),
             emptyGlyph: empty.fallbackGlyph
         }}))
     }}
@@ -605,11 +615,11 @@ ShellRoot {{
         raw = next(ln for ln in lines if "ICONS:" in ln).split("ICONS:", 1)[1]
         out = json.loads(raw)
         self.assertTrue(out["failed"], out)
-        self.assertNotIn("macshell-missing-icon.png", out["bad"], out)
+        self.assertIn("image-x-generic", out["bad"], out)
+        self.assertEqual(out["good"], "", out)
         self.assertEqual(out["badGlyph"], "image-x-generic", out)
         self.assertEqual(out["emptyGlyph"], "folder", out)
-        self.assertEqual(out["empty"], out["emptyFallback"], out)
-        self.assertNotEqual(out["empty"], "", out)
+        self.assertIn("folder", out["empty"], out)
 
     def test_watcher_retry_default_ladder_without_env(self) -> None:
         """MAC-031: without the env override the retry ladder is exactly 5000 -> 10000 -> ... -> 300000 ms."""
