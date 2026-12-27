@@ -22,6 +22,11 @@ gcc_ver="$(gcc --version 2>/dev/null | head -n 1 || true)"
 src_hash="$({ cat -- "$src"; printf '\n%s\n' "$gcc_ver"; cat -- "${BASH_SOURCE[0]}"; } | sha256sum | awk '{print $1}')"
 out_so="$out_dir/libdeptrace-${src_hash}.so"
 
+if [[ -L "$out_so" ]]; then
+    echo "error: refusing symlinked cache entry: $out_so" >&2
+    exit 4
+fi
+
 if [[ -f "$out_so" ]]; then
     printf '%s\n' "$out_so"
     exit 0
@@ -48,6 +53,10 @@ if command -v flock >/dev/null 2>&1; then
 fi
 
 # Re-check cache after acquiring lock so concurrent callers do not rebuild.
+if [[ -L "$out_so" ]]; then
+    echo "error: refusing symlinked cache entry: $out_so" >&2
+    exit 4
+fi
 if [[ -f "$out_so" ]]; then
     printf '%s\n' "$out_so"
     exit 0

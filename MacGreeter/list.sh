@@ -2,6 +2,7 @@
 # Prints one line of JSON for the greeter: the users it offers, the sessions it can start and the last choices.
 # Users come from the data macshell-greeter-sync copied for the greeter; accounts that never synced are listed too (name only).
 R="${1:-/var/lib/macshell-greeter}"
+case "$R" in /*) ;; *) R="./$R" ;; esac
 tab=$(printf '\t')
 print_default() {
     jq -nc --arg u "$1" --arg n "${2:-$1}" '{user: $u, name: (if $n == "" then $u else $n end)}'

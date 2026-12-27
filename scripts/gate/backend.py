@@ -1,4 +1,7 @@
 import os, sys, time, random, json, subprocess, shutil, statistics, atexit
+if len(sys.argv) != 2:
+    print("usage: backend.py REPO_TREE", file=sys.stderr)
+    sys.exit(2)
 A = sys.argv[1] + "/MacShell/assets"; SH = sys.argv[1] + "/MacShell/Spotlight.js"
 B = subprocess.check_output(["mktemp", "-d", "/tmp/dx5g-be.XXXXXX"], text=True).strip(); atexit.register(lambda: shutil.rmtree(B, ignore_errors=True))
 H = B + "/home"; random.seed(1)

@@ -12,6 +12,9 @@ except OSError as e:
 anchor = "Timer { id: fboBurst;"
 if src.count(anchor) != 1:
     sys.exit(f"instrument.py: {anchor!r} not found once in {path}")
-with open(path, "w", encoding="utf-8") as fh:
-    fh.write(src.replace(anchor, 'Connections { target: dg; function onFboLiveChanged() { console.log("FBOLIVE " + '
-                                '(dg.fboLive ? 1 : 0) + " " + Date.now()); } }\n    ' + anchor))
+try:
+    with open(path, "w", encoding="utf-8") as fh:
+        fh.write(src.replace(anchor, 'Connections { target: dg; function onFboLiveChanged() { console.log("FBOLIVE " + '
+                                    '(dg.fboLive ? 1 : 0) + " " + Date.now()); } }\n    ' + anchor))
+except OSError as e:
+    sys.exit(f"instrument.py: {e}")

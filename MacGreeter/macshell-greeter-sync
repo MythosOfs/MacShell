@@ -4,11 +4,13 @@
 # the keyboard layout) to /var/lib/macshell-greeter/users/<you>/, where the "greeter" account can read it.
 # It needs no root: the login screen installer makes that folder writable for every user. Safe to run any time.
 R="${MACSHELL_GREETER_ROOT:-/var/lib/macshell-greeter}"
+case "$R" in /*) ;; *) R="./$R" ;; esac
 QUIET=0; [ "${1:-}" = --quiet ] && QUIET=1
 say() { [ "$QUIET" = 1 ] || printf '%s\n' "$*"; }
 [ -d "$R/users" ] || { say "The login screen is not installed ($R/users is missing): run  macshell-install --login-screen"; exit 0; }
 command -v jq >/dev/null 2>&1 || { say "jq is required"; exit 1; }
 U=$(id -un); D="$R/users/$U"; CFG="${XDG_CONFIG_HOME:-$HOME/.config}"
+case "$CFG" in /*) ;; *) CFG="./$CFG" ;; esac
 MAX_BYTES=67108864
 umask 022
 

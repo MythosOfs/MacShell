@@ -50,6 +50,10 @@ cleanup() {
 }
 trap cleanup EXIT
 log="$state/last-build.log"
+if [[ -L "$log" ]]; then
+    echo "quickshell-capture-fix: refusing to write to a symlinked build log: $log" >&2
+    exit 1
+fi
 : > "$log"
 fail() {
     tail -20 "$log" >&2
