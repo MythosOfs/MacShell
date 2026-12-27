@@ -2049,7 +2049,7 @@ Item {
             } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
                 ls.st.backspacePass(true);
                 event.accepted = true;
-            } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)) {
+            } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
                 ls.st.typePass(event.text);
                 event.accepted = true;
             }
@@ -2071,7 +2071,7 @@ Item {
         } else if ((event.modifiers & Qt.ControlModifier) && event.key === Qt.Key_U) {
             ls.st.backspacePass(true);
             handled = true;
-        } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & Qt.ControlModifier)) {
+        } else if (event.text !== "" && event.text.charCodeAt(0) >= 32 && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
             ls.st.typePass(event.text);
             handled = true;
         }

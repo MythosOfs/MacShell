@@ -32,7 +32,17 @@ Column {
     readonly property string curPath: curVideo !== "" ? curVideo : curStill
     readonly property string curPreview: (root.bar && curVideo !== "") ? (root.bar.wpPreviews[curVideo] || "") : ""
     function nameOf(p) { var n = p.substring(p.lastIndexOf("/") + 1); var k = n.lastIndexOf("."); return k > 0 ? n.substring(0, k) : n; }
-    Component.onCompleted: if (root.bar) root.bar.wpRefresh()
+    // Another filter or search starts at the top; a favourite toggled or a file added keeps the scroll position.
+    property string shownFor: ""
+    function showFiles() {
+        var y = wpFlow.contentY, key = filter + "/" + searchText;
+        wpFlow.model = shown;
+        wpFlow.forceLayout();
+        wpFlow.contentY = key === shownFor ? Math.max(0, Math.min(y, wpFlow.contentHeight - wpFlow.height)) : 0;
+        shownFor = key;
+    }
+    onShownChanged: showFiles()
+    Component.onCompleted: { showFiles(); if (root.bar) root.bar.wpRefresh(); }
 
     // current wallpaper, big, playing if it's animated
     SettingsControls.SCard {
@@ -278,6 +288,11 @@ Column {
                     clip: true
                     selectByMouse: true
                     onTextChanged: wpPane.searchText = text
+                    // like the sidebar search: Esc clears first, only then leaves the field
+                    Keys.onEscapePressed: ev => {
+                        if (text !== "") { text = ""; ev.accepted = true; }
+                        else ev.accepted = false;
+                    }
                 }
                 Text {
                     anchors.fill: parent
@@ -315,7 +330,6 @@ Column {
         height: Math.min(contentHeight, cellHeight * 3)
         clip: true
         boundsBehavior: Flickable.StopAtBounds
-        model: wpPane.shown
         ScrollBar.vertical: ScrollBar {
             policy: ScrollBar.AsNeeded
             width: 6

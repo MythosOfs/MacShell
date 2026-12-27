@@ -44,6 +44,7 @@ Item {
     Popup {
         id: menu
         readonly property real rowH: 26
+        property int hi: -1             // highlighted row: follows the arrow keys and the moving pointer
         width: Math.max(pu.width, pu.menuWidth)
         x: pu.width - width
         // macOS: the current item sits right on the button; if that would leave the window, the menu shifts to fit,
@@ -51,7 +52,7 @@ Item {
         // Qt keeps the popup inside the window (8 px margin): it shifts up and, if still too tall, shrinks — the list scrolls
         margins: 8
         height: pu.model.length * rowH + 12
-        y: -(6 + pu.current * rowH)
+        y: -(6 + Math.max(0, pu.current) * rowH)
         padding: 6
         modal: false; focus: true
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
@@ -75,12 +76,30 @@ Item {
                 border.width: 1; border.color: pu.t.dark ? Qt.rgba(1, 1, 1, 0.13) : Qt.rgba(0, 0, 0, 0.10)
             }
         }
+        function pick(i) { menu.close(); if (i >= 0 && i !== pu.current) pu.picked(i); }
+        function highlight(i) {
+            hi = Math.max(0, Math.min(pu.model.length - 1, i));
+            menuFlick.contentY = Math.max((hi + 1) * rowH - menuFlick.height, Math.min(menuFlick.contentY, hi * rowH));
+        }
         onAboutToShow: {
+            hi = pu.current;
             menuFlick.contentY = Math.max(0, Math.min(menuFlick.contentHeight - menuFlick.height, (pu.current - 2) * menu.rowH));
         }
         contentItem: Flickable {
             id: menuFlick
             clip: true
+            focus: true
+            Keys.onPressed: ev => {
+                switch (ev.key) {
+                case Qt.Key_Down: menu.highlight(menu.hi + 1); break;
+                case Qt.Key_Up: menu.highlight(menu.hi < 0 ? pu.model.length - 1 : menu.hi - 1); break;
+                case Qt.Key_Home: menu.highlight(0); break;
+                case Qt.Key_End: menu.highlight(pu.model.length - 1); break;
+                case Qt.Key_Return: case Qt.Key_Enter: case Qt.Key_Space: if (!ev.isAutoRepeat) menu.pick(menu.hi); break;
+                default: return;
+                }
+                ev.accepted = true;
+            }
             contentHeight: menuCol.height
             boundsBehavior: Flickable.StopAtBounds
             Component.onCompleted: contentY = Math.max(0, Math.min(contentHeight - height, (pu.current - 2) * menu.rowH))
@@ -92,25 +111,27 @@ Item {
                     id: row
                     required property var modelData
                     required property int index
+                    readonly property bool lit: index === menu.hi
                     width: menu.width - 12; height: menu.rowH; radius: 6
-                    color: rowMa.containsMouse ? pu.t.accent : "transparent"
+                    color: row.lit ? pu.t.accent : "transparent"
                     Behavior on color { ColorAnimation { duration: 90 } }
                     Text {
                         x: 8; anchors.verticalCenter: parent.verticalCenter
                         textFormat: Text.PlainText
                         text: "\u2713"; visible: row.index === pu.current
-                        color: rowMa.containsMouse ? "white" : pu.t.text; font.family: Fonts.forWeight(Font.Bold, pu.t.fam); font.pixelSize: 12; font.bold: true
+                        color: row.lit ? "white" : pu.t.text; font.family: Fonts.forWeight(Font.Bold, pu.t.fam); font.pixelSize: 12; font.bold: true
                     }
                     Text {
                         x: 26; anchors.verticalCenter: parent.verticalCenter
                         width: parent.width - 34; elide: Text.ElideRight
                         textFormat: Text.PlainText
                         text: row.modelData
-                        color: rowMa.containsMouse ? "white" : pu.t.text; font.family: pu.t.fam; font.pixelSize: 13
+                        color: row.lit ? "white" : pu.t.text; font.family: pu.t.fam; font.pixelSize: 13
                     }
                     MouseArea {
-                        id: rowMa; anchors.fill: parent; hoverEnabled: true
-                        onClicked: { menu.close(); if (row.index !== pu.current) pu.picked(row.index); }
+                        anchors.fill: parent; hoverEnabled: true
+                        onPositionChanged: menu.hi = row.index
+                        onClicked: menu.pick(row.index)
                     }
                 }
             }

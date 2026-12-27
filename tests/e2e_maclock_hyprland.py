@@ -224,8 +224,40 @@ def s_unplug(ctx, lk, sc):
     sc.check("and unlocks", bool(ctx.wait(lambda: lk.call("state") == "", 5, 0.05)[0]))
 
 
+def s_shortcuts(ctx, lk, sc):
+    lk.lock()
+    for key in ("Super+l", "Alt+x", "Super+Shift+s"):
+        ctx.inp.key(key)
+        time.sleep(0.2)
+    sc.check("a shortcut leaves the empty password field alone", lk.probe().get("passLen") == 0, lk.probe())
+    ctx.inp.type("ri")
+    ctx.inp.key("Super+l")
+    ctx.inp.type("ght")
+    time.sleep(0.2)
+    sc.check("a shortcut in between adds nothing to the password", lk.probe().get("passLen") == 5, lk.probe())
+    lk.shots("shortcuts")
+    ctx.inp.key("Return")
+    gone, _ = ctx.wait(lambda: lk.call("state") == "", 5, 0.05)
+    sc.check("the right password still unlocks", bool(gone), lk.probe())
+    # the same while PAM still works on the previous attempt
+    (lk.work / "pam/delay").write_text("1")
+    if gone:
+        lk.lock()
+    ctx.inp.key("Escape")
+    ctx.inp.type("wrong")
+    ctx.inp.key("Return")
+    lk.until(lambda p: p["busy"], 3)
+    ctx.inp.key("Super+l")
+    ctx.inp.type("R\u20ac")
+    time.sleep(0.2)
+    sc.check("the same during a running check; Shift and other symbols still type",
+             lk.probe().get("passLen") == len("wrong") + 2, lk.probe())
+    (lk.work / "pam/delay").unlink()
+    sc.check("the right password unlocks afterwards", lk.unlock())
+
+
 SCENARIOS = [("lock", s_lock), ("early-enter", s_early_enter), ("account-locked", s_account_locked), ("idle", s_idle),
-             ("unplug", s_unplug)]
+             ("shortcuts", s_shortcuts), ("unplug", s_unplug)]
 
 
 def inner(work: Path, only: set) -> int:
