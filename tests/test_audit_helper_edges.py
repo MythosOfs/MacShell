@@ -10,6 +10,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+sys.dont_write_bytecode = True
+
 ROOT = Path(__file__).resolve().parent.parent
 
 
@@ -66,7 +68,7 @@ class LadybirdHandshakeHardeningTests(unittest.TestCase):
                 "m=importlib.util.module_from_spec(spec); spec.loader.exec_module(m)\n"
                 "try:\n m.load_token(sys.argv[1])\nexcept ValueError:\n sys.exit(7)\nexcept Exception:\n sys.exit(8)\nsys.exit(0)\n"
             )
-            proc = subprocess.run([sys.executable, "-I", "-c", code, fifo], capture_output=True, timeout=3)
+            proc = subprocess.run([sys.executable, "-I", "-B", "-c", code, fifo], capture_output=True, timeout=3)
             self.assertEqual(proc.returncode, 7)
 
 
