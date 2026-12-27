@@ -66,7 +66,7 @@ ScreencopyView {
 
     // The target is unmapped or went fullscreen: the compositor aborts any frame in flight for it, so the stream stops at once,
     // the source is released after the grace period, and a fresh capture is attached again once the target is back (debounced).
-    readonly property bool gone: want !== null && (!alive(want) || want.fullscreen === true)
+    readonly property bool gone: want !== null && (!alive(want) || want.fullscreen === true || (typeof want.fullscreen === "number" && (want.fullscreen & 2) !== 0))
     onGoneChanged: {
         if (gone) { attachT.stop(); rejoinT.stop(); reviveA.stop(); reviveB.stop(); reviving = false; goneT.restart(); return; }
         goneT.stop();
@@ -103,7 +103,7 @@ ScreencopyView {
     property real heldAt: 0              // when the current source was attached
     property bool ended: false           // Hyprland ended the capture (it HAD a picture and lost it): no frame is in flight any more
     function recover(fast) {
-        if (want === null || held === null || reviving || dead || hold || want.fullscreen === true) return;
+        if (want === null || held === null || reviving || dead || hold || (want.fullscreen === true || (typeof want.fullscreen === "number" && (want.fullscreen & 2) !== 0))) return;
         // The window is already gone (abrupt close / Force Quit): wait out the grace period and release the source, but
         // never rebuild a capture on the dying toplevel (attach() refuses it too).
         if (!alive(want)) {
@@ -187,6 +187,7 @@ ScreencopyView {
     // a batch of new windows or the shell's own start never creates dozens of contexts in the same instant.
     function attach() {
         if (want === null || !alive(want) || want.fullscreen === true) return;
+        if (typeof want.fullscreen === "number" && (want.fullscreen & 2) !== 0) return;
         var d = stagger || tries > 0 ? Gate.slotDelay() : 0;
         if (held !== null && held !== want && !ended) d = Math.max(d, graceMs);
         if (retiling) d = Math.max(d, 50);

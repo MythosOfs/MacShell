@@ -69,8 +69,7 @@ Item {
                  dark ? 0.06 + glassOpacity * 0.5
                       : 0.45 + glassOpacity * 0.9)
 
-    width: (isSmall ? 158 : 358) * scaleF
-           * (isSmall ? 168 / 158 : (isMedium ? 358 / 338 : 1.0))
+    width: (isSmall ? 168 : 358) * scaleF
 
     height: (isLarge ? 354 : 168) * scaleF
 
