@@ -1004,7 +1004,7 @@ static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool 
     size_t count = 0;
     if (envp) {
         for (; envp[count] != NULL; count++) {
-            if (cur_ld == NULL && strncmp(envp[count], "LD_PRELOAD=", 11) == 0) {
+            if (strncmp(envp[count], "LD_PRELOAD=", 11) == 0) {
                 cur_ld = envp[count] + 11;
             } else if (cur_dir == NULL && strncmp(envp[count], "MACSHELL_DEPTRACE_DIR=", 22) == 0) {
                 cur_dir = envp[count] + 22;

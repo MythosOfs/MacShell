@@ -274,8 +274,9 @@ int main(int argc, char **argv) {
         self.assertNotIn("E path-too-long", lines)
         self.assertIn(f"S {deep}", lines)
 
-    def test_deptrace_preserves_first_duplicate_ld_preload(self):
+    def test_deptrace_duplicate_ld_preload_uses_last_entry(self):
         shim = self._build_deptrace()
+        shim_ident = os.path.realpath(shim)
         env_bin = shutil.which("env")
         if not env_bin:
             raise unittest.SkipTest("env binary not found")
@@ -297,9 +298,36 @@ int main(int argc, char **argv) {{
         env = self._clean_env(logs, shim)
         r = subprocess.run([str(helper)], env=env, capture_output=True, text=True, timeout=20)
         self.assertEqual(r.returncode, 0, r.stderr)
-        preload = next((ln for ln in r.stdout.splitlines() if ln.startswith("LD_PRELOAD=")), "")
-        self.assertIn("/nonexistent/libA.so", preload)
-        self.assertIn(str(shim), preload)
+        preloads = [ln for ln in r.stdout.splitlines() if ln.startswith("LD_PRELOAD=")]
+        self.assertEqual(len(preloads), 1, preloads)
+        preload = preloads[0]
+        self.assertIn("/nonexistent/libB.so", preload)
+        self.assertNotIn("/nonexistent/libA.so", preload)
+        self.assertIn(shim_ident, preload)
+
+        # ld.so uses the last duplicate LD_PRELOAD entry; the shim must be merged with libB.
+        helper_shim = self._compile_helper("env_dup_shim", f'''
+#include <unistd.h>
+int main(int argc, char **argv) {{
+    char *envp[] = {{
+        "LD_PRELOAD={shim_ident}",
+        "LD_PRELOAD=/nonexistent/libB.so",
+        "PATH=/usr/bin:/bin",
+        "HOME=/tmp",
+        NULL
+    }};
+    return execve("{env_bin}", argv, envp);
+}}
+''')
+        logs2 = self.tmp / "dup_shim_logs"
+        logs2.mkdir()
+        env2 = self._clean_env(logs2, shim)
+        r2 = subprocess.run([str(helper_shim)], env=env2, capture_output=True, text=True, timeout=20)
+        self.assertEqual(r2.returncode, 0, r2.stderr)
+        preloads2 = [ln for ln in r2.stdout.splitlines() if ln.startswith("LD_PRELOAD=")]
+        self.assertEqual(len(preloads2), 1, preloads2)
+        self.assertIn("/nonexistent/libB.so", preloads2[0])
+        self.assertIn(shim_ident, preloads2[0])
 
 
 if __name__ == "__main__":
