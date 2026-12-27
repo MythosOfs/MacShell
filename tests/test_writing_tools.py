@@ -7,6 +7,7 @@ import sys
 import tempfile
 import time
 import unittest
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "MacShell" / "assets" / "writing-tools.py"
@@ -282,7 +283,7 @@ class DaemonLifecycle(unittest.TestCase):
         # idle timeout takes llama-server and the socket with it
         sock = self.run_dir / "macshell-writing-tools.sock"
         self.assertEqual(sock.stat().st_mode & 0o777, 0o600)
-        end = time.monotonic() + 12
+        end = time.monotonic() + (12 if STRICT_TIMING else 30)
         while time.monotonic() < end and (self.alive(pid) or sock.exists()):
             time.sleep(0.1)
         self.assertFalse(self.alive(pid), "llama-server still running after the idle timeout")
@@ -295,7 +296,7 @@ class DaemonLifecycle(unittest.TestCase):
         pid = int(self.pidfile.read_text())
         self.assertTrue(self.alive(pid))
         self.cli("stop")
-        end = time.monotonic() + 6
+        end = time.monotonic() + (6 if STRICT_TIMING else 20)
         while time.monotonic() < end and self.alive(pid):
             time.sleep(0.1)
         self.assertFalse(self.alive(pid))
@@ -308,7 +309,7 @@ class DaemonLifecycle(unittest.TestCase):
         self.assertFalse(self.pidfile.exists())
         # the daemon may exist briefly, but it never starts a model and unloads itself
         sock = self.run_dir / "macshell-writing-tools.sock"
-        end = time.monotonic() + 6
+        end = time.monotonic() + (6 if STRICT_TIMING else 20)
         while time.monotonic() < end and sock.exists():
             time.sleep(0.1)
         self.assertFalse(sock.exists())

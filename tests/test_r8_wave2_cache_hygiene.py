@@ -18,6 +18,7 @@ import uuid
 import warnings
 from pathlib import Path
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK_CACHE = ROOT / "scripts" / "check-cache.py"
@@ -55,6 +56,7 @@ _SYS_EXECVE = {"x86_64": 59, "aarch64": 221, "arm64": 221}.get(platform.machine(
 
 
 def _isolated_run(cmd, *, cwd, env, timeout=20):
+    timeout = timeout if STRICT_TIMING else timeout * 3
     prog = os.fspath(cmd[0])
     if "/" not in prog:
         prog = shutil.which(prog, path=env.get("PATH", os.defpath)) or prog

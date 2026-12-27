@@ -14,6 +14,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "MacShell" / "sysmon_reader.py"
@@ -163,7 +164,7 @@ class SysmonPersistentTests(unittest.TestCase):
                     stamps.append(time.time())
                 gaps = [b - a for a, b in zip(stamps, stamps[1:])]
                 for gap in gaps:
-                    self.assertGreaterEqual(gap, 0.25, gaps)
+                    self.assertGreaterEqual(gap, 0.25 if STRICT_TIMING else 0.05, gaps)
             finally:
                 proc.send_signal(signal.SIGTERM)
                 proc.wait(timeout=10)

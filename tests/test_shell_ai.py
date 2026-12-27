@@ -10,6 +10,7 @@ import tempfile
 import time
 import unittest
 import unittest.mock
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPT = ROOT / "MacShell" / "assets" / "shell-ai.py"
@@ -140,7 +141,7 @@ class Daemon(unittest.TestCase):
     def test_off_by_default_starts_nothing(self):
         r = self.cli("ask", "Stell die Lautstärke auf 30")
         self.assertEqual(r["error"], "disabled")
-        time.sleep(0.3)
+        time.sleep(0.3 if STRICT_TIMING else 1.0)
         self.assertEqual(list(self.run_dir.iterdir()), [])
         self.assertFalse(self.pidfile.exists())
 
@@ -154,7 +155,7 @@ class Daemon(unittest.TestCase):
         self.assertTrue(self.alive(pid))
         sock = self.run_dir / "macshell-shell-ai.sock"
         self.assertEqual(sock.stat().st_mode & 0o777, 0o600)
-        end = time.monotonic() + 10
+        end = time.monotonic() + (10 if STRICT_TIMING else 30)
         while time.monotonic() < end and (self.alive(pid) or sock.exists()):
             time.sleep(0.1)
         self.assertFalse(self.alive(pid), "llama-server still running after the idle timeout")

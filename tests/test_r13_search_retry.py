@@ -17,6 +17,7 @@ import time
 import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
+from strict_timing import STRICT_TIMING
 
 sys.dont_write_bytecode = True
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -111,9 +112,9 @@ class EmbedRetry(unittest.TestCase):
     def test_batch_timeout_is_logged_and_waits_only_once(self):
         def slow(texts):
             if len(texts) == 4 and "doc number 4;" in texts[0]:
-                time.sleep(1.5)
+                time.sleep(1.5 if STRICT_TIMING else 4.0)
         self.reject = slow
-        done, log = self.run_embed(8, timeout=0.5)
+        done, log = self.run_embed(8, timeout=0.5 if STRICT_TIMING else 1.0)
         self.assertEqual(done, set(range(8)))
         self.assertEqual(self.requests, [4, 4, 1, 1, 1, 1], "a timeout must not resend the same batch")
         self.assertIn("batch of 4 at offset 4/8 failed", log)
