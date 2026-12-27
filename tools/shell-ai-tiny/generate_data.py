@@ -273,12 +273,14 @@ def main(argv: list[str]) -> int:
     rng = random.Random(args.seed)
     rows, prompts = build_seed(grammar, rng)
 
+    os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         for r in rows:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")
     print(f"wrote {len(rows)} verified seed rows -> {args.out}")
 
     if args.teacher_prompts:
+        os.makedirs(os.path.dirname(os.path.abspath(args.teacher_prompts)), exist_ok=True)
         with open(args.teacher_prompts, "w", encoding="utf-8") as f:
             for p in prompts:
                 f.write(json.dumps(p, ensure_ascii=False) + "\n")

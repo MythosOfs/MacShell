@@ -115,10 +115,13 @@ install)
     [ -f "$priv/macshell-greeter" ] || die "the greeter launcher must be a regular file: $stage/macshell-greeter"
     rm -rf "$SYS.new"
     mv "$priv/sys" "$SYS.new" || die "could not prepare $SYS.new"
-    chown -R root:root "$SYS.new"
-    find "$SYS.new" -type d -exec chmod 755 {} +
-    find "$SYS.new" -type f -exec chmod 644 {} +
-    find "$SYS.new" -maxdepth 1 -type f -name '*.sh' -exec chmod 755 {} +
+    if ! chown -R root:root "$SYS.new" \
+        || ! find "$SYS.new" -type d -exec chmod 755 {} + \
+        || ! find "$SYS.new" -type f -exec chmod 644 {} + \
+        || ! find "$SYS.new" -maxdepth 1 -type f -name '*.sh' -exec chmod 755 {} +; then
+        rm -rf "$SYS.new"
+        die "could not set permissions on $SYS.new"
+    fi
     # Atomic swap: stage -> new, move the live tree aside, then rename. Any failure restores the
     # previous tree instead of leaving a half-installed (or missing) login screen.
     old="$SYS.macshell-old"
@@ -132,17 +135,44 @@ install)
         if [ -d "$old" ]; then mv "$old" "$SYS"; fi
         die "could not activate the new login screen"
     fi
-    if ! install -m 755 -o root -g root "$priv/macshell-greeter" "$BIN"; then
+    # Stage both launchers beside their targets first; only replace the old ones once both staged copies exist.
+    rm -f "$BIN.macshell-new" "$APPLY.macshell-new"
+    if ! install -m 755 -o root -g root "$priv/macshell-greeter" "$BIN.macshell-new" \
+        || ! install -m 755 -o root -g root "$0" "$APPLY.macshell-new"; then
+        rm -f "$BIN.macshell-new" "$APPLY.macshell-new"
         rm -rf "$SYS"
         if [ -d "$old" ]; then mv "$old" "$SYS"; fi
-        die "could not install $BIN"
+        die "could not install $BIN or $APPLY"
     fi
-    # kept, so the login screen can be removed even after MacShell itself is gone
-    if ! install -m 755 -o root -g root "$0" "$APPLY"; then
+    had_bin=0; had_apply=0
+    if [ -e "$BIN" ] || [ -L "$BIN" ]; then
+        if ! mv -f "$BIN" "$priv/old-bin"; then
+            rm -f "$BIN.macshell-new" "$APPLY.macshell-new"
+            rm -rf "$SYS"
+            if [ -d "$old" ]; then mv "$old" "$SYS"; fi
+            die "could not replace $BIN"
+        fi
+        had_bin=1
+    fi
+    if [ -e "$APPLY" ] || [ -L "$APPLY" ]; then
+        if ! mv -f "$APPLY" "$priv/old-apply"; then
+            if [ "$had_bin" = 1 ]; then mv -f "$priv/old-bin" "$BIN"; fi
+            rm -f "$BIN.macshell-new" "$APPLY.macshell-new"
+            rm -rf "$SYS"
+            if [ -d "$old" ]; then mv "$old" "$SYS"; fi
+            die "could not replace $APPLY"
+        fi
+        had_apply=1
+    fi
+    if ! mv -f "$BIN.macshell-new" "$BIN" || ! mv -f "$APPLY.macshell-new" "$APPLY"; then
+        rm -f "$BIN" "$APPLY" "$BIN.macshell-new" "$APPLY.macshell-new"
+        if [ "$had_bin" = 1 ]; then mv -f "$priv/old-bin" "$BIN"; fi
+        if [ "$had_apply" = 1 ]; then mv -f "$priv/old-apply" "$APPLY"; fi
         rm -rf "$SYS"
         if [ -d "$old" ]; then mv "$old" "$SYS"; fi
-        die "could not install $APPLY"
+        die "could not install $BIN or $APPLY"
     fi
+    rm -f "$BIN.macshell-new" "$APPLY.macshell-new"
     rm -rf "$old"
 
     # the account greetd runs the login screen as (the greetd package normally creates it)

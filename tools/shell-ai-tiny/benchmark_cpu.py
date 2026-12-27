@@ -107,6 +107,8 @@ def chat(conn: http.client.HTTPConnection, user: str, max_tokens: int,
     }
     payload = json.dumps(body).encode("utf-8")
     conn.timeout = timeout
+    if conn.sock is not None:
+        conn.sock.settimeout(timeout)
     conn.request("POST", "/v1/chat/completions", body=payload,
                  headers={"Content-Type": "application/json"})
     resp = conn.getresponse()
