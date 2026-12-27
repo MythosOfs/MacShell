@@ -67,6 +67,8 @@ def main(argv: list[str]) -> int:
     if args.repeat < 1:
         ap.error("--repeat must be at least 1")
     A = assets_dir(args.rev or None)
+    if not A.is_dir():
+        ap.error(f"--rev assets directory not found: {A}")
     out: dict = {"assets": str(A), "cmd": {}, "fn": {}}
     for name, sub in (("shell-ai", "config"), ("shell-ai-status", "status"),
                       ("notif-ai", "status"), ("writing-tools", "config"),

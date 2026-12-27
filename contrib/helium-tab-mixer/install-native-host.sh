@@ -45,6 +45,10 @@ if [ "$uninstall" = 1 ]; then
     echo "uninstalled (the extension is removed in chrome://extensions)"
     exit 0
 fi
+if [ -e "$manifest" ] && [ ! -f "$manifest" ]; then
+    echo "refusing to replace non-regular manifest path: $manifest" >&2
+    exit 2
+fi
 [ -d "$browser_dir" ] || echo "note: $browser_dir does not exist yet (browser never started?); creating it" >&2
 
 json=$(python3 -I -c 'import json, sys
@@ -57,7 +61,11 @@ if [ "$dry" = 1 ]; then
     echo "would write $manifest:"; printf '%s\n' "$json"
 else
     tmp=$(mktemp "$manifest_dir/.$HOST.XXXXXX")
-    printf '%s\n' "$json" > "$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$manifest"
+    if ! { printf '%s\n' "$json" > "$tmp" && chmod 644 "$tmp" && mv -f -- "$tmp" "$manifest"; }; then
+        rm -f -- "$tmp"
+        echo "failed to write manifest: $manifest" >&2
+        exit 1
+    fi
 fi
 echo "native host: $manifest -> $bridge"
 echo "extension id: $ext_id (load $HERE/extension unpacked in chrome://extensions; it connects within a minute)"

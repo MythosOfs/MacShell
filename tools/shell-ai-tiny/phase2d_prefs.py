@@ -33,6 +33,7 @@ from __future__ import annotations
 import argparse
 import collections
 import json
+import math
 import os
 import random
 import re
@@ -388,6 +389,11 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--anchor-scale", type=float, default=1.0)
     ap.add_argument("--seed", type=int, default=443)
     args = ap.parse_args(argv[1:])
+    for name in ("edge", "app_chat", "multi"):
+        if getattr(args, name) < 0:
+            ap.error(f"--{name.replace('_', '-')} must be >= 0")
+    if not math.isfinite(args.anchor_scale) or args.anchor_scale < 0:
+        ap.error("--anchor-scale must be a finite non-negative number")
 
     grammar = gbnf.load(GRAMMAR_PATH)
     rng = random.Random(args.seed)

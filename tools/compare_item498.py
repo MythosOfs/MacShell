@@ -55,6 +55,10 @@ def main(argv: list[str]) -> int:
     if a.repeat < 1:
         ap.error("--repeat must be at least 1")
     base = Path(a.base).resolve()
+    if not base.is_dir():
+        ap.error(f"--base directory not found: {base}")
+    if not script_for(base, "shell-ai").is_file():
+        ap.error(f"--base has no MacShell/assets/shell-ai.py: {base}")
     out: dict = {"repeat": a.repeat, "cmd": {}, "fn": {}}
     for name, sub in CMDS:
         b_script, c_script = script_for(base, name), script_for(REPO, name)
