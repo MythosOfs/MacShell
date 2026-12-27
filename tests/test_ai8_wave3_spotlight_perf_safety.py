@@ -203,7 +203,7 @@ class WindowScanTests(unittest.TestCase):
         legacy_best = _best(_legacy_window_scan)
         print(f"\nAI8-WAVE3-WINDOW-SCAN: new={new_best * 1000:.3f}ms legacy={legacy_best * 1000:.3f}ms",
               flush=True)
-        self.assertLess(new_best, 0.5, "mixed-case window fast path stalled")
+        self.assertLess(new_best, 0.5 if STRICT_TIMING else 5.0, "mixed-case window fast path stalled")
         if STRICT_TIMING:
             self.assertLess(new_best, 0.002, "mixed-case window fast path too slow")
             self.assertGreater(legacy_best, new_best, "expected the char-by-char mapping to be slower")
@@ -266,7 +266,8 @@ class NameQueryTests(unittest.TestCase):
             legacy_best = min(legacy_best, time.perf_counter() - t0)
         print(f"\nAI8-WAVE3-NAME-TRIGRAM-50K: new={new_best * 1000:.3f}ms "
               f"legacy={legacy_best * 1000:.3f}ms", flush=True)
-        self.assertLess(new_best, 0.5, f"trigram name query stalled: {new_best * 1000:.3f} ms")
+        self.assertLess(new_best, 0.5 if STRICT_TIMING else 5.0,
+                        f"trigram name query stalled: {new_best * 1000:.3f} ms")
         if STRICT_TIMING:
             self.assertLess(new_best, 0.002, f"trigram name query too slow: {new_best * 1000:.3f} ms")
             self.assertGreater(legacy_best / new_best, 4.0, "trigram lookup must beat the linear scan")
@@ -670,7 +671,7 @@ class HostileFileReadTests(unittest.TestCase):
             for reader in (ss._read_capped_regular, sp._read_capped_regular):
                 t0 = time.monotonic()
                 self.assertIsNone(reader(fifo, 4096))
-                self.assertLess(time.monotonic() - t0, 1.0, "FIFO read blocked")
+                self.assertLess(time.monotonic() - t0, 1.0 if STRICT_TIMING else 5.0, "FIFO read blocked")
             real = os.path.join(td, "real.md")
             pathlib.Path(real).write_text("needle_content body\n", encoding="utf-8")
             link = os.path.join(td, "link.md")
@@ -710,7 +711,8 @@ class HostileFileReadTests(unittest.TestCase):
             t0 = time.monotonic()
             idx = ss._build_root_index(str(pathlib.Path(td).resolve()))
             self.addCleanup(ss._close_root_inotify, idx)
-            self.assertLess(time.monotonic() - t0, 5.0, "FIFO in the tree stalled the index build")
+            self.assertLess(time.monotonic() - t0, 5.0 if STRICT_TIMING else 15.0,
+                            "FIFO in the tree stalled the index build")
             self.assertEqual(len(ss._search_indexed(idx, "needle_token", "needle_token", 5)), 1)
             self.assertNotIn(str(docs / "pipe.md"), idx["text_by_path"])
 

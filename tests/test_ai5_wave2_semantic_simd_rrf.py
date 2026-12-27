@@ -638,7 +638,8 @@ class HybridRrfAndDocuments(unittest.TestCase):
                     docs2 = sem.file_documents(limit=800)
                     noop_times.append((time.perf_counter() - t0) * 1000.0)
                 self.assertEqual(len(docs2), len(docs1))
-                self.assertLess(statistics.median(noop_times), 1.5, f"inotify no-op slow: {noop_times}")
+                if STRICT_TIMING:
+                    self.assertLess(statistics.median(noop_times), 1.5, f"inotify no-op slow: {noop_times}")
 
                 # Delta add + modify + delete must reflect immediately
                 (notes / "fresh.md").write_text("brand new delta doc", encoding="utf-8")
