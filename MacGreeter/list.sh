@@ -17,9 +17,12 @@ users=$(
         [ -f "${d}profile.json" ] || continue
         # Copy only the known profile fields into the greeter JSON; a tampered profile.json must not inject
         # arbitrary keys into what the greeter (and the QML) reads. Fall back to a default entry if jq fails.
-        if out=$(jq -c --arg u "$u" '{user: $u, name: (.name // ""), avatar: (.avatar // ""),
-            wallpaper: (.wallpaper // ""), use24h: (if has("use24h") then .use24h else true end),
-            language: (.language // "auto"), clock: (.clock // {})}' "${d}profile.json" 2>/dev/null) && [ -n "$out" ]; then
+        if out=$(jq -c --arg u "$u" 'def s: if type == "string" then . else "" end;
+            {user: $u, name: ((.name | s) as $n | if $n == "" then $u else $n end),
+            avatar: (.avatar | s), wallpaper: (.wallpaper | s),
+            use24h: (if (.use24h | type) == "boolean" then .use24h else true end),
+            language: ((.language | s) as $l | if $l == "" then "auto" else $l end),
+            clock: (if (.clock | type) == "object" then .clock else {} end)}' "${d}profile.json" 2>/dev/null) && [ -n "$out" ]; then
             printf '%s\n' "$out"
         else
             print_default "$u"

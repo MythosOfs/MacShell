@@ -64,6 +64,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repeat", type=int, default=12)
     ap.add_argument("--json", default="")
     args = ap.parse_args(argv[1:])
+    if args.repeat < 1:
+        ap.error("--repeat must be at least 1")
     A = assets_dir(args.rev or None)
     out: dict = {"assets": str(A), "cmd": {}, "fn": {}}
     for name, sub in (("shell-ai", "config"), ("shell-ai-status", "status"),

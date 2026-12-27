@@ -97,6 +97,9 @@ for a in "$HOME/.face" "$HOME/.face.icon" "/var/lib/AccountsService/icons/$U"; d
         *) allow_root=0; no_ext=0 ;;
     esac
     src=$(safe_image_src "$a" "$allow_root" "$no_ext") || continue
+    case "$(printf '%s' "${src##*/}" | tr 'A-Z' 'a-z')" in
+        *.mp4|*.webm|*.mkv|*.mov|*.m4v) continue ;;
+    esac
     cp -f "$src" "$D/avatar.new" && mv -f "$D/avatar.new" "$D/avatar" && avatar="$D/avatar" && break
 done
 [ -n "$avatar" ] || rm -f "$D/avatar"

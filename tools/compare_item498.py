@@ -52,6 +52,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--repeat", type=int, default=9)
     ap.add_argument("--json", default="")
     a = ap.parse_args(argv[1:])
+    if a.repeat < 1:
+        ap.error("--repeat must be at least 1")
     base = Path(a.base).resolve()
     out: dict = {"repeat": a.repeat, "cmd": {}, "fn": {}}
     for name, sub in CMDS:

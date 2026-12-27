@@ -53,7 +53,9 @@ preview_for() {
         tmp="${t%.jpg}.tmp.$$.jpg"
         (
             trap 'rm -f "$tmp"' EXIT INT TERM HUP
-            ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 -vf "scale=480:-2" "$tmp" </dev/null || exit 1
+            ffmpeg -loglevel error -y -ss 1 -i "$1" -frames:v 1 -vf "scale=480:-2" "$tmp" </dev/null \
+                || ffmpeg -loglevel error -y -i "$1" -frames:v 1 -vf "scale=480:-2" "$tmp" </dev/null \
+                || exit 1
             [ -s "$tmp" ] || exit 1
             mv -f "$tmp" "$t"
         ) || rm -f "$tmp"

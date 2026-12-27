@@ -18,7 +18,10 @@ ExecStart=/bin/sh -c 'g=/sys/bus/pci/devices/0000:2d:00.0; v=%h/models/macshell/
     --mmproj $$v/mmproj-$$m-Instruct-Q8_0.gguf \
     --host 127.0.0.1 --port 18194 --alias macshell-screenshots \
     -c 4096 -np 1 --reasoning off --image-max-tokens 256 $$dev -t 5; }; \
-  if [ $$(( ($$(cat $$g/mem_info_vram_total) - $$(cat $$g/mem_info_vram_used)) >> 20 )) -ge 7300 ] \
+  vram_total=$$(cat $$g/mem_info_vram_total 2>/dev/null); vram_used=$$(cat $$g/mem_info_vram_used 2>/dev/null); \
+  case "$$vram_total$$vram_used" in *[!0-9]*) vram_total=0; vram_used=0 ;; esac; \
+  [ -n "$$vram_total" ] || vram_total=0; [ -n "$$vram_used" ] || vram_used=0; \
+  if [ "$$vram_total" -ge "$$vram_used" ] && [ $$(( ($$vram_total - $$vram_used) >> 20 )) -ge 7300 ] \
      && /usr/bin/flock -n -s %h/Development/dev/gpu-job/state/gpu.lock true; \
   then dev="-ngl 99"; serve Qwen3VL-4B %h/.local/bin/gpu-job --shared --wait 3 --vram-gib 3.6 --label macshell-vision && exit; fi; \
   dev="-ngl 0 --no-mmproj-offload -nr"; serve Qwen3VL-2B exec'
