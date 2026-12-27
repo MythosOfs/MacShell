@@ -15,16 +15,10 @@ import subprocess
 import tempfile
 import unittest
 
-from strict_timing import STRICT_TIMING
-
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
 STARTUP_LINE_BUDGET = 12_200
-STAGE_FIRST_MIN_MS = 140 if STRICT_TIMING else 70
-STAGE_GAP_MIN_MS = 70 if STRICT_TIMING else 40
-ACTIVE_FRAMES_MIN = 6 if STRICT_TIMING else 1
-ACTIVE_FRAMES_MAX = 16 if STRICT_TIMING else 32
 LAZY_FILES = (
     "SettingsBackup", "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
@@ -302,8 +296,8 @@ class LiveActivityFrameRateTests(unittest.TestCase):
         out = run_qml(LIVE_ACT_HARNESS % {"macshell": QML.as_uri()}, "ACT", "widget")
         got = {name: (int(frames), text) for name, frames, text in (e.split("=") for e in out.split())}
         for state in ("call", "other-fullscreen", "wave"):
-            self.assertGreaterEqual(got[state][0], ACTIVE_FRAMES_MIN, f"{state}: the pill no longer pulses: {out}")
-            self.assertLessEqual(got[state][0], ACTIVE_FRAMES_MAX, f"{state}: more than 8 frames/s: {out}")
+            self.assertGreaterEqual(got[state][0], 6, f"{state}: the pill no longer pulses: {out}")
+            self.assertLessEqual(got[state][0], 16, f"{state}: more than 8 frames/s: {out}")
         self.assertEqual(got["call"][1], "Call")
         self.assertEqual(got["fullscreen"][0], 0, out)
         self.assertEqual(got["deaf"], (0, "Deaf"), out)
@@ -365,9 +359,9 @@ class PostFirstFrameStagingTests(unittest.TestCase):
     def assert_staged(self, log, order):
         self.assertEqual([n for n, _ in log], list(order), log)
         times = [ms for _, ms in log]
-        self.assertGreaterEqual(times[0], STAGE_FIRST_MIN_MS, f"first module before the first frame: {log}")
+        self.assertGreaterEqual(times[0], 140, f"first module before the first frame: {log}")
         for a, b in zip(times, times[1:]):
-            self.assertGreaterEqual(b - a, STAGE_GAP_MIN_MS, f"two modules in one step: {log}")
+            self.assertGreaterEqual(b - a, 70, f"two modules in one step: {log}")
 
     def shell_stage(self, early=""):
         shell = read("ShellMain")
@@ -381,7 +375,7 @@ class PostFirstFrameStagingTests(unittest.TestCase):
         log = self.shell_stage("wmL.active = true;")
         self.assertEqual(log[0], ("wmL", -1), log)
         self.assertEqual([n for n, _ in log[1:]], ["desktopL", "widgetsL", "decorL"], log)
-        self.assertGreaterEqual(log[1][1], STAGE_FIRST_MIN_MS, log)
+        self.assertGreaterEqual(log[1][1], 140, log)
 
     def test_clock_is_not_staged(self):
         self.assertNotIn("clockL", [n for n, _ in self.shell_stage()])
