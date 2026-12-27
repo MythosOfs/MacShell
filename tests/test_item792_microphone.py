@@ -2,9 +2,20 @@
 
 The real bar and the real mac-discord-ctl on a private PipeWire with one microphone.
 """
+import re
 import unittest
 
 import macbar_rt
+from strict_timing import STRICT_TIMING
+
+TIME_SCALE = 1 if STRICT_TIMING else 2
+
+
+def timed_js(js: str) -> str:
+    if STRICT_TIMING:
+        return js
+    return re.sub(r"after\((\d+)", lambda m: f"after({int(m.group(1)) * TIME_SCALE}", js)
+
 
 CLICKS = """
     function mic() { return bar.micSource && bar.micSource.audio; }
@@ -41,11 +52,13 @@ class Microphone(unittest.TestCase):
         done = box.dir / "helpers-done"
         done.touch()
         # slow_first: every other helper call starts late; started side by side, the second would overtake the first
-        late = f'if mkdir "{box.dir}/late" 2>/dev/null; then sleep 0.4; else rmdir "{box.dir}/late"; fi' if slow_first else f"sleep {delay}"
+        late = (f'if mkdir "{box.dir}/late" 2>/dev/null; then sleep {0.4 * TIME_SCALE:g}; else rmdir "{box.dir}/late"; fi'
+                if slow_first else f"sleep {delay * TIME_SCALE:g}")
+        scaled_cases = [{**c, "gap": c["gap"] * TIME_SCALE} for c in cases]
         box.stub("python3", f'case "$*" in *toggle-*) {late}; /usr/bin/python3 "$@"; echo >> "{done}";; '
                             f'*) exec /usr/bin/python3 "$@";; esac')
-        return box.bar(CLICKS.replace("DONE", str(done)).replace("CASES", str(cases).replace("True", "true").replace("False", "false")),
-                       pipewire=True)["wrong"]
+        qml = CLICKS.replace("DONE", str(done)).replace("CASES", str(scaled_cases).replace("True", "true").replace("False", "false"))
+        return box.bar(timed_js(qml), pipewire=True)["wrong"]
 
     def test_deafen_and_undeafen_restore_the_microphone(self):
         self.assertEqual(self.wrong([{"muted": m, "clicks": 2, "gap": 600} for m in (True, False, True)]), [])

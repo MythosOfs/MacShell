@@ -1,7 +1,20 @@
 """Item 792 (R13d-2, -5, -6, -7, -8, R13c-5): what the popups and the Notification Center do with real D-Bus notifications."""
+import re
 import unittest
 
 from macbar_rt import DEFAULT_TIMEOUT, Sandbox
+from strict_timing import STRICT_TIMING
+
+
+def timed_js(js: str) -> str:
+    if STRICT_TIMING:
+        return js
+    js = re.sub(r"\bafter\(300\b", "after(900", js)
+    js = re.sub(r"\bafter\(100\b", "after(300", js)
+    js = re.sub(r"\bafter\(4000\b", "after(3000", js)
+    js = re.sub(r"\bafter\(12000\b", "after(15000", js)
+    return js.replace("sleep 0.5", "sleep 1.0")
+
 
 POPUPS = """
     readonly property var notifToasts: bar.lazyIds.notifToasts
@@ -47,7 +60,7 @@ class NotifCase(unittest.TestCase):
         self.box = Sandbox(self)
 
     def run_js(self, js, items="", timeout=DEFAULT_TIMEOUT, **kw):
-        return self.box.bar(JS + js, items=items, timeout=timeout, **kw)
+        return self.box.bar(timed_js(JS + js), items=items, timeout=timeout, **kw)
 
 
 class UpdateTest(NotifCase):

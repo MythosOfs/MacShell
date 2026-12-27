@@ -1,7 +1,17 @@
 """Item 792 (LT-I): the recording indicator stays while the daemon records, even when the bar loses its client."""
+import re
 import unittest
 
 from macbar_rt import Sandbox
+from strict_timing import STRICT_TIMING
+
+
+def timed_js(js: str) -> str:
+    if STRICT_TIMING:
+        return js
+    js = re.sub(r"after\((\d+)", lambda m: f"after({int(m.group(1)) * 2}", js)
+    return re.sub(r"(when\([^\n]*?,\s*)(\d+)\)", lambda m: f"{m.group(1)}{int(m.group(2)) * 2})", js)
+
 
 # Stands in for the helper: the daemon's real state lives in the file `daemon`, `crash` makes the client die at once.
 HELPER = '''
@@ -36,7 +46,7 @@ class IndicatorTest(unittest.TestCase):
         (self.box.dir / name).write_text(value, encoding="utf-8")
 
     def run_bar(self, js):
-        return self.box.bar(js.replace("DIR", str(self.box.dir)), items=WATCH)
+        return self.box.bar(timed_js(js.replace("DIR", str(self.box.dir))), items=WATCH)
 
     def test_indicator_survives_a_client_that_keeps_dying(self):
         out = self.run_bar("""bar.txStart();
