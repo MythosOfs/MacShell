@@ -12,10 +12,15 @@ import threading
 import time
 import types
 import unittest
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
+
+
+def budget(strict):
+    return strict if STRICT_TIMING else max(strict * 5.0, 30.0)
 
 
 def load(name, filename):
@@ -109,8 +114,8 @@ class ProcRaceStress(unittest.TestCase):
             for t in threads:
                 t.start()
             for t in threads:
-                t.join(30)
-            churner.join(30)
+                t.join(budget(30))
+            churner.join(budget(30))
 
         self.assertEqual(errors, [])
         self.assertEqual(sum(counters.values()), 500)
@@ -272,7 +277,7 @@ class EventBasedStreamGuard(unittest.TestCase):
         done = writing.stream_guard(sock, cancel, time.monotonic() + 60)
         try:
             cancel.set()
-            end = time.monotonic() + 2.0
+            end = time.monotonic() + budget(2.0)
             while sock.shutdowns == 0 and time.monotonic() < end:
                 time.sleep(0.01)
             self.assertEqual(sock.shutdowns, 1)

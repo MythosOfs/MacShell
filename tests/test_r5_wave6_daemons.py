@@ -27,9 +27,14 @@ import tempfile
 import threading
 import time
 import unittest
+from strict_timing import STRICT_TIMING
 from unittest import mock
 
 sys.dont_write_bytecode = True
+
+
+def budget(strict):
+    return strict if STRICT_TIMING else max(strict * 5.0, 30.0)
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -120,7 +125,7 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
                     mock.patch.object(earbuds.signal, "signal"):
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
-                thread.join(timeout=30.0)
+                thread.join(timeout=budget(30.0))
 
             self.assertFalse(thread.is_alive(), "daemon loop did not return")
             self.assertEqual(errors, [])
@@ -154,7 +159,7 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
                     # A UI request arrives during the 60 s fallback wait: it must be answered and
                     # trigger an immediate reconcile instead of waiting out the full window.
                     client = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    client.settimeout(3.0)
+                    client.settimeout(budget(3.0))
                     client.connect(sock_path)
                     clients.append(client)
                     return list(rlist), [], []
@@ -182,7 +187,7 @@ class EarbudsIdleBackoffTests(unittest.TestCase):
                     mock.patch.object(earbuds.signal, "signal"):
                 thread = threading.Thread(target=run, daemon=True)
                 thread.start()
-                thread.join(timeout=30.0)
+                thread.join(timeout=budget(30.0))
 
             try:
                 self.assertFalse(thread.is_alive())
@@ -219,7 +224,7 @@ class EarbudsSocketHygieneTests(unittest.TestCase):
             )
             sock_path = os.path.join(rt, "macshell-earbuds.sock")
             try:
-                deadline = time.monotonic() + 8.0
+                deadline = time.monotonic() + budget(8.0)
                 while time.monotonic() < deadline and not os.path.exists(sock_path):
                     if proc.poll() is not None:
                         self.fail("daemon exited before binding: " + proc.stderr.read())
@@ -231,7 +236,7 @@ class EarbudsSocketHygieneTests(unittest.TestCase):
                 self.assertEqual(stat.S_IMODE(os.stat(rt).st_mode), 0o700, "RUNTIME_DIR must be private")
             finally:
                 proc.terminate()
-                proc.wait(timeout=8.0)
+                proc.wait(timeout=budget(8.0))
                 proc.stderr.close()
 
     def test_foreign_file_is_never_replaced_by_the_socket(self):
@@ -252,7 +257,7 @@ class EarbudsSocketHygieneTests(unittest.TestCase):
             }
             proc = subprocess.run(
                 [sys.executable, "-I", "-B", str(EARBUDS), "daemon"],
-                env=env, capture_output=True, text=True, timeout=10.0,
+                env=env, capture_output=True, text=True, timeout=budget(10.0),
             )
             self.assertNotEqual(proc.returncode, 0, "daemon must refuse a non-socket at the socket path")
             self.assertEqual(pathlib.Path(sock_path).read_text(encoding="utf-8"), "keep me")
@@ -349,7 +354,7 @@ class AppMenuPureHelperTests(unittest.TestCase):
                                           stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                           env=env)
                 try:
-                    ready = _read_json_line(bridge.stdout, timeout=10.0)
+                    ready = _read_json_line(bridge.stdout, timeout=budget(10.0))
                     self.assertIsNotNone(ready, "bridge did not become ready")
                     procs = []
                     for i in range(12):
@@ -361,7 +366,7 @@ class AppMenuPureHelperTests(unittest.TestCase):
                              f"uint32:{700 + i}", f"objpath:/menu/w{700 + i}"],
                             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, env=env,
                         ))
-                    deadline = time.monotonic() + 30.0
+                    deadline = time.monotonic() + budget(30.0)
                     peak = 0
                     while time.monotonic() < deadline:
                         peak = max(peak, _shim_processes(bin_dir))
@@ -370,7 +375,7 @@ class AppMenuPureHelperTests(unittest.TestCase):
                         time.sleep(0.02)
                     for p in procs:
                         try:
-                            p.wait(timeout=10.0)
+                            p.wait(timeout=budget(10.0))
                         except subprocess.TimeoutExpired:
                             p.kill()
                     self.assertIsNone(bridge.poll(), "bridge died under RegisterWindow pressure")
@@ -412,7 +417,9 @@ def _session_bus():
             pass
 
 
-def _read_json_line(stream, timeout=5.0):
+def _read_json_line(stream, timeout=None):
+    if timeout is None:
+        timeout = budget(5.0)
     end = time.monotonic() + timeout
     buf = b""
     while b"\n" not in buf:
@@ -438,10 +445,10 @@ def _terminate(proc):
     if proc.poll() is None:
         proc.terminate()
     try:
-        proc.wait(timeout=10.0)
+        proc.wait(timeout=budget(10.0))
     except subprocess.TimeoutExpired:
         proc.kill()
-        proc.wait(timeout=5.0)
+        proc.wait(timeout=budget(5.0))
     for stream in (proc.stdout, proc.stderr):
         try:
             if stream:
@@ -453,8 +460,10 @@ def _terminate(proc):
 # ── sysmon_reader.py ─────────────────────────────────────────────────────────────────────────────────────────
 class SysmonStreamTests(unittest.TestCase):
     @staticmethod
-    def _read_stream_lines(proc, count, timeout=15.0):
+    def _read_stream_lines(proc, count, timeout=None):
         """Read JSON lines straight from the pipe (no TextIOWrapper buffering: it would hide ready lines)."""
+        if timeout is None:
+            timeout = budget(15.0)
         fd = proc.stdout.fileno()
         buf = b""
         lines = []
@@ -494,7 +503,7 @@ class SysmonStreamTests(unittest.TestCase):
                         self.assertTrue(0 <= snap[key] <= 100, (key, snap))
             finally:
                 proc.send_signal(signal.SIGTERM)
-                proc.wait(timeout=10.0)
+                proc.wait(timeout=budget(10.0))
                 proc.stdout.close()
                 proc.stderr.close()
             state = pathlib.Path(runtime) / "macshell"
@@ -514,7 +523,7 @@ class SysmonStreamTests(unittest.TestCase):
                 self.assertEqual(children, [], "stream forked a helper")
             finally:
                 proc.send_signal(signal.SIGTERM)
-                proc.wait(timeout=10.0)
+                proc.wait(timeout=budget(10.0))
                 proc.stdout.close()
                 proc.stderr.close()
 
@@ -522,7 +531,7 @@ class SysmonStreamTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             env = dict(os.environ, XDG_RUNTIME_DIR=tmp, PYTHONDONTWRITEBYTECODE="1")
             out = subprocess.run([sys.executable, "-B", "-I", str(SYSMON)], env=env,
-                                 capture_output=True, text=True, timeout=30.0)
+                                 capture_output=True, text=True, timeout=budget(30.0))
             self.assertEqual(out.returncode, 0, out.stderr)
             self.assertIn("cpu", json.loads(out.stdout))
             state_file = pathlib.Path(tmp) / "macshell" / "sysmon.json"
@@ -603,7 +612,7 @@ class BrowserBackpressureTests(unittest.TestCase):
 
                 thread = threading.Thread(target=send, daemon=True)
                 thread.start()
-                self.assertTrue(done.wait(3.0), "to_browser blocked on a full browser pipe")
+                self.assertTrue(done.wait(budget(3.0)), "to_browser blocked on a full browser pipe")
                 self.assertTrue(bridge.browser_outbuf, "partial frame was dropped instead of buffered")
 
                 os.set_blocking(fout_r, False)

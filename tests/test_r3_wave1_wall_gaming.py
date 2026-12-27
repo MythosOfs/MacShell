@@ -13,6 +13,7 @@ import subprocess
 import tempfile
 import time
 import unittest
+from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 SCRIPTS = ROOT / "hypr-macshell" / "scripts"
@@ -74,7 +75,13 @@ def proc_state(pid):
         return None
 
 
-def wait_for(cond, timeout=10.0):
+def budget(strict):
+    return strict if STRICT_TIMING else max(strict * 5.0, 30.0)
+
+
+def wait_for(cond, timeout=None):
+    if timeout is None:
+        timeout = budget(10.0)
     end = time.time() + timeout
     while time.time() < end:
         if cond():
@@ -117,7 +124,7 @@ class Env(unittest.TestCase):
             except (ProcessLookupError, PermissionError):
                 pass
             try:
-                p.wait(timeout=2)
+                p.wait(timeout=budget(2))
             except Exception:
                 pass
         sup = self.cache / "wallsup.pid"
@@ -143,7 +150,7 @@ class Env(unittest.TestCase):
         e = dict(self.env)
         e.update(env or {})
         return subprocess.run(["sh", str(script), *map(str, args)], env=e, capture_output=True, text=True,
-                              timeout=timeout)
+                              timeout=budget(timeout))
 
     def start_player(self, own=False):
         """A fake mpvpaper in its own process group (pgid == pid). own=True registers it as the supervisor group."""
@@ -353,7 +360,7 @@ class SupervisorTests(Env):
         first = self.player_pids()[0]
         self.gaming_state()
         os.kill(first, signal.SIGKILL)
-        self.assertTrue(wait_for(lambda: len(self.player_pids()) >= 2, 15))
+        self.assertTrue(wait_for(lambda: len(self.player_pids()) >= 2, budget(15)))
         second = self.player_pids()[1]
         self.assertTrue(wait_for(lambda: proc_state(second) == "T"))
 
@@ -361,7 +368,7 @@ class SupervisorTests(Env):
         (self.run_dir / "macshell-mpv-DP-1.paused").write_text("true\n")
         self.make_socket("DP-1")
         self.run_supervisor()
-        self.assertTrue(wait_for(lambda: '"pause",true' in self.log("ipc.log"), 5), self.log("ipc.log"))
+        self.assertTrue(wait_for(lambda: '"pause",true' in self.log("ipc.log"), budget(5)), self.log("ipc.log"))
 
     def test_reconnect_backoff_and_reresolve(self):
         old = self.run_dir / "hypr" / "OLD"
@@ -375,7 +382,7 @@ class SupervisorTests(Env):
         os.utime(old / ".socket2.sock", (now - 100, now - 100))
         os.utime(new / ".socket2.sock", (now, now))
         p = self.run_supervisor({"HYPRLAND_INSTANCE_SIGNATURE": "OLD"})
-        self.assertTrue(wait_for(lambda: self.log("socat.log").count("\n") >= 10, 20), self.log("socat.log"))
+        self.assertTrue(wait_for(lambda: self.log("socat.log").count("\n") >= 10, budget(20)), self.log("socat.log"))
         time.sleep(0.5)
         calls = self.log("socat.log").splitlines()
         self.assertTrue(all("macshell-wall-events.fifo" in c for c in calls))
@@ -388,7 +395,7 @@ class SupervisorTests(Env):
         self.assertIsNone(p.poll())
         # polling fallback ends cleanly once the wallpaper changes
         self.sup_state.write_text("/v/other.mp4\n")
-        self.assertTrue(wait_for(lambda: p.poll() is not None, 10))
+        self.assertTrue(wait_for(lambda: p.poll() is not None, budget(10)))
 
     def test_late_supervisor_of_older_pick_never_overwrites_pidfile(self):
         # A's supervisor starts after B was picked; wallsup.pid must keep pointing at B's supervisor
@@ -398,7 +405,7 @@ class SupervisorTests(Env):
         state.write_text("/v/b.mp4\n")
         r = subprocess.run(["sh", str(SUPERVISOR), "/v/a.mp4", "/v/play.mp4", str(state), "opts",
                             str(self.cache / "wallsup.pid"), str(self.run_dir), str(self.logs / "sup.log"), "DP-1"],
-                           env=self.env, capture_output=True, text=True, timeout=20)
+                           env=self.env, capture_output=True, text=True, timeout=budget(20))
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
         self.assertEqual((self.run_dir / "macshell-mpv-DP-1.sup.pid").read_text().strip(), "12345")
@@ -422,19 +429,19 @@ class SupervisorTests(Env):
                                   env=self.env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                   start_new_session=True)
         self.procs.append(holder)
-        self.assertTrue(wait_for(self.lock_busy, 5), "the flock holder never took the setwall lock")
+        self.assertTrue(wait_for(self.lock_busy, budget(5)), "the flock holder never took the setwall lock")
         p = subprocess.Popen(["sh", str(SUPERVISOR), "/v/a.mp4", "/v/play.mp4", str(state), "opts",
                               str(self.cache / "wallsup.pid"), str(self.run_dir), str(self.logs / "sup.log"), "DP-1"],
                              env=self.env, start_new_session=True, stdout=subprocess.DEVNULL,
                              stderr=subprocess.DEVNULL)
         self.procs.append(p)
-        self.assertTrue(wait_for(lambda: self.waits_on_lock(p.pid), 10),
+        self.assertTrue(wait_for(lambda: self.waits_on_lock(p.pid), budget(10)),
                         "supervisor never blocked on the setwall lock")
         self.assertIsNone(p.poll(), "supervisor must wait for the setwall lock")
         self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
         state.write_text("/v/b.mp4\n")  # B was picked while A's supervisor waited
         os.killpg(holder.pid, signal.SIGKILL)  # flock's sleep child holds the lock too
-        self.assertTrue(wait_for(lambda: p.poll() is not None, 10))
+        self.assertTrue(wait_for(lambda: p.poll() is not None, budget(10)))
         self.assertEqual((self.cache / "wallsup.pid").read_text().strip(), str(b.pid))
         self.assertNotIn("DP-1", self.log("mpvpaper.log"))
 
@@ -464,12 +471,12 @@ class SupervisorTests(Env):
         self.run_supervisor()
         seen = set()
         for _ in range(5):
-            self.assertTrue(wait_for(lambda: any(p not in seen for p in self.player_pids()), 10),
+            self.assertTrue(wait_for(lambda: any(p not in seen for p in self.player_pids()), budget(10)),
                             "player was not respawned")
             pid = next(p for p in self.player_pids() if p not in seen)
             seen.add(pid)
             os.kill(pid, signal.SIGKILL)
-        self.assertTrue(wait_for(lambda: (self.run_dir / "macshell-mpv-DP-1.gaveup").exists(), 15))
+        self.assertTrue(wait_for(lambda: (self.run_dir / "macshell-mpv-DP-1.gaveup").exists(), budget(15)))
         lines = log.read_text().splitlines()
         self.assertLessEqual(len(lines), 200, f"log must be rotated to <=200 lines, got {len(lines)}")
         self.assertIn("give-up DP-1", lines[-1])
@@ -520,12 +527,12 @@ class SetwallTests(Env):
         env["PATH"] = f"{self.bin}:/usr/bin:/bin"
         # keep the real sleep for setwall (awww_ready / stop_video) but fast
         a = subprocess.run(["sh", str(SETWALL), str(self.home / "a.mp4")], env=env, capture_output=True, text=True,
-                           timeout=30)
+                           timeout=budget(30))
         self.assertEqual(a.returncode, 0, a.stderr)
-        self.assertTrue(wait_for(lambda: (self.logs / "a-started").exists(), 10),
+        self.assertTrue(wait_for(lambda: (self.logs / "a-started").exists(), budget(10)),
                         "A's slow build never reached the gate")
         b = subprocess.run(["sh", str(SETWALL), str(self.home / "b.mp4")], env=env, capture_output=True, text=True,
-                           timeout=30)
+                           timeout=budget(30))
         self.assertEqual(b.returncode, 0, b.stderr)
         state = self.home / ".config" / "macshell" / "wallpaper-video"
         self.assertEqual(state.read_text().strip(), str(self.home / "b.mp4"))
@@ -534,11 +541,11 @@ class SetwallTests(Env):
             log = self.log("mpvpaper.log")
             return log.count("\n") >= 1 and (self.cache / "wallsup.pid").exists()
 
-        self.assertTrue(wait_for(b_running, 20), "B's supervisor never started")
+        self.assertTrue(wait_for(b_running, budget(20)), "B's supervisor never started")
         # B's SETWALL call is done: let A's background job finish; after a-done it can no longer spawn a player,
         # because it must re-check the state (already B's) before start_video
         (self.logs / "release-a").write_text("1\n")
-        self.assertTrue(wait_for(lambda: (self.logs / "a-done").exists(), 10), "A's slow build never finished")
+        self.assertTrue(wait_for(lambda: (self.logs / "a-done").exists(), budget(10)), "A's slow build never finished")
         play = (self.home / ".config" / "macshell" / "wallpaper-video-play").read_text().strip()
         self.assertTrue(play.endswith(".mp4"))
         g = int((self.cache / "wallsup.pid").read_text())

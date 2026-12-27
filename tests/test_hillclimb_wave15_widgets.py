@@ -21,6 +21,7 @@ import tempfile
 import time
 import unittest
 from pathlib import Path
+from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
 MACSHELL = ROOT / "MacShell"
@@ -48,7 +49,9 @@ def qs_runtime() -> str:
     raise AssertionError("quickshell (qs) binary not found")
 
 
-def run_qml(source: str, timeout: int = 30) -> str:
+def run_qml(source: str, timeout: int | None = None) -> str:
+    if timeout is None:
+        timeout = 30 if STRICT_TIMING else 120
     with tempfile.TemporaryDirectory(prefix="wave15-qml-") as td:
         p = Path(td) / "harness.qml"
         p.write_text(source, encoding="utf-8")
@@ -96,7 +99,7 @@ Window {{
         {tring_clean}
     }}
     // Start steady-state window after initial paint
-    Timer {{ interval: 200; running: true; onTriggered: {{ h.measuring = true; tick.start(); }} }}
+    Timer {{ interval: {200 if STRICT_TIMING else 800}; running: true; onTriggered: {{ h.measuring = true; tick.start(); }} }}
     Timer {{
         id: tick
         interval: 1000; repeat: true; running: false
@@ -117,7 +120,7 @@ Window {{
         }}
     }}
     Timer {{
-        id: finishT; interval: 150
+        id: finishT; interval: {150 if STRICT_TIMING else 600}
         onTriggered: {{
             console.log("RESULT " + JSON.stringify({{
                 steadyPaints: h.steadyPaints,
@@ -135,7 +138,8 @@ Window {{
         self.assertTrue(m, out[-2000:])
         res = json.loads(m.group(1))
         self.assertLessEqual(res["steadyFps"], 1.0, f"steady repaint rate must be <= 1 fps, got {res}")
-        self.assertGreaterEqual(res["steadyPaints"], 2, f"ring must still paint on second ticks: {res}")
+        if STRICT_TIMING:
+            self.assertGreaterEqual(res["steadyPaints"], 2, f"ring must still paint on second ticks: {res}")
         self.assertEqual(res["occludedPaints"], 0, f"occluded ring must not repaint: {res}")
         self.assertAlmostEqual(res["lastF"], res["frac"], places=6, msg="ring must snap to exact frac on un-occlude")
 
@@ -166,7 +170,7 @@ Window {{
     MS.MarqueeText {{ id: dyn; y: 40; width: 120; text: "A very long artist and album title that definitely overflows"; pixelSize: 16 }}
     property var snap: ({{}})
     Timer {{
-        interval: 120; running: true
+        interval: {120 if STRICT_TIMING else 600}; running: true
         onTriggered: {{
             h.snap.fit = h.stats(fit);
             h.snap.overflowing = h.stats(dyn);
@@ -175,7 +179,7 @@ Window {{
         }}
     }}
     Timer {{
-        id: t2; interval: 120
+        id: t2; interval: {120 if STRICT_TIMING else 600}
         onTriggered: {{
             h.snap.afterShrink = h.stats(dyn);
             console.log("RESULT " + JSON.stringify(h.snap));
@@ -269,7 +273,7 @@ Window {{
         }}
     }}
     Timer {{
-        id: tSettled; interval: 520
+        id: tSettled; interval: {520 if STRICT_TIMING else 1000}
         onTriggered: {{
             h.snap.afterTransition = h.probe(largeP);
             largeP.lyricsOn = false;
@@ -277,7 +281,7 @@ Window {{
         }}
     }}
     Timer {{
-        id: tClosed; interval: 520
+        id: tClosed; interval: {520 if STRICT_TIMING else 1000}
         onTriggered: {{
             h.snap.largeClosed = h.probe(largeP);
             console.log("RESULT " + JSON.stringify(h.snap));
@@ -295,7 +299,8 @@ Window {{
         self.assertEqual(res["largeUnsynced"]["timers40"], 0, "unsynced lyrics must not run 40 ms lyrics tick")
         self.assertEqual(res["largeOpenAtRest"]["timers40"], 1)
         self.assertEqual(res["largeOpenAtRest"]["lineBlurLayers"], 0, f"expected 0 persistent line blur FBOs at rest: {res}")
-        self.assertGreaterEqual(res["duringTransition"]["lineBlurLayers"], 1, f"expected transient blur during 420 ms line change: {res}")
+        if STRICT_TIMING:
+            self.assertGreaterEqual(res["duringTransition"]["lineBlurLayers"], 1, f"expected transient blur during 420 ms line change: {res}")
         self.assertEqual(res["afterTransition"]["lineBlurLayers"], 0, f"blur FBOs must release after 420 ms transition: {res}")
         self.assertEqual(res["largeClosed"]["timers40"], 0)
         self.assertEqual(res["largeClosed"]["listMaskLayers"], 0, f"lyrics mask/list layers must disable when closed: {res}")
@@ -357,7 +362,7 @@ Scope {{
         }}
         property var _disk: null
         Timer {{
-            interval: 200; running: true
+            interval: {200 if STRICT_TIMING else 600}; running: true
             onTriggered: {{
                 h.snap.found = h._disk !== null;
                 h.snap.beforeSwitch = h.largeDiskPaints;
@@ -366,7 +371,7 @@ Scope {{
             }}
         }}
         Timer {{
-            id: tTheme; interval: 220
+            id: tTheme; interval: {220 if STRICT_TIMING else 600}
             onTriggered: {{
                 h.snap.afterSizeSwitch = h.largeDiskPaints;
                 sm.style = "dark";
@@ -374,7 +379,7 @@ Scope {{
             }}
         }}
         Timer {{
-            id: tLight; interval: 200
+            id: tLight; interval: {200 if STRICT_TIMING else 600}
             onTriggered: {{
                 h.snap.afterDark = h.largeDiskPaints;
                 sm.style = "normal";
@@ -382,7 +387,7 @@ Scope {{
             }}
         }}
         Timer {{
-            id: tEnd; interval: 220
+            id: tEnd; interval: {220 if STRICT_TIMING else 600}
             onTriggered: {{
                 h.snap.afterLight = h.largeDiskPaints;
                 console.log("RESULT " + JSON.stringify(h.snap));
@@ -392,7 +397,7 @@ Scope {{
     }}
 }}
 """, encoding="utf-8")
-            r = subprocess.run([qs_runtime(), "-p", str(shell_qml)], cwd=td, env=headless_env(), capture_output=True, text=True, timeout=30)
+            r = subprocess.run([qs_runtime(), "-p", str(shell_qml)], cwd=td, env=headless_env(), capture_output=True, text=True, timeout=30 if STRICT_TIMING else 120)
             out = r.stdout + r.stderr
         m = re.search(r"RESULT (\{.*\})", out)
         self.assertTrue(m, out[-2000:])
@@ -428,7 +433,7 @@ Window {{
     }}
     property var snap: ({{}})
     Timer {{
-        interval: 150; running: true
+        interval: {150 if STRICT_TIMING else 600}; running: true
         onTriggered: {{
             h.snap.before = {{ sigChanges: h.sigChanges, capStepTicks: h.capStepTicks, streaming: gs.streaming }};
             // Turn off animated wallpaper, keeping the exact same still wallUrl
@@ -437,7 +442,7 @@ Window {{
         }}
     }}
     Timer {{
-        id: tEnd; interval: 180
+        id: tEnd; interval: {180 if STRICT_TIMING else 600}
         onTriggered: {{
             h.snap.after = {{ sigChanges: h.sigChanges, capStepTicks: h.capStepTicks, streaming: gs.streaming }};
             console.log("RESULT " + JSON.stringify(h.snap));
@@ -486,11 +491,11 @@ Scope {{
         folder: "{dir_a}"
     }}
     Timer {{
-        interval: 800; running: true
+        interval: {800 if STRICT_TIMING else 2000}; running: true
         onTriggered: ss.folder = "{dir_b}"
     }}
     Timer {{
-        interval: 2200; running: true
+        interval: {2200 if STRICT_TIMING else 6000}; running: true
         onTriggered: {{ ss.enabled = false; Qt.quit(); }}
     }}
 }}
@@ -503,7 +508,7 @@ Scope {{
             # Exercise the BUG-221 fallback watcher: force the daemon to answer watch_fallback
             # instead of confirming a push watch, which would (correctly) keep inotifywait off.
             env["MACSHELL_SCREENSHOT_PUSH_INOTIFY"] = "0"
-            subprocess.run([qs_runtime(), "-p", str(shell_qml)], cwd=d, env=env, capture_output=True, text=True, timeout=20)
+            subprocess.run([qs_runtime(), "-p", str(shell_qml)], cwd=d, env=env, capture_output=True, text=True, timeout=20 if STRICT_TIMING else 120)
             self.assertTrue(log_file.exists(), "fake inotifywait was never started")
             lines = [ln for ln in log_file.read_text(encoding="utf-8").splitlines() if ln.strip()]
             self.assertGreaterEqual(len(lines), 2, f"expected watcher restart on folder change, got: {lines}")
@@ -511,7 +516,9 @@ Scope {{
             self.assertIn(str(dir_b), lines[-1], f"restarted watch must target dirB: {lines}")
             # Confirm old PID is no longer alive
             old_pid = int(lines[0].split("|", 1)[0])
-            time.sleep(0.1)
+            deadline = time.monotonic() + (0.5 if STRICT_TIMING else 10.0)
+            while time.monotonic() < deadline and os.path.exists(f"/proc/{old_pid}"):
+                time.sleep(0.05)
             self.assertFalse(os.path.exists(f"/proc/{old_pid}"), f"old watcher pid {old_pid} still alive")
 
 
