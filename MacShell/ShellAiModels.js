@@ -17,7 +17,8 @@ function labels(models) {
         var k = 0;
         while (dirs.every(function (d) { return k < d.length && d[k] === dirs[0][k]; })) k++;
         var mine = dirs[group.indexOf(i)];
-        return n + " (" + (k < mine.length ? mine[k] : mine[mine.length - 1]) + ")";
+        var tag = k < mine.length ? mine[k] : mine[mine.length - 1];
+        return n + " (" + (tag || "/") + ")";
     });
 }
 

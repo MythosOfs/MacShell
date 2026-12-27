@@ -1,5 +1,7 @@
 .pragma library
 
+function ownKey(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+
 function parseStorageBreakdown(text) {
     var out = { totalGb: 0, usedGb: 0, availGb: 0, segments: [] };
     var lines = String(text || "").trim().split("\n");
@@ -119,8 +121,8 @@ function updateDesktopEntry(text, updates) {
     var out = [], inDE = false, sawDE = false, applied = {};
     function appendMissing(tail) {
         for (var k in updates) {
-            if (applied[k]) continue;
-            applied[k] = true;
+            if (!ownKey(updates, k) || applied["k:" + k]) continue;
+            applied["k:" + k] = true;
             var v = updates[k];
             if (v !== "" && v !== null && v !== undefined) out.push(k + "=" + desktopStringEscape(cleanDesktopValue(v)));
         }
@@ -143,7 +145,7 @@ function updateDesktopEntry(text, updates) {
             var eq = line.indexOf("=");
             var key = eq > 0 ? line.substring(0, eq).trim() : "";
             if (key && Object.prototype.hasOwnProperty.call(updates, key)) {
-                applied[key] = true;
+                applied["k:" + key] = true;
                 var val = updates[key];
                 if (val !== "" && val !== null && val !== undefined) out.push(key + "=" + desktopStringEscape(cleanDesktopValue(val)));
                 continue;
@@ -157,7 +159,7 @@ function updateDesktopEntry(text, updates) {
     }
     if (!sawDE) {
         var fresh = ["[Desktop Entry]"];
-        for (var u in updates) if (updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + desktopStringEscape(cleanDesktopValue(updates[u])));
+        for (var u in updates) if (ownKey(updates, u) && updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + desktopStringEscape(cleanDesktopValue(updates[u])));
         return fresh.join("\n") + "\n";
     }
     while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();
@@ -301,11 +303,11 @@ function autostartMonitorOptions(monitors, saved, defaultLabel, disconnectedLabe
     var out = [{ name: "", label: defaultLabel || "Default", disconnected: false }], seen = {};
     for (var i = 0; i < (monitors || []).length; i++) {
         var m = monitors[i] || {}, name = String(m.name || "");
-        if (!name || seen[name]) continue;
-        seen[name] = true;
+        if (!name || seen["k:" + name]) continue;
+        seen["k:" + name] = true;
         var desc = cleanDesktopValue(m.description || "").trim();
         out.push({ name: name, label: desc && desc !== name ? desc + " (" + name + ")" : name, disconnected: false });
     }
-    if (saved && !seen[saved]) out.push({ name: saved, label: saved + " " + (disconnectedLabel || "(disconnected)"), disconnected: true });
+    if (saved && !seen["k:" + String(saved)]) out.push({ name: saved, label: saved + " " + (disconnectedLabel || "(disconnected)"), disconnected: true });
     return out;
 }

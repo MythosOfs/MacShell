@@ -23,11 +23,13 @@ function cmds(ox, oy, W, H, r, tx, tw, th, tr) {
     o.push(["L", ox + W, oy + H - c]);
     o.push(["C", ox + W, oy + H - c + ck, ox + W - c + ck, oy + H, ox + W - c, oy + H]);
 
-    if (th > 0 && tw > 0) {
+    var hb = tw / 2;
+    var maxHb = Math.max(0, (W - 2 * c) / 2);
+    if (hb > maxHb) hb = maxHb;
+    if (th > 0 && tw > 0 && hb > 0) {
         // The tail is a flat V with a rounded tip, blended into the body edge by a small fillet on each side:
         //   hb   half of the base, fillets included          hw0  where the straight sides would meet the body edge
         //   g    length of the tip rounding along a side     thA  depth of the (sharp) apex; the rounded tip ends up exactly th deep
-        var hb = tw / 2;
         var hw0 = hb * 0.68;
         var f = hb - hw0;
         var g = Math.max(tr, 0.5) * 1.5;

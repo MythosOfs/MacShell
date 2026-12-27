@@ -8,13 +8,17 @@ function compare(a, b) {
 
 function entries(devices, iconFor) {
     var out = [];
+    if (!devices) return out;
     for (var i = 0; i < devices.length; i++) {
-        var d = devices[i], mac = String(d.address || "");
+        var d = devices[i];
+        if (!d) continue;
+        var mac = String(d.address || "");
         if (!mac) continue;
         var name = String(d.name || d.deviceName || mac).trim() || mac;
+        var bat = d.batteryAvailable && typeof d.battery === "number" && isFinite(d.battery)
+            ? String(Math.round(Math.max(0, Math.min(1, d.battery)) * 100)) : "";
         out.push({ mac: mac, name: name, icon: iconFor(name), connected: !!d.connected,
-                   paired: !!(d.paired || d.bonded),
-                   bat: d.batteryAvailable && typeof d.battery === "number" ? String(Math.round(d.battery * 100)) : "" });
+                   paired: !!(d.paired || d.bonded), bat: bat });
     }
     out.sort(compare);
     return out;
@@ -22,7 +26,8 @@ function entries(devices, iconFor) {
 
 function connectedCount(devices) {
     var n = 0;
-    for (var i = 0; i < devices.length; i++) if (devices[i].connected) n++;
+    if (!devices) return n;
+    for (var i = 0; i < devices.length; i++) if (devices[i] && devices[i].connected) n++;
     return n;
 }
 
@@ -32,9 +37,10 @@ var AUDIO_NAME_RE = /buds|airpods|headphones|earbuds|headset|wh-|wf-|sony|bose|s
 // connected devices mac-earbuds-ctl could count as audio; an empty icon stays in (the script may still match it by UUID)
 function connectedAudioCount(devices) {
     var n = 0;
+    if (!devices) return n;
     for (var i = 0; i < devices.length; i++) {
         var d = devices[i];
-        if (!d.connected) continue;
+        if (!d || !d.connected) continue;
         var icon = String(d.icon || "").toLowerCase();
         if (!icon || /audio|headset|headphones/.test(icon)
             || AUDIO_NAME_RE.test(String(d.name || "")) || AUDIO_NAME_RE.test(String(d.deviceName || ""))) n++;
@@ -44,8 +50,9 @@ function connectedAudioCount(devices) {
 
 function connectedName(devices, tr) {
     var names = [];
+    if (!devices) return "";
     for (var i = 0; i < devices.length; i++) {
-        if (!devices[i].connected) continue;
+        if (!devices[i] || !devices[i].connected) continue;
         names.push(String(devices[i].name || devices[i].address || ""));
     }
     if (names.length === 0) return "";
