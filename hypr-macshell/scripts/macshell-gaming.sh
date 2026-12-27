@@ -66,7 +66,7 @@ off)
     [ -f "$state" ] || exit 0
     blur=""; shadow=""; anim=""; profile=""
     # parse key=value lines instead of sourcing the file, so nothing in it is ever executed
-    while IFS='=' read -r k v; do
+    while IFS='=' read -r k v || [ -n "$k" ]; do
         case "$k" in
             blur) blur=$v ;;
             shadow) shadow=$v ;;

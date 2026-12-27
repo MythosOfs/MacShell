@@ -189,6 +189,8 @@ def main(argv: list[str]) -> int:
         "out": args.out,
     }
     os.makedirs(os.path.dirname(os.path.abspath(args.out)), exist_ok=True)
+    if args.stats_out:
+        os.makedirs(os.path.dirname(os.path.abspath(args.stats_out)), exist_ok=True)
     with open(args.out, "w", encoding="utf-8") as f:
         for r in kept:
             f.write(json.dumps(r, ensure_ascii=False) + "\n")

@@ -6,10 +6,14 @@ local plugin = HOME .. "/.local/lib/hyprglass.so"
 local f = io.open(plugin, "r")
 if f then
     f:close()
-    pcall(hl.plugin.load, plugin)
-    -- only the genie is wanted here: no glass effect on transparent windows
-    pcall(hl.config, { plugin = { hyprglass = { enabled = false } } })
+    local ok, loaded = false, false
+    if hl.plugin and hl.plugin.load then
+        ok, loaded = pcall(hl.plugin.load, plugin)
+    end
+    if ok and loaded ~= false then
+        -- only the genie is wanted here: no glass effect on transparent windows
+        pcall(hl.config, { plugin = { hyprglass = { enabled = false } } })
+        hl.bind("SUPER + M",         hl.dsp.exec_cmd(HOME .. "/.local/bin/macshell-genie min"))
+        hl.bind("SUPER + SHIFT + M", hl.dsp.exec_cmd(HOME .. "/.local/bin/macshell-genie restore"))
+    end
 end
-
-hl.bind("SUPER + M",         hl.dsp.exec_cmd(HOME .. "/.local/bin/macshell-genie min"))
-hl.bind("SUPER + SHIFT + M", hl.dsp.exec_cmd(HOME .. "/.local/bin/macshell-genie restore"))
