@@ -114,7 +114,8 @@ class Sandbox:
         box = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--tmpfs", "/run", "--tmpfs", "/tmp",
                "--tmpfs", "/home", "--bind", str(self.dir), str(self.dir), "--unshare-pid", "--unshare-net",
                "--unshare-ipc", "--die-with-parent", "--chdir", str(self.dir)]
-        return subprocess.run([*box, "sh", "-c", script], env=env, stdin=subprocess.DEVNULL,
+        # check.sh's deptrace shim re-adds LD_PRELOAD on exec; its path is hidden here and ld.so would complain on stderr.
+        return subprocess.run([*box, "env", "-u", "LD_PRELOAD", "sh", "-c", script], env=env, stdin=subprocess.DEVNULL,
                               capture_output=True, text=True, timeout=timeout)
 
     def bar(self, js, pipewire=False, before="", timeout=DEFAULT_TIMEOUT, items=""):
