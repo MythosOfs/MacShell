@@ -21,17 +21,17 @@ function appKey(app) { return String(app || "").trim().toLowerCase(); }
 
 // rows: newest first, each { nid, app, summary, body, time }. Returns the apps in first-seen order with their rows.
 function groups(list) {
-    var byKey = Object.create(null), order = [];
+    var byKey = new Map(), order = [];
     var rows = Array.isArray(list) ? list : [];
     for (var i = 0; i < rows.length; i++) {
         var r = rows[i] || {};
         var key = appKey(r.app);
         if (key === "") continue;
-        if (!byKey[key]) { byKey[key] = { key: key, app: String(r.app || ""), items: [] }; order.push(key); }
-        byKey[key].items.push({ nid: r.nid, summary: String(r.summary || ""), body: String(r.body || ""), time: r.time || 0 });
+        if (!byKey.has(key)) { byKey.set(key, { key: key, app: String(r.app || ""), items: [] }); order.push(key); }
+        byKey.get(key).items.push({ nid: r.nid, summary: String(r.summary || ""), body: String(r.body || ""), time: r.time || 0 });
     }
     var out = [];
-    for (var j = 0; j < order.length; j++) out.push(byKey[order[j]]);
+    for (var j = 0; j < order.length; j++) out.push(byKey.get(order[j]));
     return out;
 }
 
@@ -66,7 +66,7 @@ function allowsBanner(level) { return normalizeLevel(level) === "urgent"; }
 
 // Smart-reply chips: trimmed, de-duplicated, at most MAX_CHIPS short lines.
 function chips(replies, max) {
-    var out = [], seen = Object.create(null);
+    var out = [], seen = new Set();
     var arr = Array.isArray(replies) ? replies : [];
     var cap = max > 0 ? max : MAX_CHIPS;
     for (var i = 0; i < arr.length && out.length < cap; i++) {
@@ -74,8 +74,8 @@ function chips(replies, max) {
         if (s === "") continue;
         if (s.length > 90) s = s.slice(0, 88).replace(LONE_HIGH_SURROGATE, "").replace(CHIP_TRAILING_WORD, "") + "…";
         var low = s.toLowerCase();
-        if (seen[low]) continue;
-        seen[low] = true;
+        if (seen.has(low)) continue;
+        seen.add(low);
         out.push(s);
     }
     return out;

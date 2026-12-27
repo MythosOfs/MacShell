@@ -2,21 +2,21 @@
 
 function groupNotifications(list, expandedMap) {
     if (!Array.isArray(list)) return { visibleIds: {}, extraCounts: {}, appOrder: [] };
-    var byApp = Object.create(null), order = [], i;
+    var byApp = new Map(), order = [], i;
     for (i = 0; i < list.length; i++) {
         var it = list[i];
         if (!it) continue;
         var key = String(it.app || "Notification").trim().toLowerCase() || "notification";
-        if (!byApp[key]) {
-            byApp[key] = [];
+        if (!byApp.has(key)) {
+            byApp.set(key, []);
             order.push(key);
         }
-        byApp[key].push(it);
+        byApp.get(key).push(it);
     }
     var visibleIds = {}, extraCounts = {};
     var exp = expandedMap || {};
     for (i = 0; i < order.length; i++) {
-        var k = order[i], arr = byApp[k];
+        var k = order[i], arr = byApp.get(k);
         var isExp = exp[k] === true;
         if (arr.length === 0) continue;
         visibleIds[arr[0].nid] = true;
