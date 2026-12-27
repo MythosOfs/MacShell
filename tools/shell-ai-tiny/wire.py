@@ -90,15 +90,21 @@ def _split_pairs(body: str) -> list[str]:
             in_str = True
             buf.append(c)
         elif c == ",":
-            parts.append("".join(buf).strip())
+            part = "".join(buf).strip()
+            if not part:
+                raise WireError("empty argument")
+            parts.append(part)
             buf = []
         else:
             buf.append(c)
     if in_str:
         raise WireError("unterminated string")
-    if buf or body.strip():
-        parts.append("".join(buf).strip())
-    return [p for p in parts if p]
+    part = "".join(buf).strip()
+    if part:
+        parts.append(part)
+    elif parts or body.strip():
+        raise WireError("empty argument")
+    return parts
 
 
 def _validate(name: str, args: dict[str, Val]) -> dict:

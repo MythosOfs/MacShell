@@ -17,8 +17,10 @@ fi
 layout=""; variant=""
 lu=$(cat "$STATE/state/last-user" 2>/dev/null)
 # last-user is a file name below: reject anything that is not a plain user name so it cannot traverse paths.
-case "$lu" in ""|*[!A-Za-z0-9_.-]*) lu="";; esac
-for f in "$STATE/users/$lu/kb" "$STATE"/users/*/kb; do
+case "$lu" in ""|.|..|*[!A-Za-z0-9_.-]*) lu="";; esac
+kb_file=""
+[ -n "$lu" ] && kb_file="$STATE/users/$lu/kb"
+for f in "$kb_file" "$STATE"/users/*/kb; do
     [ -f "$f" ] || continue
     layout=$(sed -n 1p "$f"); variant=$(sed -n 2p "$f")
     [ -n "$layout" ] && break

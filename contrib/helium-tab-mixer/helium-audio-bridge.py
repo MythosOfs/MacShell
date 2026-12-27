@@ -325,6 +325,9 @@ class Bridge:
         c.inbuf += data
         while b"\n" in c.inbuf:
             line, c.inbuf = c.inbuf.split(b"\n", 1)
+            if len(line) > MAX_LINE:
+                self._drop(c)
+                return
             self.on_command(c, line)
             if c.sock.fileno() not in self.clients:
                 return

@@ -68,7 +68,7 @@ def _norm_str(s: str) -> str:
 
 def _arg_equal(a, b) -> bool:
     if isinstance(a, bool) or isinstance(b, bool):
-        return a is b or a == b
+        return isinstance(a, bool) and isinstance(b, bool) and a == b
     if isinstance(a, (int, float)) and isinstance(b, (int, float)):
         return abs(float(a) - float(b)) <= 1e-6 + 1e-6 * max(abs(float(a)), abs(float(b)))
     if isinstance(a, str) and isinstance(b, str):

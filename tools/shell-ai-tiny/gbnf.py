@@ -328,6 +328,8 @@ class Grammar:
         cur: set[int] = {pos}
         if lo == 0:
             results.add(pos)
+        if hi == 0:
+            return frozenset(results)
         count = 0
         while True:
             count += 1
