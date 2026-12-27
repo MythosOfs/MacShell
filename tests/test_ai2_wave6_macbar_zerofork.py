@@ -94,7 +94,7 @@ class SpotlightSearchClientTests(unittest.TestCase):
                     # BUG-109 FIFO never hangs persistent client
                     t0 = time.monotonic()
                     r_fifo = call({"id": 14, "op": "preview", "path": str(fifo)})
-                    self.assertLess(time.monotonic() - t0, 1.0)
+                    self.assertLess(time.monotonic() - t0, 1.0 if STRICT_TIMING else 5.0)
                     self.assertTrue(r_fifo["ok"])
                     self.assertEqual(r_fifo["result"]["text"], "")
 

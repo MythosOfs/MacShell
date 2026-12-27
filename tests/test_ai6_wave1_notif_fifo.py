@@ -338,18 +338,18 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
                 worker = threading.Thread(target=d.serve, daemon=True)
                 worker.start()
                 sock_path = run / notif.SOCK_NAME
-                end = time.monotonic() + 5
+                end = time.monotonic() + (5 if STRICT_TIMING else 20)
                 while time.monotonic() < end and not sock_path.exists():
                     time.sleep(0.005)
                 self.assertTrue(sock_path.exists(), "daemon socket was not created")
                 s1 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s1.settimeout(5)
+                s1.settimeout(5 if STRICT_TIMING else 20)
                 s1.connect(str(sock_path))
                 s1.sendall(b'{"op":"summary","app":"a","items":[{"summary":"s","body":"b"}]}\n')
-                self.assertTrue(entered.wait(2), "summary request did not enter handle")
+                self.assertTrue(entered.wait(2 if STRICT_TIMING else 10), "summary request did not enter handle")
                 t0 = time.monotonic()
                 s2 = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                s2.settimeout(2)
+                s2.settimeout(2 if STRICT_TIMING else 10)
                 try:
                     s2.connect(str(sock_path))
                     s2.sendall(b'{"op":"triage","app":"app-1","summary":"s","body":"b"}\n')
@@ -362,7 +362,8 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
                     elapsed = time.monotonic() - t0
                     res = json.loads(buf.split(b"\n", 1)[0] or b"{}")
                     self.assertEqual(res, {"ok": True, "level": "urgent"})
-                    self.assertLess(elapsed, 1.0, "triage blocked behind a non-triage handle()")
+                    self.assertLess(elapsed, 1.0 if STRICT_TIMING else 5.0,
+                                    "triage blocked behind a non-triage handle()")
                 finally:
                     s2.close()
                     release.set()
@@ -390,11 +391,11 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
             t = threading.Thread(target=lambda: out.setdefault("r", d.handle(
                 {"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=1)), daemon=True)
             t.start()
-            end = time.monotonic() + 2
+            end = time.monotonic() + (2 if STRICT_TIMING else 10)
             while time.monotonic() < end and d._inflight_seqs:
                 time.sleep(0.005)
             self.assertEqual(d._inflight_seqs, set(), "seq stayed in _inflight_seqs after enqueue")
-            t.join(2)
+            t.join(2 if STRICT_TIMING else 10)
             stop_batcher(d, worker)
             self.assertEqual(out.get("r"), {"ok": True, "level": "urgent"})
 

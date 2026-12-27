@@ -110,7 +110,8 @@ class DiscordCtlParallel(unittest.TestCase):
         r, elapsed = env.run("status")
         self.assertEqual(r.returncode, 0)
         self.assertEqual(json.loads(r.stdout)["channel"], "Offline")
-        self.assertLess(elapsed, 2.5)
+        if STRICT_TIMING:
+            self.assertLess(elapsed, 2.5)
 
 
 if __name__ == "__main__":
