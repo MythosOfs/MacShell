@@ -32,7 +32,7 @@ Column {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         textFormat: Text.PlainText
-        text: hc.info.t + hc.wd.unitSuffix
+        text: (hc.info.t === null || hc.info.t === undefined || String(hc.info.t).trim() === "" || !isFinite(Number(hc.info.t))) ? "\u2014" : Math.round(Number(hc.info.t)) + hc.wd.unitSuffix
         color: hc.wd.fg
         font.family: Fonts.forWeight(Font.DemiBold, hc.wd.fam)
         font.pixelSize: 15 * hc.wd.s

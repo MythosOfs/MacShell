@@ -18,11 +18,11 @@ Item {
         id: wxRow
         anchors.centerIn: parent
         spacing: 4
-        WeatherIcon { anchors.verticalCenter: parent.verticalCenter; size: 17; kind: wxBtn.wx && wxBtn.wx.wxInfo ? wxBtn.wx.wxInfo.k : "sun" }
+        WeatherIcon { anchors.verticalCenter: parent.verticalCenter; size: 17; kind: wxBtn.wx && wxBtn.wx.wxReady && wxBtn.wx.wxInfo ? wxBtn.wx.wxInfo.k : "cloud" }
         Text {
             anchors.verticalCenter: parent.verticalCenter
             textFormat: Text.PlainText
-            text: wxBtn.wx ? Math.round(wxBtn.wx.wxTemp) + "\u00b0" : ""
+            text: wxBtn.wx ? (wxBtn.wx.wxReady ? Math.round(wxBtn.wx.wxTemp) + "\u00b0" : "\u2014\u00b0") : ""
             color: barBpal.fg
             font.family: barRef.fontForWeight(Font.DemiBold, barBpal.fam); font.pixelSize: 13; font.weight: Font.DemiBold
             font.features: { "tnum": 1 }

@@ -79,24 +79,24 @@ Item {
                                     id: wxNow
                                     x: 2; anchors.verticalCenter: parent.verticalCenter
                                     textFormat: Text.PlainText
-                                    text: wxPop.wx ? Math.round(wxPop.wx.wxTemp) + "\u00b0" : ""
+                                    text: wxPop.wx ? (wxPop.wx.wxReady ? Math.round(wxPop.wx.wxTemp) + "\u00b0" : "\u2014\u00b0") : ""
                                     color: palRef.fg; font.family: barRef.fontForWeight(Font.Light, palRef.fam); font.pixelSize: 38; font.weight: Font.Light
                                     font.features: { "tnum": 1 }
                                 }
                                 Column {
                                     anchors.right: parent.right; anchors.rightMargin: 2; anchors.verticalCenter: parent.verticalCenter
                                     spacing: 2
-                                    WeatherIcon { anchors.right: parent.right; size: 20; kind: wxPop.wx && wxPop.wx.wxInfo ? wxPop.wx.wxInfo.k : "sun" }
+                                    WeatherIcon { anchors.right: parent.right; size: 20; kind: wxPop.wx && wxPop.wx.wxReady && wxPop.wx.wxInfo ? wxPop.wx.wxInfo.k : "cloud" }
                                     Text {
                                         anchors.right: parent.right
                                         textFormat: Text.PlainText
-                                        text: wxPop.wx && wxPop.wx.wxInfo ? I18n.tr(wxPop.wx.wxInfo.t) : ""
+                                        text: wxPop.wx && wxPop.wx.wxReady && wxPop.wx.wxInfo ? I18n.tr(wxPop.wx.wxInfo.t) : ""
                                         color: palRef.fg; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
                                     }
                                     Text {
                                         anchors.right: parent.right
                                         textFormat: Text.PlainText
-                                        text: wxPop.wx ? "H:" + Math.round(wxPop.wx.wxHi) + "\u00b0  L:" + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
+                                        text: wxPop.wx && wxPop.wx.wxReady ? "H:" + Math.round(wxPop.wx.wxHi) + "\u00b0  L:" + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
                                         color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
                                     }
                                 }
