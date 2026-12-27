@@ -102,10 +102,8 @@ class WatchdogIdleTests(unittest.TestCase):
                 self.assertTrue(capture.ungrabbed.wait(timeout=WATCHDOG_FIRE_WAIT_S), "watchdog did not fire for an active grab")
                 self.assertTrue(wd.fired)
                 self.assertTrue(counter.waits and counter.waits[0] is not None)
-                self.assertLessEqual(counter.waits[0], 0.12 + 1e-6, "watchdog slept past its heartbeat limit")
-                if STRICT_TIMING:
-                    self.assertGreater(counter.waits[0], 0.0)
-                    self.assertLessEqual(counter.waits[0], 0.12)
+                self.assertGreater(counter.waits[0], 0.0)
+                self.assertLessEqual(counter.waits[0], 0.12)
             finally:
                 wd.stop()
                 wd.join(timeout=WATCHDOG_JOIN_TIMEOUT_S)
