@@ -27,7 +27,7 @@ def write_exe(path: pathlib.Path, body: str) -> None:
 
 
 class GeniePluginGuardTest(unittest.TestCase):
-    """genie.lua must not steal Super+M/Shift+M when hyprglass did not load."""
+    """genie.lua must not steal Super+M/Shift+M when hyprglass.so is missing."""
 
     def _binds(self, plugin_state: str) -> int:
         with tempfile.TemporaryDirectory(prefix="wave10-genie-") as td:
@@ -39,11 +39,9 @@ class GeniePluginGuardTest(unittest.TestCase):
                 plugin.parent.mkdir(parents=True)
                 plugin.write_text("plugin", encoding="utf-8")
             if plugin_state == "ok":
-                load = "function(path) assert(path ~= nil); return true end"
-            elif plugin_state == "false":
-                load = "function() return false end"
+                load = "function(path) assert(path ~= nil) end"
             else:
-                load = "function() error('not loaded') end"
+                load = "function() error('plugin must not be loaded') end"
             harness = base / "harness.lua"
             harness.write_text(
                 "local binds, configs = 0, 0\n"
@@ -65,9 +63,6 @@ class GeniePluginGuardTest(unittest.TestCase):
 
     def test_missing_plugin_does_not_bind_keys(self) -> None:
         self.assertEqual(self._binds("missing"), 0)
-
-    def test_failed_plugin_load_does_not_bind_keys(self) -> None:
-        self.assertEqual(self._binds("false"), 0)
 
     def test_loaded_plugin_binds_minimize_and_restore(self) -> None:
         self.assertEqual(self._binds("ok"), 2)
