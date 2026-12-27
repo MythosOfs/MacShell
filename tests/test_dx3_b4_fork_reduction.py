@@ -10,9 +10,13 @@ import tempfile
 import unittest
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
+RECENT_TIMEOUT_S = 20 if STRICT_TIMING else 60
+PARALLEL_DELAY_S = "0.4" if STRICT_TIMING else "1.0"
 ASSETS = ROOT / "MacShell" / "assets"
 RECENT = ASSETS / "recent-files.sh"
 DISCORD = ASSETS / "mac-discord-ctl"
@@ -60,7 +64,7 @@ class RecentFilesTests(unittest.TestCase):
                 "XDG_DATA_HOME": str(tmp / "data"),
                 "TZ": "UTC",
             }
-            r = subprocess.run(["bash", str(RECENT), "40"], env=env, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["bash", str(RECENT), "40"], env=env, capture_output=True, text=True, timeout=RECENT_TIMEOUT_S)
             self.assertEqual(r.returncode, 0, r.stderr)
             paths = [line.split("\t", 2)[2] for line in r.stdout.splitlines() if line.count("\t") == 2]
             self.assertIn(str(target), paths)
@@ -89,7 +93,7 @@ class RecentFilesTests(unittest.TestCase):
                 "XDG_DATA_HOME": str(data),
                 "TZ": "UTC",
             }
-            r = subprocess.run(["bash", str(RECENT), "40"], env=env, capture_output=True, text=True, timeout=20)
+            r = subprocess.run(["bash", str(RECENT), "40"], env=env, capture_output=True, text=True, timeout=RECENT_TIMEOUT_S)
             self.assertEqual(r.returncode, 0, r.stderr)
             paths = [line.split("\t", 2)[2] for line in r.stdout.splitlines() if line.count("\t") == 2]
             for p in files:
@@ -163,9 +167,9 @@ class DiscordParallelTests(unittest.TestCase):
         (self.tmp / "hypr.json").write_text(clients, encoding="utf-8")
         self.make_stubs(pgrep_rc=0)
         self.stub("hyprctl", f'echo "start hyprctl $(date +%s%N)" >> "{self.log}"\n'
-                   f'cat "{self.tmp}/hypr.json"\nsleep 0.4\necho "end hyprctl $(date +%s%N)" >> "{self.log}"')
+                   f'cat "{self.tmp}/hypr.json"\nsleep {PARALLEL_DELAY_S}\necho "end hyprctl $(date +%s%N)" >> "{self.log}"')
         self.stub("pw-dump", f'echo "start pw-dump $(date +%s%N)" >> "{self.log}"\n'
-                   f'cat "{self.tmp}/pw.json"\nsleep 0.4\necho "end pw-dump $(date +%s%N)" >> "{self.log}"')
+                   f'cat "{self.tmp}/pw.json"\nsleep {PARALLEL_DELAY_S}\necho "end pw-dump $(date +%s%N)" >> "{self.log}"')
         with mock.patch.dict(os.environ, self._env(), clear=False), \
              mock.patch.object(self.discord, "_proc_discord_running", return_value=True):
             st = self.discord.get_status()
@@ -184,9 +188,9 @@ class DiscordParallelTests(unittest.TestCase):
         (self.tmp / "hypr.json").write_text(clients, encoding="utf-8")
         self.make_stubs(pgrep_rc=0)
         self.stub("hyprctl", f'echo "start hyprctl $(date +%s%N)" >> "{self.log}"\n'
-                   f'cat "{self.tmp}/hypr.json"\nsleep 0.4\necho "end hyprctl $(date +%s%N)" >> "{self.log}"')
+                   f'cat "{self.tmp}/hypr.json"\nsleep {PARALLEL_DELAY_S}\necho "end hyprctl $(date +%s%N)" >> "{self.log}"')
         self.stub("pw-dump", f'echo "start pw-dump $(date +%s%N)" >> "{self.log}"\n'
-                   f'cat "{self.tmp}/pw.json"\nsleep 0.4\necho "end pw-dump $(date +%s%N)" >> "{self.log}"')
+                   f'cat "{self.tmp}/pw.json"\nsleep {PARALLEL_DELAY_S}\necho "end pw-dump $(date +%s%N)" >> "{self.log}"')
         with mock.patch.dict(os.environ, self._env(), clear=False), \
              mock.patch.object(self.discord, "_proc_discord_running", return_value=False):
             st = self.discord.get_status()

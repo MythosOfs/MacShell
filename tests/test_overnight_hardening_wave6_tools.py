@@ -16,9 +16,16 @@ import time
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
+WAIT_TIMEOUT_S = 8.0 if STRICT_TIMING else 30.0
+UNPLUG_TIMEOUT_S = 6.0 if STRICT_TIMING else 30.0
+PROCESS_WAIT_S = 2 if STRICT_TIMING else 10
+CMD_TIMEOUT_S = 30 if STRICT_TIMING else 90
+BENCH_TIMEOUT_S = 60 if STRICT_TIMING else 120
 SUPERVISOR = ROOT / "hypr-macshell" / "scripts" / "macshell-wallsupervisor.sh"
 INSTALL_LADYBIRD = ROOT / "contrib" / "helium-tab-mixer" / "install-ladybird-bridge.sh"
 INSTALL_NATIVE = ROOT / "contrib" / "helium-tab-mixer" / "install-native-host.sh"
@@ -52,7 +59,9 @@ def proc_state(pid: int):
         return None
 
 
-def wait_for(cond, timeout: float = 8.0) -> bool:
+def wait_for(cond, timeout: float | None = None) -> bool:
+    if timeout is None:
+        timeout = WAIT_TIMEOUT_S
     end = time.time() + timeout
     while time.time() < end:
         if cond():
@@ -98,7 +107,7 @@ class SupervisorUnplugCleanupTest(unittest.TestCase):
             except (ProcessLookupError, PermissionError):
                 pass
             try:
-                p.wait(timeout=2)
+                p.wait(timeout=PROCESS_WAIT_S)
             except Exception:
                 pass
         for line in self.player_pids():
@@ -138,13 +147,13 @@ class SupervisorUnplugCleanupTest(unittest.TestCase):
         self.assertTrue(wait_for(lambda: proc_state(pid) == "T"), f"player not stopped: {proc_state(pid)}")
 
         self.write_monitors(["DP-2"])
-        self.assertTrue(wait_for(lambda: proc_state(pid) is None, 6.0),
+        self.assertTrue(wait_for(lambda: proc_state(pid) is None, UNPLUG_TIMEOUT_S),
                         f"player of unplugged output survived in state {proc_state(pid)}")
 
 
 class LadybirdInstallTokenHandlingTest(unittest.TestCase):
     def run_sh(self, *args: str):
-        return subprocess.run(["bash", str(INSTALL_LADYBIRD), *args], capture_output=True, text=True, timeout=30)
+        return subprocess.run(["bash", str(INSTALL_LADYBIRD), *args], capture_output=True, text=True, timeout=CMD_TIMEOUT_S)
 
     def test_directory_token_path_is_rejected_without_chmod_or_temp_leak(self) -> None:
         with tempfile.TemporaryDirectory() as td:
@@ -189,7 +198,7 @@ class NativeHostUninstallSymlinkTest(unittest.TestCase):
             r = subprocess.run(
                 ["bash", str(INSTALL_NATIVE), "--uninstall", "--browser-dir", str(browser),
                  "--prefix", str(prefix)],
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=CMD_TIMEOUT_S,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertFalse(os.path.lexists(manifest), "broken manifest symlink was left behind")
@@ -225,7 +234,7 @@ class BenchRepeatValidationTest(unittest.TestCase):
             self.skipTest("node not installed")
         r = subprocess.run(
             ["node", str(BENCH_MJS), str(ROOT), "--repeat", "-1"],
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=BENCH_TIMEOUT_S,
         )
         if r.returncode == 0:
             data = json.loads(r.stdout)

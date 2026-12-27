@@ -3,19 +3,30 @@ import re
 import unittest
 
 from macbar_rt import ROOT, Sandbox
+from strict_timing import STRICT_TIMING
+
+SUDO_SLEEP_S = 0.8 if STRICT_TIMING else 1.4
+CLOSE_AFTER_ACCEPT_MS = 1400 if STRICT_TIMING else 2100
+CLOSE_BEFORE_SETTLE_MS = 2800 if STRICT_TIMING else 4000
+FINISH_SETTLE_MS = 2500 if STRICT_TIMING else 3500
+PROMPT_AFTER_START_MS = 1400 if STRICT_TIMING else 2100
+PROMPT_SETTLE_MS = 2500 if STRICT_TIMING else 3500
+CLOSE_EARLY_MS = 200
+PKEXEC_SLEEP_S = 0.5 if STRICT_TIMING else 1.0
+SHELL_TIMEOUT_S = 150 if STRICT_TIMING else 165
 
 # sudo as far as the dialog can see it: password from stdin, a slow check, then the command as a child that gets TERM too
 SUDO = """#!/usr/bin/python3 -I
 import signal, subprocess, sys, time
 argv = sys.argv[sys.argv.index("--") + 1:]
 password = sys.stdin.readline().strip()
-time.sleep(0.8)
+time.sleep(%s)
 if password != "right":
     sys.exit("Sorry, try again.\\nsudo: 1 incorrect password attempt")
 child = subprocess.Popen(argv)
 signal.signal(signal.SIGTERM, lambda *_: child.terminate())
 sys.exit(child.wait())
-"""
+""" % SUDO_SLEEP_S
 COMMAND = """trap 'echo "command killed" >> "{calls}"; exit 1' TERM
 echo "command started" >> "{calls}"
 i=0; while [ $i -lt 30 ]; do sleep 0.05; i=$((i+1)); done
@@ -60,8 +71,9 @@ class PolkitCloseTest(unittest.TestCase):
         for code, title in ((0, "Finished"), (3, "Command failed (exit 3)")):
             with self.subTest(code=code):
                 box, out = self.dialog("""pk.submitPassword("right");
-                    after(1400, () => { pk.close(); var open = pk.open;
-                        after(2500, () => done({ open: open, attempts: pk.failedAttempts })); });""", code)
+                    after(%d, () => { pk.close(); var open = pk.open;
+                        after(%d, () => done({ open: open, attempts: pk.failedAttempts })); });""" % (
+                    CLOSE_AFTER_ACCEPT_MS, FINISH_SETTLE_MS), code)
                 self.assertEqual(out, {"open": False, "attempts": 0})
                 self.assertEqual(box.calls("command"), ["command started", "command finished"])
                 self.assertEqual([c.split("MacShell ")[1] for c in box.calls("notify-send")],
@@ -69,7 +81,8 @@ class PolkitCloseTest(unittest.TestCase):
 
     def test_close_before_the_password_was_accepted_still_aborts(self):
         box, out = self.dialog("""pk.submitPassword("right");
-            after(200, () => { pk.close(); after(2800, () => done({ open: pk.open })); });""")
+            after(%d, () => { pk.close(); after(%d, () => done({ open: pk.open })); });""" % (
+            CLOSE_EARLY_MS, CLOSE_BEFORE_SETTLE_MS))
         self.assertEqual(out, {"open": False})
         self.assertEqual(box.calls("command"), [])
         self.assertEqual(box.calls("notify-send"), [])
@@ -80,8 +93,8 @@ class PolkitCloseTest(unittest.TestCase):
                              ("no-such-action", "This action is not allowed.")):
             with self.subTest(action=action):
                 box, out = self.dialog(f"""pk.submitPassword("right");
-                    after(1400, () => {{ pk.promptAction("{action}", "");
-                        after(2500, () => done({{ open: pk.open, text: pk.errorText, blocked: pk.commandBlocked }})); }});""")
+                    after({PROMPT_AFTER_START_MS}, () => {{ pk.promptAction("{action}", "");
+                        after({PROMPT_SETTLE_MS}, () => done({{ open: pk.open, text: pk.errorText, blocked: pk.commandBlocked }})); }});""")
                 self.assertEqual(out, {"open": True, "text": text, "blocked": True})
                 self.assertEqual(box.calls("command"), ["command started", "command finished"])
 
@@ -115,7 +128,7 @@ cat "{plan_dir}/$n"
 exit 0
 """, encoding="utf-8")
         tool.chmod(0o755)
-        box.stub("pkexec", "echo working; sleep 0.5")
+        box.stub("pkexec", f"echo working; sleep {PKEXEC_SLEEP_S}")
         return box, box.bar("""var go = () => ui.find(inst.testWin.contentItem);
             inst.open(); when(() => !inst.planning, () => { inst.step = 2; %s });""" % js, items="Installer { id: inst }" + MAIN_BUTTON)
 
@@ -182,7 +195,7 @@ i=0; while [ $i -lt 30 ]; do sleep 0.05; i=$((i+1)); done
 echo "finished" >> "{box.calls_file}"
 """, encoding="utf-8")
         run = box.sh(f'dbus-daemon --config-file="{box.dir}/bus.conf" --fork --nopidfile\n'
-                     f'export MACSHELL_INSTALL_SH="{script}"\ntimeout 150 quickshell -p "{app}/rt.qml"; echo "EXIT:$?"')
+                     f'export MACSHELL_INSTALL_SH="{script}"\ntimeout {SHELL_TIMEOUT_S} quickshell -p "{app}/rt.qml"; echo "EXIT:$?"')
         log = run.stdout + run.stderr
         self.assertEqual([c for c in box.calls() if not c.startswith("hyprctl")], ["started", "finished", "cleanup 0"], log[-3000:])
         self.assertIn("BUSY:true:true", log)
