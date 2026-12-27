@@ -1478,7 +1478,7 @@ Item {
                                 }
                                 function key(ev) {
                                     var k = ev.key, ret = k === Qt.Key_Return || k === Qt.Key_Enter;
-                                    if (uiCtx.spActionOpen || (ev.modifiers & (ret ? Qt.AltModifier : ~Qt.KeypadModifier))) { uiCtx.spKey(ev); return; }
+                                    if (uiCtx.spActionOpen || (ev.modifiers & (ret ? Qt.AltModifier : (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) { uiCtx.spKey(ev); return; }
                                     // while a query is edited, Left / Right move its cursor; only from the end of the text do they walk the hits
                                     if ((k === Qt.Key_Left || k === Qt.Key_Right) && appsInput.text !== ""
                                         && (appsRep.count === 0 || appsInput.cursorPosition < appsInput.length || appsInput.selectedText !== ""
