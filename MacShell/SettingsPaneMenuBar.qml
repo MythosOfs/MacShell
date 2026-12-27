@@ -485,15 +485,20 @@ Column {
         t: pal
         // running status-notifier apps plus the ones already kept out, so a blocked app that quit can be re-allowed
         readonly property var apps: {
-            var out = [], seen = Object.create(null), v = prefsWindow.omValues(SystemTray.items);
+            var out = [], seen = new Set(), v = prefsWindow.omValues(SystemTray.items);
             for (var i = 0; i < v.length; i++) {
                 var id = String(v[i].id || "");
-                if (id === "" || seen[id]) continue;
-                seen[id] = true;
+                if (id === "" || seen.has(id)) continue;
+                seen.add(id);
                 out.push({ id: id, label: String(v[i].title || v[i].tooltipTitle || id) });
             }
             var b = root.bar ? root.bar.trayBlocked : [];
-            for (var j = 0; j < b.length; j++) if (!seen[b[j]]) { seen[b[j]] = true; out.push({ id: b[j], label: b[j] }); }
+            for (var j = 0; j < b.length; j++) {
+                var bid = String(b[j]);
+                if (seen.has(bid)) continue;
+                seen.add(bid);
+                out.push({ id: b[j], label: b[j] });
+            }
             return out;
         }
         SettingsControls.SRow {

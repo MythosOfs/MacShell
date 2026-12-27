@@ -68,7 +68,7 @@ Column {
                 error = "helper"; detail = ""; switchFailed = false; return;
             }
         }
-        var byId = Object.create(null);
+        var byId = {};
         d.games.forEach(function (g) { byId[g.appid] = g; });
         var same = d.games.length === games.length && games.every(function (g) { return byId[g.appid] !== undefined; });
         info = byId;
