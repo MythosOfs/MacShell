@@ -131,38 +131,70 @@ function event() {
 
 
 class ContentVolumeRequestRetryTest(unittest.TestCase):
-    def test_transient_get_volume_failure_is_retried_on_next_need(self):
+    def test_real_page_hook_flow_applies_retried_volume_after_rejection(self):
         run_node(r"""
 const vm = require("node:vm");
 const fs = require("node:fs");
 const assert = require("node:assert/strict");
 const ROOT = process.argv[1];
-const source = fs.readFileSync(ROOT + "/contrib/helium-tab-mixer/extension/content.js", "utf8");
+const read = p => fs.readFileSync(ROOT + "/" + p, "utf8");
 const tick = () => new Promise(r => setImmediate(r));
-async function settle() { for (let i = 0; i < 30; i++) await tick(); }
+async function settle() { for (let i = 0; i < 40; i++) await tick(); }
 (async () => {
     const document = new EventTarget();
-    const got = [];
-    document.addEventListener("macshell-tabmixer:volume", e => got.push(e.detail));
+    const elements = [];
+    document.querySelectorAll = () => elements;
+    class HTMLMediaElement extends EventTarget {
+        constructor() { super(); this._v = 1; }
+        play() { this.played = true; return Promise.resolve(); }
+    }
+    Object.defineProperty(HTMLMediaElement.prototype, "volume", {
+        configurable: true, enumerable: true,
+        get() { return this._v; },
+        set(v) { if (!(v >= 0 && v <= 1)) throw new RangeError("IndexSizeError"); this._v = v; },
+    });
+    const timers = [];
+    let nextTimer = 1;
+    const fakeSetTimeout = (fn, ms) => { timers.push({ id: nextTimer, fn, ms }); return nextTimer++; };
+    const fakeClearTimeout = id => { const i = timers.findIndex(t => t.id === id); if (i >= 0) timers.splice(i, 1); };
+    const volumeEvents = [];
+    document.addEventListener("macshell-tabmixer:volume", e => volumeEvents.push(e.detail));
     let requests = 0;
-    let failing = true;
+    let rejecting = true;
     const chrome = {
         runtime: {
             onMessage: { addListener() {} },
             sendMessage() {
                 requests++;
-                return failing ? Promise.reject(new Error("background unavailable")) : Promise.resolve(40);
+                return rejecting ? Promise.reject(new Error("background unavailable")) : Promise.resolve(40);
             },
         },
     };
-    vm.runInNewContext(source, { document, chrome, CustomEvent, console });
-    document.dispatchEvent(new CustomEvent("macshell-tabmixer:need"));
+    const win = { document, HTMLMediaElement, CustomEvent, WeakRef, Symbol, Object, Math, Number };
+    win.window = win;
+    vm.runInContext(read("contrib/helium-tab-mixer/extension/page-hook.js"), vm.createContext(win));
+    const iso = vm.createContext({
+        document, chrome, CustomEvent, console,
+        setTimeout: fakeSetTimeout, clearTimeout: fakeClearTimeout,
+    });
+    vm.runInContext(read("contrib/helium-tab-mixer/extension/content.js"), iso);
+    const el = new HTMLMediaElement();
+    elements.push(el);
+    el.play();
     await settle();
-    failing = false;
-    document.dispatchEvent(new CustomEvent("macshell-tabmixer:need"));
+    assert.equal(requests, 1);
+    assert.equal(timers.length, 1, "rejected volume request must schedule a retry");
+    rejecting = false;
+    el.play();
+    el.play();
     await settle();
-    assert.equal(requests, 2, "a failed volume request must not be cached as known");
-    assert.deepEqual(got, [0.4]);
+    assert.equal(requests, 1, "page-hook emits need only once");
+    for (const t of timers.splice(0)) t.fn();
+    await settle();
+    assert.equal(requests, 2, "scheduled retry must request the volume again");
+    assert.equal(el._v, 0.4, "retried volume must reach real page-hook");
+    assert.equal(el.volume, 1);
+    assert.deepEqual(JSON.parse(JSON.stringify(volumeEvents)), [0.4]);
 })().catch(e => { console.error(e); process.exit(1); });
 """, str(ROOT))
 

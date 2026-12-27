@@ -122,6 +122,12 @@ function retry() {
     backoff = Math.min(backoff * 2, 60000);
 }
 
+const PERMANENT_INJECT_ERROR = /(?:chrome|devtools|edge|about|view-source):\/\/|chrome-extension:\/\/|extension gallery|extensions gallery|cannot be scripted|missing host permission/i;
+
+function isPermanentInjectError(e) {
+    return PERMANENT_INJECT_ERROR.test(String((e && e.message) || e));
+}
+
 function ensureInjected(tabId) {
     if (injecting.has(tabId)) return injecting.get(tabId);
     if (injectedTabs.has(tabId)) return Promise.resolve(false);
@@ -132,6 +138,7 @@ function ensureInjected(tabId) {
             injectedTabs.add(tabId);
             return true;
         } catch (e) {
+            if (isPermanentInjectError(e)) injectedTabs.add(tabId);
             /* chrome:// pages, the web store, closed tab */
             return false;
         } finally {
