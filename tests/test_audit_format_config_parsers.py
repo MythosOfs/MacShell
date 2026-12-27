@@ -2,8 +2,11 @@ import importlib.util
 import json
 import os
 import pathlib
+import sys
 import tempfile
 import unittest
+
+sys.dont_write_bytecode = True
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"

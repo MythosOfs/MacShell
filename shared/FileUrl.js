@@ -11,20 +11,17 @@ function fromPath(path) {
     if (!path || typeof path !== "string") return "";
     if (path.indexOf("\u0000") >= 0 || /%00/i.test(path)) return "";
     var isFileUrl = path.indexOf("file://") === 0;
-    var decoded = path;
-    if (decoded.indexOf("%") >= 0) {
-        if (isFileUrl && /%(?![0-9A-Fa-f]{2})/.test(decoded)) return "";
-        while (/%[0-9A-Fa-f]{2}/.test(decoded)) {
-            var next = decoded.replace(/%([0-9A-Fa-f]{2})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); });
-            if (next === decoded) break;
-            decoded = next;
-        }
-    }
+    if (isFileUrl && /%(?![0-9A-Fa-f]{2})/.test(path)) return "";
+    // A raw ? or # ends the path of a URL, in a local path it belongs to the file name. Decoding is only for the
+    // check below; it goes byte by byte because a local name may hold any %XX, not just valid UTF-8.
+    var decoded = isFileUrl ? path.replace(/[?#].*$/, "") : path;
+    while (/%[0-9A-Fa-f]{2}/.test(decoded))
+        decoded = decoded.replace(/%([0-9A-Fa-f]{2})/g, function (_, h) { return String.fromCharCode(parseInt(h, 16)); });
     if (decoded.indexOf("\u0000") >= 0) return "";
-    var check = isFileUrl ? decoded.replace(/[?#].*$/, "") : decoded;
-    var stripped = check.replace(/\/+$/, "").toLowerCase();
-    if (/\.(?:qml|js|mjs|frag|qsb)$/.test(stripped)) return "";
-    if (path.indexOf("file://") === 0) return path;
+    // Code files are refused by their full name and by the name in front of a ? or #.
+    var code = /\.(?:qml|js|mjs|frag|qsb)\/*$/i;
+    if (code.test(decoded) || code.test(decoded.replace(/[?#].*$/, ""))) return "";
+    if (isFileUrl) return path;
     if (path.charAt(0) !== "/") return "";
     return "file://" + encodeURI(path).replace(/#/g, "%23").replace(/\?/g, "%3F");
 }
