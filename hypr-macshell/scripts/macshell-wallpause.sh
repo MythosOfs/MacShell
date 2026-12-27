@@ -23,7 +23,9 @@ fi
 # Without a valid supervisor group nothing is signalled.
 supfile="${XDG_CACHE_HOME:-$HOME/.cache}/macshell/wallsup.pid"
 own_players() {
-    _g=$(cat "$supfile" 2>/dev/null)
+    [ -f "$supfile" ] && [ ! -L "$supfile" ] || return 0
+    _g=""
+    IFS= read -r _g 2>/dev/null < "$supfile"
     case "$_g" in ''|*[!0-9]*|0*) return 0 ;; esac
     if grep -aq 'macshell-wallsupervisor\.sh' "/proc/$_g/cmdline" 2>/dev/null || pgrep -g "$_g" -x mpvpaper >/dev/null 2>&1; then
         pgrep -g "$_g" -x mpvpaper 2>/dev/null
@@ -57,7 +59,14 @@ s.shutdown(socket.SHUT_WR)' "$1" >/dev/null 2>&1
 
 # the marker is written even when the socket does not exist yet, so a supervisor that is about to (re)spawn that
 # output starts paused
-mark() { printf '%s\n' "$v" > "$run/macshell-mpv-$1.paused"; }
+mark() {
+    _m="$run/macshell-mpv-$1.paused"
+    if [ -L "$_m" ] || { [ -e "$_m" ] && [ ! -f "$_m" ]; }; then
+        echo "refusing unsafe pause marker: $_m" >&2
+        return 1
+    fi
+    printf '%s\n' "$v" > "$_m"
+}
 seen=""
 if [ "$1" = all ]; then
     for s in "$run"/macshell-mpv-*.sock "$run"/macshell-mpv-*.paused; do
@@ -67,11 +76,11 @@ if [ "$1" = all ]; then
         seen="$seen $o"
         s="$run/macshell-mpv-$o.sock"
         [ "$gaming" = 1 ] || { [ -S "$s" ] && ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"; }
-        mark "$o"
+        mark "$o" || exit 1
     done
 else
     s="$run/macshell-mpv-$1.sock"
     [ "$gaming" = 1 ] || { [ -S "$s" ] && ipc_send "$s" "$(printf '{"command":["set_property","pause",%s]}' "$v")"; }
-    mark "$1"
+    mark "$1" || exit 1
 fi
 exit 0

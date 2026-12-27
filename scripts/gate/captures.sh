@@ -23,7 +23,15 @@ reap() {
     unset "PIDS[$pid]"
 }
 for spec in "$@"; do
-    IFS=: read -r name mode rev light rt <<< "$spec"
+    IFS=: read -r name mode rev light rt extra <<< "$spec"
+    case "$name" in
+        ''|.|..|*[!A-Za-z0-9_.-]*) echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2 ;;
+    esac
+    case "$mode" in ui|fbo) ;; *) echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2 ;; esac
+    case "$rev" in new|base) ;; *) echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2 ;; esac
+    case "$light" in 0|1) ;; *) echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2 ;; esac
+    case "$rt" in true|false) ;; *) echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2 ;; esac
+    [ -z "$extra" ] || { echo "${0##*/}: invalid capture spec: $spec" >&2; exit 2; }
     while [ "${#PIDS[@]}" -ge "$WIDTH" ]; do reap; done
     src=$ROOT/MacShell; [ "$rev" = new ] || src=$BASE/MacShell
     mkdir -p "$OUT/$name"

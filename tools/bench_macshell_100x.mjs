@@ -6,18 +6,32 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 
 const args = process.argv.slice(2);
-const repIdx = args.indexOf("--repeat");
-const REPEAT = repIdx > 0 ? Number(args[repIdx + 1]) : 1;
-if (!Number.isInteger(REPEAT) || REPEAT < 1) {
-    process.stderr.write("bench_macshell_100x: --repeat needs a positive integer\n");
-    process.exit(2);
-}
+let REPEAT = 1;
 const ROOTS = [];
 for (let i = 0; i < args.length; i++) {
-    if (args[i] === "--repeat") { i++; continue; }
-    if (!args[i].startsWith("--")) ROOTS.push(args[i]);
+    const a = args[i];
+    if (a === "--repeat") {
+        const raw = i + 1 < args.length ? args[++i] : "";
+        REPEAT = /^\d+$/.test(raw) ? Number(raw) : NaN;
+        if (!Number.isSafeInteger(REPEAT) || REPEAT < 1) {
+            process.stderr.write("bench_macshell_100x: --repeat needs a positive integer\n");
+            process.exit(2);
+        }
+    } else if (a === "--") {
+        ROOTS.push(...args.slice(i + 1));
+        break;
+    } else if (a.startsWith("--")) {
+        process.stderr.write(`bench_macshell_100x: unknown option: ${a}\n`);
+        process.exit(2);
+    } else {
+        ROOTS.push(a);
+    }
 }
 if (ROOTS.length === 0) ROOTS.push(".");
+if (ROOTS.length > 2) {
+    process.stderr.write("bench_macshell_100x: expected one or two tree roots\n");
+    process.exit(2);
+}
 
 function build(root) {
     const read = (rel) => readFileSync(join(root, rel), "utf8");

@@ -28,11 +28,35 @@ except ImportError:                      # numpy is not a MacShell dependency: s
     raise SystemExit(3)
 
 SR = 48000
-_argv = [a for a in sys.argv[1:] if not a.startswith("-")]
-FORCE = "--force" in sys.argv[1:]
+_args = sys.argv[1:]
+FORCE = False
+_out_arg = None
+_i = 0
+while _i < len(_args):
+    a = _args[_i]
+    if a == "--force":
+        FORCE = True
+    elif a == "--":
+        _i += 1
+        while _i < len(_args):
+            if _out_arg is not None:
+                sys.stderr.write("macshell-make-sounds: too many output directories\n")
+                raise SystemExit(2)
+            _out_arg = _args[_i]
+            _i += 1
+        break
+    elif a.startswith("-"):
+        sys.stderr.write(f"macshell-make-sounds: unknown option: {a}\n")
+        raise SystemExit(2)
+    else:
+        if _out_arg is not None:
+            sys.stderr.write("macshell-make-sounds: too many output directories\n")
+            raise SystemExit(2)
+        _out_arg = a
+    _i += 1
 # install.sh passes its target folder and honours XDG_DATA_HOME: never write to a hardcoded path (BUG-214)
 _data_home = os.environ.get("XDG_DATA_HOME") or os.path.expanduser("~/.local/share")
-OUT = os.path.expanduser(_argv[0]) if _argv else os.path.join(_data_home, "sounds", "macshell")
+OUT = os.path.expanduser(_out_arg) if _out_arg is not None else os.path.join(_data_home, "sounds", "macshell")
 rng = np.random.default_rng(7)
 
 

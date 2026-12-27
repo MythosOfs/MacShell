@@ -38,11 +38,16 @@ def load_corpus(paths: list[str]) -> str:
     for path in paths:
         if path.endswith(".jsonl"):
             with open(path, encoding="utf-8") as f:
-                for line in f:
+                for lineno, line in enumerate(f, 1):
                     line = line.strip()
                     if not line:
                         continue
-                    obj = json.loads(line)
+                    try:
+                        obj = json.loads(line)
+                    except ValueError as e:
+                        raise ValueError(f"{path}:{lineno}: invalid JSON: {e}") from e
+                    if not isinstance(obj, dict):
+                        raise ValueError(f"{path}:{lineno}: expected a JSON object")
                     for key in ("text", "input", "output", "target"):
                         if isinstance(obj.get(key), str):
                             chunks.append(obj[key])
@@ -207,7 +212,12 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--out", required=True, help="output directory for the pruned tokenizer")
     args = ap.parse_args(argv[1:])
 
-    text = load_corpus(args.corpus)
+    if args.vocab_size < 1:
+        ap.error("--vocab-size must be a positive integer")
+    try:
+        text = load_corpus(args.corpus)
+    except (OSError, ValueError) as e:
+        ap.error(str(e))
     if not text.strip():
         raise SystemExit("empty corpus")
 
