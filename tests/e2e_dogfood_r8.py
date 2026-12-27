@@ -147,8 +147,8 @@ def r4_tray_menu(ctx, sc, mode):
                 a = np.asarray(ctx.grab((left + x0, top + 7 + 26 * row + 4, x1 - x0, 18)).convert("L"), dtype=np.int16)
                 return int((np.abs(a - np.median(a)) > 30).sum())
             if kind == "plain":
-                # the text starts 10 px from the edge; the stray symbol started at 8 px and lay on the first letters
-                gap = [ink(i, 5, 10) for i in range(2)]
+                # the text starts 20 px from the edge; the stray symbol started at 18 px and lay on the first letters
+                gap = [ink(i, 13, 20) for i in range(2)]
                 sc.check(f"no symbol lies on the text of rows without an icon ({mode})", gap == [0, 0], gap)
             else:
                 lead = [ink(i, 14, 34) for i in range(4)]
