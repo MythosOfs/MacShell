@@ -87,7 +87,7 @@ Item {
 
         WallCrop {
             anchors.fill: parent
-            wall: root.wallVideo !== "" && !root.texDropped ? root.sharedWall : null
+            wall: root.wallVideo !== "" ? root.sharedWall : null
             sourceRect: Qt.rect(0, 0, width, height)
             textureSize: bsrc.textureSize
         }
