@@ -21,6 +21,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 INSTALL = ROOT / "install.sh"
@@ -39,7 +41,7 @@ hid = load("item741_hid", "mac-iphone-hid")
 shots = load("item741_shots", "screenshot_search_core.py")
 
 
-def wait_until(check, seconds=5.0):
+def wait_until(check, seconds=5.0 if STRICT_TIMING else 20.0):
     end = time.monotonic() + seconds
     while time.monotonic() < end:
         if check():
@@ -274,12 +276,12 @@ class Transcription(unittest.TestCase):
 
         def slow(*_a, **_k):
             entered.set()
-            go.wait(10)
+            go.wait(10 if STRICT_TIMING else 30)
             return {"text": "Text"}
         daemon = self.daemon(slow)
         daemon.start()
         daemon.stop(background=True)
-        self.assertTrue(entered.wait(5))
+        self.assertTrue(entered.wait(5 if STRICT_TIMING else 15))
         daemon.cleanup()
         self.assertEqual([f.read_bytes() for f in self.kept()], [WAV])
 

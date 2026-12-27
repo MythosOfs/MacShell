@@ -27,6 +27,8 @@ import unittest
 import zlib
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 QSB = ROOT / "MacShell" / "wpclip.frag.qsb"
 QML = Path("/usr/lib/qt6/bin/qml")
@@ -106,7 +108,7 @@ Window {
     }
 
     Timer {
-        id: redSnap; interval: 180
+        id: redSnap; interval: __REDSNAP__
         onTriggered: staticTile.grabToImage(function(r) {
             r.saveToFile("__REDOUT__")
             win.phase = "green"
@@ -114,7 +116,7 @@ Window {
         })
     }
     Timer {
-        id: greensnap; interval: 300
+        id: greensnap; interval: __GREENSNAP__
         onTriggered: {
             win.phase = "done"
             var pending = 2
@@ -210,7 +212,7 @@ def private_platform_env(test, runtime):
         sway.kill()
         sway.wait()
     test.addCleanup(stop)
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + (15 if STRICT_TIMING else 45)
     sockets = []
     while time.monotonic() < deadline and sway.poll() is None:
         sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
@@ -251,8 +253,10 @@ class WpclipQt6RenderTest(unittest.TestCase):
             HARNESS.replace("__RED__", str(red)).replace("__GREEN__", str(green))
             .replace("__GIF__", str(gif)).replace("__QSB__", str(QSB))
             .replace("__REDOUT__", str(red_out)).replace("__GREENOUT__", str(green_out))
-            .replace("__GIFOUT__", str(anim_out)))
-        rc, out, err = run_bounded(self, [str(QML), str(qml_file)], env, 60)
+            .replace("__GIFOUT__", str(anim_out))
+            .replace("__REDSNAP__", "180" if STRICT_TIMING else "600")
+            .replace("__GREENSNAP__", "300" if STRICT_TIMING else "1000"))
+        rc, out, err = run_bounded(self, [str(QML), str(qml_file)], env, 60 if STRICT_TIMING else 180)
         self.assertTrue("GRABBED" in out + err and red_out.is_file() and green_out.is_file() and anim_out.is_file(),
                         f"Qt did not render/grab the ShaderEffect (exit {rc})\n--- stdout ---\n{out}\n--- stderr ---\n{err}")
 

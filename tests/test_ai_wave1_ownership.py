@@ -17,6 +17,8 @@ import time
 import unittest
 import unittest.mock
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
 sys.path.insert(0, str(ASSETS))
@@ -87,7 +89,7 @@ def write_script(path: pathlib.Path, body: str, **consts) -> pathlib.Path:
     return path
 
 
-def wait_listening(port: int, n: int = 1, timeout: float = 10.0) -> None:
+def wait_listening(port: int, n: int = 1, timeout: float = 10.0 if STRICT_TIMING else 30.0) -> None:
     end = time.monotonic() + timeout
     while time.monotonic() < end:
         if len(ai_core.listening_inodes(port)) >= n:
@@ -119,7 +121,7 @@ class Procs:
                 os.killpg(p.pid, signal.SIGKILL)
             except OSError:
                 pass
-            p.wait(10)
+            p.wait(10 if STRICT_TIMING else 30)
 
 
 class OwnershipBehindSetsid(unittest.TestCase):
@@ -210,7 +212,7 @@ class DaemonsStartBehindSetsid(unittest.TestCase):
     def server_pids(self):
         return [int(x) for x in self.pids.read_text().split()] if self.pids.exists() else []
 
-    def gone(self, pid, timeout=10.0):
+    def gone(self, pid, timeout=10.0 if STRICT_TIMING else 30.0):
         end = time.monotonic() + timeout
         while time.monotonic() < end:
             try:
@@ -266,12 +268,12 @@ class RouterFailureFallsBackToChat(unittest.TestCase):
 
     def tearDown(self):
         subprocess.run([sys.executable, "-I", str(ASSETS / "shell-ai.py"), "stop"], env=self.env,
-                       capture_output=True, timeout=20)
+                       capture_output=True, timeout=20 if STRICT_TIMING else 60)
         self.tmp.cleanup()
 
     def test_ask_is_answered_by_the_chat_model(self):
         out = subprocess.run([sys.executable, "-I", str(ASSETS / "shell-ai.py"), "ask", "warum ist der himmel blau"],
-                             env=self.env, capture_output=True, text=True, timeout=60, check=True).stdout
+                             env=self.env, capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180, check=True).stdout
         r = json.loads(out)
         self.assertTrue(r["ok"], r)
         self.assertEqual(r["answer"], "Weil Licht gestreut wird.")

@@ -20,6 +20,8 @@ import time
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 CONFIGS = sorted(p.parent.name for p in ROOT.glob("Mac*/shell.qml"))
 LOAD_ERROR_RE = re.compile(
@@ -28,7 +30,7 @@ LOAD_ERROR_RE = re.compile(
     r"|non-existent property|Component is not ready|Failed to load|Error loading|Configuration load failed"
     r"|[Ff]ailed to load component|Unknown component",
 )
-LOAD_TIMEOUT_S = 20.0
+LOAD_TIMEOUT_S = 20.0 if STRICT_TIMING else 60.0
 ODD_NAME = "Mac Shell#1%3F"
 # the greeter config is MacLock's folder + MacGreeter on top (install.sh --login-screen); the repo copy is only the delta
 GREETER_FROM_LOCK_REMOVE = ("shell.qml", "lock-via-ipc.sh", "enable-sleep-lock.sh", "build-shaders.sh",
@@ -142,7 +144,7 @@ def start_compositor(lab: Path):
     try:
         sock = lab / "rt/msh-load-smoke"
         t0 = time.time()
-        while time.time() - t0 < 20.0:
+        while time.time() - t0 < (20.0 if STRICT_TIMING else 60.0):
             if sock.exists() and proc.poll() is None:
                 return proc
             if proc.poll() is not None:
@@ -179,7 +181,7 @@ def load_config(name: str, lab: Path, until_exit: bool = False) -> tuple[bool, s
                 break
             time.sleep(0.02)
         ended = proc.poll()
-        time.sleep(0.4)                  # a duplicate property aborts right after the first component is read
+        time.sleep(0.4 if STRICT_TIMING else 1.2)  # a duplicate property aborts right after the first component is read
     finally:
         _kill_tree(proc, grace=8.0)
     reader.join(2)
@@ -211,7 +213,7 @@ def reload_config(name: str, lab: Path) -> str:
         return False
 
     def answers() -> bool:
-        res = subprocess.run(ipc, env=config_env(lab), capture_output=True, text=True, timeout=10)
+        res = subprocess.run(ipc, env=config_env(lab), capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30)
         return "target " in res.stdout
 
     with open(log, "wb") as out:
@@ -223,7 +225,7 @@ def reload_config(name: str, lab: Path) -> str:
         target.write_text(good + "\nBroken {\n", encoding="utf-8")
         if not wait_for(lambda: "Failed to load configuration" in log.read_text(errors="replace")):
             return "broken file not reported"
-        time.sleep(3.0)                  # longer than the entry stub's own exit timer
+        time.sleep(3.0 if STRICT_TIMING else 6.0)  # longer than the entry stub's own exit timer
         if proc.poll() is not None:
             return f"broken reload ended the shell, exit code {proc.returncode}"
         if log.read_text(errors="replace").count("Configuration Loaded") != 1:

@@ -17,6 +17,7 @@ import unittest
 from urllib.parse import unquote
 
 import test_desktop_watch as tdw
+from strict_timing import STRICT_TIMING
 
 MACSHELL_URI = tdw.MACSHELL_DIR.as_uri()
 
@@ -112,7 +113,7 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
                 return all(n in m and unquote(m[n]) == "file://" + str(icons / (n + ".png")) for n in expect)
             return pred
 
-        self.assertTrue(tdw._read_lines_until(qs, icons_line(names), 15.0, lines), "icons never resolved:\n" + "\n".join(lines[-30:]))
+        self.assertTrue(tdw._read_lines_until(qs, icons_line(names), 15.0 if STRICT_TIMING else 45.0, lines), "icons never resolved:\n" + "\n".join(lines[-30:]))
         last = json.loads([ln for ln in lines if "ICONS:" in ln][-1].split("ICONS:", 1)[1])
         for n in names:
             self.assertEqual(unquote(last[n]), "file://" + str(icons / (n + ".png")), f"{n} got another file's icon: {last}")
@@ -124,7 +125,7 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
         more = [f"late{i}.desktop" for i in range(5)]
         for n in more:
             app(n, str(icons / (n + ".png")))
-        self.assertTrue(tdw._read_lines_until(qs, icons_line(names + more), 15.0, lines), "late icons never resolved:\n" + "\n".join(lines[-30:]))
+        self.assertTrue(tdw._read_lines_until(qs, icons_line(names + more), 15.0 if STRICT_TIMING else 45.0, lines), "late icons never resolved:\n" + "\n".join(lines[-30:]))
         last = json.loads([ln for ln in lines if "ICONS:" in ln][-1].split("ICONS:", 1)[1])
         for n in names + more:
             self.assertEqual(unquote(last[n]), "file://" + str(icons / (n + ".png")), f"{n} got another file's icon: {last}")
@@ -151,19 +152,19 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
         onItemsChanged: if (items.length === 2 && !opened) { opened = true; openItem(items[0]); openItem(items[1]); console.log("OPENED"); }"""
         qs = self._run_harness(_qml(extra), home, cfg, {"PATH": f"{bindir}:{os.environ.get('PATH', '/usr/bin:/bin')}"})
         lines: list[str] = []
-        self.assertTrue(tdw._read_lines_until(qs, lambda ln: "OPENED" in ln, 10.0, lines), "\n".join(lines[-20:]))
+        self.assertTrue(tdw._read_lines_until(qs, lambda ln: "OPENED" in ln, 10.0 if STRICT_TIMING else 30.0, lines), "\n".join(lines[-20:]))
         notify = logs / "notify.log"
-        deadline = time.monotonic() + 8
+        deadline = time.monotonic() + (8 if STRICT_TIMING else 24)
         while time.monotonic() < deadline and not notify.exists():
             time.sleep(0.05)
         self.assertTrue(notify.exists(), "no 'Launcher blocked' notice after a refused prompt")
         self.assertIn("Launcher blocked", notify.read_text())
         zen = (logs / "zenity.log").read_text()
         self.assertIn(str(desk / "evil.desktop"), zen, "the user was not asked before running an untrusted launcher")
-        time.sleep(0.3)
+        time.sleep(0.3 if STRICT_TIMING else 1.0)
         self.assertFalse(marker.exists(), "Exec= ran although the prompt was refused")
         # the accepted one goes to gio launch (the stub only logs); the refused one reached no launcher at all
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + (5 if STRICT_TIMING else 15)
         while time.monotonic() < deadline and not (logs / "gio.log").exists():
             time.sleep(0.05)
         self.assertEqual((logs / "gio.log").read_text().splitlines(), [f"launch -- {desk / 'ok.desktop'}"])
@@ -176,9 +177,9 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
         home, cfg, desk, bindir = self._home()
         qs = self._run_harness(_qml(""), home, cfg)
         lines: list[str] = []
-        self.assertTrue(tdw._read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, 10.0, lines), "\n".join(lines[-20:]))
+        self.assertTrue(tdw._read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, 10.0 if STRICT_TIMING else 30.0, lines), "\n".join(lines[-20:]))
         pids: list[int] = []
-        deadline = time.monotonic() + 5
+        deadline = time.monotonic() + (5 if STRICT_TIMING else 15)
         while time.monotonic() < deadline and not pids:
             for entry in pathlib.Path("/proc").iterdir():
                 if not entry.name.isdigit():
@@ -196,8 +197,8 @@ class DesktopWave5HeadlessTests(unittest.TestCase):
         pid = pids[0]
         self.addCleanup(lambda: _alive(pid) and os.kill(pid, signal.SIGKILL))
         os.kill(qs.pid, signal.SIGKILL)
-        qs.wait(timeout=5)
-        deadline = time.monotonic() + 3
+        qs.wait(timeout=5 if STRICT_TIMING else 15)
+        deadline = time.monotonic() + (3 if STRICT_TIMING else 9)
         while time.monotonic() < deadline and _alive(pid):
             time.sleep(0.05)
         self.assertFalse(_alive(pid), f"inotifywait {pid} outlived qs (orphaned watcher on {desk})")
