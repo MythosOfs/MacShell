@@ -106,12 +106,11 @@ class DiscordCtlParallel(unittest.TestCase):
         self.assertNotIn("Z", zombies)
 
     def test_timeout_resilience(self):
-        env = Env(self._td.name, delay=3)
+        env = Env(self._td.name, delay=10)
         r, elapsed = env.run("status")
         self.assertEqual(r.returncode, 0)
         self.assertEqual(json.loads(r.stdout)["channel"], "Offline")
-        if STRICT_TIMING:
-            self.assertLess(elapsed, 2.5)
+        self.assertLess(elapsed, 2.5 if STRICT_TIMING else 8.0)
 
 
 if __name__ == "__main__":
