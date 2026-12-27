@@ -48,8 +48,12 @@ def load_prompts(path: str) -> list[dict]:
         for line in f:
             line = line.strip()
             if line:
-                obj = json.loads(line)
-                if "prompt" in obj and "target" in obj:
+                try:
+                    obj = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(obj, dict) and isinstance(obj.get("prompt"), str)
+                        and isinstance(obj.get("target"), str)):
                     prompts.append(obj)
     return prompts
 
@@ -140,8 +144,12 @@ def main(argv: list[str]) -> int:
                 line = line.strip()
                 if not line:
                     continue
-                o = json.loads(line)
-                if "input" in o and "output" in o and grammar.accepts(o["output"]):
+                try:
+                    o = json.loads(line)
+                except ValueError:
+                    continue
+                if (isinstance(o, dict) and isinstance(o.get("input"), str)
+                        and isinstance(o.get("output"), str) and grammar.accepts(o["output"])):
                     key = (o["output"], o["input"].casefold())
                     if key not in seen:
                         seen.add(key)

@@ -189,6 +189,8 @@ def main():
     ap.add_argument("--repeat", type=int, default=3, help="best-of N for each microbenchmark")
     ap.add_argument("--live", action="store_true", help="also sample a running qs -c MacShell via /proc")
     args = ap.parse_args()
+    if args.repeat < 1:
+        ap.error("--repeat must be at least 1")
 
     if args.compare:
         tmp = tempfile.mkdtemp(prefix="macshell-bench-")

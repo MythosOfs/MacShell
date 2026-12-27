@@ -226,7 +226,7 @@ forget_video() (
 )
 
 case "$1" in
-    --stop) forget_video; exit 0 ;;
+    --stop) forget_video || exit 1; exit 0 ;;
     --prepare) f="$2"; [ -f "$f" ] && is_video "$f" && { f=$(abs_path "$f"); preview_for "$f"; frame_for "$f" >/dev/null; a=$(anim_for "$f"); glass_for "$a" >/dev/null; }; exit 0 ;;
     --restore)
         [ -f "$state" ] || exit 0
@@ -261,7 +261,7 @@ if is_video "$f"; then
         [ "$(cat "$state" 2>/dev/null)" = "$f" ] && [ -s "$g" ] && printf '%s\n' "$g" > "$HOME/.config/macshell/wallpaper-video-glass"
     ) >/dev/null 2>&1 </dev/null &
 else
-    forget_video
+    forget_video || exit 1
     awww_ready && awww img "$f" --transition-type grow --transition-duration 0.9 >/dev/null 2>&1
     printf '%s\n' "$f"
 fi

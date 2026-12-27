@@ -97,8 +97,12 @@ def load_rows(paths: list[str]) -> list[dict]:
             for line in f:
                 line = line.strip()
                 if line:
-                    o = json.loads(line)
-                    if "input" in o and "output" in o:
+                    try:
+                        o = json.loads(line)
+                    except ValueError:
+                        continue
+                    if (isinstance(o, dict) and isinstance(o.get("input"), str)
+                            and isinstance(o.get("output"), str)):
                         rows.append(o)
     return rows
 

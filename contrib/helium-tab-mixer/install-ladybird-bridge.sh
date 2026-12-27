@@ -47,6 +47,10 @@ fi
 prefix=$(realpath -m -- "$prefix")
 config_dir=$(realpath -m -- "$config_dir")
 systemd_dir=$(realpath -m -- "$systemd_dir")
+if [ -n "$token_file" ] && [ -L "$token_file" ]; then
+    echo "token file is a symlink: $token_file" >&2
+    exit 2
+fi
 if [ -z "$token_file" ]; then
     token_file="$config_dir/token"
 else
@@ -68,7 +72,7 @@ if [ "$uninstall" = 1 ]; then
         "$ext_dir/ladybird-config.js" \
         "$unit_path"
     do
-        [ -e "$f" ] && run rm -- "$f"
+        if [ -e "$f" ] || [ -L "$f" ]; then run rm -- "$f"; fi
     done
     [ -d "$ext_dir" ] && run rmdir --ignore-fail-on-non-empty -- "$ext_dir"
     echo "uninstalled (token at $token_file kept; remove manually if desired)"
@@ -84,7 +88,11 @@ cleanup_tmp() {
     [ -z "$tmp_unit" ] || rm -f -- "$tmp_unit"
 }
 trap cleanup_tmp EXIT
-if [ -e "$token_file" ] || [ -L "$token_file" ]; then
+if [ -L "$token_file" ]; then
+    echo "token file is a symlink: $token_file" >&2
+    exit 2
+fi
+if [ -e "$token_file" ]; then
     [ -f "$token_file" ] || { echo "token file is not a regular file: $token_file" >&2; exit 2; }
 fi
 

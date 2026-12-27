@@ -3,6 +3,9 @@ import glob
 import os
 import sys
 
+if len(sys.argv) != 2 or not sys.argv[1].isascii() or not sys.argv[1].isdigit() or int(sys.argv[1]) <= 0:
+    print("usage: mem.py PID", file=sys.stderr)
+    sys.exit(2)
 root = int(sys.argv[1])
 UNIT = {"B": 1 / 1048576, "KiB": 1 / 1024, "MiB": 1, "GiB": 1024}
 
