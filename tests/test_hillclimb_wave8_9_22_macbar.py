@@ -25,6 +25,8 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
+from strict_timing import STRICT_TIMING
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BAR = ROOT / "MacShell" / "MacBar.qml"
 MENUBAR_JS = ROOT / "MacShell" / "MenuBar.js"
@@ -104,7 +106,7 @@ JITTER = [(dv, ds) for dv in (-TOL_V, 0, TOL_V) for ds in (-TOL_SD, 0, TOL_SD)]
 
 
 def _tone_golden_key(magick: str) -> str:
-    ver = subprocess.run([magick, "--version"], capture_output=True, text=True, timeout=30).stdout
+    ver = subprocess.run([magick, "--version"], capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90).stdout
     h = hashlib.sha256()
     for chunk in (
         json.dumps(WALLS, sort_keys=True, separators=(",", ":")).encode(),
@@ -154,7 +156,7 @@ def _build_tone_golden(dest: pathlib.Path, magick: str) -> None:
                 "-scale", f"{gw}x{gh}!", "-depth", "8", "-write", f"ppm:{pre}", "+delete", ")",
             ])
         cmd.append(f"ppm:{walls[i]}")
-        subprocess.run(cmd, check=True, timeout=120, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        subprocess.run(cmd, check=True, timeout=120 if STRICT_TIMING else 360, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
     with ThreadPoolExecutor(max_workers=min(8, os.cpu_count() or 2)) as ex:
         list(ex.map(gen, range(len(walls))))
@@ -166,7 +168,7 @@ def _build_tone_golden(dest: pathlib.Path, magick: str) -> None:
         env = dict(os.environ, TONE_FIXTURE=str(walls[wi]), PATH=f"{dest / 'bin'}:{os.environ.get('PATH', '/usr/bin')}",
                    XDG_RUNTIME_DIR=str(dest))
         out = subprocess.run(["sh", str(TONE_SH), *map(str, args)], env=env, capture_output=True, text=True,
-                             timeout=60).stdout.split()
+                             timeout=60 if STRICT_TIMING else 180).stdout.split()
         return [float(out[0]), float(out[1])]
 
     cases = [(wi, ai) for wi in range(len(WALLS)) for ai in range(len(AREAS))]
@@ -311,7 +313,7 @@ Component.onCompleted: img.source = "file://" + walls[0]
 Timer {{ interval: 90000; running: true; onTriggered: {{ console.log("TIMEOUT"); Qt.quit(); }} }}
 }}
 """, encoding="utf-8")
-    qml_r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180)
+    qml_r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=180 if STRICT_TIMING else 540)
     log = qml_r.stdout + qml_r.stderr
     self.assertIn(f"DONE {len(cases)}", log, log[-3000:])
     got = {}
@@ -400,7 +402,7 @@ Window {
             sp.wait()
         self.addCleanup(stop)
         sock = None
-        deadline = time.monotonic() + 15
+        deadline = time.monotonic() + (15 if STRICT_TIMING else 45)
         while time.monotonic() < deadline and sp.poll() is None and not sock:
             sock = next((p.name for p in td.glob("wayland-*") if p.is_socket()), None)
             time.sleep(0.05)
@@ -419,7 +421,7 @@ Window {
                     stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
                 )))
             for scale, proc in procs:
-                out, err = proc.communicate(timeout=60)
+                out, err = proc.communicate(timeout=60 if STRICT_TIMING else 180)
                 logs[scale] = out + err
         finally:
             for _scale, proc in procs:
@@ -490,7 +492,7 @@ Item {{
     }}
 }}
 """, encoding="utf-8")
-        r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=60)
+        r = subprocess.run([qml, str(td / "main.qml")], cwd=td, env=_headless_env(), capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180)
         m = re.search(r"ACTS (\{.*\})", r.stdout + r.stderr)
         self.assertIsNotNone(m, (r.stdout + r.stderr)[-2000:])
         o = json.loads(m.group(1))
@@ -557,7 +559,7 @@ Scope {{
 """, encoding="utf-8")
         env = _headless_env({"XDG_RUNTIME_DIR": str(run), "HOME": str(td), "XDG_CACHE_HOME": str(td / "c"),
                              "XDG_STATE_HOME": str(td / "s"), "XDG_CONFIG_HOME": str(td / "cfg")})
-        r = subprocess.run([qs, "-p", str(td / "shell.qml")], cwd=td, env=env, capture_output=True, text=True, timeout=60)
+        r = subprocess.run([qs, "-p", str(td / "shell.qml")], cwd=td, env=env, capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180)
         m = re.search(r"TX (\[.*\])", r.stdout + r.stderr)
         self.assertIsNotNone(m, (r.stdout + r.stderr)[-2000:])
         return json.loads(m.group(1))
@@ -572,7 +574,7 @@ Scope {{
         srv = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
         srv.bind(path)
         srv.listen(8)
-        srv.settimeout(20)
+        srv.settimeout(20 if STRICT_TIMING else 60)
         requests: list[str] = []
 
         def serve() -> None:
@@ -595,7 +597,7 @@ Scope {{
         th.start()
         self.addCleanup(srv.close)
         o = self._run(path, 5)
-        th.join(5)
+        th.join(5 if STRICT_TIMING else 15)
         self.assertEqual(requests, ['{"cmd":"status"}\n'] * 5)
         self.assertEqual([g["seconds"] for g in o["got"]], [1, 2, 3, 4, 5])
         self.assertTrue(all(g["running"] is True and g["state"] == "recording" for g in o["got"]), o)

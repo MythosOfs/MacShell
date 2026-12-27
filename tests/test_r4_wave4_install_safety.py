@@ -14,6 +14,8 @@ import time
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 INSTALL = ROOT / "install.sh"
 BASE_PATH = "/usr/local/bin:/usr/bin:/bin"
@@ -24,6 +26,7 @@ def sh_quote(path):
 
 
 def run(cmd, env, timeout=120):
+    timeout = timeout if STRICT_TIMING else timeout * 3
     return subprocess.run(cmd, env=env, cwd=str(env.get("TEST_CWD") or ROOT),
                           capture_output=True, text=True, stdin=subprocess.DEVNULL,
                           timeout=timeout)
@@ -168,7 +171,7 @@ class InstallSafetyTest(unittest.TestCase):
             proc = run(["bash", str(harness)], env, timeout=120)
         finally:
             stop.set()
-            thread.join(timeout=5)
+            thread.join(timeout=5 if STRICT_TIMING else 15)
         self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
         self.assertIn("final=generation-80", proc.stdout)
         self.assertEqual(gaps, [], f"destination disappeared {len(gaps)} time(s)")

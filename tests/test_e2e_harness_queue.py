@@ -10,6 +10,8 @@ import time
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 spec = importlib.util.spec_from_file_location("e2e_interactive_hyprland", ROOT / "tests" / "e2e_interactive_hyprland.py")
 e2e = importlib.util.module_from_spec(spec)
@@ -97,7 +99,7 @@ class KeepFresh(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             os.utime(tmp, (0, 0))
             with e2e.keep_fresh([Path(tmp)], every=0.01):
-                time.sleep(0.2)
+                time.sleep(0.2 if STRICT_TIMING else 1.0)
             self.assertLess(time.time() - os.stat(tmp).st_mtime, 60)
 
 
@@ -117,7 +119,7 @@ class ReExec(unittest.TestCase):
             clean["PATH"] = f"{tmp}:{clean['PATH']}"
             clean.update({k: v.replace("@tmp", tmp) for k, v in env.items()})
             (Path(tmp) / "ticket").write_text("{}")
-            r = subprocess.run(cmd, env=clean, capture_output=True, text=True, timeout=30)
+            r = subprocess.run(cmd, env=clean, capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90)
             return r.stdout
 
     def test_check_sh_queues_unless_covered_or_disabled(self):

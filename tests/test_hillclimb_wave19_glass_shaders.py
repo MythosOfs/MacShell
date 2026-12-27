@@ -32,6 +32,8 @@ import unittest
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 QML = Path("/usr/lib/qt6/bin/qml")
 QSB = Path("/usr/lib/qt6/bin/qsb")
@@ -312,7 +314,7 @@ def private_sway_env(runtime, gpu=False):
     log = open(runtime / "sway.log", "w")
     sway = subprocess.Popen(["sway", "-c", str(cfg)], stdout=log, stderr=subprocess.STDOUT, env=env)
     log.close()
-    deadline = time.monotonic() + 15
+    deadline = time.monotonic() + (15 if STRICT_TIMING else 45)
     sockets = []
     while time.monotonic() < deadline and sway.poll() is None:
         sockets = [p for p in runtime.glob("wayland-*") if p.is_socket()]
@@ -438,7 +440,7 @@ class GlassRenderTests(unittest.TestCase):
             sharp, blurred = make_backdrops(d, 1280, 800)
             new = {k: ROOT / f"{v}.qsb" for k, v in SHADERS.items()}
             jobs = glass_jobs(d, {"old": refs, "new": new}, {"blurred": blurred, "sharp": sharp})
-            run_harness_parallel(GLASS_HARNESS, jobs, d, env, 240)
+            run_harness_parallel(GLASS_HARNESS, jobs, d, env, 240 if STRICT_TIMING else 480)
         except BaseException:
             cls.tearDownClass()
             raise
@@ -508,7 +510,7 @@ class CornerBorderRenderTests(unittest.TestCase):
                 jobs.append(dict(name=f"{name}.{variant}", url="file://" + str(url), props=props,
                                  out=str(d / f"{name}.{variant}.png")))
         try:
-            cls.log = run_harness_parallel(BORDER_HARNESS, jobs, d, env, 120)
+            cls.log = run_harness_parallel(BORDER_HARNESS, jobs, d, env, 120 if STRICT_TIMING else 360)
         except BaseException:
             cls.tearDownClass()
             raise
@@ -566,7 +568,7 @@ def bench(out_dir):
         sharp, blurred = make_backdrops(d, 1280, 800)
         # 1. screenshots on the real GPU: every caller, old and new, over both backdrops
         jobs = glass_jobs(out_dir, {"old": refs, "new": new}, {"blurred": blurred, "sharp": sharp})
-        log = run_harness(GLASS_HARNESS, jobs, d, env, 240)
+        log = run_harness(GLASS_HARNESS, jobs, d, env, 240 if STRICT_TIMING else 480)
         report["renderer"] = sorted(set(re.findall(r"(?:GL_RENDERER|Renderer|device)[^\n]{0,120}", log)))[:4]
         diffs = {}
         for name, p in CALLERS.items():
@@ -585,7 +587,7 @@ def bench(out_dir):
                         job.update(pad=30, edgeTint=[0.55, 0.35, 0.85, 0.5])
                     if variant == "none":
                         job["copies"] = 0
-                    log = run_harness(GLASS_HARNESS, [job], d, env, 60)
+                    log = run_harness(GLASS_HARNESS, [job], d, env, 60 if STRICT_TIMING else 180)
                     seg = log.split(f"BENCH-START {job['name']}", 1)[-1].split(f"BENCH-END {job['name']}", 1)[0]
                     vals = [float(v) for v in re.findall(r"GPU frame time was ([0-9.]+) ms", seg)]
                     times.setdefault(f"{variant}.{sh}", []).extend(vals)

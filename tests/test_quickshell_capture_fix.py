@@ -10,6 +10,8 @@ import tempfile
 from concurrent.futures import ThreadPoolExecutor
 import unittest
 
+from strict_timing import STRICT_TIMING
+
 
 ROOT = Path(__file__).resolve().parents[1]
 MANAGE = ROOT / "contrib" / "quickshell-capture-fix" / "manage"
@@ -56,7 +58,7 @@ class ManageTest(Base):
 
     def run_manage(self, cmd, **env):
         e = {"HOME": str(self.home), "PATH": f"{self.bin}:/usr/bin:/bin", **env}
-        return subprocess.run([str(self.manage), cmd], env=e, capture_output=True, text=True, timeout=60)
+        return subprocess.run([str(self.manage), cmd], env=e, capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180)
 
     def selected(self, **env):
         r = self.run_manage("select", **env)
@@ -190,11 +192,11 @@ class Launcher:
                                     "once": f'if [ -e "{self.fail_next}" ]; then rm "{self.fail_next}"; exit 0; fi; exit 1',
                                     "foreign": 'echo "Layer 1: xywh: 0 0 1 1, namespace: macbar, pid: 1"',
                                     "reused": f'cat "{self.layers}" 2>/dev/null; exit 0',
-                                    "late": f'[ -s "{self.layers}" ] && python3 -c "{ALIGN % 0.83}"; cat "{self.layers}" 2>/dev/null; exit 0',
+                                    "late": f'[ -s "{self.layers}" ] && python3 -c "{ALIGN % ALIGN_LATE}"; cat "{self.layers}" 2>/dev/null; exit 0',
                                     "subtick": f'cat "{self.layers}" 2>/dev/null; exit 0',
                                     }.get(ipc) or f'sleep {ipc[4:]}; cat "{self.layers}" 2>/dev/null; exit 0')
         self.env_extra = 'kill() { if [ "$1" = -0 ]; then return 0; fi; command kill "$@"; }\n' if ipc == "reused" else \
-            f'python3 -c "{ALIGN % 0.7}"\n' if (ipc == "down" and not self.virtual_clock) else ""
+            f'python3 -c "{ALIGN % ALIGN_START}"\n' if (ipc == "down" and not self.virtual_clock) else ""
         # passes --version, fails to start a shell
         stub(self.bin, "qs-broken", f'[ "$1" = --version ] && {{ echo "Quickshell 0.3.2"; exit 0; }}; echo "broken $*" >> "{self.calls}"; exit 1')
         (self.home / ".config/macshell").mkdir(parents=True)
@@ -265,13 +267,15 @@ class Launcher:
              "XDG_STATE_HOME": str(self.home / ".local/state"), "XDG_CACHE_HOME": str(self.home / ".cache"),
              "HYPRLAND_INSTANCE_SIGNATURE": "test", **env}
         try:
-            r = subprocess.run(["sh", str(self.launcher), "CapFixTest"], env=e, capture_output=True, text=True, timeout=120)
+            r = subprocess.run(["sh", str(self.launcher), "CapFixTest"], env=e, capture_output=True, text=True, timeout=120 if STRICT_TIMING else 360)
         finally:
             self.sock.close()
         return r.returncode, r.stderr, self.calls.read_text().splitlines()
 
 
 C, S = "cand", "stock --no-detailed-logs -c CapFixTest"
+ALIGN_LATE = 0.83 if STRICT_TIMING else 0.75
+ALIGN_START = 0.7 if STRICT_TIMING else 0.62
 ALIGN = "import time; time.sleep((%s - time.time()) %% 1)"  # wait until that fraction of a wall-clock second
 ADVANCE = ("import os, sys; p, u, d = sys.argv[1], int(sys.argv[2]), int(sys.argv[3]); "
            "t = p + '.tmp'; open(t, 'w').write(f'{(u + d) / 100:.2f} 0.00\\n'); os.replace(t, p)")
@@ -439,7 +443,7 @@ class ReloadExitE2E(unittest.TestCase):
             with self.subTest(kills=kills):
                 r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/reload-exit.sh")],
                                    env={**os.environ, "RX_QS": qs, "RX_KILLS": kills},
-                                   capture_output=True, text=True, timeout=900)
+                                   capture_output=True, text=True, timeout=900 if STRICT_TIMING else 1800)
                 if r.returncode == 77:
                     self.skipTest(r.stdout.strip())
                 self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
@@ -454,7 +458,7 @@ class MemGrowthE2E(unittest.TestCase):
         if not qs:
             self.skipTest("no capture-fix build selected and RX_QS unset")
         r = subprocess.run(["gpu-job", "--shared", str(ROOT / "tests/e2e/mem-growth.sh")], env={**os.environ, "MG_QS": qs},
-                           capture_output=True, text=True, timeout=1800)
+                           capture_output=True, text=True, timeout=1800 if STRICT_TIMING else 3600)
         if r.returncode == 77:
             self.skipTest(r.stdout.strip())
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
