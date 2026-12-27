@@ -12,7 +12,20 @@ import "shared/Fonts.js" as Fonts
                                                        ? uiRef.menuSubStack[uiRef.menuSubStack.length - 1].items
                                                        : uiRef.menuModel
                     readonly property bool showingHelpSearch: uiRef.pop === "help" && uiRef.helpQuery.trim() !== ""
-                    width: uiRef.pop === "help" ? 292 : 260
+                    // as wide as the longest label needs (like macOS), within sensible limits
+                    FontMetrics { id: menuFm; font.family: Fonts.forWeight(Font.Normal, "Open Runde"); font.pixelSize: 13 }
+                    FontMetrics { id: menuScFm; font.family: Fonts.forWeight(Font.Normal, "Open Runde"); font.pixelSize: 12 }
+                    readonly property real labelW: {
+                        var w = 0, items = activeItems || [];
+                        for (var i = 0; i < items.length; i++) {
+                            var m = items[i];
+                            if (!m || m.kind === "sep") continue;
+                            var tail = Array.isArray(m.children) && m.children.length > 0 ? 18 : (m.shortcut ? menuScFm.advanceWidth(m.shortcut) + 12 : 0);
+                            w = Math.max(w, menuFm.advanceWidth(I18n.tr(m.label)) + tail);
+                        }
+                        return Math.ceil(w) + (uiRef.menuLead ? 28 : 12) + 12 + 2;
+                    }
+                    width: Math.max(uiRef.pop === "help" ? 292 : 260, Math.min(420, labelW + 12))
                     height: Math.min(menuCol.height + 14, Math.max(40, barRef.popRoom - 16))
                     // the Help search box lives in this file, so the dropdown focuses it itself when Help opens
                     function focusHelpSearch() {
@@ -20,10 +33,30 @@ import "shared/Fonts.js" as Fonts
                     }
                     Timer { id: helpFocusT; interval: 40; onTriggered: menuPop.focusHelpSearch() }
                     Component.onCompleted: if (uiRef && uiRef.pop === "help") Qt.callLater(focusHelpSearch)
+                    // Help search: the highlighted result; Up/Down and the pointer move it, Return runs it
+                    property int hitIdx: 0
+                    function hitStep(d) {
+                        var n = uiRef.helpSearchHits.length;
+                        if (n === 0) return;
+                        hitIdx = (Math.min(hitIdx, n - 1) + d + n) % n;
+                        ensureVisible(hitRep.itemAt(hitIdx));
+                    }
+                    function runHit(idx) {
+                        var hit = uiRef.helpSearchHits[idx];
+                        if (!hit) return;
+                        var run = hit.item ? hit.item.run : null;
+                        uiRef.pop = "";
+                        if (run) run();
+                    }
+                    // the focused search box gets Return first: without a query it belongs to the highlighted menu row
+                    function helpReturn() {
+                        if (showingHelpSearch) runHit(Math.min(hitIdx, uiRef.helpSearchHits.length - 1));
+                        else uiRef.menuActivate();
+                    }
                     function ensureKbVisible() {
-                        var idx = uiRef ? uiRef.menuKbIdx : -1;
-                        if (idx < 0 || idx >= menuRep.count) return;
-                        var item = menuRep.itemAt(idx);
+                        ensureVisible(menuRep.itemAt(uiRef ? uiRef.menuKbIdx : -1));
+                    }
+                    function ensureVisible(item) {
                         if (!item) return;
                         var top = menuCol.mapFromItem(item, 0, 0).y;
                         var bot = top + item.height;
@@ -38,6 +71,7 @@ import "shared/Fonts.js" as Fonts
                         function onMenuKbIdxChanged() { menuPop.ensureKbVisible(); }
                         function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; if (uiRef.pop === "help") helpFocusT.restart(); }
                         function onMenuSubStackChanged() { menuFlick.contentY = 0; }
+                        function onHelpQueryChanged() { menuPop.hitIdx = 0; menuFlick.contentY = 0; }
                     }
                     x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 6, uiRef.menuDropX - 4))
                     y: barRef.barH + 3
@@ -121,13 +155,10 @@ import "shared/Fonts.js" as Fonts
                                     text: uiRef.helpQuery
                                     onTextEdited: uiRef.helpQuery = text
                                     Keys.onEscapePressed: { if (uiRef.helpQuery !== "") uiRef.helpQuery = ""; else uiRef.pop = ""; }
-                                    Keys.onReturnPressed: {
-                                        if (uiRef.helpSearchHits.length > 0) {
-                                            var hit = uiRef.helpSearchHits[0].item;
-                                            uiRef.pop = "";
-                                            if (hit && hit.run) hit.run();
-                                        }
-                                    }
+                                    Keys.onReturnPressed: menuPop.helpReturn()
+                                    Keys.onEnterPressed: menuPop.helpReturn()
+                                    Keys.onUpPressed: ev => { if (menuPop.showingHelpSearch) menuPop.hitStep(-1); else ev.accepted = false; }
+                                    Keys.onDownPressed: ev => { if (menuPop.showingHelpSearch) menuPop.hitStep(1); else ev.accepted = false; }
                                 }
                                 Text {
                                     visible: uiRef.helpQuery === ""
@@ -143,11 +174,13 @@ import "shared/Fonts.js" as Fonts
 
                         // Search results when typing in Help menu
                         Repeater {
+                            id: hitRep
                             model: menuPop.showingHelpSearch ? uiRef.helpSearchHits : []
                             delegate: Item {
                                 id: hHit
                                 required property var modelData
-                                readonly property bool hot: hma.containsMouse
+                                required property int index
+                                readonly property bool hot: menuPop.hitIdx === index
                                 width: menuCol.width
                                 height: 34
                                 Rectangle {
@@ -188,13 +221,9 @@ import "shared/Fonts.js" as Fonts
                                     font.pixelSize: 11
                                 }
                                 MouseArea {
-                                    id: hma
                                     anchors.fill: parent; hoverEnabled: true
-                                    onClicked: {
-                                        var run = hHit.modelData.item ? hHit.modelData.item.run : null;
-                                        uiRef.pop = "";
-                                        if (run) run();
-                                    }
+                                    onPositionChanged: menuPop.hitIdx = hHit.index      // only on real movement, so the arrows keep control
+                                    onClicked: menuPop.runHit(hHit.index)
                                 }
                             }
                         }

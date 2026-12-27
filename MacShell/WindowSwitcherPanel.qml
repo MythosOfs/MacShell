@@ -16,7 +16,12 @@ import "shared"
                     readonly property real pad: 14
                     readonly property real cellH: Math.round(cw * 0.8)
                     readonly property real padY: 9
-                    width: n * cw + 2 * pad
+                    // one or two windows are narrower than most titles: widen for the longest title, the icons stay centred
+                    FontMetrics { id: swTitleFm; font: swNameM.font }
+                    function title(w) { return w ? (w.win && w.win.title || w.name) : ""; }
+                    readonly property real titleW: barRef.swWindows.reduce((m, w) => Math.max(m, swTitleFm.advanceWidth(swPanel.title(w))), 0)
+                    width: Math.max(n * cw + 2 * pad, Math.min(420, swRootRef.width - 160, Math.ceil(titleW) + 24))
+                    readonly property real lead: (width - n * cw) / 2
                     height: padY + cellH + 25
                     x: Math.round((swRootRef.width - width) / 2)
                     y: Math.round(swRootRef.height * 0.42 - height / 2)
@@ -76,7 +81,7 @@ import "shared"
                     // selection highlight (slides between apps)
                     Rectangle {
                         visible: swPanel.n > 0
-                        x: swPanel.pad + barRef.swIndex * swPanel.cw
+                        x: swPanel.lead + barRef.swIndex * swPanel.cw
                         y: swPanel.padY
                         width: swPanel.cw; height: swPanel.cellH
                         radius: 17
@@ -91,7 +96,7 @@ import "shared"
                             id: swCell
                             required property int index
                             required property var modelData
-                            x: swPanel.pad + index * swPanel.cw
+                            x: swPanel.lead + index * swPanel.cw
                             y: swPanel.padY
                             width: swPanel.cw; height: swPanel.cellH
                             Image {
@@ -120,7 +125,7 @@ import "shared"
                         id: swNameBox
                         visible: swPanel.n > 0
                         width: swPanel.width - 20; height: swName.implicitHeight
-                        readonly property real cx: swPanel.pad + barRef.swIndex * swPanel.cw + swPanel.cw / 2
+                        readonly property real cx: swPanel.lead + barRef.swIndex * swPanel.cw + swPanel.cw / 2
                         readonly property real tw: Math.min(swNameM.advanceWidth, width)
                         // keep the whole name inside the panel
                         readonly property real cxc: Math.max(10 + tw / 2, Math.min(swPanel.width - 10 - tw / 2, cx))
@@ -130,10 +135,7 @@ import "shared"
                         MorphText {
                             id: swName
                             width: parent.width
-                            text: {
-                                var selected = barRef.swWindows[barRef.swIndex];
-                                return selected ? (selected.win && selected.win.title || selected.name) : "";
-                            }
+                            text: swPanel.title(barRef.swWindows[barRef.swIndex])
                             color: swPanel.style === "opaque" ? (barRef.effDark ? "white" : "#1D1D1F") : palRef.fg
                             font.family: barRef.fontForWeight(Font.Medium, palRef.fam); font.pixelSize: 13; font.weight: Font.Medium
                             horizontalAlignment: Text.AlignHCenter
