@@ -3613,6 +3613,18 @@ def steady(ctx: Ctx, region, hold: float = 0.3, timeout: float = 8.0, nudge=None
     return img
 
 
+def toasts_settled(ctx: Ctx, base, region, nudge=None):
+    """The region once every toast rests: a sliding card is cut off at the right edge, also when a busy host stalls it there."""
+    def resting():
+        img = ctx.grab(region)
+        if nudge:
+            nudge(img)
+        bb = diff_bbox(base, img, offset=region[:2])
+        return bool(bb) and bb[2] < region[0] + region[2] - 1
+    ctx.wait(resting, 8.0, 0.05)
+    return steady(ctx, region, nudge=nudge)
+
+
 def s13_notifications_priority(ctx: Ctx, sc: Scenario):
     """S13: Sequential urgencies (low/normal/critical), deterministic cap 4, hover pauses auto-dismiss, click action log (§2.7)."""
     ctx.focus(WIN["A"][0])
@@ -3636,7 +3648,7 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
         subprocess.run(["notify-send", "-u", urg, "-t", "30000", "-a", app, title, body],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         ch, clat = ctx.wait_change(TOAST_BOX, prev_img, 2.0, 200)
-        cur = steady(ctx, TOAST_BOX)        # the cards slide for 770 ms
+        cur = toasts_settled(ctx, base, TOAST_BOX)        # the cards slide for 770 ms
         bb = diff_bbox(base, cur, offset=(TOAST_BOX[0], TOAST_BOX[1]))
         h = (bb[3] - bb[1]) if bb else 0
         heights.append({"idx": idx, "urgency": urg, "changed": bool(ch), "change_ms": clat, "stack_h": h, "bbox": bb})
@@ -3668,7 +3680,7 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
         if at:
             ctx.inp.move(*at)
 
-    bb, at = card_middle(steady(ctx, TOAST_CARD_BOX, nudge=follow))
+    bb, at = card_middle(toasts_settled(ctx, card_base, TOAST_CARD_BOX, nudge=follow))
     sc.info["hover_toast_bbox"] = bb
     if shown and bb:
         hx, hy = at
@@ -3693,7 +3705,7 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     act_shown, _ = ctx.wait_change(TOAST_CARD_BOX, card_base, 2.5, 500)
-    act_bb = diff_bbox(card_base, steady(ctx, TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+    act_bb = diff_bbox(card_base, toasts_settled(ctx, card_base, TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
     sc.info["action_toast_bbox"] = act_bb
     sc.shot("notif-action", TOAST_CARD_BOX)
     action_out = ""
