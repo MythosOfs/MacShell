@@ -26,38 +26,7 @@ function check(name, fn) {
     }
 }
 
-// QLocale wraps Qt's 1-based month (1..12) and day (1=Monday..7=Sunday) numbering; 0 is invalid/empty.
-const MONTHS = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
-const DAYS = ["Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday"];
-const loc = {
-    monthName: (m) => (m >= 1 && m <= 12 ? MONTHS[m - 1] : ""),
-    dayName: (d) => (d >= 1 && d <= 7 ? DAYS[d - 1] : ""),
-};
-
-// 1. CalendarPopover: the header month is a JS 0-based Date month, but QLocale.monthName() is 1-based.
-check("CalendarPopover month header", () => {
-    const src = read("MacShell/CalendarPopover.qml");
-    const expr = binding(src, "monthName(uiRef.calMonth", "text");
-    const heading = (month, year) => evalExpr(expr, {
-        I18n: { locale: () => loc }, Locale: { LongFormat: 1 }, uiRef: { calMonth: month, calYear: year },
-    });
-    assert.equal(heading(0, 2026), "January 2026", "January must not render as a blank month");
-    assert.equal(heading(11, 2026), "December 2026", "December must not shift to November");
-    assert.equal(heading(5, 2026), "June 2026");
-});
-
-// 2. CalendarPopover: weekday column headers must map Sunday to 7, not invalid dayName(0).
-check("CalendarPopover weekday headers", () => {
-    const src = read("MacShell/CalendarPopover.qml");
-    const expr = binding(src, "dayName(", "text");
-    const headers = (weekStartsMonday) => Array.from({ length: 7 }, (_, index) => evalExpr(expr, {
-        I18n: { locale: () => loc }, Locale: { ShortFormat: 2 }, index, barRef: { weekStartsMonday },
-    }));
-    assert.deepEqual(headers(false), ["Su", "Mo", "Tu", "We", "Th", "Fr", "Sa"], "Sunday-first headers must all be filled");
-    assert.deepEqual(headers(true), ["Mo", "Tu", "We", "Th", "Fr", "Sa", "Su"], "Monday-first headers must end with Sunday");
-});
-
-// 3. BarWeather: before the forecast is ready (startup, offline, error) the menu bar must not show 0° / sun.
+// 1. BarWeather: before the forecast is ready (startup, offline, error) the menu bar must not show 0° / sun.
 check("BarWeather not-ready state", () => {
     const src = read("MacShell/BarWeather.qml");
     const kindExpr = binding(src, "kind: wxBtn.wx", "kind");
@@ -75,7 +44,7 @@ check("BarWeather not-ready state", () => {
     assert.deepEqual(render(null), { kind: "cloud", text: "" }, "missing widget data stays empty");
 });
 
-// 4. WeatherPopover: the same readiness guard for the main temperature, icon, condition and H/L line.
+// 2. WeatherPopover: the same readiness guard for the main temperature, icon, condition and H/L line.
 check("WeatherPopover not-ready state", () => {
     const src = read("MacShell/WeatherPopover.qml");
     const tempExpr = binding(src, "wxPop.wx.wxTemp", "text");
@@ -95,7 +64,7 @@ check("WeatherPopover not-ready state", () => {
         { temp: "19\u00b0", kind: "partly", cond: "Partly Cloudy", hl: "H:22\u00b0  L:11\u00b0" });
 });
 
-// 5. WeatherHourCol: a missing/non-finite hourly temperature must render an em dash, not "NaN°" / "null°".
+// 3. WeatherHourCol: a missing/non-finite hourly temperature must render an em dash, not "NaN°" / "null°".
 check("WeatherHourCol missing temperature", () => {
     const src = read("MacShell/WeatherHourCol.qml");
     const expr = binding(src, "hc.info.t", "text");

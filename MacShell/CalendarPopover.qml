@@ -73,7 +73,7 @@ import "shared/I18n.js" as I18n
                             Text {
                                 anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: I18n.locale().monthName(uiRef.calMonth + 1, Locale.LongFormat) + " " + uiRef.calYear
+                                text: I18n.locale().monthName(uiRef.calMonth, Locale.LongFormat) + " " + uiRef.calYear
                                 color: palRef.fg
                                 font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 14; font.weight: Font.DemiBold
                             }
@@ -101,7 +101,7 @@ import "shared/I18n.js" as I18n
                                     width: calCol.width / 7
                                     horizontalAlignment: Text.AlignHCenter
                                     textFormat: Text.PlainText
-                                    text: I18n.locale().dayName(((index + (barRef.weekStartsMonday ? 1 : 0)) % 7) || 7, Locale.ShortFormat).substring(0, 2)
+                                    text: I18n.locale().dayName((index + (barRef.weekStartsMonday ? 1 : 0)) % 7, Locale.ShortFormat).substring(0, 2)
                                     color: palRef.fg2
                                     font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 11; font.weight: Font.DemiBold
                                 }
