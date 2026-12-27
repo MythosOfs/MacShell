@@ -49,6 +49,7 @@ import "shared/I18n.js" as I18n
                         dark: barRef.effDark
                         tint: barRef.menuBorderColor
                     }
+                    MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
                     Column {
                         id: calCol
                         x: 16; y: 14

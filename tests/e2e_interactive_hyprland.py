@@ -3597,6 +3597,22 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
              len(pause_warns) == 0, f"count={len(pause_warns)} sample={pause_warns[:2]}")
 
 
+def steady(ctx: Ctx, region, hold: float = 0.3, timeout: float = 8.0, nudge=None):
+    """The region once it stayed the same for `hold` seconds (the last grab after `timeout`). An eased animation creeps at its
+    end, so two equal grabs in a row are not enough. nudge(img) runs before every grab, e.g. to keep a hover alive."""
+    t0 = since = now()
+    img = ctx.grab(region)
+    while now() - since < hold and now() - t0 < timeout:
+        if nudge:
+            nudge(img)
+        time.sleep(0.05)
+        cur = ctx.grab(region)
+        if ctx.diff(img, cur, 8) != 0:
+            since = now()
+        img = cur
+    return img
+
+
 def s13_notifications_priority(ctx: Ctx, sc: Scenario):
     """S13: Sequential urgencies (low/normal/critical), deterministic cap 4, hover pauses auto-dismiss, click action log (§2.7)."""
     ctx.focus(WIN["A"][0])
@@ -3617,11 +3633,10 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
     heights = []
     prev_img = base
     for idx, (urg, app, title, body) in enumerate(seq, 1):
-        subprocess.run(["notify-send", "-u", urg, "-t", "7000", "-a", app, title, body],
+        subprocess.run(["notify-send", "-u", urg, "-t", "30000", "-a", app, title, body],
                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
         ch, clat = ctx.wait_change(TOAST_BOX, prev_img, 2.0, 200)
-        time.sleep(0.25)
-        cur = ctx.grab(TOAST_BOX)
+        cur = steady(ctx, TOAST_BOX)        # the cards slide for 770 ms
         bb = diff_bbox(base, cur, offset=(TOAST_BOX[0], TOAST_BOX[1]))
         h = (bb[3] - bb[1]) if bb else 0
         heights.append({"idx": idx, "urgency": urg, "changed": bool(ch), "change_ms": clat, "stack_h": h, "bbox": bb})
@@ -3643,11 +3658,20 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
     subprocess.run(["notify-send", "-u", "normal", "-t", "2200", "-a", "E2E Hover", "Hover Hold", "Stays while hovered"],
                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5)
     shown, _ = ctx.wait_change(TOAST_CARD_BOX, card_base, 2.0, 500)
-    time.sleep(0.65)        # allow 770 ms slide-in animation to bring the card under the pointer
-    bb = diff_bbox(card_base, ctx.grab(TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+
+    def card_middle(img):
+        b = diff_bbox(card_base, img, offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+        return b, b and (max(SW - 350, (b[0] + b[2]) // 2), (b[1] + b[3]) // 2)
+
+    def follow(img):        # the card slides in for 770 ms of its 2200 ms: the pointer rests on it from the start
+        at = card_middle(img)[1]
+        if at:
+            ctx.inp.move(*at)
+
+    bb, at = card_middle(steady(ctx, TOAST_CARD_BOX, nudge=follow))
     sc.info["hover_toast_bbox"] = bb
     if shown and bb:
-        hx, hy = max(SW - 350, (bb[0] + bb[2]) // 2), (bb[1] + bb[3]) // 2
+        hx, hy = at
         ctx.inp.move(hx, hy)
         time.sleep(2.8)     # longer than the 2200 ms expire timeout
         still_visible = ctx.diff(card_base, ctx.grab(TOAST_CARD_BOX)) > 1000
@@ -3669,8 +3693,7 @@ def s13_notifications_priority(ctx: Ctx, sc: Scenario):
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
     )
     act_shown, _ = ctx.wait_change(TOAST_CARD_BOX, card_base, 2.5, 500)
-    time.sleep(0.85)        # wait for 770 ms slide-in animation to settle before clicking action button
-    act_bb = diff_bbox(card_base, ctx.grab(TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
+    act_bb = diff_bbox(card_base, steady(ctx, TOAST_CARD_BOX), offset=(TOAST_CARD_BOX[0], TOAST_CARD_BOX[1]))
     sc.info["action_toast_bbox"] = act_bb
     sc.shot("notif-action", TOAST_CARD_BOX)
     action_out = ""
@@ -3783,6 +3806,21 @@ def s14_gamemode_fullscreen(ctx: Ctx, sc: Scenario):
 ZOOM_LABEL = (-123, -57, 54, 24)     # x from the middle, y from the bottom of the window, size
 
 
+def dock_tucked(ctx: Ctx, sc: Scenario, app: str):
+    """Waits until the smart-hide Dock has left the tiled window: its surface shrinks to 4 px once it has slid out."""
+    ok, ms = ctx.wait(lambda: (ctx.layer("macdock") or {"h": SH})["h"] < 20, 10.0, 0.05)
+    sc.info[f"{app}_dock_tucked_ms"] = ms
+    sc.check(f"the Dock makes room for the tiled {app} window", bool(ok), ctx.layer("macdock"))
+
+
+def app_themed(ctx: Ctx, dark: bool, x: int, y: int, w: int, h: int):
+    """Waits until the window at x, y shows the theme that was just written: its left edge turns dark or light."""
+    import numpy as np
+    edge = (x + 10, y + h // 2, 40, 40)
+    ctx.wait(lambda: (np.median(np.asarray(ctx.grab(edge))) < 128) == dark, 6.0, 0.05)
+    steady(ctx, edge)
+
+
 def preview_zoom_label(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
     """The zoom level in the floating bar follows every way to zoom, in dark and light, and stays readable
     (WCAG 4.5:1) on the glass."""
@@ -3795,11 +3833,19 @@ def preview_zoom_label(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
         c = np.asarray(ctx.grab(spot), dtype=np.float64) / 255
         return np.where(c <= 0.03928, c / 12.92, ((c + 0.055) / 1.055) ** 2.4) @ (0.2126, 0.7152, 0.0722)
 
-    def label(key):
-        ctx.inp.move(x + w // 2 + 1, y + h // 2)            # the bar shows while the pointer moves
-        ctx.inp.key(key)
+    def wiggle(_=None):                                     # the bar shows while the pointer moves
+        ctx.inp.move(x + w // 2 + 1, y + h // 2)
         ctx.inp.move(x + w // 2, y + h // 2)
-        time.sleep(0.8)                                     # the zoom glides to its level
+
+    def label(key, old=None):
+        """The label after the key; old: the label before, when the key has to change it."""
+        def arrived():
+            wiggle()
+            new = text(lum())
+            return new.sum() >= 10 and (old is None or int((new != text(old)).sum()) >= 10)
+        ctx.inp.key(key)
+        ctx.wait(arrived, 4.0, 0.05)
+        steady(ctx, spot, nudge=wiggle)                     # the zoom glides to its level
         return lum()
 
     def text(a):            # pixels that belong to the digits
@@ -3812,15 +3858,17 @@ def preview_zoom_label(ctx: Ctx, sc: Scenario, x: int, y: int, w: int, h: int):
     try:
         for mode in ("dark", "light"):
             settings.write_text(json.dumps(dict(json.loads(orig), darkMode=mode == "dark")) + "\n")
-            time.sleep(1.0)
-            seen = {name: label(key) for name, key in (("Fit", "0"), ("200 %", "2"), ("250 %", "plus"))}
+            app_themed(ctx, mode == "dark", x, y, w, h)
+            seen, last = {}, None
+            for name, key in (("Fit", "0"), ("200 %", "2"), ("250 %", "plus")):
+                last = seen[name] = label(key, last)
             sc.shot(f"mac-preview-zoom-{mode}", (x, y, w, h))
             names = list(seen)
             same = [(a, b) for i, a in enumerate(names) for b in names[i + 1:] if int((text(seen[a]) != text(seen[b])).sum()) < 10]
             sc.check(f"mac-preview shows every zoom level in the bar ({mode})", not same, same)
             low = {n: round(contrast(v), 1) for n, v in seen.items() if contrast(v) < 4.5}
             sc.check(f"mac-preview zoom label has a contrast of 4.5:1 or more ({mode})", not low, low)
-            off = int((text(seen["Fit"]) != text(label("0"))).sum())
+            off = int((text(seen["Fit"]) != text(label("0", last))).sum())
             sc.check(f"the zoom label goes back with the zoom ({mode})", off < 10, off)
             ctx.inp.key("i")
             time.sleep(0.8)
@@ -3861,6 +3909,7 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
         sc.check(f"{app} window is tiled", cl.get("floating") is False)
         sc.check(f"{app} window has a sensible size and sits on screen",
                  min_w <= w <= mw and min_h <= h <= mh and 0 <= x and 0 <= y and x + w <= mw and y + h <= mh, f"{w}x{h}@{x},{y}")
+        dock_tucked(ctx, sc, app)
         if app == "mac-preview":
             preview_zoom_label(ctx, sc, x, y, w, h)
         else:
@@ -3870,7 +3919,7 @@ def s16_preview_text_apps(ctx: Ctx, sc: Scenario):
             ctx.inp.type("alpha")
             for mode in ("light", "dark"):
                 settings.write_text(json.dumps(dict(json.loads(orig), darkMode=mode == "dark")) + "\n")
-                time.sleep(1.0)
+                app_themed(ctx, mode == "dark", x, y, w, h)
                 sc.shot(f"mac-text-{mode}", (x, y, w, h))
             settings.write_text(orig)
             ctx.inp.key("Escape")

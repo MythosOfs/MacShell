@@ -13,7 +13,9 @@ import QtQuick
                     onLatchOnChanged: if (latchOn) mx = uiRef.menuX
                     width: 250
                     height: kbCol.height + 16
-                    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 8, kbPop.mx - width / 2))
+                    // the scale shrinks around the top middle, so the clamp works on the drawn width
+                    readonly property real drawnW: width * barRef.barPopupScale
+                    x: Math.max(6, Math.min(uiRef.width - drawnW - 8, kbPop.mx - drawnW / 2)) - (width - drawnW) / 2
                     y: barRef.barH + 6
                     opacity: uiRef.pop === "kb" ? 1 : 0
                     visible: opacity > 0

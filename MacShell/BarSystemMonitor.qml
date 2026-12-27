@@ -20,6 +20,14 @@ Item {
         id: sysResRow
         anchors.centerIn: parent
         spacing: 6
+        // every value switched off (or none available): keep a symbol, else the item and its popover cannot be reached
+        Glyph {
+            anchors.verticalCenter: parent.verticalCenter
+            visible: !(barRef.showCpu || barRef.showRam || (barRef.showGpu && barRef.hasGpu) || barRef.showDisk || (barRef.showTemp && barRef.hasTemp) || barRef.showNet)
+            width: 14; height: 14
+            kind: "cpu"
+            color: barBpal.fg2
+        }
         // CPU
         Row {
             spacing: 3

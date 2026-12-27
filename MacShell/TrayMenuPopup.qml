@@ -242,7 +242,7 @@ import "shared/I18n.js" as I18n
                                         opacity: te.live ? 1 : 0.4
                                     }
                                     Glyph {
-                                        visible: !te.isSep && te.modelData.buttonType === QsMenuButtonType.None && (!te.modelData.icon || trayMenuImg.status !== Image.Ready)
+                                        visible: !te.isSep && te.modelData.buttonType === QsMenuButtonType.None && te.modelData.icon !== "" && trayMenuImg.status === Image.Error
                                         x: 10
                                         anchors.verticalCenter: parent.verticalCenter
                                         width: 14; height: 14

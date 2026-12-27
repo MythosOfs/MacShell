@@ -22,7 +22,9 @@ import Quickshell
                             "flatpak run org.gnome.SystemMonitor 2>/dev/null || gnome-system-monitor 2>/dev/null || btop 2>/dev/null || htop 2>/dev/null || \"$1\" -e btop || \"$1\" -e htop",
                             "sh", barRef.terminal || "kitty"]);
                     }
-                    x: Math.max(6, Math.min(uiRef.width - width * barRef.barPopupScale - 8, sysPop.mx + 14 - width / 2))
+                    // menuX is the middle of the bar item; the scale shrinks around the top middle, so the clamp works on the drawn width
+                    readonly property real drawnW: width * barRef.barPopupScale
+                    x: Math.max(6, Math.min(uiRef.width - drawnW - 8, sysPop.mx - drawnW / 2)) - (width - drawnW) / 2
                     y: barRef.barH + 6
                     opacity: uiRef.pop === "sys" ? 1 : 0
                     visible: opacity > 0
@@ -59,6 +61,8 @@ import Quickshell
                         dark: barRef.panelDarkMode
                         tint: barRef.menuBorderColor
                     }
+
+                    MouseArea { anchors.fill: parent }      // clicks inside don't close the popover
 
                     Column {
                         id: sysCol
