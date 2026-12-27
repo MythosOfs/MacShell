@@ -179,9 +179,9 @@ class Int8SidecarColdLoad(unittest.TestCase):
                     self.assertEqual(cold_digests, db_digests)
                     best_sidecar = min(sidecar_times)
                     best_sqlite = min(sqlite_times)
+                    self.assertLess(best_sidecar, 250.0 if STRICT_TIMING else 5000.0,
+                                    f"cold Int8 sidecar load stalled at {best_sidecar:.2f} ms")
                     if STRICT_TIMING:
-                        self.assertLess(best_sidecar, 250.0,
-                                        f"cold Int8 sidecar load stalled at {best_sidecar:.2f} ms")
                         self.assertLess(best_sidecar, 25.0,
                                         f"cold Int8 sidecar load took {best_sidecar:.2f} ms")
                         self.assertLess(best_sidecar, best_sqlite,
