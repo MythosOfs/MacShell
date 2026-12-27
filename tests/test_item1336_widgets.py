@@ -144,7 +144,8 @@ def run_shell(js: str, widgets=(), covered="{}", gaming=False, dark=True, timeou
             "gaming": "true" if gaming else "false", "dark": "true" if dark else "false"})
         env = {k: v for k, v in os.environ.items()
                if k not in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS")}
-        env.update(QT_QPA_PLATFORM=f"offscreen:configfile={t}/screens.json", QT_FORCE_STDERR_LOGGING="1", HOME=f"{t}/home",
+        # the checks look for the English texts, whatever language the host speaks
+        env.update(LANG="C.UTF-8", LC_ALL="C.UTF-8", QT_QPA_PLATFORM=f"offscreen:configfile={t}/screens.json", QT_FORCE_STDERR_LOGGING="1", HOME=f"{t}/home",
                    XDG_CONFIG_HOME=f"{t}/home/.config", XDG_CACHE_HOME=f"{t}/home/.cache", XDG_RUNTIME_DIR=f"{t}/run",
                    PATH=f"{t}/bin:{env['PATH']}", CURL_LOG=f"{t}/curl.log", TZ="UTC", FAKE_ZONE=zone)
         try:

@@ -24,7 +24,6 @@ var strings = {
     "Auto": "Auto",
     "Transcript saved": "Transkript gesichert",
     "Ready when you are": "Bereit, wenn du es bist",
-    "Stop": "Stopp",
     "Record": "Aufnehmen",
     "Listening… live transcript will appear here.": "Hört zu… das Transkript erscheint live hier.",
     "Working…": "In Arbeit…",
