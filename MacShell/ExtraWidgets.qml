@@ -808,7 +808,15 @@ Item {
                 function onTimerChanged() { ca.syncTimes(); }
                 function onSwChanged() { ca.syncTimes(); }
             }
-            readonly property var alarmList: ck ? ck.alarms : []
+            readonly property var alarmList: {
+                var src = ck && Array.isArray(ck.alarms) ? ck.alarms : [], out = [];
+                for (var i = 0; i < src.length; i++) {
+                    var a = src[i];
+                    if (!a || typeof a !== "object") continue;
+                    out.push(Array.isArray(a.days) ? a : Object.assign({}, a, { days: [] }));
+                }
+                return out;
+            }
             readonly property int maxAlarms: size === "l" ? (live ? 4 : 6) : (size === "m" ? 3 : 1)
 
             // ── live activity (timer ring / stopwatch) ──

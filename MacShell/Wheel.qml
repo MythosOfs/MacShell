@@ -20,7 +20,14 @@ ListView {
     snapMode: ListView.SnapToItem
     highlightMoveDuration: 260
     boundsBehavior: Flickable.StopAtBounds
-    Component.onCompleted: { currentIndex = Math.max(0, Math.min(labels.length - 1, start)); positionViewAtIndex(currentIndex, ListView.Center); }
+    function syncStart() {
+        var n = labels ? labels.length : 0;
+        currentIndex = Math.max(0, Math.min(Math.max(0, n - 1), start));
+        if (n > 0) positionViewAtIndex(currentIndex, ListView.Center);
+    }
+    onStartChanged: syncStart()
+    onCountChanged: syncStart()
+    Component.onCompleted: syncStart()
     delegate: Text {
         required property int index
         width: wh.width; height: wh.rowH

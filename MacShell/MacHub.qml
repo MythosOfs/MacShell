@@ -1456,7 +1456,7 @@ Item {
                                     "Clear":        { c1: "#22D3EE", c2: "#60A5FA", b: [-0.26, -0.14,  0.20,  0.70,  0.86,  0.52,  0.30] },
                                     "Treble Boost": { c1: "#C084FC", c2: "#F472B6", b: [-0.14, -0.08,  0.04,  0.24,  0.60,  0.86,  0.96] }
                                 })
-                                readonly property var curProf: eqProfiles[presetName] || eqProfiles["Dynamic"]
+                                readonly property var curProf: Object.prototype.hasOwnProperty.call(eqProfiles, presetName) ? eqProfiles[presetName] : eqProfiles["Dynamic"]
 
                                 property color eqCol1: curProf.c1
                                 property color eqCol2: curProf.c2
