@@ -76,7 +76,7 @@ class Perf102TimerRingTest(unittest.TestCase):
         col_start = tring_block.index("Column {")
         tring_clean = (
             tring_block[:col_start]
-            + "    onPainted: { if (h.measuring) h.steadyPaints++; h.totalPaints++; h.lastF = f; }\n}"
+            + "    onPainted: { h.totalPaints++; h.lastF = f; if (h.measuring) { h.steadyPaints++; h.stepPaints++; } }\n}"
         )
         tring_clean = tring_clean.replace("ca.size", '"s"').replace("ca.orange", '"#FF9F0A"')
 
@@ -91,6 +91,18 @@ Window {{
     property int occludedPaints: 0
     property real lastF: -1
     property int step: 0
+    property int stepPaints: 0
+    property real paintDeadline: 0
+    function finishSteady() {{
+        h.measuring = false;
+        var beforeOcc = h.totalPaints;
+        ca.occluded = true;
+        h.frac = (1800 - 4) / 1800.0;
+        h.frac = (1800 - 5) / 1800.0;
+        h.occludedPaints = h.totalPaints - beforeOcc;
+        ca.occluded = false;
+        finishT.start();
+    }}
     Item {{
         id: ca
         anchors.fill: parent
@@ -98,24 +110,26 @@ Window {{
         readonly property real frac: h.frac
         {tring_clean}
     }}
-    // Start steady-state window after initial paint
-    Timer {{ interval: {200 if STRICT_TIMING else 800}; running: true; onTriggered: {{ h.measuring = true; tick.start(); }} }}
+    // Start steady-state window after initial paint; each f change waits for its paint signal
+    Timer {{ interval: {200 if STRICT_TIMING else 800}; running: true; onTriggered: {{ h.measuring = true; h.step = 0; h.steadyPaints = 0; tick.start(); }} }}
     Timer {{
         id: tick
-        interval: 1000; repeat: true; running: false
+        interval: 1000; repeat: false; running: false
         onTriggered: {{
             h.step++;
-            if (h.step <= 3) {{
-                h.frac = (1800 - h.step) / 1800.0;
-            }} else if (h.step === 4) {{
-                h.measuring = false;
-                var beforeOcc = h.totalPaints;
-                ca.occluded = true;
-                h.frac = (1800 - 4) / 1800.0;
-                h.frac = (1800 - 5) / 1800.0;
-                h.occludedPaints = h.totalPaints - beforeOcc;
-                ca.occluded = false;
-                finishT.start();
+            h.stepPaints = 0;
+            h.frac = (1800 - h.step) / 1800.0;
+            h.paintDeadline = Date.now() + {2000 if STRICT_TIMING else 15000};
+            paintPoll.start();
+        }}
+    }}
+    Timer {{
+        id: paintPoll; interval: 20; repeat: true; running: false
+        onTriggered: {{
+            if (h.stepPaints > 0 || Date.now() >= h.paintDeadline) {{
+                paintPoll.stop();
+                if (h.step < 3 && h.stepPaints > 0) tick.start();
+                else h.finishSteady();
             }}
         }}
     }}
@@ -138,8 +152,7 @@ Window {{
         self.assertTrue(m, out[-2000:])
         res = json.loads(m.group(1))
         self.assertLessEqual(res["steadyFps"], 1.0, f"steady repaint rate must be <= 1 fps, got {res}")
-        if STRICT_TIMING:
-            self.assertGreaterEqual(res["steadyPaints"], 2, f"ring must still paint on second ticks: {res}")
+        self.assertGreaterEqual(res["steadyPaints"], 2, f"ring must still paint on second ticks: {res}")
         self.assertEqual(res["occludedPaints"], 0, f"occluded ring must not repaint: {res}")
         self.assertAlmostEqual(res["lastF"], res["frac"], places=6, msg="ring must snap to exact frac on un-occlude")
 
@@ -243,6 +256,9 @@ Window {{
         ]
     }}
     property var snap: ({{}})
+    property int blurAttempt: 0
+    property real blurDeadline: 0
+    property real nextBlurAt: 0
     Timer {{
         interval: 600; running: true
         onTriggered: {{
@@ -262,14 +278,30 @@ Window {{
             largeP.lyricsSynced = true;
             // Advance to next line -> transient blur fires briefly, then returns to 0
             largeP.position = 8.5;
-            tMid.start();
+            h.snap.duringTransition = h.probe(largeP);
+            h.blurAttempt = 0;
+            h.blurDeadline = Date.now() + {500 if STRICT_TIMING else 15000};
+            h.nextBlurAt = Date.now() + 300;
+            blurPoll.start();
         }}
     }}
     Timer {{
-        id: tMid; interval: 80
+        id: blurPoll; interval: 10; repeat: true; running: false
         onTriggered: {{
-            h.snap.duringTransition = h.probe(largeP);
-            tSettled.start();
+            var now = Date.now();
+            var p = h.probe(largeP);
+            if (p.lineBlurLayers >= 1 || now >= h.blurDeadline) {{
+                h.snap.duringTransition = p;
+                blurPoll.stop();
+                tSettled.start();
+                return;
+            }}
+            if (now >= h.nextBlurAt) {{
+                var positions = [11.5, 14.5, 17.5, 20.5, 23.5, 26.5];
+                largeP.position = positions[h.blurAttempt % positions.length];
+                h.blurAttempt++;
+                h.nextBlurAt = now + 300;
+            }}
         }}
     }}
     Timer {{
@@ -299,8 +331,7 @@ Window {{
         self.assertEqual(res["largeUnsynced"]["timers40"], 0, "unsynced lyrics must not run 40 ms lyrics tick")
         self.assertEqual(res["largeOpenAtRest"]["timers40"], 1)
         self.assertEqual(res["largeOpenAtRest"]["lineBlurLayers"], 0, f"expected 0 persistent line blur FBOs at rest: {res}")
-        if STRICT_TIMING:
-            self.assertGreaterEqual(res["duringTransition"]["lineBlurLayers"], 1, f"expected transient blur during 420 ms line change: {res}")
+        self.assertGreaterEqual(res["duringTransition"]["lineBlurLayers"], 1, f"expected transient blur during 420 ms line change: {res}")
         self.assertEqual(res["afterTransition"]["lineBlurLayers"], 0, f"blur FBOs must release after 420 ms transition: {res}")
         self.assertEqual(res["largeClosed"]["timers40"], 0)
         self.assertEqual(res["largeClosed"]["listMaskLayers"], 0, f"lyrics mask/list layers must disable when closed: {res}")
@@ -516,7 +547,7 @@ Scope {{
             self.assertIn(str(dir_b), lines[-1], f"restarted watch must target dirB: {lines}")
             # Confirm old PID is no longer alive
             old_pid = int(lines[0].split("|", 1)[0])
-            deadline = time.monotonic() + (0.5 if STRICT_TIMING else 10.0)
+            deadline = time.monotonic() + (0.1 if STRICT_TIMING else 10.0)
             while time.monotonic() < deadline and os.path.exists(f"/proc/{old_pid}"):
                 time.sleep(0.05)
             self.assertFalse(os.path.exists(f"/proc/{old_pid}"), f"old watcher pid {old_pid} still alive")
