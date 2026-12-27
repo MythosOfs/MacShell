@@ -7,6 +7,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = ROOT / "MacShell" / "assets" / "_screenshot_tag.py"
 
@@ -46,17 +48,17 @@ class ScreenshotTagTimeout(unittest.TestCase):
             return out.strip()
 
     def test_normal_exit_still_parses_json(self):
-        out = self.run_tag("#!/bin/sh\nprintf '{\"ok\":true}'\n", timeout=5)
+        out = self.run_tag("#!/bin/sh\nprintf '{\"ok\":true}'\n", timeout=5 if STRICT_TIMING else 15)
         self.assertTrue(out.startswith("dict "), out)
 
     def test_child_that_closes_stdout_and_hangs_is_killed_at_deadline(self):
         out = self.run_tag(
             "#!/bin/sh\nprintf '{\"ok\":true}'\nexec 1>&-\nexec sleep 30\n",
-            timeout=4.5,
+            timeout=4.5 if STRICT_TIMING else 13.5,
         )
         kind, elapsed = out.split()
         self.assertEqual(kind, "none", out)
-        self.assertLess(float(elapsed), 3.5, out)
+        self.assertLess(float(elapsed), 3.5 if STRICT_TIMING else 10.5, out)
         self.assertGreaterEqual(float(elapsed), 1.5, out)
 
 

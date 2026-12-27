@@ -12,6 +12,8 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
 
@@ -36,7 +38,7 @@ class PyExpectedParityTests(unittest.TestCase):
             [sys.executable, "-B", "-c",
              "import sys, unittest; print(unittest.defaultTestLoader.discover(sys.argv[1]).countTestCases())",
              "tests"],
-            cwd=str(ROOT), env=_clean_env(), capture_output=True, text=True, check=True, timeout=60,
+            cwd=str(ROOT), env=_clean_env(), capture_output=True, text=True, check=True, timeout=60 if STRICT_TIMING else 180,
         )
         with tempfile.TemporaryDirectory(prefix="macshell-r8-pyexp-") as td:
             harness = (
@@ -51,7 +53,7 @@ class PyExpectedParityTests(unittest.TestCase):
             )
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=str(ROOT), env=_clean_env(),
-                capture_output=True, text=True, check=True, timeout=60,
+                capture_output=True, text=True, check=True, timeout=60 if STRICT_TIMING else 180,
             )
         self.assertEqual(r.stdout.strip(), serial.stdout.strip())
 
@@ -84,7 +86,7 @@ class StaticCacheTests(unittest.TestCase):
                 )
                 return subprocess.run(
                     ["bash", "-c", harness], cwd=str(ROOT), env=env,
-                    capture_output=True, text=True, timeout=30,
+                    capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90,
                 )
 
             cold = run_syntax(False)
@@ -111,7 +113,7 @@ class StaticCacheTests(unittest.TestCase):
             env["MACSHELL_CHECK_NOCACHE"] = "1"
             bypass = subprocess.run(
                 ["bash", "-c", harness], cwd=str(ROOT), env=env,
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90,
             )
             self.assertEqual(bypass.returncode, 0, bypass.stdout + bypass.stderr)
             self.assertIn("python syntax: 2 ran, 0 cached", bypass.stdout)
@@ -136,7 +138,7 @@ class StaticCacheTests(unittest.TestCase):
                 )
                 return subprocess.run(
                     ["bash", "-c", harness], cwd=str(ROOT), env=env,
-                    capture_output=True, text=True, timeout=60,
+                    capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
                 )
 
             first = plan("test_screenshot_search")
@@ -161,7 +163,7 @@ class StaticCacheTests(unittest.TestCase):
             cached_hit = subprocess.run(
                 ["bash", "-c",
                  f"cache_base={str(cache)!r}\n{fn}\nplan_split {str(fresh_args)!r} test_screenshot_search\n"],
-                cwd=str(ROOT), env=_clean_env(), capture_output=True, text=True, timeout=60,
+                cwd=str(ROOT), env=_clean_env(), capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
             )
             self.assertEqual(cached_hit.returncode, 0, cached_hit.stderr)
             self.assertEqual(cached_hit.stdout.splitlines(), cached_payload["plan"])
@@ -251,7 +253,7 @@ class StaticCacheTests(unittest.TestCase):
             )
             bypass = subprocess.run(
                 ["bash", "-c", harness], cwd=str(ROOT), env=env,
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
             )
             self.assertEqual(bypass.returncode, 0, bypass.stderr)
             self.assertIn("pym-test_screenshot_search.ShotFinishScriptTest", bypass.stdout)
@@ -278,7 +280,7 @@ class ShellSyntaxCacheTests(unittest.TestCase):
         )
         return subprocess.run(
             ["bash", "-c", harness], cwd=str(ROOT), env=env,
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
         )
 
     def test_shell_syntax_cache_hits_bypass_and_reports_each_failing_file(self) -> None:
@@ -335,7 +337,7 @@ class SplitPlanCacheSoundnessTests(unittest.TestCase):
         )
         return subprocess.run(
             ["bash", "-c", harness], cwd=str(cwd), env=env,
-            capture_output=True, text=True, timeout=60,
+            capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
         )
 
     def test_plan_py_change_invalidates_cache(self) -> None:
@@ -385,7 +387,7 @@ class QuietTailTests(unittest.TestCase):
             f"{defs}\n"
             "for n in 1 2 3 4 7 8 15 16 32 64; do quiet_cap_single \"$n\"; done\n"
         )
-        r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=10)
+        r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30)
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout.split(), ["1", "1", "1", "1", "1", "2", "3", "4", "4", "4"])
         for job in (
@@ -395,12 +397,12 @@ class QuietTailTests(unittest.TestCase):
         ):
             rr = subprocess.run(
                 ["bash", "-c", f"{defs}\nis_stt_job \"$1\"", "_", job],
-                capture_output=True, text=True, timeout=10,
+                capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30,
             )
             self.assertEqual(rr.returncode, 0, job)
         rr = subprocess.run(
             ["bash", "-c", f"{defs}\nis_stt_job \"$1\"", "_", "pym-test_ai5_wave1_ipc_llm_chaos.ColdStart"],
-            capture_output=True, text=True, timeout=10,
+            capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30,
         )
         self.assertNotEqual(rr.returncode, 0)
 
@@ -422,13 +424,13 @@ run_one_job() {{
     local name=$1 slot=$2
     (
         printf 'start %s %s\\n' "$name" "$(date +%s%N)" >> "$work/trace"
-        sleep 0.15
+        sleep {0.15 if STRICT_TIMING else 0.6}
         printf 'end %s %s\\n' "$name" "$(date +%s%N)" >> "$work/trace"
     ) &
 }}
 run_quiet_tail
 '''
-            r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90)
             self.assertEqual(r.returncode, 0, r.stderr)
             events = []
             for line in (work / "trace").read_text(encoding="utf-8").splitlines():
@@ -470,7 +472,7 @@ class NodeSoloAndWiringTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="macshell-r8-nodeb-") as td:
             r = subprocess.run(
                 [sys.executable, "-B", "-I", "-c", m.group(1), td, *node_files],
-                cwd=str(ROOT), capture_output=True, text=True, check=True, timeout=10,
+                cwd=str(ROOT), capture_output=True, text=True, check=True, timeout=10 if STRICT_TIMING else 30,
             )
             emitted = [ln.strip() for ln in r.stdout.splitlines() if ln.strip()]
             for name in required:

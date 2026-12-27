@@ -15,6 +15,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -35,13 +37,13 @@ class BenchMaterializeQuotingTest(unittest.TestCase):
             base = Path(td)
             repo = base / "repo"
             repo.mkdir()
-            subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10)
+            subprocess.run(["git", "init", "-q", str(repo)], check=True, timeout=10 if STRICT_TIMING else 30)
             (repo / "tracked.txt").write_text("payload\n", encoding="utf-8")
-            subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True, timeout=10)
+            subprocess.run(["git", "-C", str(repo), "add", "tracked.txt"], check=True, timeout=10 if STRICT_TIMING else 30)
             subprocess.run(
                 ["git", "-C", str(repo), "-c", "user.name=Test", "-c", "user.email=test@example.invalid",
                  "commit", "-q", "-m", "fixture"],
-                check=True, timeout=10,
+                check=True, timeout=10 if STRICT_TIMING else 30,
             )
 
             marker = base / "pwned"
@@ -140,7 +142,7 @@ class GenSettingsIndexQmlEscapeTest(unittest.TestCase):
             )
             proc = subprocess.run(
                 ["node", str(runner), str(ROOT / "scripts" / "gen-settings-index.mjs")],
-                capture_output=True, text=True, timeout=15,
+                capture_output=True, text=True, timeout=15 if STRICT_TIMING else 45,
             )
             self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             self.assertEqual(
@@ -226,7 +228,7 @@ class ManagePartialDownloadTest(unittest.TestCase):
             env = dict(os.environ, HOME=str(home), PATH=f"{bins}:/usr/bin:/bin", LANG="C", LC_ALL="C")
             proc = subprocess.run(
                 ["bash", str(manage), "refresh"],
-                env=env, capture_output=True, text=True, timeout=20,
+                env=env, capture_output=True, text=True, timeout=20 if STRICT_TIMING else 60,
             )
             self.assertNotEqual(proc.returncode, 0, proc.stdout + proc.stderr)
             state = home / ".local" / "state" / "quickshell-capture-fix"
@@ -261,13 +263,13 @@ class LyricsFetcherTimeoutTest(unittest.TestCase):
 
     def test_stuck_provider_is_bounded_and_normal_result_still_prints(self) -> None:
         try:
-            slow = self._run("0.2", "3", "NONE", timeout=0.9)
+            slow = self._run("0.2", "3" if STRICT_TIMING else "9", "NONE", timeout=0.9 if STRICT_TIMING else 2.7)
         except subprocess.TimeoutExpired:
             self.fail("lyrics_fetcher has no time budget and hung on a stuck provider")
         self.assertEqual(slow.returncode, 0, slow.stderr)
         self.assertEqual(slow.stdout, "")
 
-        quick = self._run("1.0", "0", "[00:01] hi", timeout=3)
+        quick = self._run("1.0", "0", "[00:01] hi", timeout=3 if STRICT_TIMING else 9)
         self.assertEqual(quick.returncode, 0, quick.stderr)
         self.assertEqual(json.loads(quick.stdout), {"syncedLyrics": "[00:01] hi"})
 

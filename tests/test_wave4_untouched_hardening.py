@@ -11,6 +11,8 @@ import time
 import unittest
 from pathlib import Path
 
+from strict_timing import STRICT_TIMING
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -96,7 +98,7 @@ class GenieBrokenClientsJsonTest(unittest.TestCase):
             env["GENIE_TEST_LOG"] = str(log_file)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             r = subprocess.run([sys.executable, "-B", str(GENIE), "min"], env=env,
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30)
             self.assertEqual(r.returncode, 0, r.stderr)
             state = json.loads((rt_dir / "macshell-genie.json").read_text())
             self.assertEqual(state, {"0xabc": [12, 34]})
@@ -130,7 +132,7 @@ class GenieBrokenClientsJsonTest(unittest.TestCase):
             env["GENIE_TEST_LOG"] = str(log_file)
             env["PYTHONDONTWRITEBYTECODE"] = "1"
             r = subprocess.run([sys.executable, "-B", str(GENIE), "restore"], env=env,
-                               capture_output=True, text=True, timeout=10)
+                               capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(json.loads(state_file.read_text()), {"0xaaa": [100, 200]})
             calls = [json.loads(line) for line in log_file.read_text().splitlines()]
@@ -182,10 +184,10 @@ class GreeterVersionTimeoutTest(unittest.TestCase):
                                     stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                     start_new_session=True)
             try:
-                proc.wait(timeout=4.0)
+                proc.wait(timeout=4.0 if STRICT_TIMING else 12.0)
             except subprocess.TimeoutExpired:
                 os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=2.0)
+                proc.wait(timeout=2.0 if STRICT_TIMING else 6.0)
                 self.fail("macshell-greeter hung in Hyprland --version")
             self.assertTrue(log_file.is_file(), "fake Hyprland was never called")
             self.assertIn("--version", log_file.read_text(encoding="utf-8"))

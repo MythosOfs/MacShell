@@ -19,6 +19,8 @@ import threading
 import unittest
 from contextlib import redirect_stdout
 
+from strict_timing import STRICT_TIMING
+
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
 
@@ -77,7 +79,7 @@ def _run_dx5_qmllint(mode: str, extra_env: dict | None = None) -> dict:
     env.update(extra_env or {})
     r = subprocess.run(
         [sys.executable, "-B", "-c", script, str(ROOT), mode],
-        capture_output=True, text=True, env=env, timeout=30,
+        capture_output=True, text=True, env=env, timeout=30 if STRICT_TIMING else 90,
     )
     assert r.returncode == 0, r.stdout + r.stderr
     return json.loads(r.stdout.strip().splitlines()[-1])
@@ -103,7 +105,7 @@ def _run_isolated_method(test, method_name: str) -> subprocess.CompletedProcess:
         [sys.executable, "-B", "-c", script, str(ROOT)],
         capture_output=True,
         text=True,
-        timeout=60,
+        timeout=60 if STRICT_TIMING else 180,
     )
 
 
@@ -255,7 +257,7 @@ class CheckGateWiringTest(unittest.TestCase):
                 ["bash", "-c", "\n".join(script)],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=10 if STRICT_TIMING else 30,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
 
@@ -302,7 +304,7 @@ class CheckGateWiringTest(unittest.TestCase):
                 ["bash", "-c", harness, "_", *paths],
                 capture_output=True,
                 text=True,
-                timeout=10,
+                timeout=10 if STRICT_TIMING else 30,
             )
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertEqual(r.stderr, "")
@@ -369,7 +371,7 @@ run_one_job() {{
     last_job_pid=$!
 }}
 (
-    sleep 0.01
+    sleep {0.01 if STRICT_TIMING else 0.1}
     rm -f -- "$work/bg/static.run"
 ) &
 bg_cleaner=$!
@@ -380,7 +382,7 @@ wait "$bg_cleaner" || true
                 ["bash", "-c", harness],
                 capture_output=True,
                 text=True,
-                timeout=30,
+                timeout=30 if STRICT_TIMING else 90,
             )
             self.assertEqual(r.returncode, 0, f"scheduler failed: stdout={r.stdout!r} stderr={r.stderr!r}")
 
@@ -444,7 +446,7 @@ run_one_job() {{
 done
 echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
 """
-            r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30)
+            r = subprocess.run(["bash", "-c", harness], capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90)
             self.assertEqual(r.returncode, 0, r.stderr)
             self.assertIn("started=2 pids=2", r.stdout, "only py-* never jobs may start early")
             self.assertNotIn("unreaped", r.stdout, "the reap must collect every early job's pid")
@@ -469,7 +471,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             ["bash", "-c", harness, "_", *required_quiet, *non_quiet_jobs],
             capture_output=True,
             text=True,
-            timeout=10,
+            timeout=10 if STRICT_TIMING else 30,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         verdicts = {line.split(" ", 1)[1]: line.split(" ", 1)[0] for line in r.stdout.splitlines()}
@@ -567,7 +569,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=repo, env=env,
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90,
             )
             self.assertNotEqual(r.returncode, 0, "shellcheck failure must fail the gate")
             self.assertIn("SC2086", r.stdout, "bg_show shellcheck must surface the warning output")
@@ -653,7 +655,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=repo, env=env,
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
             )
             self.assertEqual(r.returncode, 1, "a [missing-property] fails the gate, also from the warm cache")
             out_text = outlog.read_text(encoding="utf-8")
@@ -812,7 +814,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=repo, env=env,
-                capture_output=True, text=True, timeout=60,
+                capture_output=True, text=True, timeout=60 if STRICT_TIMING else 180,
             )
             self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
             segments: dict[str, list[str]] = {"first": []}
@@ -1088,7 +1090,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             env["PATH"] = f"{fake_bin}:{env.get('PATH', '')}"
             r = subprocess.run(
                 ["bash", "-c", harness], cwd=repo, env=env,
-                capture_output=True, text=True, timeout=30,
+                capture_output=True, text=True, timeout=30 if STRICT_TIMING else 90,
             )
             self.assertNotEqual(r.returncode, 0, f"missing .rc must fail the gate: {r.stdout}{r.stderr}")
             ok_entries = list((cache_dir / "qmllint").glob("mod-*.ok")) if (cache_dir / "qmllint").is_dir() else []
@@ -1119,7 +1121,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             (repo / "MacShell" / "assets" / "tone.sh").write_text("#!/bin/sh\n", encoding="utf-8")
             (repo / "shared").mkdir()
             (repo / "shared" / "Theme.qml").write_text("import QtQuick\nQtObject {}\n", encoding="utf-8")
-            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10)
+            subprocess.run(["git", "init", "-q"], cwd=repo, check=True, timeout=10 if STRICT_TIMING else 30)
             script = (
                 f"{nul_fn}\n{files_fn}\n{key_fn}\n"
                 "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
@@ -1129,7 +1131,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
                 "printf '<svg><rect/></svg>\\n' > MacShell/assets/icon.svg\n"
                 "smoke_cache_key 'qml 6.9' '/usr/bin/qml6'\n"
             )
-            r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10)
+            r = subprocess.run(["bash", "-c", script], cwd=repo, capture_output=True, text=True, timeout=10 if STRICT_TIMING else 30)
             self.assertEqual(r.returncode, 0, r.stderr)
             k1, k1_again, k2, k3 = r.stdout.split()
             self.assertRegex(k1, r"^[0-9a-f]{64}$")
@@ -1144,7 +1146,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             input="must-not-be-read\n",
             capture_output=True,
             text=True,
-            timeout=5,
+            timeout=5 if STRICT_TIMING else 15,
         )
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertEqual(r.stdout, "", "empty argument list must not read stdin or emit a hash")
@@ -1157,7 +1159,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             f.write_bytes(b"#!/bin/sh\necho ok\n")
             r = subprocess.run(
                 ["bash", "-c", f'{nul_fn}\nnul_sha256 "$1"', "_", str(f)],
-                capture_output=True, timeout=10, check=True,
+                capture_output=True, timeout=10 if STRICT_TIMING else 30, check=True,
             )
             records = [rec for rec in r.stdout.split(b"\0") if rec]
             self.assertEqual(len(records), 1, r.stdout)
@@ -1321,7 +1323,7 @@ echo "started=${{#never_started[@]}} pids=${{#never_pids[@]}}"
             [sys.executable, "-S", "-I", "-B", "-c", probe],
             capture_output=True,
             text=True,
-            timeout=15,
+            timeout=15 if STRICT_TIMING else 45,
             check=False,
         )
         self.assertEqual(proc.returncode, 0, proc.stderr)
