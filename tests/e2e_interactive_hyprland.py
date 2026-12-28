@@ -174,8 +174,8 @@ def detect_active_gpu_jobs(proc_root: Path = Path("/proc"), self_pid: int | None
 
 
 # ───────────────────────────── safety proof (outer, read-only on the live session) ─────────────────────────────
-def _proc_info(pid: str):
-    p = Path("/proc") / pid
+def _proc_info(pid: str, proc_root: Path = Path("/proc")):
+    p = proc_root / pid
     try:
         cmd = (p / "cmdline").read_bytes().split(b"\0")
         env = (p / "environ").read_bytes().split(b"\0")
@@ -184,29 +184,39 @@ def _proc_info(pid: str):
         return None
     exe = os.path.basename(cmd[0].decode(errors="replace")) if cmd and cmd[0] else ""
     rt = next((e[16:].decode(errors="replace") for e in env if e.startswith(b"XDG_RUNTIME_DIR=")), "")
+    qpa = next((e[16:].decode(errors="replace") for e in env if e.startswith(b"QT_QPA_PLATFORM=")), "")
     return {"pid": int(pid), "exe": exe, "cmdline": " ".join(c.decode(errors="replace") for c in cmd if c),
-            "starttime": stat.rsplit(")", 1)[-1].split()[19], "runtime_dir": rt}
+            "starttime": stat.rsplit(")", 1)[-1].split()[19], "runtime_dir": rt, "qpa": qpa}
 
 
-def safety_snapshot() -> dict:
+def live_processes(proc_root: Path = Path("/proc")) -> tuple[list, list, list]:
+    """(live qs, foreign qs, live Hyprland). In doubt a qs is live; foreign is only one with a private runtime dir, or one
+    on Qt's offscreen platform: unit tests of other workers start those with the live runtime dir, and they never have a
+    window on a display."""
     uid = os.getuid()
     live_rt = f"/run/user/{uid}"
     live, foreign, hypr = [], [], []
-    for d in os.listdir("/proc"):
+    for d in os.listdir(proc_root):
         if not d.isdigit():
             continue
         try:
-            if os.stat(f"/proc/{d}").st_uid != uid:
+            if os.stat(proc_root / d).st_uid != uid:
                 continue
         except OSError:
             continue
-        info = _proc_info(d)
+        info = _proc_info(d, proc_root)
         if not info:
             continue
+        in_live_rt = info["runtime_dir"] in ("", live_rt)
         if info["exe"] in ("qs", "quickshell"):
-            (live if info["runtime_dir"] in ("", live_rt) else foreign).append(info)
-        elif info["exe"] == "Hyprland" and info["runtime_dir"] in ("", live_rt):
+            (live if in_live_rt and info["qpa"] != "offscreen" else foreign).append(info)
+        elif info["exe"] == "Hyprland" and in_live_rt:
             hypr.append(info)
+    return live, foreign, hypr
+
+
+def safety_snapshot() -> dict:
+    live, foreign, hypr = live_processes()
     env = subprocess.run(["systemctl", "--user", "show-environment"], capture_output=True, text=True, timeout=10).stdout
     env_lines = sorted(ln for ln in env.splitlines() if re.match(r"^(WAYLAND_DISPLAY|DISPLAY|HYPRLAND_INSTANCE_SIGNATURE)=", ln))
     x11_ls = subprocess.run(["ls", "-la", "--time-style=full-iso", "/tmp/.X11-unix"], capture_output=True, text=True).stdout
@@ -1310,6 +1320,17 @@ def cc_panel_geom_matches(ref_panel: list[int] | None, cand_panel: list[int] | N
             and abs(ref_h - cand_h) <= 70)
 
 
+def cc_corner(ctx: Ctx, timeout: float = 8.0):
+    """CC_BOX at rest and without the volume/brightness OSD. The OSD uses the same corner and steps aside for an open
+    Control Center, so both together measure wider than any panel. Reading the brightness on opening can bring it up."""
+    t0 = now()
+    while True:
+        img = steady(ctx, CC_BOX, timeout=3.0)
+        if ctx.layer("macosd") is None or now() - t0 > timeout:
+            return img
+        ctx.wait(lambda: ctx.layer("macosd") is None, 3.0, 0.02)
+
+
 def _find_highlight_pill_x(bar_before, bar_after, bar_h: int) -> int | None:
     """Locate the Control Center bar button X via its highlighted hover pill while `ui.pop == 'cc'`."""
     if bar_before is None or bar_after is None or bar_before.size != bar_after.size:
@@ -1348,7 +1369,7 @@ def find_cc_bar_x(ctx: Ctx, sc: Scenario | None = None) -> tuple[int | None, dic
     fresh_items = [c for c in bar_items(ctx) if c[0] > SW // 2]
     diag["fresh_right_bar_items"] = fresh_items
     bar_before = ctx.grab((0, 0, SW, bar_h))
-    base_cc = ctx.grab(CC_BOX)
+    base_cc = cc_corner(ctx)
     rc, out, ipc_ms = ctx.ipc("controlcenter", "open")
     ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.005)
     diag["ipc_open_ok"] = bool(ok)
@@ -1359,18 +1380,24 @@ def find_cc_bar_x(ctx: Ctx, sc: Scenario | None = None) -> tuple[int | None, dic
     if not ok:
         return None, diag
     ctx.wait_change(CC_BOX, base_cc, 2.0, 1500)
-    time.sleep(0.35)
+    ref_cc = cc_corner(ctx)
     bar_after = ctx.grab((0, 0, SW, bar_h))
     open_layer = ctx.layer("macbar")
     diag["bar_layer_open"] = open_layer and [open_layer["x"], open_layer["y"], open_layer["w"], open_layer["h"]]
-    ref_cc = ctx.grab(CC_BOX)
     ref_panel = measure_cc_panel(ctx, base_cc, ref_cc)
     diag["ipc_ref_panel"] = ref_panel
+    if ref_panel is None:       # nothing to compare a click with: any popover would pass for the Control Center
+        diag["ipc_ref_changed"] = diff_bbox(base_cc, ref_cc, CC_BOX[:2])
+        diag["ipc_ref_layers"] = [[x["namespace"], x["x"], x["y"], x["w"], x["h"]] for x in ctx.layers()]
+        if sc is not None:
+            sc.shot("cc-not-measured", CC_BOX)
     pill_x = _find_highlight_pill_x(bar_before, bar_after, bar_h)
     diag["ipc_pill_x"] = pill_x
     ctx.inp.key("Escape")
     ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
     time.sleep(0.25)
+    if ref_panel is None:
+        return None, diag
 
     # Build ordered candidates: IPC pill highlight first, then fresh right-side clusters right-to-left
     candidates: list[int] = []
@@ -1385,17 +1412,15 @@ def find_cc_bar_x(ctx: Ctx, sc: Scenario | None = None) -> tuple[int | None, dic
     click_y = max(10, min(bar_h - 6, bar_h // 2))
     for cx in candidates:
         ctx.move_neutral()
-        b0 = ctx.grab(CC_BOX)
+        b0 = cc_corner(ctx)
         ctx.inp.click(cx, click_y)
         if ctx.wait(ctx.menu_open, 1.5, 0.005)[0]:
             ctx.wait_change(CC_BOX, b0, 1.5, 1000)
-            time.sleep(0.3)
-            im = ctx.grab(CC_BOX)
-            cand_panel = measure_cc_panel(ctx, b0, im)
+            cand_panel = measure_cc_panel(ctx, b0, cc_corner(ctx))
             ctx.inp.key("Escape")
             ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
             time.sleep(0.2)
-            matched = cc_panel_geom_matches(ref_panel, cand_panel) if ref_panel else (cand_panel is not None)
+            matched = cc_panel_geom_matches(ref_panel, cand_panel)
             diag.setdefault("probes", []).append({"cx": cx, "panel": cand_panel, "matched": matched})
             if matched:
                 return cx, diag
@@ -1927,14 +1952,13 @@ def s5_controlcenter(ctx: Ctx, sc: Scenario):
     if cc_x is None:
         return
     ctx.move_neutral()
-    base = ctx.grab(CC_BOX)
+    base = cc_corner(ctx)
     ctx.inp.click(cc_x, 14)
     ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.005)
     vis, vlat = ctx.wait_change(CC_BOX, base, 2.0)
     sc.lat("open_click_layer", lat)
     sc.lat("open_click_visible", vlat)
-    time.sleep(0.5)
-    opened = ctx.grab(CC_BOX)
+    opened = cc_corner(ctx)
     sc.shot("controlcenter-open", CC_BOX)
     panel = measure_cc_panel(ctx, base, opened)
     if not panel:
@@ -3461,12 +3485,11 @@ def s11_controlcenter_controls(ctx: Ctx, sc: Scenario):
 
     ctx.move_neutral()
     bar_h_before = min(max((ctx.layer("macbar") or {}).get("h", 28), 20), 60)
-    base = ctx.grab(CC_BOX)
+    base = cc_corner(ctx)
     ctx.inp.click(cc_x, 14)
     opened, olat = ctx.wait(ctx.menu_open, 2.0, 0.005)
     ctx.wait_change(CC_BOX, base, 2.0, 1500)
-    time.sleep(0.45)
-    opened_img = ctx.grab(CC_BOX)
+    opened_img = cc_corner(ctx)
     panel = measure_cc_panel(ctx, base, opened_img)
     sc.lat("open_click_layer", olat)
     sc.info["cc_panel"] = panel

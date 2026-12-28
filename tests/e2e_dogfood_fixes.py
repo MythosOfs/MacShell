@@ -308,11 +308,11 @@ def b2_settings_displays_primary(ctx, sc):
 
 def open_cc_edit(ctx):
     ctx.move_neutral()
-    base = ctx.grab(e2e.CC_BOX)
+    base = e2e.cc_corner(ctx)
     ctx.ipc("controlcenter", "open")
     ctx.wait(ctx.menu_open, 3.0, 0.05)
-    time.sleep(0.55)
-    panel = e2e.measure_cc_panel(ctx, base, ctx.grab(e2e.CC_BOX))
+    ctx.wait_change(e2e.CC_BOX, base, 2.0)
+    panel = e2e.measure_cc_panel(ctx, base, e2e.cc_corner(ctx))
     if not panel:
         return None, base
     ctx.inp.click((panel[0] + panel[2]) // 2, panel[3] - 22)

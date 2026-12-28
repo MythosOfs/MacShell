@@ -45,6 +45,115 @@ class Shards(unittest.TestCase):
                         self.assertEqual(len(shard), 1, shards)
 
 
+class LiveSessionProof(unittest.TestCase):
+    """What the safety proof counts as the live shell, on a made-up /proc."""
+    LIVE = {"XDG_RUNTIME_DIR": f"/run/user/{os.getuid()}", "WAYLAND_DISPLAY": "wayland-1"}
+
+    def snapshot(self, *procs):
+        with tempfile.TemporaryDirectory() as tmp:
+            for pid, start, cmd, env in procs:
+                p = Path(tmp) / str(pid)
+                p.mkdir()
+                (p / "cmdline").write_bytes(b"".join(c.encode() + b"\0" for c in cmd))
+                (p / "environ").write_bytes(b"".join(f"{k}={v}".encode() + b"\0" for k, v in env.items()))
+                (p / "stat").write_text(f"{pid} (qs) S " + " ".join(["1"] * 18) + f" {start} 0\n")
+            live, _, hypr = e2e.live_processes(Path(tmp))
+        return {"live_qs": live, "live_hyprland": hypr, "systemd_user_env": [], "x11_unix": {},
+                "tmp_entries_ours": [], "cache_entries_ours": []}
+
+    def unchanged(self, pre, post):
+        return e2e.compare_safety(self.snapshot(*pre), self.snapshot(*post))["live_qs_unchanged"]
+
+    def test_offscreen_and_private_shells_of_other_jobs_do_not_count(self):
+        shell = (100, 5, ["/usr/bin/qs", "-c", "MacShell"], self.LIVE)
+        offscreen = (200, 9, ["/usr/bin/qs", "-p", "/tmp/x/shell.qml"],
+                     {"XDG_RUNTIME_DIR": self.LIVE["XDG_RUNTIME_DIR"], "QT_QPA_PLATFORM": "offscreen"})
+        private = (300, 9, ["qs"], {"XDG_RUNTIME_DIR": "/tmp/private", "WAYLAND_DISPLAY": "wayland-1"})
+        self.assertTrue(self.unchanged([shell, offscreen, private], [shell]))
+        self.assertTrue(self.unchanged([shell], [shell, offscreen, private]))
+
+    def test_every_change_of_the_live_shell_is_reported(self):
+        cmd = ["/usr/bin/qs", "-c", "MacShell"]
+        shell = (100, 5, cmd, self.LIVE)
+        self.assertFalse(self.unchanged([shell], []), "gone")
+        self.assertFalse(self.unchanged([shell], [(101, 8, cmd, self.LIVE)]), "restarted")
+        self.assertFalse(self.unchanged([shell], [(100, 8, cmd, self.LIVE)]), "restarted with the same pid")
+        for env in (self.LIVE, {}, {"XDG_RUNTIME_DIR": self.LIVE["XDG_RUNTIME_DIR"]},
+                    dict(self.LIVE, QT_QPA_PLATFORM="wayland"), dict(self.LIVE, QT_QPA_PLATFORM="offscreen;wayland")):
+            self.assertFalse(self.unchanged([shell], [shell, (200, 9, cmd, env)]), f"second shell: {env}")
+
+
+class ControlCenterCorner(unittest.TestCase):
+    """find_cc_bar_x on a painted screen: a Control Center opened by IPC, other popovers opened by clicks."""
+
+    class Screen:
+        def __init__(self, osd_until=0.0, foreign=False):
+            self.open, self.clicks, self.t0 = None, [], time.monotonic()
+            self.osd_until, self.foreign = osd_until, foreign
+            self.inp = self
+
+        def osd(self):
+            return time.monotonic() - self.t0 < self.osd_until
+
+        def grab(self, region):
+            from PIL import Image, ImageDraw
+            img = Image.new("RGB", (e2e.SW, e2e.SH), (40, 60, 90))
+            d = ImageDraw.Draw(img)
+            if self.open:
+                d.rectangle({"cc": (2224, 38, 2547, 591), "other": (2172, 38, 2550, 344)}[self.open], fill=(200, 200, 200))
+                if self.open == "cc":
+                    d.rectangle((2376, 3, 2404, 25), fill=(200, 200, 200))
+                if self.osd() or self.foreign and self.open == "cc":
+                    d.rectangle((1902, 42, 2158, 109), fill=(200, 200, 200))
+            for x in (2305, 2390):
+                d.rectangle((x - 5, 8, x + 5, 20), fill=(255, 255, 255))
+            x, y, w, h = region
+            return img.crop((x, y, x + w, y + h))
+
+        def layers(self):
+            bar = {"namespace": "macbar", "x": 0, "y": 0, "w": e2e.SW, "h": 1440 if self.open else 28}
+            return [bar] + ([{"namespace": "macosd", "x": 0, "y": 0, "w": e2e.SW, "h": e2e.SH}] if self.osd() else [])
+
+        def layer(self, ns):
+            return next((x for x in self.layers() if x["namespace"] == ns), None)
+
+        def menu_open(self):
+            return self.open is not None
+
+        def ipc(self, *_):
+            self.open = "cc"
+            return 0, "", 1.0
+
+        def click(self, x, _y):
+            self.clicks.append(x)
+            self.open = "cc" if abs(x - 2390) < 12 else "other"
+
+        def key(self, _):
+            self.open = None
+
+        def move_neutral(self):
+            pass
+
+        def client(self, _):
+            return None
+
+        diff = staticmethod(e2e.Ctx.diff)
+        wait = e2e.Ctx.wait
+        wait_change = e2e.Ctx.wait_change
+
+    def test_an_osd_beside_the_panel_is_waited_for(self):
+        screen = self.Screen(osd_until=2.0)
+        x, diag = e2e.find_cc_bar_x(screen)
+        self.assertAlmostEqual(x or 0, 2390, delta=3, msg=diag)
+
+    def test_no_popover_passes_without_a_measured_control_center(self):
+        screen = self.Screen(foreign=True)
+        x, diag = e2e.find_cc_bar_x(screen)
+        self.assertIsNone(x, diag)
+        self.assertEqual(screen.clicks, [])
+        self.assertEqual(diag["ipc_ref_changed"][:4], [1902, 38, 2547, 591])
+
+
 class WorkerJobOptions(unittest.TestCase):
     def options(self, *argv, inside=False):
         a = args(*argv)
