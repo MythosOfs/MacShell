@@ -54,7 +54,7 @@ class WorkerJobOptions(unittest.TestCase):
         test = ["--kind", "test", "--cpu-slots", "4"]
         full = ["--kind", "test", "--cpu-slots", "6"]
         shared = ["--gpu", "shared", "--class", "light"]
-        self.assertEqual(self.options(), [*full, *shared, "--vram-gib", "5.5"])
+        self.assertEqual(self.options(), [*test, *shared, "--vram-gib", "5.5"])
         self.assertEqual(self.options("--workers", "1"), [*test, *shared, "--vram-gib", "5.5"])
         self.assertEqual(self.options("--workers", "8"), [*full, *shared, "--vram-gib", "5.5"])
         self.assertEqual(self.options("--only", "S5"), [*test, *shared])
@@ -67,7 +67,7 @@ class WorkerJobOptions(unittest.TestCase):
 
 class Workers(unittest.TestCase):
     def test_workers_must_be_a_positive_number(self):
-        self.assertIsNone(args().workers)
+        self.assertEqual(args().workers, 2)
         self.assertEqual(args("--workers", "3").workers, 3)
         for bad in ("0", "-1", "two", "1.5"):
             with self.assertRaises(SystemExit, msg=bad), open(os.devnull, "w") as null, contextlib.redirect_stderr(null):

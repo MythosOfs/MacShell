@@ -13,8 +13,8 @@ ydotool, xdotool, dotool) are logging stubs; pgrep/pkill only see their own stac
 Before and after the run it records the live `qs` PIDs, the live Hyprland, `systemctl --user show-environment`
 (WAYLAND_DISPLAY/DISPLAY), `ls -la /tmp/.X11-unix` and its own /tmp entries, and proves they are unchanged / gone.
 
-A full run starts one such stack per entry of SHARDS and runs them side by side (--workers N: at most N at once); the results
-are merged into one report. SIGTERM or Ctrl-C kills the running stacks and removes their dirs.
+A full run starts one such stack per entry of SHARDS and runs them side by side (--workers N: at most N at once, 2 by default); the
+results are merged into one report. SIGTERM or Ctrl-C kills the running stacks and removes their dirs.
 
 Usage (re-execs itself through `worker-job` if installed and not already inside one, MACSHELL_NO_WORKER_JOB=1 skips that;
 without it through `gpu-job --shared` when not already under gpu-job):
@@ -773,6 +773,37 @@ class Ctx:
         self.say(f"shell start #{self.qs_starts}: {res}")
         return res
 
+    def shell_settled(self, hold: float = 1.0, timeout: float = 30.0) -> bool:
+        """Waits until start-up is over: for `hold` seconds no helper came or went, the main thread was mostly asleep and the
+        bar stood still. Mapped layers are not enough: on a busy host the glass still shows its fallback for seconds then, and
+        a click waits behind the rest of the start-up."""
+        def state():
+            try:
+                # main thread: ns on a CPU, ns waiting for one
+                run, wait = Path(f"/proc/{self.qs.pid}/schedstat").read_text().split()[:2]
+            except OSError:
+                return None
+            kids = {k: self.proc_cmd(k) for k in self.descendants(self.qs.pid)}
+            return kids, (int(run) + int(wait)) / 1e9, self.grab((0, 0, SW, 28))
+        t0 = since = now()
+        old = state()
+        busy0 = old and old[1]
+        while old and now() - t0 < timeout:
+            time.sleep(0.1)
+            new = state()
+            if not new:
+                break
+            # an empty command line is a helper between fork and exec, or one that just ended
+            if new[0] != old[0] or not all(new[0].values()) or self.diff(old[2], new[2], 8) != 0:
+                since, busy0 = now(), new[1]
+            elif now() - since >= hold:
+                if new[1] - busy0 < 0.3 * (now() - since):
+                    return True
+                since, busy0 = now(), new[1]
+            old = new
+        self.say(f"WARNING: shell not settled after {now() - t0:.1f} s")
+        return False
+
     def stop_shell(self, timeout=8.0) -> dict:
         if not self.qs or self.qs.poll() is not None:
             return {"exit_code": self.qs.returncode if self.qs else None}
@@ -1458,9 +1489,9 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
     sc.lat("apple_open_layer", lat)
     sc.lat("apple_open_visible", vlat)
     sc.check("Apple menu opens on click (layer spans the monitor)", lat is not None, f"bar_h={ctx.bar_h()}")
-    held = []
+    held, t_open = [], t0 + (lat or 0) / 1000      # from the opening: a busy host may need more than 0.3 s to open it
     for t in (0.30, 0.65):
-        time.sleep(max(0, t - (now() - t0)))
+        time.sleep(max(0, t_open + t - now()))
         held.append(ctx.menu_open())
     sc.check("Apple menu stays open >= 250 ms after the click (120 ms kbGrab regression)", held[0], held)
     sc.check("Apple menu still open after 650 ms", held[1], held)
@@ -1493,7 +1524,8 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
     ctx.move_neutral()
     ctx.inp.click(*APPLE)
     opened, _ = ctx.wait(ctx.menu_open, 2.0, 0.005)
-    time.sleep(0.35)
+    time.sleep(0.35)            # past the keyboard grab (120 + 150 ms)
+    steady(ctx, MENU_BOX)
     t2 = now()
     ctx.inp.key("Escape")
     closed, elat = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
@@ -1503,18 +1535,19 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
     ctx.inp.click(*APPLE)
     ctx.wait(ctx.menu_open, 2.0, 0.005)
     time.sleep(0.4)
-    a = ctx.grab(MENU_BOX)
+    a = steady(ctx, MENU_BOX)
     ctx.inp.key("Down")
     ctx.inp.key("Down")
-    time.sleep(0.25)
-    b = ctx.grab(MENU_BOX)
+    ctx.wait_change(MENU_BOX, a, 3.0, 201)
+    b = steady(ctx, MENU_BOX)
     sc.check("Down arrows move the highlight in an open menu", ctx.diff(a, b) > 200, f"diff={ctx.diff(a, b)}")
     ctx.inp.key("Escape")
     ctx.wait(lambda: not ctx.menu_open(), 2.0)
     # 5) focus change closes an open menu (Hyprland activewindow event)
     ctx.inp.click(*APPLE)
     opened, _ = ctx.wait(ctx.menu_open, 2.0, 0.005)
-    time.sleep(0.35)
+    time.sleep(0.35)            # past the keyboard grab (120 + 150 ms)
+    steady(ctx, MENU_BOX)
     ctx.focus(WIN["B"][0])
     closed, flat = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
     sc.lat("apple_close_focus_change", flat)
@@ -1523,7 +1556,7 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
     ctx.focus(WIN["A"][0])
     ctx.move_neutral()
     time.sleep(0.3)
-    kbase = ctx.grab(MENU_BOX)
+    kbase = steady(ctx, MENU_BOX)
     ctx.inp.key("ctrl+F2")
     opened, klat = ctx.wait(ctx.menu_open, 3.0, 0.005)
     sc.lat("ctrl_f2_open", klat)
@@ -1542,7 +1575,7 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
         opened = None
     if opened:
         time.sleep(0.5)
-        k_open = ctx.grab(MENU_BOX)
+        k_open = steady(ctx, MENU_BOX)
         sc.shot("ctrl-f2-menu", (0, 0, 1280, 720))
         sc.info["ctrl_f2_dropdown_drawn_px"] = ctx.diff(kbase, k_open)
         ctx.inp.key("Down")
@@ -1564,6 +1597,7 @@ def s2_macbar(ctx: Ctx, sc: Scenario):
     # 7) app menus: the first text cluster right of the logo is the app name; the next ones are its menus
     ctx.focus(WIN["A"][0])
     time.sleep(0.5)
+    steady(ctx, (0, 0, SW, 28))         # the app name and its menus follow the focus
     items = bar_items(ctx)
     left = [c for c in items if 45 < c[0] < 1100]
     sc.info["left_bar_items_with_alpha_focused"] = left
@@ -2099,6 +2133,7 @@ def reload_shell_config(ctx: Ctx) -> bool:
     ctx.stop_shell()
     up = ctx.start_shell()
     time.sleep(1.5)
+    ctx.shell_settled()
     return bool(up.get("layers_ready"))
 
 
@@ -2289,6 +2324,7 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
     ok, lat = ctx.wait(ctx.menu_open, 2.0, 0.005)
     sc.lat("center_open_ipc_layer", lat)
     time.sleep(0.6)
+    steady(ctx, (1280, 0, 1280, 1000))
     sc.shot("notification-center", (1280, 0, 1280, 1000))
     ctx.inp.key("Escape")
     closed, _ = ctx.wait(lambda: not ctx.menu_open(), 2.0, 0.005)
@@ -2314,6 +2350,7 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
             # click-through: put window F under the OSD centre and click there
             cx, cy = o["x"] + o["w"] // 2, o["y"] + o["h"] // 2
             ctx.place(WIN["F"][0], cx - 250, cy - 115)
+            ctx.wait(lambda: (ctx.client(WIN["F"][0]) or {}).get("at") == [cx - 250, cy - 115], 3.0)
             ctx.inp.key(key)
             time.sleep(0.15)
             F = ctx.wins["F"]
@@ -2338,6 +2375,7 @@ def s6_notifications(ctx: Ctx, sc: Scenario):
 
 def s7_mission_control(ctx: Ctx, sc: Scenario):
     ctx.move_neutral()
+    desk = ctx.grab()
     rc, out, ipc_ms = ctx.ipc("missioncontrol", "open")
     ok, lat = ctx.wait(lambda: ctx.layer("macmc") is not None, 3.0, 0.005)
     sc.lat("open_ipc_call", ipc_ms)
@@ -2345,8 +2383,9 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
     sc.check("Mission Control opens", ok)
     if not ok:
         return
-    time.sleep(1.4)
-    img = ctx.grab()
+    ctx.wait_change(None, desk, 5.0)        # the cards fly in from where the windows are: click only once they rest
+    time.sleep(1.0)
+    img = steady(ctx, None)
     if img is not None:
         img.save(ctx.S / f"{sc.sid}-missioncontrol.png")
         sc.shots.append(f"{sc.sid}-missioncontrol.png")
@@ -2358,6 +2397,7 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
         ctx.inp.click(hit[0], hit[1])
         gone, clat = ctx.wait(lambda: ctx.layer("macmc") is None, 3.0, 0.005)
         sc.lat("close_by_pick", clat)
+        ctx.wait(lambda: ctx.active_class() == WIN["B"][0], 3.0)
         time.sleep(0.4)
         sc.check("clicking a window card closes Mission Control and focuses it", bool(gone) and ctx.active_class() == WIN["B"][0],
                  f"gone={bool(gone)} active={ctx.active_class()}")
@@ -2406,12 +2446,16 @@ def s7_mission_control(ctx: Ctx, sc: Scenario):
     sc.check("Force Quit dialog opens", ok)
     if ok:
         time.sleep(0.6)
-        sc.shot("forcequit", (SW // 2 - 600, 200, 1200, 1000))
+        fq = (SW // 2 - 600, 200, 1200, 1000)
+        rest = steady(ctx, fq)
+        sc.shot("forcequit", fq)
         before = {k: w.alive() for k, w in ctx.wins.items()}
         ctx.inp.key("Return")
+        ctx.wait_change(fq, rest, 3.0, 200)     # armed: the button changes
         time.sleep(0.3)
         ctx.inp.key("Return")
-        time.sleep(1.5)
+        ctx.wait(lambda: any(before[k] and not w.alive() for k, w in ctx.wins.items()), 5.0, 0.05)
+        time.sleep(1.5)                         # a second victim would show by now
         after = {k: w.alive() for k, w in ctx.wins.items()}
         killed = [k for k in before if before[k] and not after[k]]
         sc.info["forcequit_killed"] = killed
@@ -2451,6 +2495,7 @@ def dock_close_capture_safety(ctx: Ctx, sc: Scenario, rounds: int = 3, churn: bo
         ctx.stop_shell()
         ctx.start_shell()
         time.sleep(4.0)
+        ctx.shell_settled()
 
     cfg.write_text(live)
     try:
@@ -2753,6 +2798,7 @@ def s8b_locale(ctx: Ctx, sc: Scenario):
     st = ctx.start_shell({"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8"})
     sc.lat("de_layers_ready", st.get("layers_ready_ms"))
     time.sleep(3.0)
+    ctx.shell_settled()
     m = ctx.log_mark()
     ctx.focus(WIN["A"][0])
     time.sleep(0.6)
@@ -2766,6 +2812,7 @@ def s8b_locale(ctx: Ctx, sc: Scenario):
     ctx.stop_shell()
     ctx.startup2 = ctx.start_shell()
     time.sleep(3.0)
+    ctx.shell_settled()
     sc.check("shell back in the default locale", ctx.startup2.get("layers_ready"))
 
 
@@ -2931,10 +2978,12 @@ def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
         ys = np.nonzero((np.abs(col - (48, 209, 88)).max(axis=2) < 30).any(axis=1))[0]
         return (x + w - 60, y + 90 + int(ys[0]) + 9) if len(ys) else None
 
-    ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "7" }))')     # an empty Space: only the wallpaper behind the glass
     ctx.move_neutral()
+    space1 = steady(ctx, bar)
+    ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "7" }))')     # an empty Space: only the wallpaper behind the glass
+    ctx.wait_change(bar, space1, 8.0, 100)              # the bar shows Space 7: the reference must not hold the old Space
     time.sleep(1.0)
-    empty = ctx.grab(bar)
+    empty = steady(ctx, bar)
     if part in ("", "a"):
         cpu_none = idle("no_player")
     browser = player("chromium.instance4711", "Helium", "--art", str(ctx.W / "cover.png"))
@@ -2951,6 +3000,7 @@ def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
         sc.check("the buttons do not open the popover", not ctx.menu_open())
         ctx.move_neutral()
         time.sleep(1.0)
+        steady(ctx, bar)
         sc.check("a paused pill is completely still", still(bar))
         cpu_pause = idle("paused")
         sc.info["cpu_ms_per_s_none_paused_playing"] = (cpu_none, cpu_pause, cpu_play)
@@ -3030,9 +3080,11 @@ def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
         sc.check("the settings search finds the switch, and it is on", switch is not None)
         if switch:
             ctx.inp.click(*switch)
+            ctx.wait(lambda: drawn(px + 100, px + 296, empty) < 60, 5.0)
             time.sleep(1.5)
             sc.check("switched off: no pill", drawn(px + 100, px + 296, empty) < 60, drawn(px + 100, px + 296, empty))
             ctx.inp.click(*switch)
+            ctx.wait(lambda: drawn(px + 100, px + 296, empty) > 1000, 5.0)
             time.sleep(1.5)
             sc.check("switched on: the pill is back", drawn(px + 100, px + 296, empty) > 1000)
         find_setting("quick playlists", "quick-playlists")
@@ -3105,6 +3157,7 @@ def s17_media_island(ctx: Ctx, sc: Scenario, part: str = ""):
     ctx.ipc("settings", "toggle")
     ctx.ipc("wallpapers", "set", ctx.args["wall"])
     ctx.move_neutral()
+    ctx.wait(lambda: drawn(px + 4, px + 296, empty) < 60, 8.0)
     time.sleep(2.0)
     sc.check("no player: the bar is as before", drawn(px + 4, px + 296, empty) < 60, drawn(px + 4, px + 296, empty))
     ctx.hl('hl.dispatch(hl.dsp.focus({ workspace = "1" }))')
@@ -3544,7 +3597,7 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     if not opened:
         sc.info["focus_diag"] = capture_focus_diag(ctx, "s12_open_fail")
         return
-    ctx.wait_settle(SPOT_BOX, 2.0, 0.04)
+    steady(ctx, SPOT_BOX)
 
     # Type "term" one character at a time (40 ms cadence) and measure per-character pixel response
     char_lats = []
@@ -3565,7 +3618,7 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     if STRICT_TIMING:
         sc.check("character-by-character typing updates Spotlight pixels within 150 ms",
                  med_lat is not None and med_lat < 150.0, f"median={med_lat}ms max={max_lat}ms")
-    ctx.wait_settle(SPOT_BOX, 2.0, 0.04)
+    steady(ctx, SPOT_BOX)                # late results must not pass for the Down key below
     sc.shot("spotlight-live-term", SPOT_BOX)
 
     # Down arrow changes selection / preview
@@ -4227,7 +4280,7 @@ def worker_job_options(a, shards: list, inside_gpu_job: bool) -> list:
             if len(shards) > 1:
                 gpu += ["--vram-gib", f"{vram_gib(shards):g}"]
     if not a.bench_ui:
-        wide = shards == SHARDS and (a.workers or len(shards)) > 4
+        wide = shards == SHARDS and a.workers > 4
         return ["--kind", "test", "--cpu-slots", FULL_RUN_SLOTS if wide else FUNCTIONAL_SLOTS, *gpu]
     if a.gpu_mode == "exclusive":
         return ["--kind", "bench", *gpu]
@@ -4429,7 +4482,8 @@ def inner(work: Path) -> int:
             cfg, live = live_dock_config()
             cfg.write_text(live)
         ctx.startup = ctx.start_shell()
-        time.sleep(4.0)
+        time.sleep(4.0)         # the last start-up timer of the shell fires after 3.5 s
+        ctx.shell_settled()
         subprocess.run(["hyprctl", "dismissnotify"], capture_output=True)
         ctx.base_layers = len(ctx.layers())
         ctx.bar = []
@@ -4451,6 +4505,7 @@ def inner(work: Path) -> int:
                     results["errors"].append(f"shell not alive before {sid} (exit {ctx.qs.returncode}); restarted")
                     ctx.start_shell()
                     time.sleep(4)
+                    ctx.shell_settled()
                 sc = Scenario(ctx, sid, name)
                 ctx.say(f"== {sid} {name}")
                 try:
@@ -4724,10 +4779,10 @@ def outer(a) -> int:
         except (OSError, ValueError):
             cmdline = []
         admitted = stack_limit(cmdline, len(shards))
-        if admitted < len(shards):
-            print(f"WARNING: slow run, only {admitted} of {len(shards)} stacks at a time: the gpu-job around this run "
-                  f"admitted less than {vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
-        width = min(admitted, a.workers or admitted)
+        if admitted < min(a.workers, len(shards)):
+            print(f"WARNING: slow run, only {admitted} instead of {min(a.workers, len(shards))} stacks at a time: the gpu-job "
+                  f"around this run admitted less than {vram_gib(shards):g} GiB VRAM (--vram-gib)", flush=True)
+        width = min(admitted, a.workers)
         abort = threading.Event()
         with keep_fresh([d for pair in dirs for d in pair]):
             with concurrent.futures.ThreadPoolExecutor(width) as pool:
@@ -4804,7 +4859,7 @@ def outer(a) -> int:
             for c in s["checks"]:
                 if not c["ok"]:
                     print(f"        FAIL {c['name']}: {c['detail'][:200]}")
-    if admitted < len(shards):
+    if admitted < min(a.workers, len(shards)):
         print(f"WARNING: ran only {width} of {len(shards)} stacks at once (too little VRAM declared, pass --vram-gib)")
     print("safety:", json.dumps(safety))
     if not safety["all_ok"]:
@@ -4950,8 +5005,8 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--json", default="", help="results file (default <out>/e2e-results.json)")
     ap.add_argument("--only", default="", help="comma-separated scenario ids, e.g. S2,S4,S10")
     ap.add_argument("--serial", action="store_true", help="run all scenarios one after the other in a single stack")
-    ap.add_argument("--workers", type=positive_int, default=None, metavar="N",
-                    help="at most N stacks at once (default: all that fit; 1 to debug one stack after the other)")
+    ap.add_argument("--workers", type=positive_int, default=2, metavar="N",
+                    help="at most N stacks at once (default: %(default)s; more is faster but starves the stacks on a busy host)")
     ap.add_argument("--keep", default="", help="copy raw logs and screenshots here")
     ap.add_argument("--wallpaper", nargs="*", default=[], metavar="IMAGE",
                     help="wallpaper instead of the generated gradient; a second one is used for the light shots of S17")
