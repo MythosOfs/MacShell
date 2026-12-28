@@ -276,45 +276,46 @@ Scope {
     // ──────────────────────────────────
 
     // grouped like macOS System Settings (sec = sidebar section; a gap is drawn between sections)
+    // keys = English search words, de = German ones; both work in every interface language
     readonly property var settingsPanes: [
         // 1 · Connectivity
-        { id: "wifi",       sec: 1, name: "Wi-Fi",           wg: "wifi",       c1: "#3D9BFF", c2: "#0A6CFF", keys: "wireless network internet ssid join" },
-        { id: "bluetooth",  sec: 1, name: "Bluetooth",       wg: "bluetooth",  c1: "#3D9BFF", c2: "#0A6CFF", keys: "devices pair headphones mouse keyboard" },
-        { id: "network",    sec: 1, name: "Network",         wg: "ethernet",   c1: "#3D9BFF", c2: "#0A6CFF", keys: "ethernet ip address vpn tailscale connection" },
+        { id: "wifi",       sec: 1, name: "Wi-Fi",           wg: "wifi",       c1: "#3D9BFF", c2: "#0A6CFF", keys: "wireless network internet ssid join", de: ["wlan", "drahtlos", "netzwerk"] },
+        { id: "bluetooth",  sec: 1, name: "Bluetooth",       wg: "bluetooth",  c1: "#3D9BFF", c2: "#0A6CFF", keys: "devices pair headphones mouse keyboard", de: ["geräte", "koppeln", "kopfhörer"] },
+        { id: "network",    sec: 1, name: "Network",         wg: "ethernet",   c1: "#3D9BFF", c2: "#0A6CFF", keys: "ethernet ip address vpn tailscale connection", de: ["netzwerk", "verbindung"] },
         // 2 · System
-        { id: "general",    sec: 2, name: "General",         glyph: "behavior", c1: "#8E8E93", c2: "#636366", keys: "language shell enable disable dock menu bar panel show hide off on" },
-        { id: "storage",    sec: 2, name: "Storage",         wg: "disk",       c1: "#8E8E93", c2: "#636366", keys: "disk space cleanup trash cache usage breakdown" },
-        { id: "sysupdate",  sec: 2, name: "Software Update", wg: "refresh",    c1: "#8E8E93", c2: "#636366", keys: "updates packages pacman apt dnf upgrade macshell" },
-        { id: "datetime",   sec: 2, name: "Date & Time",     wg: "clock",      c1: "#8E8E93", c2: "#636366", keys: "timezone ntp clock 24 hour date format" },
-        { id: "loginitems", sec: 2, name: "Autostart Apps",  wg: "play",       c1: "#8E8E93", c2: "#636366", keys: "autostart apps login items startup background services xdg monitor display screen picker" },
-        { id: "sharing",    sec: 2, name: "Sharing",         wg: "ethernet",   c1: "#3D9BFF", c2: "#0A6CFF", keys: "ssh samba smb screen sharing wayvnc remote iphone ipad mirroring airplay uxplay" },
-        { id: "accessibility", sec: 2, name: "Accessibility", wg: "smile",     c1: "#0A84FF", c2: "#0055D4", keys: "zoom cursor size reduce motion contrast filter" },
-        { id: "appearance", sec: 2, name: "Appearance",      glyph: "appearance", c1: "#3A3A3C", c2: "#1C1C1E", keys: "theme dark light auto mode accent color glass liquid apple style blur font spotlight top bar menus" },
-        { id: "wallpaper",  sec: 2, name: "Wallpaper",       glyph: "wallpaper", c1: "#5AC8FA", c2: "#007AFF", keys: "wallpaper background picture image video animated live motion desktop dynamic" },
-        { id: "displays",   sec: 2, name: "Displays",        wg: "sun",        c1: "#3D9BFF", c2: "#0A6CFF", keys: "brightness night shift monitor resolution refresh scale" },
-        { id: "battery",    sec: 2, name: "Battery",         wg: "bolt",       c1: "#4CD964", c2: "#28A745", keys: "power energy charge profile performance game mode gaming fullscreen" },
+        { id: "general",    sec: 2, name: "General",         glyph: "behavior", c1: "#8E8E93", c2: "#636366", keys: "language shell enable disable dock menu bar panel show hide off on", de: ["allgemein", "sprache", "neustart", "neu starten", "herunterfahren", "ausschalten", "abmelden"] },
+        { id: "storage",    sec: 2, name: "Storage",         wg: "disk",       c1: "#8E8E93", c2: "#636366", keys: "disk space cleanup trash cache usage breakdown", de: ["speicherplatz", "festplatte", "papierkorb"] },
+        { id: "sysupdate",  sec: 2, name: "Software Update", wg: "refresh",    c1: "#8E8E93", c2: "#636366", keys: "updates packages pacman apt dnf upgrade macshell", de: ["aktualisierung", "pakete"] },
+        { id: "datetime",   sec: 2, name: "Date & Time",     wg: "clock",      c1: "#8E8E93", c2: "#636366", keys: "timezone ntp clock 24 hour date format", de: ["datum", "uhrzeit", "uhr", "zeitzone"] },
+        { id: "loginitems", sec: 2, name: "Autostart Apps",  wg: "play",       c1: "#8E8E93", c2: "#636366", keys: "autostart apps login items startup background services xdg monitor display screen picker", de: ["anmeldeobjekte", "startobjekte"] },
+        { id: "sharing",    sec: 2, name: "Sharing",         wg: "ethernet",   c1: "#3D9BFF", c2: "#0A6CFF", keys: "ssh samba smb screen sharing wayvnc remote iphone ipad mirroring airplay uxplay", de: ["freigabe", "bildschirmfreigabe"] },
+        { id: "accessibility", sec: 2, name: "Accessibility", wg: "smile",     c1: "#0A84FF", c2: "#0055D4", keys: "zoom cursor size reduce motion contrast filter", de: ["barrierefreiheit", "bewegung", "kontrast", "zeiger"] },
+        { id: "appearance", sec: 2, name: "Appearance",      glyph: "appearance", c1: "#3A3A3C", c2: "#1C1C1E", keys: "theme dark light auto mode accent color glass liquid apple style blur font spotlight top bar menus", de: ["dunkel", "dunkelmodus", "dunkler modus", "hell", "farbe", "akzentfarbe", "schrift"] },
+        { id: "wallpaper",  sec: 2, name: "Wallpaper",       glyph: "wallpaper", c1: "#5AC8FA", c2: "#007AFF", keys: "wallpaper background picture image video animated live motion desktop dynamic", de: ["hintergrund", "hintergrundbild", "bildschirmhintergrund"] },
+        { id: "displays",   sec: 2, name: "Displays",        wg: "sun",        c1: "#3D9BFF", c2: "#0A6CFF", keys: "brightness night shift monitor resolution refresh scale", de: ["bildschirm", "bildschirme", "auflösung", "helligkeit", "skalierung"] },
+        { id: "battery",    sec: 2, name: "Battery",         wg: "bolt",       c1: "#4CD964", c2: "#28A745", keys: "power energy charge profile performance game mode gaming fullscreen", de: ["akku", "energie", "stromsparen", "ruhezustand"] },
         // 3 · Desktop
-        { id: "dock",       sec: 3, name: "Desktop & Dock",  glyph: "dock",     c1: "#2C2C2E", c2: "#1C1C1E", keys: "size icon magnification zoom spacing margin distance corner radius round square edge hide auto labels indicators bounce trash monitor preview app switcher alt tab titlebar titlebars traffic lights minimize genie animation mission control expose stage manager hot corners tiling snap reveal desktop multitasking quick note" },
-        { id: "menubar",    sec: 3, name: "Menu Bar",        glyph: "menubar",  c1: "#3D9BFF", c2: "#0A6CFF", keys: "panel bar height clock date seconds 24 hour battery tray search spotlight week monday style liquid bluetooth screenshots" },
-        { id: "controlcenter", sec: 3, name: "Control Center", wg: "cc",       c1: "#8E8E93", c2: "#636366", keys: "modules tiles controls" },
-        { id: "widgets",    sec: 3, name: "Widgets",         glyph: "widgets",  c1: "#FF9F0A", c2: "#FF7A00", keys: "desktop widgets weather clock calendar player image photo gif sysmon reminders batteries notes photos alarms stocks add remove arrange edit size temperature fahrenheit celsius city location" },
+        { id: "dock",       sec: 3, name: "Desktop & Dock",  glyph: "dock",     c1: "#2C2C2E", c2: "#1C1C1E", keys: "size icon magnification zoom spacing margin distance corner radius round square edge hide auto labels indicators bounce trash monitor preview app switcher alt tab titlebar titlebars traffic lights minimize genie animation mission control expose stage manager hot corners tiling snap reveal desktop multitasking quick note", de: ["schreibtisch", "fenster", "aktive ecken"] },
+        { id: "menubar",    sec: 3, name: "Menu Bar",        glyph: "menubar",  c1: "#3D9BFF", c2: "#0A6CFF", keys: "panel bar height clock date seconds 24 hour battery tray search spotlight week monday style liquid bluetooth screenshots", de: ["menüleiste", "bildschirmfoto", "zwischenablage"] },
+        { id: "controlcenter", sec: 3, name: "Control Center", wg: "cc",       c1: "#8E8E93", c2: "#636366", keys: "modules tiles controls", de: ["kontrollzentrum", "steuerelemente"] },
+        { id: "widgets",    sec: 3, name: "Widgets",         glyph: "widgets",  c1: "#FF9F0A", c2: "#FF7A00", keys: "desktop widgets weather clock calendar player image photo gif sysmon reminders batteries notes photos alarms stocks add remove arrange edit size temperature fahrenheit celsius city location", de: ["wetter", "kalender", "erinnerungen"] },
         // 4 · Notifications & Sound
-        { id: "notifications", sec: 4, name: "Notifications", wg: "bell",      c1: "#FF5E57", c2: "#E8342A", keys: "alerts banners popups do not disturb screenshot" },
-        { id: "sound",      sec: 4, name: "Sound",           wg: "speaker",    c1: "#FF5E7E", c2: "#E8344F", keys: "volume output input microphone speakers headphones effects ui sounds" },
-        { id: "transcribe", sec: 4, name: "Transcription",   wg: "mic",        c1: "#7D7AFF", c2: "#5856D6", keys: "live transcription dictation audio call recap cohere whisper microphone summary notes locally on device" },
-        { id: "focus",      sec: 4, name: "Focus",           wg: "moon",       c1: "#7D7AFF", c2: "#5856D6", keys: "do not disturb keep awake sleep" },
+        { id: "notifications", sec: 4, name: "Notifications", wg: "bell",      c1: "#FF5E57", c2: "#E8342A", keys: "alerts banners popups do not disturb screenshot", de: ["benachrichtigung", "benachrichtigungen", "mitteilungen", "nicht stören"] },
+        { id: "sound",      sec: 4, name: "Sound",           wg: "speaker",    c1: "#FF5E7E", c2: "#E8344F", keys: "volume output input microphone speakers headphones effects ui sounds", de: ["ton", "lautstärke", "lautsprecher", "mikrofon", "klang"] },
+        { id: "transcribe", sec: 4, name: "Transcription",   wg: "mic",        c1: "#7D7AFF", c2: "#5856D6", keys: "live transcription dictation audio call recap cohere whisper microphone summary notes locally on device", de: ["diktat", "spracheingabe"] },
+        { id: "focus",      sec: 4, name: "Focus",           wg: "moon",       c1: "#7D7AFF", c2: "#5856D6", keys: "do not disturb keep awake sleep", de: ["fokus", "nicht stören", "wach halten", "ruhezustand"] },
         // 5 · Security & Accounts
-        { id: "privacy",    sec: 5, name: "Privacy & Security", wg: "lock",    c1: "#3D9BFF", c2: "#0A6CFF", keys: "permissions camera mic firewall ufw portal security" },
-        { id: "lockscreen", sec: 5, name: "Lock Screen",     wg: "lock",       c1: "#3A3A3C", c2: "#1C1C1E", keys: "lock password album lyrics media clock" },
-        { id: "users",      sec: 5, name: "Users & Groups",  wg: "smile",      c1: "#3D9BFF", c2: "#0A6CFF", keys: "account user name picture avatar" },
+        { id: "privacy",    sec: 5, name: "Privacy & Security", wg: "lock",    c1: "#3D9BFF", c2: "#0A6CFF", keys: "permissions camera mic firewall ufw portal security", de: ["sicherheit", "kamera", "mikrofon"] },
+        { id: "lockscreen", sec: 5, name: "Lock Screen",     wg: "lock",       c1: "#3A3A3C", c2: "#1C1C1E", keys: "lock password album lyrics media clock", de: ["sperren", "bildschirm sperren", "passwort"] },
+        { id: "users",      sec: 5, name: "Users & Groups",  wg: "smile",      c1: "#3D9BFF", c2: "#0A6CFF", keys: "account user name picture avatar", de: ["benutzer", "konto", "abmelden"] },
         // 6 · Input & Printers
-        { id: "keyboard",   sec: 6, name: "Keyboard",        wg: "keyboard",   c1: "#A7A7AD", c2: "#7C7C82", keys: "repeat rate delay layout typing" },
-        { id: "mouse",      sec: 6, name: "Mouse",           wg: "mouse",      c1: "#A7A7AD", c2: "#7C7C82", keys: "tracking speed scroll natural" },
-        { id: "trackpad",   sec: 6, name: "Trackpad",        wg: "trackpad",   c1: "#A7A7AD", c2: "#7C7C82", keys: "tap click natural scroll touchpad gestures" },
-        { id: "printers",   sec: 6, name: "Printers & Scanners", wg: "print",  c1: "#A7A7AD", c2: "#7C7C82", keys: "cups print queue scanner lpstat" },
+        { id: "keyboard",   sec: 6, name: "Keyboard",        wg: "keyboard",   c1: "#A7A7AD", c2: "#7C7C82", keys: "repeat rate delay layout typing", de: ["tastatur", "tastenwiederholung", "belegung"] },
+        { id: "mouse",      sec: 6, name: "Mouse",           wg: "mouse",      c1: "#A7A7AD", c2: "#7C7C82", keys: "tracking speed scroll natural", de: ["maus", "zeiger", "scrollen"] },
+        { id: "trackpad",   sec: 6, name: "Trackpad",        wg: "trackpad",   c1: "#A7A7AD", c2: "#7C7C82", keys: "tap click natural scroll touchpad gestures", de: ["tippen", "gesten"] },
+        { id: "printers",   sec: 6, name: "Printers & Scanners", wg: "print",  c1: "#A7A7AD", c2: "#7C7C82", keys: "cups print queue scanner lpstat", de: ["drucker", "drucken"] },
         // 7 · Apps & About
-        { id: "apps",       sec: 7, name: "Applications",    glyph: "apps",     c1: "#FFB340", c2: "#FF9500", keys: "pinned apps keep remove reset dock" },
-        { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell" }
+        { id: "apps",       sec: 7, name: "Applications",    glyph: "apps",     c1: "#FFB340", c2: "#FF9500", keys: "pinned apps keep remove reset dock", de: ["programme", "anwendungen"] },
+        { id: "about",      sec: 7, name: "About",           glyph: "about",    c1: "#A7A7AD", c2: "#7C7C82", keys: "version reset config folder macdock macbar macshell", de: ["über", "info"] }
     ]
 
     // Cold actions live in MacDockBackend.qml, loaded on their first use

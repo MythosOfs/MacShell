@@ -97,7 +97,7 @@ function sidebarModel(panes, index, q, tr, rowsPerPane) {
 // Search branch kept out of sidebarModel so the empty (unsearched) sidebar stays a small,
 // easily optimised function.
 function sidebarSearch(panes, index, order, q, tr, rowsPerPane, out, pane) {
-    var words = queryWords(q), lc = indexLC(index), cap = rowsPerPane || 4, n, r;
+    var words = queryWords(q), full = words.join(" "), lc = indexLC(index), cap = rowsPerPane || 4, n, r;
     for (n = 0; n < order.length; n++) {
         var p = panes[order[n].i], hits = [];
         var rows = lc.byPane[p.id] || [];
@@ -106,7 +106,8 @@ function sidebarSearch(panes, index, order, q, tr, rowsPerPane, out, pane) {
             var sc = scoreLC(words, [e.lt, low(tr(e.t))], e.s ? [e.ls, low(tr(e.s))] : []);
             if (sc > 0) hits.push({ t: e.t, sc: sc, o: e.o });
         }
-        var paneHit = scoreLC(words, [low(p.name), low(tr(p.name))], [low(p.keys || "")]) > 0;
+        var paneHit = scoreLC(words, [low(p.name), low(tr(p.name))], [low(p.keys || "")]) > 0
+            || (p.de || []).some(function (w) { return w === full || (full.length >= 4 && w.indexOf(full) === 0); });
         if (!paneHit && hits.length === 0) continue;
         pane(order[n]);
         hits.sort(function (a, b) { return b.sc - a.sc || a.o - b.o; });

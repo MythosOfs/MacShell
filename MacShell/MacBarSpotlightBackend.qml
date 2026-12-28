@@ -389,12 +389,15 @@ Scope {
         for (i = 0; i < panes.length; i++) {
             var p = panes[i], name = String(p.name || ""), trName = I18n.tr(name);
             var nl = name.toLowerCase(), tl = trName.toLowerCase(), kl = String(p.keys || "").toLowerCase();
-            var sc = 0;
+            var de = p.de || [], sc = 0;
             if (nl === s || tl === s || nl.replace(/-/g, "") === norm || tl.replace(/-/g, "") === norm) sc = 100;
             else if (nl.indexOf(s) === 0 || tl.indexOf(s) === 0 || nl.replace(/-/g, "").indexOf(norm) === 0 || tl.replace(/-/g, "").indexOf(norm) === 0) sc = 80;
             else if ((" " + nl).indexOf(" " + s) >= 0 || (" " + tl).indexOf(" " + s) >= 0) sc = 65;
+            else if (de.indexOf(s) >= 0) sc = 60;
+            else if (s.length >= 4 && de.length > 0 && de[0].indexOf(s) === 0) sc = 55; // the first word names the pane itself
             else if (nl.indexOf(s) >= 0 || tl.indexOf(s) >= 0) sc = 50;
             else if ((" " + kl).indexOf(" " + s) >= 0) sc = 40;
+            else if (s.length >= 4 && de.some(function (w) { return w.indexOf(s) === 0; })) sc = 40;
             else if (s.length >= 3 && kl.indexOf(s) >= 0) sc = 25;
             if (sc > 0) hits.push({ p: p, label: trName, s: sc });
         }
@@ -414,68 +417,68 @@ Scope {
     }
     function actionItems(q, prefixOnly) {
         var all = [
-            { title: I18n.tr("Toggle Dark Mode"), aliases: ["dark", "light", "theme", "appearance"], glyph: "contrast",
+            { title: I18n.tr("Toggle Dark Mode"), en: "Toggle Dark Mode", de: ["dunkel", "dunkelmodus", "dunkler modus", "hell", "erscheinungsbild"], aliases: ["dark", "light", "theme", "appearance"], glyph: "contrast",
               run: function () { barCtx.setAppearance(barCtx.darkMode ? "light" : "dark"); } },
-            { title: barCtx.activeFocusProfile ? I18n.tr("Turn Off Focus") : I18n.tr("Toggle Do Not Disturb"), aliases: ["dnd", "focus"], glyph: "moon",
+            { title: barCtx.activeFocusProfile ? I18n.tr("Turn Off Focus") : I18n.tr("Toggle Do Not Disturb"), en: barCtx.activeFocusProfile ? "Turn Off Focus" : "Toggle Do Not Disturb", de: ["nicht stören", "fokus"], aliases: ["dnd", "focus"], glyph: "moon",
               run: function () { barCtx.toggleDnd(); } },
-            { title: I18n.tr("Mission Control"), aliases: ["mc", "spaces", "overview"], glyph: "layers",
+            { title: I18n.tr("Mission Control"), en: "Mission Control", de: ["übersicht"], aliases: ["mc", "spaces", "overview"], glyph: "layers",
               run: function () { if (barCtx.hub && barCtx.hub.mc) barCtx.hub.mc.toggleMission(""); } },
-            { title: I18n.tr("Toggle Stage Manager"), aliases: ["stage", "stagemanager"], glyph: "layers",
+            { title: I18n.tr("Toggle Stage Manager"), en: "Toggle Stage Manager", aliases: ["stage", "stagemanager"], glyph: "layers",
               run: function () { barCtx.toggleStageManager(); } },
             { title: I18n.tr("TV Mode"), aliases: ["tv", "tv mode", "tv-modus", "tvmodus", "big screen"],
               sub: barCtx.tvMode ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
               glyph: "tv", run: function () { barCtx.toggleTvMode(); } },
-            { title: I18n.tr("Show Desktop"), aliases: ["desktop"], glyph: "folder",
+            { title: I18n.tr("Show Desktop"), en: "Show Desktop", de: ["schreibtisch"], aliases: ["desktop"], glyph: "folder",
               run: function () { if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.toggleRevealDesktop(""); } },
-            { title: I18n.tr("Window Left"), aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
+            { title: I18n.tr("Window Left"), en: "Window Left", de: ["fenster links"], aliases: ["window left", "snap left", "left half", "tile left"], glyph: "chevron",
               run: function () { barCtx.snapWindow("left"); } },
-            { title: I18n.tr("Window Right"), aliases: ["window right", "snap right", "right half", "tile right"], glyph: "chevron",
+            { title: I18n.tr("Window Right"), en: "Window Right", de: ["fenster rechts"], aliases: ["window right", "snap right", "right half", "tile right"], glyph: "chevron",
               run: function () { barCtx.snapWindow("right"); } },
-            { title: I18n.tr("Maximize Window"), aliases: ["maximize", "maximise", "zoom", "window max"], glyph: "monitor",
+            { title: I18n.tr("Maximize Window"), en: "Maximize Window", de: ["maximieren", "fenster maximieren"], aliases: ["maximize", "maximise", "zoom", "window max"], glyph: "monitor",
               run: function () { barCtx.snapWindow("max"); } },
-            { title: I18n.tr("Center Window"), aliases: ["center window", "centre window", "window center"], glyph: "layers",
+            { title: I18n.tr("Center Window"), en: "Center Window", de: ["zentrieren", "fenster zentrieren"], aliases: ["center window", "centre window", "window center"], glyph: "layers",
               run: function () { barCtx.snapWindow("center"); } },
-            { title: I18n.tr("New Quick Note"), aliases: ["quick note", "quicknote"], glyph: "doc",
+            { title: I18n.tr("New Quick Note"), en: "New Quick Note", de: ["schnellnotiz"], aliases: ["quick note", "quicknote"], glyph: "doc",
               run: function () { if (barCtx.hub && barCtx.hub.wm) barCtx.hub.wm.openQuickNote(); } },
-            { title: I18n.tr("Open Clock & Timers"), aliases: ["clock", "alarm"], glyph: "clock",
+            { title: I18n.tr("Open Clock & Timers"), en: "Open Clock & Timers", de: ["uhr", "wecker"], aliases: ["clock", "alarm"], glyph: "clock",
               run: function () { if (barCtx.hub && barCtx.hub.clock) barCtx.hub.clock.open("timers"); } },
-            { title: I18n.tr("Time Machine Snapshots"), aliases: ["timemachine", "time machine", "backup", "snapper"], glyph: "clock",
+            { title: I18n.tr("Time Machine Snapshots"), en: "Time Machine Snapshots", de: ["sicherung"], aliases: ["timemachine", "time machine", "backup", "snapper"], glyph: "clock",
               run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openTimeMachine(); } },
-            { title: I18n.tr("Finder Companion"), aliases: ["finder", "files"], glyph: "folder",
+            { title: I18n.tr("Finder Companion"), en: "Finder Companion", aliases: ["finder", "files"], glyph: "folder",
               run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openFinder(""); } },
-            { title: I18n.tr("AirDrop & Continuity"), aliases: ["airdrop", "continuity", "phone", "scrcpy"], glyph: "airdrop",
+            { title: I18n.tr("AirDrop & Continuity"), en: "AirDrop & Continuity", de: ["handy"], aliases: ["airdrop", "continuity", "phone", "scrcpy"], glyph: "airdrop",
               run: function () { if (barCtx.hub && barCtx.hub.eco) barCtx.hub.eco.openContinuity(); } },
-            { title: I18n.tr("iPhone Mirroring"), glyph: "airplay",
+            { title: I18n.tr("iPhone Mirroring"), en: "iPhone Mirroring", de: ["bildschirmsynchronisierung"], glyph: "airplay",
               aliases: ["iphone", "ipad", "airplay", "airplay mirroring", "screen mirroring", "mirroring", "uxplay"],
               sub: barCtx.mirrorState === "missing" ? I18n.tr("uxplay not installed \u2013 open Sharing settings")
                    : barCtx.iphoneMirroring ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
               run: function () { if (barCtx.mirrorState === "missing") barCtx.openSettings("sharing"); else barCtx.toggleIphoneMirroring(); } },
-            { title: I18n.tr("iPhone Control (Bluetooth)"), glyph: "bluetooth",
+            { title: I18n.tr("iPhone Control (Bluetooth)"), en: "iPhone Control (Bluetooth)", de: ["iphone steuern", "iphone-steuerung"], glyph: "bluetooth",
               aliases: ["iphone control", "control iphone", "bluetooth mouse", "bluetooth keyboard", "assistivetouch"],
               sub: barCtx.hidState === "unavailable" && !barCtx.iphoneControl ? I18n.tr("Not available \u2013 open Sharing settings")
                    : barCtx.iphoneControl ? I18n.tr("On \u2013 press Return to turn off") : I18n.tr("Off \u2013 press Return to turn on"),
               run: function () { if (barCtx.hidState === "unavailable" && !barCtx.iphoneControl) barCtx.openSettings("sharing"); else barCtx.toggleIphoneControl(); } },
-            { title: I18n.tr("Capture Toolbar"), aliases: ["capture", "screenshot bar"], glyph: "search",
+            { title: I18n.tr("Capture Toolbar"), en: "Capture Toolbar", de: ["aufnahmeleiste"], aliases: ["capture", "screenshot bar"], glyph: "search",
               run: function () { if (barCtx.hub && barCtx.hub.capture) barCtx.hub.capture.openToolbar(); } },
-            { title: I18n.tr("Activity Monitor"), aliases: ["activity", "processes", "task manager"], glyph: "cpu",
+            { title: I18n.tr("Activity Monitor"), en: "Activity Monitor", de: ["aktivitätsanzeige", "prozesse"], aliases: ["activity", "processes", "task manager"], glyph: "cpu",
               run: function () { if (barCtx.hub && barCtx.hub.dialogs) barCtx.hub.dialogs.openActivity(); } },
-            { title: I18n.tr("Force Quit Applications"), aliases: ["force quit", "kill"], glyph: "close",
+            { title: I18n.tr("Force Quit Applications"), en: "Force Quit Applications", de: ["sofort beenden", "programm beenden", "app beenden"], aliases: ["force quit", "kill"], glyph: "close",
               run: function () { if (barCtx.hub && barCtx.hub.dialogs) barCtx.hub.dialogs.openForceQuit(); } },
-            { title: I18n.tr("Screenshot Selection\u2026"), aliases: ["screenshot", "capture"], glyph: "search",
+            { title: I18n.tr("Screenshot Selection\u2026"), en: "Screenshot Selection\u2026", de: ["bildschirmfoto", "bildschirmausschnitt"], aliases: ["screenshot", "capture"], glyph: "search",
               run: function () { barCtx.shot("sel"); } },
-            { title: I18n.tr("Reload Hyprland Config"), aliases: ["reload", "reload config", "hyprland reload"], glyph: "restart",
+            { title: I18n.tr("Reload Hyprland Config"), en: "Reload Hyprland Config", de: ["neu laden", "konfiguration neu laden"], aliases: ["reload", "reload config", "hyprland reload"], glyph: "restart",
               run: function () { Quickshell.execDetached(["hyprctl", "reload"]); } },
-            { title: barCtx.recording ? I18n.tr("Stop Screen Recording") : I18n.tr("Start Screen Recording"), aliases: ["record", "recording"], glyph: "record",
+            { title: barCtx.recording ? I18n.tr("Stop Screen Recording") : I18n.tr("Start Screen Recording"), en: barCtx.recording ? "Stop Screen Recording" : "Start Screen Recording", de: ["bildschirmaufnahme", "aufnehmen"], aliases: ["record", "recording"], glyph: "record",
               run: function () { barCtx.toggleRecording(); } },
-            { title: I18n.tr("Empty Trash"), aliases: ["trash"], glyph: "close", confirm: true,
+            { title: I18n.tr("Empty Trash"), en: "Empty Trash", de: ["papierkorb", "papierkorb leeren", "papierkorb entleeren"], aliases: ["trash"], glyph: "close", confirm: true,
               run: function () { if (barCtx.hub && barCtx.hub.dock) barCtx.hub.dock.emptyTrash(); } },
-            { title: I18n.tr("Lock Screen"), glyph: "lock", run: function () { barCtx.lockScreen(); } },
-            { title: I18n.tr("Sleep"), glyph: "moon", run: function () { barCtx.sleepMachine(); } },
-            { title: I18n.tr("System Settings\u2026"), aliases: ["settings", "system settings", "einstellungen"],
+            { title: I18n.tr("Lock Screen"), en: "Lock Screen", de: ["sperren", "bildschirm sperren", "sperrbildschirm"], glyph: "lock", run: function () { barCtx.lockScreen(); } },
+            { title: I18n.tr("Sleep"), en: "Sleep", de: ["ruhezustand", "schlafen"], glyph: "moon", run: function () { barCtx.sleepMachine(); } },
+            { title: I18n.tr("System Settings\u2026"), en: "System Settings\u2026", de: ["systemeinstellungen"], aliases: ["settings", "system settings", "einstellungen"],
               glyph: "gear", run: function () { barCtx.openSettings(); } },
-            { title: I18n.tr("Log Out"), glyph: "logout", confirm: true, run: function () { barCtx.logOut(); } },
-            { title: I18n.tr("Restart"), glyph: "restart", confirm: true, run: function () { barCtx.sh("systemctl reboot"); } },
-            { title: I18n.tr("Shut Down"), glyph: "power", confirm: true, run: function () { barCtx.sh("systemctl poweroff"); } }
+            { title: I18n.tr("Log Out"), en: "Log Out", de: ["abmelden", "ausloggen"], glyph: "logout", confirm: true, run: function () { barCtx.logOut(); } },
+            { title: I18n.tr("Restart"), en: "Restart", de: ["neustart", "neustarten", "neu starten"], glyph: "restart", confirm: true, run: function () { barCtx.sh("systemctl reboot"); } },
+            { title: I18n.tr("Shut Down"), en: "Shut Down", de: ["herunterfahren", "ausschalten", "abschalten", "runterfahren"], glyph: "power", confirm: true, run: function () { barCtx.sh("systemctl poweroff"); } }
         ];
         // a connected iPhone: hand it mouse and keyboard (Ctrl+Alt+Esc gives them back)
         if (barCtx.iphoneControl && barCtx.hidState === "running")
@@ -497,11 +500,17 @@ Scope {
         var s = (q || "").trim().toLowerCase(), out = [];
         for (var i = 0; i < all.length; i++) {
             var action = all[i];
-            var preferred = !!action.aliases && action.aliases.indexOf(s) >= 0;
-            var match = action.title.toLowerCase().indexOf(s);
-            // several words name an action without its verb: "dark mode" finds "Toggle Dark Mode"
-            var named = match === 0 || (s.indexOf(" ") > 0 && action.title.charAt(match - 1) === " ");
-            if (!preferred && (match < 0 || (prefixOnly && !named))) continue;
+            var german = action.de || [];
+            var preferred = (!!action.aliases && action.aliases.indexOf(s) >= 0) || german.indexOf(s) >= 0;
+            // the English title and the start of a German word (from 4 letters on) match in every interface language;
+            // "bildschirm" alone means the display, not every action whose name starts with it
+            var found = [action.title, action.en || ""].some(function (title) {
+                var match = title.toLowerCase().indexOf(s);
+                // several words name an action without its verb: "dark mode" finds "Toggle Dark Mode"
+                var named = match === 0 || (s.indexOf(" ") > 0 && title.charAt(match - 1) === " ");
+                return match >= 0 && (!prefixOnly || named);
+            }) || (s.length >= 4 && "bildschirm".indexOf(s) !== 0 && german.some(function (w) { return w.indexOf(s) === 0; }));
+            if (!preferred && !found) continue;
             var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
                          confirm: action.confirm === true, run: action.run, preferred: preferred };
             if (preferred) out.unshift(item);

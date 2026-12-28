@@ -103,7 +103,8 @@ function referenceModel(panes, index, q, tr, rowsPerPane) {
             const sc = Nav.score(q, [e.t, tr(e.t)], e.s ? [e.s, tr(e.s)] : []);
             if (sc > 0) hits.push({ t: e.t, sc, o: r });
         }
-        const paneHit = Nav.score(q, [p.name, tr(p.name)], [p.keys || ""]) > 0;
+        const paneHit = Nav.score(q, [p.name, tr(p.name)], [p.keys || ""]) > 0
+            || (p.de || []).some((w) => w === q.trim() || (q.trim().length >= 4 && w.startsWith(q.trim())));
         if (!paneHit && hits.length === 0) continue;
         pane(o);
         hits.sort((a, b) => b.sc - a.sc || a.o - b.o);
