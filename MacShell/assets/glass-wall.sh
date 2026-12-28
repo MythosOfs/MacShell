@@ -36,4 +36,7 @@ case $opaque in
     *) : >"$b.none" ;;
 esac
 # the 24 used last stay
-find "$dir" -maxdepth 1 -mindepth 1 -printf '%T@ %f\n' | sort -rn | tail -n +25 | while IFS=' ' read -r _ old; do rm -f -- "$dir/$old"; done
+find "$dir" -maxdepth 1 -mindepth 1 \( -type f -o -type l \) -printf '%T@ %f\n' | sort -rn | tail -n +25 | while IFS= read -r line; do
+    old=${line#* }
+    rm -f -- "$dir/$old"
+done

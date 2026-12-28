@@ -133,6 +133,26 @@ class GlassWallpaperCopy(unittest.TestCase):
         self.assertEqual(len(list(self.cache.iterdir())), 24)
         self.assertNotIn("", self.lookup(wall, used), "a copy in use was dropped")
 
+    def test_prune_handles_edge_spaces_and_subdirs(self):
+        self.cache.mkdir(parents=True)
+        spaced = self.cache / "  old spaced  .jpg"
+        spaced.write_bytes(b"x")
+        os.utime(spaced, (1, 1))
+        subdir = self.cache / "old-subdir"
+        subdir.mkdir()
+        os.utime(subdir, (0, 0))
+        for i in range(25):
+            f = self.cache / f"400-{i}.jpg"
+            f.write_bytes(b"x")
+            os.utime(f, (i + 2, i + 2))
+        wall = self.picture("wall.jpg")
+        res = self.sh("make", 400, wall)
+        self.assertEqual(res.returncode, 0, res.stderr)
+        self.assertFalse(spaced.exists(), "old file with leading/trailing spaces was not pruned")
+        self.assertTrue(subdir.is_dir(), "unexpected removal of subdirectory in cache")
+        files = [p for p in self.cache.iterdir() if p.is_file() or p.is_symlink()]
+        self.assertEqual(len(files), 24)
+
     def qs(self, paths, wait, switch=""):
         conf = self.tmp / "conf"
         shutil.rmtree(conf, ignore_errors=True)
