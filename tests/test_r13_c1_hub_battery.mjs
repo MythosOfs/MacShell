@@ -14,7 +14,7 @@ const pick = (from, re) => { const m = re.exec(src.slice(src.indexOf(from))); as
 
 function pod(battery, connected) {
     const arcs = [];
-    const c = vm.createContext({ Math, Number, width: 50, height: 50, rPhase: 0, modelData: { side: -1, shortTag: "L", fullTag: "Left" },
+    const c = vm.createContext({ I18n: { tr: (s) => s }, Math, Number, width: 50, height: 50, rPhase: 0, modelData: { side: -1, shortTag: "L", fullTag: "Left" },
         rCol: {}, rCol2: {}, ccPalCtx: { dark: true }, Qt: { rgba: (...v) => v }, requestPaint() {},
         barCtx: { earbudsState: { battery, connected } },
         getContext: () => ({ reset() {}, beginPath() {}, stroke() {}, createLinearGradient: () => ({ addColorStop() {} }),

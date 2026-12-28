@@ -4,6 +4,7 @@
 
 import QtQuick
 import "shared/FileUrl.js" as FileUrl
+import "shared/I18n.js" as I18n
 import QtQuick.Effects
 
 Item {
@@ -74,7 +75,7 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
                 wrapMode: Text.WordWrap
                 textFormat: Text.PlainText
-                text: w.mediaUrl.toString() === "" ? "No GIF selected" : (gif.status === AnimatedImage.Loading ? "Loading GIF…" : "GIF not found")
+                text: I18n.tr(w.mediaUrl.toString() === "" ? "No GIF selected" : (gif.status === AnimatedImage.Loading ? "Loading GIF…" : "GIF not found"))
                 color: w.darkGlass ? Qt.rgba(1, 1, 1, 0.6) : Qt.rgba(0, 0, 0, 0.55)
                 font.family: w.fam
                 font.pixelSize: 12.5 * w.s

@@ -337,7 +337,7 @@ function readFileSyncAbs(p) { return readFileSync(p, "utf8"); }
         Qt: { size: (w, h) => ({ width: w, height: h }) },
         Quickshell: { execDetached() {} },
     };
-    new Function("scope", `with (scope) ${body}`)(scope);
+    new Function("scope", "I18n", `with (scope) ${body}`)(scope, { tr: (s) => s });
     assert.deepEqual(seen.size, { width: 3840, height: 2160 }, "grab targetSize is the source image size");
 }
 

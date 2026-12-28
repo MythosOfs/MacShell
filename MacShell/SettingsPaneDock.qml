@@ -260,9 +260,9 @@ Loader {
                     subtitle: I18n.tr("Pin folders next to Trash with Fan, Grid, or List popovers")
                     Row {
                         spacing: 6
-                        SettingsControls.SButton { t: pal; text: "Downloads"; onClicked: root.addDockFolder("~/Downloads", "fan") }
-                        SettingsControls.SButton { t: pal; text: "Documents"; onClicked: root.addDockFolder("~/Documents", "grid") }
-                        SettingsControls.SButton { t: pal; text: "Pictures"; onClicked: root.addDockFolder("~/Pictures", "grid") }
+                        SettingsControls.SButton { t: pal; text: I18n.tr("Downloads"); onClicked: root.addDockFolder("~/Downloads", "fan") }
+                        SettingsControls.SButton { t: pal; text: I18n.tr("Documents"); onClicked: root.addDockFolder("~/Documents", "grid") }
+                        SettingsControls.SButton { t: pal; text: I18n.tr("Pictures"); onClicked: root.addDockFolder("~/Pictures", "grid") }
                     }
                 }
                 Repeater {
@@ -343,7 +343,7 @@ Loader {
                     t: pal
                     title: I18n.tr("Automatically hide and show the Dock")
                     subtitle: root.hideMode === "smart" ? I18n.tr("Hides only while a tiled window needs the space")
-                            : (root.hideMode === "always" ? "Always hidden until the pointer touches the screen edge"
+                            : (root.hideMode === "always" ? I18n.tr("Always hidden until the pointer touches the screen edge")
                                                           : I18n.tr("Always visible and reserves screen space"))
                     SettingsControls.SSegmented {
                         t: pal

@@ -2,6 +2,7 @@
 // in the menu bar, built once the shell modules are staged (MacBarScreen.qml).
 import QtQuick
 import "MenuBar.js" as MenuBar
+import "shared/I18n.js" as I18n
 
 Item {
     id: liveActBtn
@@ -12,11 +13,12 @@ Item {
     property var win: null
     readonly property var clk: barRef.hub ? barRef.hub.clock : null
     readonly property var activities: barRef.liveActivities ? MenuBar.buildLiveActivities({
+        tr: I18n.tr,
         recording: barRef.recording || barRef.recRun,
         recSecs: barRef.recSecs,
         transcribing: barRef.txRecording,
         transcribeBusy: barRef.txBusy,
-        transcribeBusyText: barRef.txState === "summarizing" ? "Summarizing\u2026" : "Transcribing\u2026",
+        transcribeBusyText: I18n.tr(barRef.txState === "summarizing" ? "Summarizing\u2026" : "Transcribing\u2026"),
         transcribeSecs: barRef.txSecs,
         transcribeSource: barRef.txSource,
         transcribeIdle: barRef.txEnabled,

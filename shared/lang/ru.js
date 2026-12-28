@@ -973,6 +973,7 @@ var strings = {
     "Activity Monitor": "Монитор активности",
     "Filter…": "Фильтр…",
     "Disk": "Диск",
+    "Net": "Сеть",
     "Process Name": "Имя процесса",
     "Disk I/O": "Дисковый ввод-вывод",
     "1 process shown": "Показан 1 процесс",

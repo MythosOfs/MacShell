@@ -189,7 +189,7 @@ const fakeTimer = () => ({ restarts: 0, stops: 0, restart() { this.restarts++; }
     const pk = read("MacShell/PolkitAuth.qml");
     const m = /readonly property var allowedActions:\s*\(\{([\s\S]*?)\}\)\n/.exec(pk);
     assert.ok(m, "allowedActions table not found");
-    const actions = new Function(`return ({${m[1]}});`)();
+    const actions = new Function("I18n", `return ({${m[1]}});`)({ tr: (s) => s });
     for (const [id, a] of Object.entries(actions)) {
         if (a.argv) assert.ok(!a.argv.includes("--user"), `${id}: root's systemctl --user never reaches the user's manager`);
     }

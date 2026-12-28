@@ -1,5 +1,6 @@
 import QtQuick
 import QtQuick.Effects
+import "shared/I18n.js" as I18n
 import "shared"
 
 Item {
@@ -199,7 +200,7 @@ Item {
                                                 spacing: 5
                                                 Text {
                                                     textFormat: Text.PlainText
-                                                    text: "Discord Mic"
+                                                    text: I18n.tr("Discord Mic")
                                                     color: dcMicTile.fg
                                                     font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
                                                     font.pixelSize: 13; font.weight: Font.DemiBold
@@ -214,7 +215,7 @@ Item {
                                             MorphText {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
-                                                text: barCtx.discordState.muted ? "Muted" : (barCtx.discordState.inCall ? "Voice Live" : (barCtx.discordState.running ? "Standby" : "Offline"))
+                                                text: I18n.tr(barCtx.discordState.muted ? "Muted" : (barCtx.discordState.inCall ? "Voice Live" : (barCtx.discordState.running ? "Standby" : "Offline")))
                                                 color: dcMicTile.fg2
                                                 font.family: barCtx.fontForWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                             }
@@ -252,7 +253,7 @@ Item {
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: "Call Audio"
+                                                text: I18n.tr("Call Audio")
                                                 color: dcDeafTile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
@@ -260,7 +261,7 @@ Item {
                                             MorphText {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
-                                                text: barCtx.discordState.deafened ? "Deafened" : (barCtx.discordState.running ? "Active" : "Launch")
+                                                text: I18n.tr(barCtx.discordState.deafened ? "Deafened" : (barCtx.discordState.running ? "Active" : "Launch"))
                                                 color: dcDeafTile.fg2
                                                 font.family: barCtx.fontForWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                             }
@@ -296,12 +297,12 @@ Item {
                                 property color modeColor2: ncMode === "anc" ? "#6366F1" : (ncMode === "ambient" ? "#2DD4BF" : (ncMode === "adaptive" ? "#F472B6" : "#64748B"))
                                 Behavior on modeColor { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
                                 Behavior on modeColor2 { ColorAnimation { duration: 420; easing.type: Easing.OutCubic } }
-                                readonly property string shortDeviceName: (barCtx.earbudsState.name || "Wireless Buds")
+                                readonly property string shortDeviceName: I18n.tr(barCtx.earbudsState.name || "Wireless Buds")
                                                                           .replace(/^(Samsung|Apple|Sony|Bose)\s+/i, "")
                                                                           .replace(/^Galaxy\s+/i, "")
-                                readonly property string shortModeLabel: ncMode === "anc" ? "ANC"
+                                readonly property string shortModeLabel: I18n.tr(ncMode === "anc" ? "ANC"
                                                                        : (ncMode === "ambient" ? "Ambient"
-                                                                       : (ncMode === "adaptive" ? "Adaptive" : "Standby"))
+                                                                       : (ncMode === "adaptive" ? "Adaptive" : "Standby")))
                                 onNcModeChanged: modeOrbPopAnim.restart()
 
                                 // visionOS 3D cursor-reactive spatial parallax across Z-depth strata
@@ -525,7 +526,7 @@ Item {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
                                                 text: barCtx.earbudsState.connected
-                                                      ? ((barCtx.earbudsState.codec || "Live") + " · " + budsHeroSlot.shortModeLabel)
+                                                      ? ((barCtx.earbudsState.codec || I18n.tr("Live")) + " · " + budsHeroSlot.shortModeLabel)
                                                       : budsHeroSlot.shortModeLabel
                                                 color: barCtx.earbudsState.connected ? "#30D158" : ccPalCtx.fg2
                                                 opacity: barCtx.earbudsState.connected ? 0.95 : 0.72
@@ -538,7 +539,7 @@ Item {
                                             anchors.right: parent.right
                                             anchors.verticalCenter: parent.verticalCenter
                                             strong: false
-                                            text: barCtx.earbudsState.connected ? "Disconnect" : (barCtx.earbudsState.mac ? "Connect" : "Pair")
+                                            text: I18n.tr(barCtx.earbudsState.connected ? "Disconnect" : (barCtx.earbudsState.mac ? "Connect" : "Pair"))
                                             onClicked: {
                                                 budsStage.triggerSplash();
                                                 if (barCtx.earbudsState.mac) barCtx.earbudsAction("connect", barCtx.earbudsState.mac);
@@ -996,8 +997,8 @@ Item {
                                                         anchors.centerIn: parent
                                                         textFormat: Text.PlainText
                                                         text: (podNode.hasVal || barCtx.earbudsState.connected)
-                                                              ? (podNode.modelData.shortTag + " · " + (podNode.hasVal ? Math.round(podNode.pct) + "%" : "–"))
-                                                              : podNode.modelData.fullTag
+                                                              ? (I18n.tr(podNode.modelData.shortTag) + " · " + (podNode.hasVal ? Math.round(podNode.pct) + "%" : "–"))
+                                                              : I18n.tr(podNode.modelData.fullTag)
                                                         color: (podNode.hasVal || barCtx.earbudsState.connected || podMa.containsMouse) ? ccPalCtx.fg : ccPalCtx.fg2
                                                         opacity: (podNode.hasVal || barCtx.earbudsState.connected || podMa.containsMouse) ? 0.96 : 0.80
                                                         font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
@@ -1172,7 +1173,7 @@ Item {
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: "360° Audio"
+                                                text: I18n.tr("360° Audio")
                                                 color: sp360Tile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
@@ -1180,7 +1181,7 @@ Item {
                                             MorphText {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
-                                                text: barCtx.earbudsState.spatial360 ? "Binaural On" : "Off"
+                                                text: I18n.tr(barCtx.earbudsState.spatial360 ? "Binaural On" : "Off")
                                                 color: sp360Tile.fg2
                                                 font.family: barCtx.fontForWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                             }
@@ -1216,7 +1217,7 @@ Item {
                                             Text {
                                                 width: parent.width; elide: Text.ElideRight
                                                 textFormat: Text.PlainText
-                                                text: "Gaming Mode"
+                                                text: I18n.tr("Gaming Mode")
                                                 color: gameSyncTile.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
@@ -1224,7 +1225,7 @@ Item {
                                             MorphText {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
-                                                text: barCtx.earbudsState.lowLatency ? "Low Latency" : "Off"
+                                                text: I18n.tr(barCtx.earbudsState.lowLatency ? "Low Latency" : "Off")
                                                 color: gameSyncTile.fg2
                                                 font.family: barCtx.fontForWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 12
                                             }
@@ -1365,7 +1366,7 @@ Item {
                                             spacing: 1
                                             Text {
                                                 textFormat: Text.PlainText
-                                                text: "Equalizer"
+                                                text: I18n.tr("Equalizer")
                                                 color: ccPalCtx.fg
                                                 font.family: barCtx.fontForWeight(Font.DemiBold, ccPalCtx.fam)
                                                 font.pixelSize: 13; font.weight: Font.DemiBold
@@ -1373,7 +1374,7 @@ Item {
                                             MorphText {
                                                 animateWidth: false; duration: 320
                                                 width: parent.width; elide: Text.ElideRight
-                                                text: eqStudioSlot.presetName
+                                                text: eqStudioSlot.presetLabel(eqStudioSlot.presetName)
                                                 color: ccPalCtx.fg2
                                                 opacity: 0.78
                                                 font.family: barCtx.fontForWeight(Font.Normal, ccPalCtx.fam); font.pixelSize: 11
@@ -1445,6 +1446,8 @@ Item {
                                 visible: openP > 0.008
                                 glow: openP > 0.92
                                 readonly property string presetName: barCtx.earbudsState.eqPreset || "Dynamic"
+                                // "Clear" alone is the button that empties a list
+                                function presetLabel(name) { return I18n.tr(name === "Clear" ? "Clear Sound" : name); }
                                 readonly property int activeIdx: Math.max(0, eqList.indexOf(presetName))
 
                                 // Drives the 40×40 5-band spectrum medallion (`eqOrbMedallion`) on the collapsed Equalizer capsule above
@@ -1719,7 +1722,7 @@ Item {
                                                     Text {
                                                         anchors.centerIn: parent
                                                         textFormat: Text.PlainText
-                                                        text: modelData
+                                                        text: eqStudioSlot.presetLabel(modelData)
                                                         color: ccPalCtx.fg
                                                         opacity: active ? 1.0 : (hovered ? 0.98 : 0.86)
                                                         Behavior on opacity { NumberAnimation { duration: 180 } }

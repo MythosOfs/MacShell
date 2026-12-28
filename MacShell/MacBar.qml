@@ -1083,7 +1083,7 @@ Scope {
     function sleepMachine() {
         // fail closed: never suspend with the session open (lock helper exits non-zero when the lock did not engage)
         sh('if sh ~/.config/quickshell/MacLock/lock-via-ipc.sh; then sleep 0.5; systemctl suspend; '
-           + 'else notify-send -a MacShell "Sleep aborted" "The screen could not be locked."; fi');
+           + 'else notify-send -a MacShell "' + I18n.tr("Sleep aborted") + '" "' + I18n.tr("The screen could not be locked.") + '"; fi');
     }
     function logOut() {
         sh('if command -v uwsm >/dev/null 2>&1 && uwsm check is-active >/dev/null 2>&1; then uwsm stop; '
@@ -2009,7 +2009,7 @@ Scope {
         onExited: (code, status) => {
             wifiConnProc.environment = ({});
             root.wifiBusy = "";
-            if (code !== 0 && root.wifiError === "") root.wifiError = "Couldn't join the network.";
+            if (code !== 0 && root.wifiError === "") root.wifiError = I18n.tr("Couldn't join the network.");
             if (code === 0) root.wifiError = "";
             wifiAfter.restart();
         }
@@ -2445,7 +2445,7 @@ Scope {
     readonly property var privacyRows: {
         var a = [];
         if (privacy.mic.length > 0) a.push({ k: "mic", glyph: "mic", c: "#FF9F0A", title: I18n.tr("Microphone"), sub: privacy.mic.join(", ") });
-        if (privacy.cam.length > 0) a.push({ k: "cam", glyph: "camera", c: "#30D158", title: "Camera", sub: privacy.cam.join(", ") });
+        if (privacy.cam.length > 0) a.push({ k: "cam", glyph: "camera", c: "#30D158", title: I18n.tr("Camera"), sub: privacy.cam.join(", ") });
         if (privacy.share.length > 0) a.push({ k: "share", glyph: "monitor", c: "#BF5AF2", title: I18n.tr("Screen Sharing"), sub: privacy.share.join(", ") });
         if (recording) a.push({ k: "rec", glyph: "monitor", c: "#BF5AF2", title: I18n.tr("Screen Recording"), sub: I18n.tr("Recording ") + recTime() });
         return a;
@@ -4073,7 +4073,7 @@ Scope {
         'if pgrep -f noctalia-shell >/dev/null 2>&1 && qs -c noctalia-shell ipc call wallpaper set "$p" "" >/dev/null 2>&1; then echo "applied with: noctalia-shell (qs ipc)"; exit 0; fi',
         'if pgrep -x swaybg >/dev/null 2>&1; then pkill -x swaybg; setsid swaybg -i "$p" -m fill >/dev/null 2>&1 & echo "applied with: swaybg"; exit 0; fi',
         'echo "no wallpaper daemon accepted the image (tried awww, swww, noctalia, hyprpaper, noctalia-shell, swaybg)" >&2',
-        'notify-send "Wallpaper" "Could not set it: install awww (and start awww-daemon), or set wallpaperCmd in settings.json." 2>/dev/null',
+        'notify-send "' + I18n.tr("Wallpaper") + '" "' + I18n.tr("Could not set it: install awww (and start awww-daemon), or set wallpaperCmd in settings.json.") + '" 2>/dev/null',
         'exit 1'
     ].join("\n")
     property string wpAppliedPair: ""

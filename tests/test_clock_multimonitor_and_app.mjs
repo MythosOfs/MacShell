@@ -286,13 +286,15 @@ test("ClockApp: adding an alarm in 12-hour mode defaults AM/PM to the current lo
                 if (wheels[i].labels.length === 2 && wheels[i].labels[0] === "AM") pT = wheels[i];
                 if (wheels[i].labels.length === 12) hT = wheels[i];
             }
-            done({
+            var o = {
                 nowHour: new Date().getHours(),
                 pm: sheet.pm,
                 pT: pT ? pT.value : -1,
                 hT: hT ? hT.value : -1,
                 savedHour: (pT && hT) ? (hT.value + (pT.value === 1 ? 12 : 0)) : -1,
-            });
+            };
+            sheet.destroy();                // gone before the shell quits: a wheel still filling its delegates then logs an error
+            after(20, () => done(o));
         });`, { clockJson: {}, tz });
     assert.equal(r.nowHour, 15, `TZ ${tz} must put the test in the afternoon`);
     assert.equal(r.pm, true, "new alarm sheet must preselect PM when it is afternoon");

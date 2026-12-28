@@ -63,7 +63,7 @@ Scope {
             "f=\"$1\"; if command -v localsend >/dev/null 2>&1; then exec localsend \"$f\"; " +
             "elif command -v localsend_app >/dev/null 2>&1; then exec localsend_app \"$f\"; " +
             "elif command -v kdeconnect-cli >/dev/null 2>&1; then id=$(kdeconnect-cli -a --id-only 2>/dev/null | head -n1); [ -n \"$id\" ] && exec kdeconnect-cli -d \"$id\" --share \"$f\"; fi; " +
-            "notify-send 'AirDrop / Continuity' 'Install LocalSend or pair a device in KDE Connect'", "sh", p]);
+            "notify-send 'AirDrop / Continuity' \"$2\"", "sh", p, I18n.tr("Install LocalSend or pair a device in KDE Connect")]);
     }
     Process {
         id: kdeClipProc
@@ -317,7 +317,7 @@ Scope {
             if (exitCode === 0) {
                 root.tmStatusOk = true;
                 root.tmStatus = I18n.tr("Restored copy to ") + shown;
-                Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", "Restored to " + shown]);
+                Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", I18n.tr("Restored to ") + shown]);
             } else {
                 root.tmStatusOk = false;
                 root.tmStatus = I18n.tr("Restore failed for ") + shown;

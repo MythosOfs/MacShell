@@ -893,7 +893,7 @@ Scope {
                         x: 52; anchors.verticalCenter: parent.verticalCenter
                         T { text: "MacShell"; semi: true; color: acct.sel && win.active ? "white" : root.pal.text }
                         T {
-                            text: root.shortInst !== "" ? "Installed · " + root.shortInst : "Not installed"
+                            text: root.shortInst !== "" ? I18n.tr("Installed") + " · " + root.shortInst : I18n.tr("Not installed")
                             color: acct.sel && win.active ? Qt.rgba(1, 1, 1, 0.8) : root.pal.text2
                             font.pixelSize: 11
                         }
@@ -1225,7 +1225,7 @@ Scope {
                                 x: 14; y: 12; width: parent.width - 28
                                 spacing: 6
                                 T { text: I18n.tr(gcard.modelData.name); semi: true }
-                                T { width: parent.width; wrapMode: Text.WordWrap; text: gcard.modelData.about; color: root.pal.text3; font.pixelSize: 11 }
+                                T { width: parent.width; wrapMode: Text.WordWrap; text: I18n.tr(gcard.modelData.about); color: root.pal.text3; font.pixelSize: 11 }
                                 Flow {
                                     width: parent.width
                                     spacing: 6
@@ -1339,7 +1339,7 @@ Scope {
                     SRow { title: "Bind Help"; subtitle: "How the keybinds are written in the Hyprland config"; SButton { text: "Open"; onClicked: root.openPath(root.bindHelpUrl) } }
                     SRow { title: "Environment File"; subtitle: "~/.config/macshell/env"; SButton { text: "Edit"; onClicked: root.shellDetached("mkdir -p ~/.config/macshell; touch ~/.config/macshell/env; xdg-open ~/.config/macshell/env") } }
                     SRow { title: "Hyprland Config Folder"; SButton { text: "Open"; onClicked: root.openPath(root.home + "/.config/hypr") } }
-                    SRow { title: "Backups"; subtitle: "Where updates and uninstall keep older versions"; SButton { text: "Open"; onClicked: root.openPath(root.dataDir + "/backups") } }
+                    SRow { title: "Backups"; subtitle: "Where updates and uninstall keep older versions"; SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.dataDir + "/backups") } }
                     SRow {
                         title: "Low-Power Settings"
                         subtitle: "Reinstalls this copy with the settings for older computers"
@@ -1388,16 +1388,16 @@ Scope {
                             smooth: true; mipmap: true
                         }
                         T { y: 106; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "MacShell Installer"; semi: true; font.pixelSize: 18 }
-                        T { y: 130; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: root.shortInst !== "" ? "Installed · " + root.shortInst : "Not installed"; color: root.pal.text2; font.pixelSize: 12 }
+                        T { y: 130; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: root.shortInst !== "" ? I18n.tr("Installed") + " · " + root.shortInst : I18n.tr("Not installed"); color: root.pal.text2; font.pixelSize: 12 }
                     }
                 }
                 SCard {
-                    SRow { title: "Build"; subtitle: root.build + " · Liquid Glass: " + (root.glassOk ? "on" : "failed, plain controls") + " · window " + win.width + "×" + win.height + " (fixed)" }
-                    SRow { title: "Installer script"; subtitle: root.script }
-                    SRow { title: "Project"; subtitle: root.projectUrl; SButton { text: "Open"; onClicked: root.openPath(root.projectUrl) } }
-                    SRow { title: "Backups"; subtitle: root.dataDir + "/backups"; SButton { text: "Open"; onClicked: root.openPath(root.dataDir + "/backups") } }
+                    SRow { title: I18n.tr("Build"); subtitle: root.build + " · Liquid Glass: " + I18n.tr(root.glassOk ? "on" : "failed, plain controls") + " · " + I18n.tr("window") + " " + win.width + "×" + win.height + " " + I18n.tr("(fixed)") }
+                    SRow { title: I18n.tr("Installer script"); subtitle: root.script }
+                    SRow { title: I18n.tr("Project"); subtitle: root.projectUrl; SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.projectUrl) } }
+                    SRow { title: I18n.tr("Backups"); subtitle: root.dataDir + "/backups"; SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.dataDir + "/backups") } }
                 }
-                SLabel { text: "This window drives install.sh: install, update, doctor and uninstall run the same code as the terminal installer." }
+                SLabel { text: I18n.tr("This window drives install.sh: install, update, doctor and uninstall run the same code as the terminal installer.") }
             }
         }
     }

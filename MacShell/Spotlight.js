@@ -435,7 +435,8 @@ function evalPercent(expr) {
 // The inline calculator card for a query, or null. Returns
 //   { kind, valueText, detail, copy }   copy = what Return puts on the clipboard
 // Order: currency (needs its own parser, network rates) → dimensions → unit conversion → percent → plain math.
-function parseCalculator(q, liveRates, decimal) {
+function parseCalculator(q, liveRates, decimal, translate) {
+    var tr = translate || function (t) { return t; };
     var s = String(q || "").trim();
     if (!s || s.length > 80) return null;
     // results use the locale's decimal separator, so one that is typed or pasted back in is read as the same number
@@ -443,16 +444,16 @@ function parseCalculator(q, liveRates, decimal) {
     var num = function (n) { return loc(fmtNumber(n)); };
     var fx = parseCurrencyQuery(s, liveRates, decimal);
     if (fx) { fx.formatted = loc(fx.formatted); fx.amount = loc(fx.amount); fx.rateText = loc(fx.rateText); }
-    if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.amount + " " + fx.from + " · " + fx.rateText + (fx.live ? "" : " (est.)"), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\nLive exchange rate" : "\nFallback rate (fetching live rate…)") } };
+    if (fx) return { kind: "currency", valueText: fx.formatted, detail: fx.amount + " " + fx.from + " · " + fx.rateText + (fx.live ? "" : " " + tr("(est.)")), copy: fx.formatted, card: { kind: "currency", title: fx.formatted, subtitle: fx.amount + " " + fx.from + " → " + fx.to, body: fx.rateText + (fx.live ? "\n" + tr("Live exchange rate") : "\n" + tr("Fallback rate (fetching live rate…)")) } };
     var dim = parseDimension(s);
-    if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: "Resolution", body: dim.detail } };
+    if (dim) return { kind: "dimension", valueText: dim.valueText, detail: dim.detail, copy: dim.valueText, card: { kind: "dimension", title: dim.valueText, subtitle: tr("Resolution"), body: dim.detail } };
     var um = UNIT_CONVERT_RE.exec(s);
     if (um && unitFamily(um[2]) && unitFamily(um[3])) {
         var val = Number(plainNumbers(um[1], decimal));
         var r = convertUnit(val, um[2], um[3]);
         if (r !== null && isFinite(r)) {
             var to = um[3].toLowerCase(), txt = num(Number.isSafeInteger(r) ? r : Number(r.toPrecision(8))) + " " + to;
-            return { kind: "unit", valueText: txt, detail: loc(val) + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: "Unit conversion", body: loc(val) + " " + um[2].toLowerCase() + " = " + txt } };
+            return { kind: "unit", valueText: txt, detail: loc(val) + " " + um[2].toLowerCase() + " → " + to, copy: txt, card: { kind: "unit", title: txt, subtitle: tr("Unit conversion"), body: loc(val) + " " + um[2].toLowerCase() + " = " + txt } };
         }
     }
     var hx = HEX_CONVERT_RE.exec(s);
@@ -463,7 +464,7 @@ function parseCalculator(q, liveRates, decimal) {
         else if (want.indexOf("hex") === 0) txt2 = "0x" + n.toString(16).toUpperCase();
         else if (want.indexOf("oct") === 0) txt2 = "0o" + n.toString(8);
         else txt2 = "0b" + n.toString(2);
-        return { kind: "number", valueText: txt2, detail: hx[1] + " → " + want, copy: txt2, card: { kind: "number", title: txt2, subtitle: "Base conversion", body: hx[1] + " = " + txt2 + "\nDec " + n + " · Hex 0x" + n.toString(16).toUpperCase() + " · Bin 0b" + n.toString(2) } };
+        return { kind: "number", valueText: txt2, detail: hx[1] + " → " + want, copy: txt2, card: { kind: "number", title: txt2, subtitle: tr("Base conversion"), body: hx[1] + " = " + txt2 + "\nDec " + n + " · Hex 0x" + n.toString(16).toUpperCase() + " · Bin 0b" + n.toString(2) } };
     }
     var shown = plainNumbers(s, decimal).replace(LEADING_EQ_RE, "");       // the numbers as they were read
     var pc = evalPercent(shown);
@@ -471,7 +472,7 @@ function parseCalculator(q, liveRates, decimal) {
     var v = evalMath(shown, ".");
     if (v === null) return null;
     if (!MATH_OPERATOR_RE.test(s) && !LEADING_EQ_RE.test(s) && !MATH_IMPLICIT_RE.test(s)) return null;      // a bare number is not a calculation
-    return { kind: "math", valueText: num(v), detail: "= " + loc(shown), copy: num(v), card: { kind: "math", title: num(v), subtitle: "Calculator", body: loc(shown) + " = " + num(v) + "\nReturn copies the result" } };
+    return { kind: "math", valueText: num(v), detail: "= " + loc(shown), copy: num(v), card: { kind: "math", title: num(v), subtitle: tr("Calculator"), body: loc(shown) + " = " + num(v) + "\n" + tr("Return copies the result") } };
 }
 
 // ── Quicklinks / bangs: "<word> <query>" opens a site; configured ones win over the defaults ────────────────────────

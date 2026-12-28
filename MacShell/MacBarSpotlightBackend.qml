@@ -131,12 +131,12 @@ Scope {
     function aboutActive(aw, n) {
         var l = [];
         if (aw) {
-            l.push("Class: " + aw["class"]);
+            l.push(I18n.tr("Class") + ": " + aw["class"]);
             l.push("PID: " + aw.pid);
-            if (aw.workspace) l.push("Workspace: " + aw.workspace.name);
-            if (aw.title) l.push("Title: " + aw.title);
-        } else l.push("Class: " + barCtx.activeAppId);
-        Quickshell.execDetached(["notify-send", "-a", "macbar", "About " + n, l.join("\n")]);
+            if (aw.workspace) l.push(I18n.tr("Workspace") + ": " + aw.workspace.name);
+            if (aw.title) l.push(I18n.tr("Title") + ": " + aw.title);
+        } else l.push(I18n.tr("Class") + ": " + barCtx.activeAppId);
+        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("About ") + n, l.join("\n")]);
     }
     function quitActive() {
         var tls = ToplevelManager.toplevels.values, mine = [];
@@ -169,8 +169,8 @@ Scope {
         var m = /^\[\[ binary data ([\d.]+ \w+) (\w+) (\d+x\d+) \]\]$/.exec(txt);
         if (m) {
             en.kind = "image";
-            en.title = "Image " + m[3].replace("x", "\u00D7");
-            en.label = "Image \u2022 " + m[2].toUpperCase() + " \u2022 " + m[1];
+            en.title = I18n.tr("Image") + " " + m[3].replace("x", "\u00D7");
+            en.label = I18n.tr("Image") + " \u2022 " + m[2].toUpperCase() + " \u2022 " + m[1];
             en.thumb = FileUrl.fromPath(barCtx.clipDir + "/clip/" + id + ".img");
         } else if (/^(https?|ftp):\/\/\S+$/i.test(txt) || /^www\.\S+\.\S+$/i.test(txt)) {
             en.kind = "url";
@@ -179,7 +179,7 @@ Scope {
         } else if (/^#([0-9a-f]{3}|[0-9a-f]{6}|[0-9a-f]{8})$/i.test(txt)) {
             en.kind = "color";
             en.color = txt;
-            en.label = "Color";
+            en.label = I18n.tr("Color");
         }
         var w = barCtx.clipWhen(ts);
         en.sub = en.label + (w !== "" ? " \u2022 " + w : "");
@@ -614,7 +614,7 @@ Scope {
         if(s.length>0) out=barCtx.appItems(q,4);
         // Inline calculator card (currency, units, dimensions, percent, plain math) from the one shared parser.
         // Its row carries the split-view card so the preview pane shows the result while the list keeps its width for rows.
-        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null, Qt.locale().decimalPoint) : null;
+        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null, Qt.locale().decimalPoint, I18n.tr) : null;
         if (calc) {
             out.unshift({
                 title: calc.valueText,
@@ -633,7 +633,7 @@ Scope {
                 sub: I18n.tr("Snippet") + " \u00b7 " + I18n.tr("Return copies"),
                 glyph: "doc",
                 snippetText: snip.text,
-                card: { kind: "snippet", title: snip.name, subtitle: "Snippet", body: snip.text },
+                card: { kind: "snippet", title: snip.name, subtitle: I18n.tr("Snippet"), body: snip.text },
                 actionValue: snip.text,
                 run: (function (t) { return function () { barCtx.copyWithFeedback(t); }; })(snip.text)
             });
@@ -707,16 +707,16 @@ Scope {
                     title: dr ? (dr.word + (dr.phonetic ? "  " + dr.phonetic : "")) : (I18n.tr("Define") + " " + qa.word),
                     sub: dr && dr.defs.length > 0 ? dr.defs[0].text : I18n.tr("Dictionary"),
                     glyph: "doc",
-                    card: { kind: "dictionary", title: dr ? dr.word : qa.word, subtitle: dr ? (dr.phonetic || "Dictionary") : "Dictionary", body: defBody },
+                    card: { kind: "dictionary", title: dr ? dr.word : qa.word, subtitle: dr ? (dr.phonetic || I18n.tr("Dictionary")) : I18n.tr("Dictionary"), body: defBody },
                     run: (function (txt) { return function () { Quickshell.execDetached(["wl-copy", "--", txt]); }; })(defBody)
                 });
             } else if (qa.kind === "weather") {
                 var wgt = barCtx.hub && barCtx.hub.widgets ? barCtx.hub.widgets : null;
                 var wTitle = (wgt && wgt.wxReady) ? (wgt.wxCity + " \u00b7 " + Math.round(wgt.wxTemp) + "\u00b0") : I18n.tr("Weather");
-                var wSub = (wgt && wgt.wxReady && wgt.wxInfo) ? (wgt.wxInfo.t + " \u00b7 H:" + Math.round(wgt.wxHi) + "\u00b0 L:" + Math.round(wgt.wxLo) + "\u00b0") : I18n.tr("Current weather");
+                var wSub = (wgt && wgt.wxReady && wgt.wxInfo) ? (I18n.tr(wgt.wxInfo.t) + " \u00b7 " + I18n.tr("H:") + Math.round(wgt.wxHi) + "\u00b0 " + I18n.tr("L:") + Math.round(wgt.wxLo) + "\u00b0") : I18n.tr("Current weather");
                 out.unshift({
                     title: wTitle, sub: wSub, glyph: "sun",
-                    card: { kind: "weather", title: wTitle, subtitle: wSub, body: (wgt && wgt.wxReady) ? ("Location: " + wgt.wxCity + "\nTemperature: " + Math.round(wgt.wxTemp) + "\u00b0\nHigh / Low: " + Math.round(wgt.wxHi) + "\u00b0 / " + Math.round(wgt.wxLo) + "\u00b0") : "Weather widget data loading\u2026" },
+                    card: { kind: "weather", title: wTitle, subtitle: wSub, body: (wgt && wgt.wxReady) ? (I18n.tr("Location") + ": " + wgt.wxCity + "\n" + I18n.tr("Temperature") + ": " + Math.round(wgt.wxTemp) + "\u00b0\n" + I18n.tr("High / Low") + ": " + Math.round(wgt.wxHi) + "\u00b0 / " + Math.round(wgt.wxLo) + "\u00b0") : I18n.tr("Weather widget data loading\u2026") },
                     run: function () { Quickshell.execDetached(["xdg-open", "https://wttr.in"]); }
                 });
             } else if (qa.kind === "stock") {
@@ -732,7 +732,7 @@ Scope {
                 var stSub = foundSt ? I18n.tr("Stock Quote") : I18n.tr("Open quote on Yahoo Finance");
                 out.unshift({
                     title: stTitle, sub: stSub, glyph: "link",
-                    card: { kind: "stock", title: sym, subtitle: stTitle, body: foundSt ? ("Symbol: " + sym + "\nPrice: " + foundSt.price + "\nChange: " + foundSt.chg) : ("Press Return to open " + sym + " on Yahoo Finance.") },
+                    card: { kind: "stock", title: sym, subtitle: stTitle, body: foundSt ? (I18n.tr("Symbol") + ": " + sym + "\n" + I18n.tr("Price") + ": " + foundSt.price + "\n" + I18n.tr("Change") + ": " + foundSt.chg) : I18n.tr("Press Return to open %1 on Yahoo Finance.").replace("%1", () => sym) },
                     run: (function (sy) { return function () { Quickshell.execDetached(["xdg-open", "https://finance.yahoo.com/quote/" + encodeURIComponent(sy)]); }; })(sym)
                 });
             }
@@ -748,6 +748,8 @@ Scope {
             var fitActs=Math.min(acts.length,Math.max(0,6-out.length));
             if(out.length+fitActs>5) out=out.slice(0,5-fitActs);
         }
+        // "bildschirm" on its own means the display: its pane comes before "Bildschirmfoto" and "Bildschirmaufnahme"
+        if(s.length>=4 && "bildschirm".indexOf(s)===0 && prefs.length>0){ out.push(prefs.shift()); actCap=6; }
         for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
         for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
         // macOS 27 "Search or Ask": the last row always asks the web about the query (Spotlight and Siri share one field there)

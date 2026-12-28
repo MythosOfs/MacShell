@@ -90,7 +90,7 @@ for (const [file, id] of [["MacShell/MacBar.qml", "gsettingsMonitor"], ["MacShel
 {
     const fn = between(bar, "function sleepMachine() {", "function logOut()");
     let cmd = null;
-    new Function("sh", `${fn}\nsleepMachine();`)(c => { cmd = c; });
+    new Function("sh", "I18n", `${fn}\nsleepMachine();`)(c => { cmd = c; }, { tr: s => s });
     assert.ok(cmd && cmd.includes("lock-via-ipc.sh"));
     const run = lockExit => {
         const home = mkdtempSync(join(tmpdir(), "macshell-sleep-"));

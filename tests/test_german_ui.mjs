@@ -85,6 +85,17 @@ named("MacShell/SettingsPaneSystem.qml", /\brole: ("[^"]*")/g, 2);
 named("MacLock/shell.qml", /\bfail\(("[^"]*")\)/g, 4);
 named("MacInstaller/shell.qml", /\bsec: \d, name: ("[^"]*")/g, 8);
 named("MacInstaller/shell.qml", /\{ name: ("[^"]*"), about: /g, 5);
+named("MacInstaller/shell.qml", /, about: ("[^"]*")/g, 5);
+named("MacShell/Spotlight.js", /\btr\(("[^"]*")\)/g, 8);
+named("MacShell/Spotlight.js", /^\s*(?:if \(.*\) )?add\("[a-z-]+", ("[^"]*"),/gm, 18);
+named("MacShell/MenuBar.js", /\btr\(("[^"]*")\)/g, 6);
+const clip = read("MacShell/SpotlightPanel.qml");
+for (const head of ["readonly property string emptyTitle:", "readonly property string emptySub:"])
+    add("MacShell/SpotlightPanel.qml " + head, strings(clip.slice(clip.indexOf(head)).split(/\n\s*(?:readonly property|Column|Row|Text|Item|function|\/\/)/)[0].replace(/[!=]==?\s*"[^"]*"/g, "")).filter((t) => t !== ""), 3);
+const hub = read("MacShell/MacHub.qml");
+add("MacShell/MacHub.qml equalizer", literal(bracketed(hub, "barCtx.earbudsState.supportedEq ||", "[", "]")).filter((n) => n !== "Clear"), 5);
+add("MacShell/MacHub.qml earbuds", [...hub.matchAll(/shortTag: ("[^"]*"), fullTag: ("[^"]*")/g)].flatMap((m) => [literal(m[1]), literal(m[2])]), 6);
+add("MacShell/SystemSettingsPanes.js storage", [...bracketed(read("MacShell/SystemSettingsPanes.js"), "var palette =", "{", "}").matchAll(/(\w+): "#/g)].map((m) => m[1]), 7);
 
 const de = evalLib("shared/lang/de.js", "strings");
 const missing = [...keys].filter(([k]) => !(k in de));
@@ -153,9 +164,13 @@ for (const [term, does] of Object.entries(germanTerms))
 // "Bildschirm" also starts longer words for other things; on its own it means the display, in both languages
 for (const tr of [english, german])
     for (const term of ["bild", "bildsch", "bildschirm", "bildschirme"]) {
-        const does = search(term, tr).map((r) => r.does), at = does.indexOf("pane displays");
-        assert.ok(at >= 0 && at < 3 && !does.slice(0, at).some((d) => /phone|scrcpy|mirror|^lock$/i.test(d)), `"${term}" (${tr.name}): ${does}`);
+        const does = search(term, tr).map((r) => r.does);
+        assert.equal(does[0], "pane displays", `Return on "${term}" (${tr.name}): ${does}`);
+        if (term !== "bildschirme" && tr === german) assert.ok(does.includes("shot sel"), `"${term}" lost the screenshot: ${does}`);
     }
+for (const tr of [english, german])
+    for (const [term, first] of [["bildschirmf", "shot sel"], ["bildschirmfoto", "shot sel"], ["bildschirmaufnahme", "record"]])
+        assert.equal(search(term, tr)[0].does, first, `Return on "${term}" (${tr.name})`);
 
 // English terms work in both languages and lead to the same first row
 const englishTerms = {

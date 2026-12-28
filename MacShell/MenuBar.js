@@ -442,6 +442,7 @@ function fmtShortClock(ms) {
 
 function buildLiveActivities(opts) {
     if (!opts) return [];
+    var tr = opts.tr || function (t) { return t; };
     var out = [];
     if (opts.recording) {
         var rs = Math.max(0, Math.floor(opts.recSecs || 0));
@@ -469,7 +470,7 @@ function buildLiveActivities(opts) {
         out.push({
             id: "transcribe",
             kind: "wave",
-            text: opts.transcribeBusyText || "Transcribing\u2026",
+            text: opts.transcribeBusyText || tr("Transcribing\u2026"),
             color: "#5E5CE6",
             pulse: true,
             action: "transcribeOpen"
@@ -478,7 +479,7 @@ function buildLiveActivities(opts) {
         out.push({
             id: "transcribe",
             kind: "wave",
-            text: "Transcribe",
+            text: tr("Transcribe"),
             color: "#5E5CE6",
             pulse: false,
             action: "transcribeOpen"
@@ -488,7 +489,7 @@ function buildLiveActivities(opts) {
         out.push({
             id: "ringing",
             kind: "bell",
-            text: String(opts.ringing.label || (opts.ringing.kind === "timer" ? "Timer" : "Alarm")),
+            text: String(opts.ringing.label || (opts.ringing.kind === "timer" ? tr("Timer") : tr("Alarm"))),
             color: "#FF9F0A",
             pulse: true,
             action: "stopRing"
@@ -517,7 +518,7 @@ function buildLiveActivities(opts) {
         out.push({
             id: "discord",
             kind: "mic",
-            text: opts.discordDeaf ? "Deaf" : (opts.discordMuted ? "Muted" : "Call"),
+            text: opts.discordDeaf ? tr("Deaf") : (opts.discordMuted ? tr("Muted") : tr("Call")),
             color: (opts.discordMuted || opts.discordDeaf) ? "#FF453A" : "#30D158",
             pulse: !opts.discordMuted && !opts.discordDeaf,
             action: "discord"

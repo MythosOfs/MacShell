@@ -66,7 +66,11 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertIn("{ non_consuming = true }", desk)
         self.assertNotIn("mouse = true", desk)
         self.assertIn("Component.onDestruction", desk)
-        self.assertIn('hl.dsp.exec_cmd("qs -c MacShell ipc call desktopmenu menu")', desk)
+        # the bind asks for a window under the pointer before it starts a process (behaviour: e2e_desktop_menu_icons.py D4)
+        lua = block(desk, "function syncEmptyBind()") + desk[desk.index("readonly property string emptyBindLua"):desk.index("function syncEmptyBind()")]
+        self.assertEqual(desk.count("ipc call desktopmenu menu"), 1)
+        self.assertLess(lua.index("hl.get_windows("), lua.index('hl.exec_cmd("qs -c MacShell ipc call desktopmenu menu")'))
+        self.assertIn("if not (ok and over) then hl.exec_cmd(", lua)
         # the IPC target must not collide with shell.qml's "desktop" handler (duplicate targets: only one registers)
         self.assertEqual(read("ShellMain.qml").count('target: "desktopmenu"'), 0)
         self.assertNotIn("mouse:272", desk)

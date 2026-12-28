@@ -791,12 +791,24 @@ Scope {
     // On an empty desktop (no files, or the icons turned off) the full macdesktop window stays unmounted (no permanent
     // fullscreen surface/swapchain). A non-consuming Hyprland right-click bind forwards the click to Desktop's IPC handler,
     // which hit-tests windows, layers and interactive widgets before opening the overlay menu. Left clicks are not bound
-    // and pass through.
+    // and pass through. The bind itself first asks the compositor whether a window is under the pointer, so right-clicks in
+    // a game, a fullscreen or a normal window start no process. If that check fails, Desktop's own hit test still decides.
     readonly property bool emptyBindWanted: root.items.length === 0 && !root.widgetsEditing
+    readonly property string emptyBindLua: [
+        'hl.bind("mouse:273", function()',
+        '  local ok, over = pcall(function()',
+        '    local p = hl.get_cursor_pos()',
+        '    for _, w in ipairs(hl.get_windows({ mapped = true })) do',
+        '      if w.workspace.visible and not w.hidden and p.x >= w.at.x and p.x < w.at.x + w.size.x and p.y >= w.at.y and p.y < w.at.y + w.size.y then return true end',
+        '    end',
+        '    return false',
+        '  end)',
+        '  if not (ok and over) then hl.exec_cmd("qs -c MacShell ipc call desktopmenu menu") end',
+        'end, { non_consuming = true }); macshell_desktop_rc = true'
+    ].join("\n")
     function syncEmptyBind() {
-        var bind = 'hl.bind("mouse:273", hl.dsp.exec_cmd("qs -c MacShell ipc call desktopmenu menu"), { non_consuming = true }); macshell_desktop_rc = true';
         var lua = root.emptyBindWanted
-            ? ('if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end; ' + bind)
+            ? ('if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end; ' + root.emptyBindLua)
             : 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end';
         Quickshell.execDetached(["hyprctl", "eval", lua]);
     }

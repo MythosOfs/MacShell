@@ -78,7 +78,7 @@ Scope {
                         barCtx.screenshotSearch.script, wm, wa, wb, wc]]);
         barCtx.shotRunNext();
     }
-    function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", "Screenshot failed", "The screen could not be captured"]); }
+    function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("Screenshot failed"), I18n.tr("The screen could not be captured")]); }
     property var shotReady: []          // the outputs whose snapshot is ready
     property var shotNames: []          // the outputs that show their picker, each as soon as its own snapshot is ready
     property bool shotHold: false       // an area is being selected: a new picker would take the pointer and end the drag

@@ -1,5 +1,6 @@
 import QtQuick
 import "shared/Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
 
 Column {
     id: hc
@@ -12,7 +13,7 @@ Column {
         width: parent.width
         horizontalAlignment: Text.AlignHCenter
         textFormat: Text.PlainText
-        text: hc.info.h
+        text: hc.info.h === "Now" ? I18n.tr("Now") : hc.info.h
         color: hc.wd.fgHour
         font.family: Fonts.forWeight(Font.DemiBold, hc.wd.fam)
         font.pixelSize: 12 * hc.wd.s

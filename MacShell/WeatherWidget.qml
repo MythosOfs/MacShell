@@ -10,6 +10,7 @@
 // sits behind it (it follows the widget while it is dragged).
 import QtQuick
 import "shared/Fonts.js" as Fonts
+import "shared/I18n.js" as I18n
 import "shared"
 
 Item {
@@ -223,7 +224,7 @@ Item {
             width: parent.width
             horizontalAlignment: w.isLarge ? Text.AlignRight : Text.AlignLeft
             textFormat: Text.PlainText
-            text: w.cond
+            text: I18n.tr(w.cond)
             elide: Text.ElideRight
             color: w.fg
             font.family: Fonts.forWeight(Font.DemiBold, w.fam)
@@ -234,7 +235,7 @@ Item {
             width: parent.width
             horizontalAlignment: w.isLarge ? Text.AlignRight : Text.AlignLeft
             textFormat: Text.PlainText
-            text: w.hasData ? ("H:" + w.hi + w.unitSuffix + " L:" + w.lo + w.unitSuffix) : " "
+            text: w.hasData ? (I18n.tr("H:") + w.hi + w.unitSuffix + " " + I18n.tr("L:") + w.lo + w.unitSuffix) : " "
             color: w.fg
             font.family: Fonts.forWeight(Font.DemiBold, w.fam)
             font.pixelSize: 14 * w.s
@@ -304,7 +305,7 @@ Item {
                     width: 66 * w.s
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: dr.modelData.d
+                    text: I18n.tr(dr.modelData.d)
                     color: w.fg
                     font.family: Fonts.forWeight(Font.DemiBold, w.fam)
                     font.pixelSize: 14 * w.s

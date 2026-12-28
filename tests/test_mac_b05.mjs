@@ -210,7 +210,7 @@ const byId = (ctx, id) => ctx.wmodel.rows.find((r) => r.wid === id);
             mkStage: { grabToImage: () => { calls.grabbed = "mkStage"; return true; } },
             Quickshell: { execDetached: (argv) => calls.exec.push(argv) },
         };
-        new Function("scope", `with (scope) ${save}`)(scope);
+        new Function("scope", "I18n", `with (scope) ${save}`)(scope, { tr: (s) => s });
         return calls;
     }
     const ok = click(true);

@@ -4,6 +4,8 @@
      no icon stays behind when they go off, the icon rows are missing from the menu, its two entries open Settings
   D2 without icons: no menu over a window or the Dock, "Widget Settings" over a widget, nothing over an interactive widget
   D3 without icons: no xdg-user-dir call, no folder scan or watcher, no desktop window at rest; video memory at rest
+  D4 without icons: a right-click over a normal, fullscreen or special-workspace window starts no process and reaches the window;
+     on the empty desktop it starts exactly one
   python3 -I tests/e2e_desktop_menu_icons.py --out <dir> [--src <MacShell dir>]
 """
 from __future__ import annotations
@@ -41,7 +43,7 @@ base_prepare = dog.prepare
 
 def prepare(work, *rest):
     out = base_prepare(work, *rest)
-    for name in ("xdg-user-dir", "find"):
+    for name in ("xdg-user-dir", "find", "qs"):
         stub = work / "stubs" / name
         stub.write_text(f'#!/bin/sh\nprintf "%s|%s|%s\\n" {name} "$PWD" "$*" >> "{work}/log/desktop-calls.log"\nexec /usr/bin/{name} "$@"\n')
         stub.chmod(0o755)
@@ -231,6 +233,62 @@ def d3_rest(ctx, sc):
     sc.info["mem_after_menu_50s"] = mem()
 
 
+def d4_no_process(ctx, sc):
+    set_icons(ctx, False)
+    calls = ctx.W / "log/desktop-calls.log"
+
+    def menu_calls() -> int:
+        return sum(ln.startswith("qs|") and "desktopmenu" in ln for ln in calls.read_text().splitlines()) if calls.exists() else 0
+
+    def over_window(tag: str, key: str, x: int, y: int) -> None:
+        app = e2e.WIN[key][0]
+        ctx.move_neutral()
+        ctx.inp.move(x, y)
+        time.sleep(0.4)
+        before, mark, seen = menu_calls(), ctx.wins[key].mark(), False
+        for _ in range(6):
+            ctx.inp.click(btn="r")
+            up, _ms = ctx.wait(lambda: ctx.layer("macdesktopmenu") is not None, 0.3, 0.02)
+            seen = seen or bool(up)
+        time.sleep(1.0)
+        sc.shot(f"over-{tag}")
+        pressed = len([ln for ln in ctx.wins[key].events(mark, "button") if ln.split()[2:4] == ["273", "1"]])
+        sc.info[tag] = {"client": ctx.client(app), "ipc": menu_calls() - before, "pressed": pressed}
+        sc.check(f"{tag}: the window gets all 6 right-clicks", pressed == 6, pressed)
+        sc.check(f"{tag}: no desktop menu", not seen and ctx.layer("macdesktopmenu") is None)
+        sc.check(f"{tag}: no qs ipc process", menu_calls() == before, menu_calls() - before)
+
+    ax, ay = e2e.WIN["A"][3]
+    ctx.focus(e2e.WIN["A"][0])
+    over_window("normal", "A", ax + 700, ay + 500)
+    full = e2e.WIN["F"][0]
+    ctx.focus(full)
+    ctx.hl("hl.dispatch(hl.dsp.window.fullscreen())")
+    ok, _ = ctx.wait(lambda: (ctx.client(full) or {}).get("fullscreen") == 2, 4, 0.05)
+    sc.check("the window is fullscreen", bool(ok), ctx.client(full))
+    over_window("fullscreen", "F", *SPOT)
+    ctx.hl("hl.dispatch(hl.dsp.window.fullscreen())")
+    ctx.wait(lambda: (ctx.client(full) or {}).get("fullscreen") == 0, 4, 0.05)
+
+    dog.move_fakewins_to_ws(ctx, "2")
+    before = menu_calls()
+    six(ctx, sc, "empty-desktop")
+    sc.check("empty desktop: one qs ipc process per right-click", menu_calls() - before == 6, menu_calls() - before)
+
+    alpha = e2e.WIN["A"][0]
+    toggle = 'hl.dispatch(hl.dsp.workspace.toggle_special("e2e"))'
+    ctx.hl(f'hl.dispatch(hl.dsp.window.move({{ workspace = "special:e2e", follow = false, window = "class:^{alpha}$" }}))')
+    before = menu_calls()
+    r = menu_at(ctx, *SPOT, AREA)
+    sc.check("a window on a closed special workspace does not block the menu", r["open"] and menu_calls() - before == 1, r)
+    close_menu(ctx)
+    ctx.hl(toggle)
+    time.sleep(0.8)
+    c = ctx.client(alpha)
+    over_window("special", "A", c["at"][0] + c["size"][0] // 2, c["at"][1] + c["size"][1] // 2)
+    ctx.hl(toggle)
+
+
 def clean_log(fn):
     def run(ctx, sc):
         fn(ctx, sc)
@@ -245,8 +303,9 @@ e2e.SCENARIOS = [
     ("D1", "Desktop menu with, without and after switching the icons", clean_log(d1_menu)),
     ("D2", "Without icons: windows, Dock and widgets", clean_log(d2_hits)),
     ("D3", "Without icons: nothing runs at rest", clean_log(d3_rest)),
+    ("D4", "Without icons: no process for a right-click over a window", clean_log(d4_no_process)),
 ]
-e2e.SHARDS = [["D1"], ["D2"], ["D3"]]
+e2e.SHARDS = [["D1"], ["D2"], ["D3"], ["D4"]]
 
 if __name__ == "__main__":
     sys.exit(e2e.main())

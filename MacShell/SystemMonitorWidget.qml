@@ -4,6 +4,7 @@
 
 import QtQuick
 import Quickshell.Io
+import "shared/I18n.js" as I18n
 
 Item {
     id: w
@@ -334,7 +335,7 @@ Item {
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         textFormat: Text.PlainText
-                        text: "DISK"
+                        text: I18n.tr("DISK")
                         font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                         color: "#FF9500"
                     }
@@ -391,7 +392,7 @@ Item {
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         textFormat: Text.PlainText
-                        text: "Usage"
+                        text: I18n.tr("Usage")
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                     }
@@ -458,7 +459,7 @@ Item {
                             anchors.left: parent.left
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: "Storage " + w.diskPct + "%"
+                            text: I18n.tr("Storage") + " " + w.diskPct + "%"
                             font.family: w.fam; font.pixelSize: 10.5 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
                         }
@@ -466,7 +467,7 @@ Item {
                             anchors.right: parent.right
                             anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
-                            text: w.diskFree + " free"
+                            text: w.diskFree + " " + I18n.tr("free")
                             font.family: w.fam; font.pixelSize: 9.5 * w.s
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                         }
@@ -532,7 +533,7 @@ Item {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 textFormat: Text.PlainText
-                                text: "Thermal"
+                                text: I18n.tr("Thermal")
                                 font.family: w.fam; font.pixelSize: 8 * w.s; font.weight: Font.Medium
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                             }
@@ -563,7 +564,7 @@ Item {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 textFormat: Text.PlainText
-                                text: "Net"
+                                text: I18n.tr("Net")
                                 font.family: w.fam; font.pixelSize: 8 * w.s; font.weight: Font.Medium
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                             }
@@ -596,7 +597,7 @@ Item {
                     anchors.left: parent.left
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: "Activity Monitor"
+                    text: I18n.tr("Activity Monitor")
                     font.family: w.fam
                     font.pixelSize: 13.5 * w.s
                     font.weight: Font.Bold
@@ -606,7 +607,7 @@ Item {
                     anchors.right: parent.right
                     anchors.verticalCenter: parent.verticalCenter
                     textFormat: Text.PlainText
-                    text: "System Overview"
+                    text: I18n.tr("System Overview")
                     font.family: w.fam
                     font.pixelSize: 10.5 * w.s
                     color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -649,7 +650,7 @@ Item {
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         textFormat: Text.PlainText
-                        text: "Processor"
+                        text: I18n.tr("Processor")
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                     }
@@ -686,7 +687,7 @@ Item {
                     Text {
                         anchors.horizontalCenter: parent.horizontalCenter
                         textFormat: Text.PlainText
-                        text: "Graphics"
+                        text: I18n.tr("Graphics")
                         font.family: w.fam; font.pixelSize: 9 * w.s
                         color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                     }
@@ -751,7 +752,7 @@ Item {
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 textFormat: Text.PlainText
-                                text: "DISK"
+                                text: I18n.tr("DISK")
                                 font.family: w.fam; font.pixelSize: 7.5 * w.s; font.weight: Font.DemiBold
                                 color: "#FF9500"
                             }
@@ -790,7 +791,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: "Memory (RAM)"
+                                text: I18n.tr("Memory (RAM)")
                                 font.family: w.fam; font.pixelSize: 11 * w.s; font.weight: Font.DemiBold
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
                             }
@@ -825,7 +826,7 @@ Item {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: "Storage"
+                                text: I18n.tr("Storage")
                                 font.family: w.fam; font.pixelSize: 11 * w.s; font.weight: Font.DemiBold
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.85) : Qt.rgba(0, 0, 0, 0.85)
                             }
@@ -833,7 +834,7 @@ Item {
                                 anchors.right: parent.right
                                 anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: w.diskFree + " free / " + w.diskTotal + " total"
+                                text: w.diskFree + " " + I18n.tr("free") + " / " + w.diskTotal + " " + I18n.tr("total")
                                 font.family: w.fam; font.pixelSize: 10 * w.s
                                 color: w.dark ? Qt.rgba(1, 1, 1, 0.5) : Qt.rgba(0, 0, 0, 0.5)
                             }
@@ -875,7 +876,7 @@ Item {
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             textFormat: Text.PlainText
-                            text: "Thermal"
+                            text: I18n.tr("Thermal")
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                         }
@@ -906,7 +907,7 @@ Item {
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             textFormat: Text.PlainText
-                            text: "Network Speed"
+                            text: I18n.tr("Network Speed")
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                         }
@@ -925,14 +926,14 @@ Item {
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             textFormat: Text.PlainText
-                            text: w.cpuPct < 30 ? "Light" : (w.cpuPct < 70 ? "Moderate" : "Heavy")
+                            text: I18n.tr(w.cpuPct < 30 ? "Low" : (w.cpuPct < 70 ? "Moderate" : "High"))
                             font.family: w.fam; font.pixelSize: 12 * w.s; font.weight: Font.Bold
                             color: w.cpuPct < 70 ? "#007AFF" : "#FF9500"
                         }
                         Text {
                             anchors.horizontalCenter: parent.horizontalCenter
                             textFormat: Text.PlainText
-                            text: "System Load"
+                            text: I18n.tr("System Load")
                             font.family: w.fam; font.pixelSize: 9 * w.s; font.weight: Font.Medium
                             color: w.dark ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                         }

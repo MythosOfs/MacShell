@@ -144,9 +144,9 @@ Column {
             title: I18n.tr("Appearance")
             subtitle: {
                 var a = root.bar ? root.bar.wallpaperAppearance : "auto";
-                return a === "auto" ? "Follows Light / Dark Mode"
+                return I18n.tr(a === "auto" ? "Follows Light / Dark Mode"
                      : a === "dynamic" ? "Changes through the day: light by day, dark at night, blending at sunrise and sunset"
-                     : a === "light" ? "Always the light version" : "Always the dark version";
+                     : a === "light" ? "Always the light version" : "Always the dark version");
             }
             SettingsControls.SSegmented {
                 t: pal
@@ -451,7 +451,7 @@ Column {
         t: pal
         visible: wpPane.shown.length === 0
         text: wpPane.searchText.trim() !== "" ? I18n.tr("No wallpapers match “") + wpPane.searchText + "”."
-            : wpPane.filter === 2 ? "No animated wallpapers yet. Drop .mp4 / .webm videos into " + (root.bar ? root.bar.wpDirEff : "~/Pictures/Wallpapers") + "."
+            : wpPane.filter === 2 ? I18n.tr("No animated wallpapers yet. Drop .mp4 / .webm videos into %1.").replace("%1", () => root.bar ? root.bar.wpDirEff : "~/Pictures/Wallpapers")
                                   : I18n.tr("Nothing here yet.")
     }
     SettingsControls.SLabel { t: pal; text: I18n.tr("Tip: Ctrl+Alt+W opens the quick wallpaper picker, which shows animated wallpapers too.") }

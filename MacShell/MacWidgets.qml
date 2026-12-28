@@ -700,7 +700,7 @@ Scope {
 
     function wmo(code, day) {
         switch (code) {
-        case 0:  return day ? { t: "Sunny", k: "sun" } : { t: "Clear", k: "moon" };
+        case 0:  return day ? { t: "Sunny", k: "sun" } : { t: "Clear Sky", k: "moon" };
         case 1:  return day ? { t: "Mostly Sunny", k: "sun" } : { t: "Mostly Clear", k: "moon" };
         case 2:  return { t: "Partly Cloudy", k: day ? "partly" : "partlyNight" };
         case 3:  return { t: "Cloudy", k: "cloud" };
@@ -1262,7 +1262,7 @@ Scope {
                             color: chooseMa.pressed ? "#D8D8DC" : "#F2F2F5"
                             border.width: 1
                             border.color: Qt.rgba(0, 0, 0, 0.18)
-                            Text { id: chooseText; anchors.centerIn: parent; textFormat: Text.PlainText; text: ww.wtype === "gif" ? "Choose GIF\u2026" : I18n.tr("Choose Image\u2026"); color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12 }
+                            Text { id: chooseText; anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr(ww.wtype === "gif" ? "Choose GIF\u2026" : "Choose Image\u2026"); color: "#3A3A3C"; font.family: root.fontFamily; font.pixelSize: 12 }
                             MouseArea { id: chooseMa; anchors.fill: parent; onClicked: ww.wtype === "gif" ? root.pickGif(ww.wid, "small") : root.pickImage(ww.wid, "small") }
                         }
                         // resize knob (bottom-right corner): drag it to step through Small / Medium / Large

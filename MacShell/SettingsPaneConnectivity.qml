@@ -173,7 +173,7 @@ Loader {
                         t: pal
                         title: modelData.name
                         subtitle: (root.bar && root.bar.btBusy === modelData.mac ? (modelData.connected ? I18n.tr("Disconnecting\u2026") : I18n.tr("Connecting\u2026"))
-                                   : (modelData.connected ? "Connected" : "Not Connected")) + (modelData.bat !== "" ? " \u00B7 " + modelData.bat + "%" : "")
+                                   : I18n.tr(modelData.connected ? "Connected" : "Not Connected")) + (modelData.bat !== "" ? " \u00B7 " + modelData.bat + "%" : "")
                         SettingsControls.SButton {
                             t: pal; text: modelData.connected ? I18n.tr("Disconnect") : I18n.tr("Connect")
                             enabled: !(root.bar && root.bar.btBusy !== "")

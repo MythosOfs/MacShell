@@ -30,7 +30,7 @@ function extractFunction(src, name) {
     const pk = read("MacShell/PolkitAuth.qml");
     const table = /readonly property var allowedActions:\s*\(\{[\s\S]*?\}\)/.exec(pk);
     assert.ok(table, "PolkitAuth missing allowedActions table");
-    const allowedActions = new Function(`return ${table[0].replace("readonly property var allowedActions:", "")};`)();
+    const allowedActions = new Function("I18n", `return ${table[0].replace("readonly property var allowedActions:", "")};`)({ tr: (s) => s });
     const fn = extractFunction(pk, "promptAction");
     let prompted = [], refused = [], reloaded = 0;
     const promptAction = new Function(

@@ -37,15 +37,15 @@ Scope {
 
     // what each package is for, so the list reads like features rather than package names
     readonly property var groups: [
-        { name: I18n.tr("The shell"), about: "Quickshell, Hyprland, Qt and the tools the shell itself uses",
+        { name: I18n.tr("The shell"), about: I18n.tr("Quickshell, Hyprland, Qt and the tools the shell itself uses"),
           pkgs: ["quickshell", "hyprland", "qt6-declarative", "qt6-wayland", "qt6-svg", "qt6-shadertools", "mesa", "curl", "tar", "xdg-utils", "jq", "rsync", "python"] },
-        { name: I18n.tr("Pictures, video and wallpapers"), about: "Wallpapers, animated wallpapers, thumbnails and pictures",
+        { name: I18n.tr("Pictures, video and wallpapers"), about: I18n.tr("Wallpapers, animated wallpapers, thumbnails and pictures"),
           pkgs: ["awww", "mpvpaper", "ffmpeg", "imagemagick", "inotify-tools"] },
-        { name: I18n.tr("Screenshots and recording"), about: "Screenshots, screen recording, the colour picker and clipboard history",
+        { name: I18n.tr("Screenshots and recording"), about: I18n.tr("Screenshots, screen recording, the colour picker and clipboard history"),
           pkgs: ["grim", "slurp", "wf-recorder", "hyprpicker", "wl-clipboard", "cliphist", "xdg-desktop-portal-hyprland"] },
-        { name: I18n.tr("System controls"), about: "Sound, brightness, Bluetooth, Wi-Fi, Internet Sharing, power, the lock screen and Night Shift",
+        { name: I18n.tr("System controls"), about: I18n.tr("Sound, brightness, Bluetooth, Wi-Fi, Internet Sharing, power, the lock screen and Night Shift"),
           pkgs: ["pipewire", "wireplumber", "pipewire-pulse", "brightnessctl", "ddcutil", "bluez-utils", "util-linux", "networkmanager", "iw", "power-profiles-daemon", "hypridle", "hyprlock", "hyprsunset", "libnotify", "zenity", "polkit"] },
-        { name: I18n.tr("Look and apps"), about: "Fonts, emoji, icons, the terminal and About This Linux",
+        { name: I18n.tr("Look and apps"), about: I18n.tr("Fonts, emoji, icons, the terminal and About This Linux"),
           pkgs: ["inter-font", "noto-fonts", "noto-fonts-emoji", "papirus-icon-theme", "kitty", "fastfetch"] }
     ]
     function cleanPlan(o) {
@@ -266,7 +266,7 @@ Scope {
                 Text {
                     id: title
                     textFormat: Text.PlainText
-                    text: ["Welcome to the MacShell Installer", I18n.tr("Components"), root.running ? I18n.tr("Installing…") : I18n.tr("Installation"), "The installation was successful."][root.step]
+                    text: [I18n.tr("Welcome to the MacShell Installer"), I18n.tr("Components"), root.running ? I18n.tr("Installing…") : I18n.tr("Installation"), I18n.tr("The installation was successful.")][root.step]
                     color: pal.text; font.family: Fonts.forWeight(Font.DemiBold, root.fam); font.pixelSize: 18; font.weight: Font.DemiBold
                 }
 
@@ -277,9 +277,9 @@ Scope {
                     lineHeight: 1.25
                     textFormat: Text.PlainText
                     text: I18n.tr("This installs the programs MacShell needs: the shell itself, wallpapers and video, screenshots, the system controls and its fonts.\n\n")
-                        + "Nothing you already have is replaced: packages you already have stay as they are, and nothing is upgraded on its own. "
-                        + "If installing would require newer versions of what you have, you'll be asked to update your system first.\n\n"
-                        + "You'll be asked for your password once, when installing."
+                        + I18n.tr("Nothing you already have is replaced: packages you already have stay as they are, and nothing is upgraded on its own. ")
+                        + I18n.tr("If installing would require newer versions of what you have, you'll be asked to update your system first.\n\n")
+                        + I18n.tr("You'll be asked for your password once, when installing.")
                     color: pal.text2; font.family: root.fam; font.pixelSize: 13
                 }
 
@@ -335,8 +335,8 @@ Scope {
                                                     text: (parent.st === "installed" ? "✓ " : parent.st === "install" ? "+ " : parent.st === "skipped" ? "– " : "") + parent.modelData
                                                     color: pal.text; font.family: root.fam; font.pixelSize: 11
                                                 }
-                                                ToolTipArea { tip: parent.st === "skipped" ? "Left alone: " + root.reasonOf(parent.modelData)
-                                                                   : parent.st === "aur" ? "From the AUR: install it with paru or yay" : "" }
+                                                ToolTipArea { tip: parent.st === "skipped" ? I18n.tr("Left alone: ") + root.reasonOf(parent.modelData)
+                                                                   : parent.st === "aur" ? I18n.tr("From the AUR: install it with paru or yay") : "" }
                                             }
                                         }
                                     }
@@ -357,10 +357,10 @@ Scope {
                         textFormat: Text.PlainText
                         text: root.planning ? I18n.tr("Checking what is installed…")
                             : !root.plan ? I18n.tr("Couldn't read the installer (") + root.installer + ")." :
-                              (!root.plan.pacman ? "This isn't an Arch-based system: install the parts marked in Components with your package manager."
-                              : root.needsUpdate ? "Installing would also update " + root.plan.upgrades.join(", ") + " without the rest of your system, which can break it. Update your system first, then install."
-                              : root.toInstall === 0 ? (root.plan.aur.length > 0 ? "Everything from the official repositories is installed. These come from the AUR: " + root.plan.aur.join(", ") + " (install them with paru or yay)." : "Everything MacShell needs is already installed.")
-                              : root.toInstall + (root.toInstall === 1 ? " package will be installed: " : " packages will be installed: ") + root.plan.repo.join(", ") + ".")
+                              (!root.plan.pacman ? I18n.tr("This isn't an Arch-based system: install the parts marked in Components with your package manager.")
+                              : root.needsUpdate ? I18n.tr("Installing would also update ") + root.plan.upgrades.join(", ") + I18n.tr(" without the rest of your system, which can break it. Update your system first, then install.")
+                              : root.toInstall === 0 ? (root.plan.aur.length > 0 ? I18n.tr("Everything from the official repositories is installed. These come from the AUR: ") + root.plan.aur.join(", ") + I18n.tr(" (install them with paru or yay).") : I18n.tr("Everything MacShell needs is already installed."))
+                              : root.toInstall + I18n.tr(root.toInstall === 1 ? " package will be installed: " : " packages will be installed: ") + root.plan.repo.join(", ") + ".")
                         color: pal.text2; font.family: root.fam; font.pixelSize: 13
                     }
                     // progress: an indeterminate bar while pacman works
@@ -435,9 +435,9 @@ Scope {
                     main: true
                     enabled: !root.running && (root.step !== 1 || root.plan !== null) && (root.step !== 2 || !root.planning)
                     text: root.step === 0 || root.step === 1 ? I18n.tr("Continue")
-                        : root.step === 3 ? "Close"
-                        : root.running ? "Installing…"
-                        : (root.needsUpdate ? "Update System" : (root.toInstall > 0 ? "Install" : (root.complete ? "Done" : "Close")))
+                        : root.step === 3 ? I18n.tr("Close")
+                        : root.running ? I18n.tr("Installing…")
+                        : I18n.tr(root.needsUpdate ? "Update System" : (root.toInstall > 0 ? "Install" : (root.complete ? "Done" : "Close")))
                     onClicked: {
                         if (root.step < 2) { root.step++; return; }
                         if (root.step === 3) { root.requestClose(win); return; }

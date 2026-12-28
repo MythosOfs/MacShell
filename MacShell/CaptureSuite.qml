@@ -158,7 +158,7 @@ Scope {
             root.markupSave = null;
             if (!grab) return;
             if (code !== 0) {
-                Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + markupSaveProc.outPath]);
+                Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", I18n.tr("Markup Not Saved"), I18n.tr("Could not write ") + markupSaveProc.outPath]);
                 return;
             }
             grab();
@@ -649,10 +649,10 @@ Scope {
                                     var outPath = root.markupFreePath || root.markupOutPath(root.markupPath);
                                     var onGrabbed = function (res) {
                                         if (!res || !res.saveToFile(outPath)) {   // keep the editor (and the drawing) open
-                                            Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", "Markup Not Saved", "Could not write " + outPath]);
+                                            Quickshell.execDetached(["notify-send", "-a", "macbar", "-u", "critical", I18n.tr("Markup Not Saved"), I18n.tr("Could not write ") + outPath]);
                                             return;
                                         }
-                                        Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar 'Markup Saved' \"$1\"", "sh", outPath]);
+                                        Quickshell.execDetached(["sh", "-c", "wl-copy < \"$1\" 2>/dev/null; notify-send -a macbar \"$2\" \"$1\"", "sh", outPath, I18n.tr("Markup Saved")]);
                                         root.closeMarkup();
                                     };
                                     var grab = function () {

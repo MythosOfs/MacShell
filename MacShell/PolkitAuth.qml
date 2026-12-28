@@ -37,10 +37,10 @@ Scope {
     // Fixed privileged actions the IPC surface may request. The IPC target never accepts a free-form
     // command line, only one of these IDs, so a same-process client cannot turn a prompt into root.
     readonly property var allowedActions: ({
-        "restart-greetd": { message: "Restart the login manager?", argv: ["systemctl", "restart", "greetd"] },
+        "restart-greetd": { message: I18n.tr("Restart the login manager?"), argv: ["systemctl", "restart", "greetd"] },
         // Not privileged: root's `systemctl --user` reaches root's manager, never this shell. The shell reloads itself.
-        "restart-shell": { message: "Restart the desktop shell?", reload: true },
-        "update-packages": { message: "Install available system updates?", argv: ["pacman", "-Syu", "--noconfirm"] }
+        "restart-shell": { message: I18n.tr("Restart the desktop shell?"), reload: true },
+        "update-packages": { message: I18n.tr("Install available system updates?"), argv: ["pacman", "-Syu", "--noconfirm"] }
     })
     // Binaries a privileged prompt may execute. Sudo uses its secure_path, so only the basename matters.
     readonly property var allowedCommands: ({

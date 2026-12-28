@@ -187,7 +187,7 @@ Loader {
                     delegate: SettingsControls.SRow {
                         required property var modelData
                         t: pal
-                        title: modelData.name
+                        title: I18n.tr(modelData.name)
                         subtitle: modelData.gb.toFixed(2) + " GB"
                         Rectangle { width: 10; height: 10; radius: 5; color: modelData.color }
                     }

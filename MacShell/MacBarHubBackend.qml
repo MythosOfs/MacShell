@@ -525,9 +525,9 @@ Scope {
     function sigLevel(s) { return s > 66 ? 3 : (s > 33 ? 2 : 1); }
     function nmErr(t) {
         var s = (t || "").trim().split("\n")[0].replace(/^Error:\s*/, "");
-        if (/secrets were required|no secrets|password/i.test(s)) return "Incorrect password.";
-        if (/no network with ssid|not found/i.test(s)) return "Network not found.";
-        return s !== "" ? s : "Couldn't join the network.";
+        if (/secrets were required|no secrets|password/i.test(s)) return I18n.tr("Incorrect password.");
+        if (/no network with ssid|not found/i.test(s)) return I18n.tr("Network not found.");
+        return s !== "" ? s : I18n.tr("Couldn't join the network.");
     }
     function scanWifi() {
         if (!barCtx.wifiOn || wifiListProc.running) return;
@@ -667,11 +667,11 @@ Scope {
     function launchCastTool(tool) {
         if (tool === "wl-mirror") {
             var fm = Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "";
-            Quickshell.execDetached(["sh", "-c", "command -v wl-mirror >/dev/null 2>&1 && exec wl-mirror \"$1\" || notify-send 'Screen Mirroring' 'Install wl-mirror to mirror into a window'", "sh", fm]);
+            Quickshell.execDetached(["sh", "-c", "command -v wl-mirror >/dev/null 2>&1 && exec wl-mirror \"$1\" || notify-send \"$2\" \"$3\"", "sh", fm, I18n.tr("Screen Mirroring"), I18n.tr("Install wl-mirror to mirror into a window")]);
         } else if (tool === "scrcpy") {
-            Quickshell.execDetached(["sh", "-c", "command -v scrcpy >/dev/null 2>&1 && exec scrcpy || notify-send 'Screen Mirroring' 'Install scrcpy for phone mirroring'"]);
+            Quickshell.execDetached(["sh", "-c", "command -v scrcpy >/dev/null 2>&1 && exec scrcpy || notify-send \"$1\" \"$2\"", "sh", I18n.tr("Screen Mirroring"), I18n.tr("Install scrcpy for phone mirroring")]);
         } else if (tool === "cast") {
-            Quickshell.execDetached(["sh", "-c", "command -v gnome-network-displays >/dev/null 2>&1 && exec gnome-network-displays || notify-send 'Screen Mirroring' 'Install gnome-network-displays for Miracast / Wi-Fi display'"]);
+            Quickshell.execDetached(["sh", "-c", "command -v gnome-network-displays >/dev/null 2>&1 && exec gnome-network-displays || notify-send \"$1\" \"$2\"", "sh", I18n.tr("Screen Mirroring"), I18n.tr("Install gnome-network-displays for Miracast / Wi-Fi display")]);
         }
     }
 
@@ -920,7 +920,7 @@ Scope {
     }
     function toggleAirDrop() {
         if (barCtx.airdropTool === "") {
-            Quickshell.execDetached(["notify-send", "AirDrop", "Install LocalSend, KDE Connect, or Warpinator for nearby file sharing"]);
+            Quickshell.execDetached(["notify-send", "AirDrop", I18n.tr("Install LocalSend, KDE Connect, or Warpinator for nearby file sharing")]);
             return;
         }
         // stop only the app itself by its process name, not every process whose command line mentions it (BUG-023)

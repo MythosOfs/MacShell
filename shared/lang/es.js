@@ -975,6 +975,7 @@ var strings = {
     "Activity Monitor": "Monitor de actividad",
     "Filter…": "Filtrar…",
     "Disk": "Disco",
+    "Net": "Red",
     "Process Name": "Nombre del proceso",
     "Disk I/O": "E/S de disco",
     "1 process shown": "1 proceso mostrado",

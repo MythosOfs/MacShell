@@ -1,5 +1,6 @@
 import QtQuick
 import Quickshell
+import "shared/I18n.js" as I18n
 
                 Item {
     property var barRef: null
@@ -87,13 +88,13 @@ import Quickshell
                                     anchors.verticalCenter: parent.verticalCenter
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: "Activity Monitor"
+                                        text: I18n.tr("Activity Monitor")
                                         color: panelPalRef.fg
                                         font.family: panelPalRef.fam; font.pixelSize: 13; font.weight: Font.DemiBold
                                     }
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: "Hardware Statistics"
+                                        text: I18n.tr("Hardware Statistics")
                                         color: panelPalRef.fg2
                                         font.family: panelPalRef.fam; font.pixelSize: 10
                                     }
@@ -134,7 +135,7 @@ import Quickshell
                                 Row {
                                     spacing: 5; anchors.verticalCenter: parent.verticalCenter
                                     Glyph { width: 13; height: 13; kind: "cpu"; color: panelPalRef.fg2; anchors.verticalCenter: parent.verticalCenter }
-                                    Text { text: "Processor (CPU)"; color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Processor (CPU)"); color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
@@ -171,7 +172,7 @@ import Quickshell
                                 Row {
                                     spacing: 5; anchors.verticalCenter: parent.verticalCenter
                                     Glyph { width: 13; height: 13; kind: "ram"; color: panelPalRef.fg2; anchors.verticalCenter: parent.verticalCenter }
-                                    Text { text: "Memory (RAM)"; color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Memory (RAM)"); color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
@@ -207,7 +208,7 @@ import Quickshell
                                 Row {
                                     spacing: 5; anchors.verticalCenter: parent.verticalCenter
                                     Glyph { width: 13; height: 13; kind: "gpu"; color: panelPalRef.fg2; anchors.verticalCenter: parent.verticalCenter }
-                                    Text { text: "Graphics (GPU)"; color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Graphics (GPU)"); color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
                                 }
                                 Text {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -235,13 +236,13 @@ import Quickshell
                                 Row {
                                     spacing: 5; anchors.verticalCenter: parent.verticalCenter
                                     Glyph { width: 13; height: 13; kind: "disk"; color: panelPalRef.fg2; anchors.verticalCenter: parent.verticalCenter }
-                                    Text { text: "Disk Storage"; color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
+                                    Text { textFormat: Text.PlainText; text: I18n.tr("Disk Storage"); color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
                                 }
                                 Row {
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: barRef.diskFreeGb > 0 ? (barRef.diskFreeGb + " GB free") : ""
+                                        text: barRef.diskFreeGb > 0 ? (barRef.diskFreeGb + " GB " + I18n.tr("free")) : ""
                                         color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11
                                     }
                                     Text {
@@ -268,7 +269,7 @@ import Quickshell
                             Row {
                                 spacing: 5; anchors.verticalCenter: parent.verticalCenter
                                 Glyph { width: 13; height: 13; kind: "net"; color: panelPalRef.fg2; anchors.verticalCenter: parent.verticalCenter }
-                                Text { text: "Network Speed"; color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
+                                Text { textFormat: Text.PlainText; text: I18n.tr("Network Speed"); color: panelPalRef.fg; font.family: panelPalRef.fam; font.pixelSize: 12; font.weight: Font.Medium }
                             }
                             Row {
                                 anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter
@@ -293,7 +294,7 @@ import Quickshell
                             width: parent.width; spacing: 6
                             Text {
                                 textFormat: Text.PlainText
-                                text: "Show in Menu Bar:"
+                                text: I18n.tr("Show in Menu Bar:")
                                 color: panelPalRef.fg2
                                 font.family: panelPalRef.fam; font.pixelSize: 11; font.weight: Font.DemiBold
                             }
@@ -304,9 +305,9 @@ import Quickshell
                                         { id: "cpu",  label: "CPU",  get: () => barRef.showCpu,  set: v => barRef.showCpu = v },
                                         { id: "ram",  label: "RAM",  get: () => barRef.showRam,  set: v => barRef.showRam = v },
                                         { id: "gpu",  label: "GPU",  get: () => barRef.showGpu,  set: v => barRef.showGpu = v },
-                                        { id: "disk", label: "Disk", get: () => barRef.showDisk, set: v => barRef.showDisk = v },
-                                        { id: "temp", label: "Temp", get: () => barRef.showTemp, set: v => barRef.showTemp = v },
-                                        { id: "net",  label: "Net",  get: () => barRef.showNet,  set: v => barRef.showNet = v }
+                                        { id: "disk", label: I18n.tr("Disk"), get: () => barRef.showDisk, set: v => barRef.showDisk = v },
+                                        { id: "temp", label: I18n.tr("Temp"), get: () => barRef.showTemp, set: v => barRef.showTemp = v },
+                                        { id: "net",  label: I18n.tr("Net"),  get: () => barRef.showNet,  set: v => barRef.showNet = v }
                                     ]
                                     delegate: Item {
                                         id: pillItem
@@ -351,7 +352,7 @@ import Quickshell
                             Text {
                                 x: 8; anchors.verticalCenter: parent.verticalCenter
                                 textFormat: Text.PlainText
-                                text: "Open Activity Monitor\u2026"
+                                text: I18n.tr("Open Activity Monitor\u2026")
                                 color: oma.containsMouse ? "white" : panelPalRef.fg
                                 font.family: panelPalRef.fam; font.pixelSize: 12
                             }

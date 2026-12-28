@@ -96,7 +96,7 @@ Item {
                                     Text {
                                         anchors.right: parent.right
                                         textFormat: Text.PlainText
-                                        text: wxPop.wx && wxPop.wx.wxReady ? "H:" + Math.round(wxPop.wx.wxHi) + "\u00b0  L:" + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
+                                        text: wxPop.wx && wxPop.wx.wxReady ? I18n.tr("H:") + Math.round(wxPop.wx.wxHi) + "\u00b0  " + I18n.tr("L:") + Math.round(wxPop.wx.wxLo) + "\u00b0" : ""
                                         color: palRef.fg2; font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12; font.features: { "tnum": 1 }
                                     }
                                 }

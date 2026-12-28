@@ -556,8 +556,8 @@ Scope {
                                 model: [
                                     { label: "CPU", val: root.liveCpuPct + "%" },
                                     { label: "RAM", val: root.liveRamPct + "%" },
-                                    { label: "Disk", val: root.liveDiskPct + "%" },
-                                    { label: "Net", val: root.liveNetSpeed }
+                                    { label: I18n.tr("Disk"), val: root.liveDiskPct + "%" },
+                                    { label: I18n.tr("Net"), val: root.liveNetSpeed }
                                 ]
                                 delegate: Rectangle {
                                     required property var modelData
