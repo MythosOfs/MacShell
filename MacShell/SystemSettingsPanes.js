@@ -1,6 +1,5 @@
 .pragma library
-
-function ownKey(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
+.import "shared/OwnKey.js" as OwnKey
 
 function parseStorageBreakdown(text) {
     var out = { totalGb: 0, usedGb: 0, availGb: 0, segments: [] };
@@ -121,7 +120,7 @@ function updateDesktopEntry(text, updates) {
     var out = [], inDE = false, sawDE = false, applied = {};
     function appendMissing(tail) {
         for (var k in updates) {
-            if (!ownKey(updates, k) || applied["k:" + k]) continue;
+            if (!OwnKey.has(updates, k) || applied["k:" + k]) continue;
             applied["k:" + k] = true;
             var v = updates[k];
             if (v !== "" && v !== null && v !== undefined) out.push(k + "=" + desktopStringEscape(cleanDesktopValue(v)));
@@ -144,7 +143,7 @@ function updateDesktopEntry(text, updates) {
         if (inDE) {
             var eq = line.indexOf("=");
             var key = eq > 0 ? line.substring(0, eq).trim() : "";
-            if (key && Object.prototype.hasOwnProperty.call(updates, key)) {
+            if (key && OwnKey.has(updates, key)) {
                 applied["k:" + key] = true;
                 var val = updates[key];
                 if (val !== "" && val !== null && val !== undefined) out.push(key + "=" + desktopStringEscape(cleanDesktopValue(val)));
@@ -159,7 +158,7 @@ function updateDesktopEntry(text, updates) {
     }
     if (!sawDE) {
         var fresh = ["[Desktop Entry]"];
-        for (var u in updates) if (ownKey(updates, u) && updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + desktopStringEscape(cleanDesktopValue(updates[u])));
+        for (var u in updates) if (OwnKey.has(updates, u) && updates[u] !== "" && updates[u] !== null && updates[u] !== undefined) fresh.push(u + "=" + desktopStringEscape(cleanDesktopValue(updates[u])));
         return fresh.join("\n") + "\n";
     }
     while (out.length > 0 && out[out.length - 1].trim() === "") out.pop();

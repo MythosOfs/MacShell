@@ -1,13 +1,9 @@
 // Wave 2 edge-case hardening for untouched MacShell modules: BluetoothModel, Ecosystem,
 // SystemSettingsPanes, ShellAiModels, GlassShape.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { loadPragmaLib } from "./qml_pragma_lib.mjs";
 
-const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const lib = (rel, names) => {
-    const src = read(rel).replace(/^\s*\.pragma\s+library\s*/m, "");
-    return new Function(`${src}\nreturn { ${names.join(", ")} };`)();
-};
+const lib = (rel, names) => loadPragmaLib(rel, names);
 
 let failed = 0;
 function test(name, fn) {

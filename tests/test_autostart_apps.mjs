@@ -4,9 +4,9 @@ import { spawnSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { loadPragmaLib } from "./qml_pragma_lib.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const src = read("MacShell/SystemSettingsPanes.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const names = [
     "parseAutostartList", "parseDesktopEntry", "parseAutostartFiles", "updateDesktopEntry",
     "cleanDesktopValue", "desktopStringEscape", "desktopStringUnescape", "desktopQuote",
@@ -14,7 +14,7 @@ const names = [
     "shellQuote", "luaQuote", "autostartExecValue", "autostartFileName", "buildAutostartFile",
     "autostartMonitorOptions"
 ];
-const SP = new Function(`${src}\nreturn { ${names.join(", ")} };`)();
+const SP = loadPragmaLib("MacShell/SystemSettingsPanes.js", names);
 
 const sample = `[Desktop Entry]
 Type=Application

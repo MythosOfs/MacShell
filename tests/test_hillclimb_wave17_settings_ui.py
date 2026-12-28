@@ -283,13 +283,13 @@ class Wave17HelperExecutionTests(unittest.TestCase):
         self.assertRegex(src, r'function updateDesktopEntry\([\s\S]*?inDE = line\.trim\(\) === "\[Desktop Entry\]"')
         sample = "[Desktop Entry]\nName=Demo\nExec=demo\n\n[Desktop Action Open]\nName=Open\nHidden=true\n"
         script = (
-            'const fs = require("fs");'
-            'const src = fs.readFileSync(process.argv[1], "utf8").replace(/^\\s*\\.pragma\\s+library\\s*/m, "");'
-            'const fn = new Function(src + "\\nreturn updateDesktopEntry;")();'
-            'process.stdout.write(fn(process.argv[2], { Hidden: "false" }));'
+            'import { loadPragmaLib } from "./tests/qml_pragma_lib.mjs";'
+            'const { updateDesktopEntry } = loadPragmaLib("MacShell/SystemSettingsPanes.js", ["updateDesktopEntry"]);'
+            'process.stdout.write(updateDesktopEntry(process.argv[1], { Hidden: "false" }));'
         )
         res = subprocess.run(
-            ["node", "-e", script, str(panes), sample],
+            ["node", "--input-type=module", "-e", script, sample],
+            cwd=str(ROOT),
             capture_output=True, text=True, check=True,
         )
         self.assertEqual(

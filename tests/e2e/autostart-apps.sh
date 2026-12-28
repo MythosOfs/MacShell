@@ -90,7 +90,7 @@ full_shot 03_light_autostart_picker_search 0.4
 # 4) generated monitor-targeted Exec launches a real client on DP-2
 node --input-type=module - "$XDG_CONFIG_HOME/quickshell/MacShell/SystemSettingsPanes.js" > "$L/probe-argv" <<'NODE'
 import { readFileSync } from "node:fs";
-const src = readFileSync(process.argv[2], "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
+const src = readFileSync(process.argv[2], "utf8").replace(/^\s*\.(pragma|import)\b.*$/gm, "");
 const SP = new Function(src + "\nreturn { desktopExecFromArgv, autostartExecValue, desktopExecToArgv };")();
 const base = SP.desktopExecFromArgv(["/usr/bin/kitty", "--class", "item608-probe", "--title", "item608-target"]);
 for (const a of SP.desktopExecToArgv(SP.autostartExecValue(base, "DP-2"))) console.log(a);

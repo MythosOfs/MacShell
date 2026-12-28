@@ -6,14 +6,12 @@ import { tmpdir } from "node:os";
 import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
+import { loadPragmaLib } from "./qml_pragma_lib.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = rel => readFileSync(join(root, rel), "utf8");
 const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
-const lib = (rel, names) => {
-    const src = read(rel).replace(/^\s*\.pragma\s+library\s*/m, "");
-    return new Function(`${src}\nreturn { ${names.join(", ")} };`)();
-};
+const lib = (rel, names) => loadPragmaLib(rel, names);
 function fnOf(src, name) {
     const at = src.indexOf("function " + name + "(");
     assert.ok(at >= 0, `function ${name} missing`);

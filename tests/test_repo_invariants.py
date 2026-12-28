@@ -7522,6 +7522,58 @@ class RepoInvariantsTest(unittest.TestCase):
         missing = sorted(expected - covered)
         self.assertEqual(missing, [], f"shell scripts missed by scripts/check.sh sh_files: {missing}")
 
+    def test_single_canonical_own_key_helper(self):
+        """Own-property prototype-key checks must live canonically in shared/OwnKey.js; no duplicate ownKey() helpers
+        or unsafe obj.hasOwnProperty(...) direct method calls in QML/JS.
+        """
+        own_key_js = ROOT / "shared" / "OwnKey.js"
+        self.assertTrue(own_key_js.is_file(), "canonical shared/OwnKey.js must exist")
+        src_canon = _read_repo_text(own_key_js)
+        self.assertRegex(src_canon, r"\bfunction\s+has\s*\(", "shared/OwnKey.js must export has(obj, key)")
+
+        dup_re = re.compile(r"\bfunction\s+ownKey\s*\(")
+        unsafe_has_own_re = re.compile(r"(?<!Object\.prototype)\.\s*hasOwnProperty\s*\(")
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "MacLock", "MacInstaller", "shared",
+        ):
+            if not rel.endswith((".qml", ".js")) or rel == "shared/OwnKey.js":
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
+                if dup_re.search(line):
+                    offenders.append(f"{rel}:{no}: duplicated ownKey() helper (use shared/OwnKey.js): {line.strip()}")
+                if unsafe_has_own_re.search(line):
+                    offenders.append(
+                        f"{rel}:{no}: unsafe direct .hasOwnProperty() call (use shared/OwnKey.js): {line.strip()}"
+                    )
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
+        # Behavioral verification of shared/OwnKey.js on prototype keys, null-prototype objects, and nullish values.
+        node_script = (
+            "const fs = require('node:fs');\n"
+            f"const src = fs.readFileSync({str(own_key_js)!r}, 'utf8').replace(/^\\s*\\.pragma\\s+library\\s*/m, '');\n"
+            "const OwnKey = new Function(src + '\\nreturn { has };')();\n"
+            "const assert = require('node:assert/strict');\n"
+            "assert.equal(OwnKey.has(null, 'a'), false);\n"
+            "assert.equal(OwnKey.has(undefined, 'a'), false);\n"
+            "assert.equal(OwnKey.has({}, 'constructor'), false);\n"
+            "assert.equal(OwnKey.has({}, 'toString'), false);\n"
+            "assert.equal(OwnKey.has({}, '__proto__'), false);\n"
+            "assert.equal(OwnKey.has(Object.create({ inherited: 1 }), 'inherited'), false);\n"
+            "const np = Object.create(null); np.x = 1;\n"
+            "assert.equal(OwnKey.has(np, 'x'), true);\n"
+            "assert.equal(OwnKey.has(np, 'y'), false);\n"
+            "const wp = JSON.parse('{\"__proto__\":[1],\"hasOwnProperty\":2}');\n"
+            "assert.equal(OwnKey.has(wp, '__proto__'), true);\n"
+            "assert.equal(OwnKey.has(wp, 'hasOwnProperty'), true);\n"
+        )
+        res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15, check=False)
+        self.assertEqual(res.returncode, 0, f"shared/OwnKey.js behavioral check failed:\n{res.stderr}")
+
 
 if __name__ == "__main__":
     unittest.main()

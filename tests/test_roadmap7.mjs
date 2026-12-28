@@ -1,12 +1,7 @@
 // Unit tests for Roadmap #7 (Continuity/AirDrop, Time Machine UI, Aerial Screensavers, Finder Companion).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-
-function loadPragmaLib(relPath, exportsList) {
-    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
-        .replace(/^\s*\.pragma\s+library\s*/m, "");
-    return new Function(`${src}\nreturn { ${exportsList.join(", ")} };`)();
-}
+import { loadPragmaLib } from "./qml_pragma_lib.mjs";
 
 const ECO = loadPragmaLib("MacShell/Ecosystem.js", [
     "FINDER_TAGS", "parseKdeConnectDevices", "parseSnapperList",

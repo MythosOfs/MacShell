@@ -1,4 +1,5 @@
 .pragma library
+.import "shared/OwnKey.js" as OwnKey
 
 var FINDER_TAGS = [
     { id: "red",    name: "Red",    color: "#FF453A" },
@@ -249,8 +250,6 @@ function parseTimeMachineOutput(text, home) {
     return res;
 }
 
-function ownKey(obj, key) { return Object.prototype.hasOwnProperty.call(obj, key); }
-
 function tagMapWithProto(map, tags) {
     var text = JSON.stringify(map);
     var pair = '"__proto__":' + JSON.stringify(tags);
@@ -261,21 +260,21 @@ function toggleFileTag(tagMap, path, tagId) {
     var out = {}, protoTags = null;
     if (tagMap && typeof tagMap === "object") {
         for (var k in tagMap) {
-            if (!ownKey(tagMap, k)) continue;
+            if (!OwnKey.has(tagMap, k)) continue;
             var v = Array.isArray(tagMap[k]) ? tagMap[k].slice() : [];
             if (k === "__proto__") protoTags = v;
             else out[k] = v;
         }
     }
     var cur = path === "__proto__" ? (protoTags ? protoTags.slice() : [])
-        : (ownKey(out, path) && out[path] ? out[path].slice() : []);
+        : (OwnKey.has(out, path) && out[path] ? out[path].slice() : []);
     var ix = cur.indexOf(tagId);
     if (ix >= 0) cur.splice(ix, 1);
     else cur.push(tagId);
     if (path === "__proto__") {
         protoTags = cur.length ? cur : null;
     } else if (cur.length === 0) {
-        if (ownKey(out, path)) delete out[path];
+        if (OwnKey.has(out, path)) delete out[path];
     } else out[path] = cur;
     return protoTags ? tagMapWithProto(out, protoTags) : out;
 }
@@ -284,7 +283,7 @@ function taggedPaths(tagMap, tagId) {
     var out = [];
     if (!tagMap || typeof tagMap !== "object") return out;
     for (var p in tagMap) {
-        if (ownKey(tagMap, p) && Array.isArray(tagMap[p]) && tagMap[p].indexOf(tagId) >= 0) out.push(p);
+        if (OwnKey.has(tagMap, p) && Array.isArray(tagMap[p]) && tagMap[p].indexOf(tagId) >= 0) out.push(p);
     }
     out.sort();
     return out;

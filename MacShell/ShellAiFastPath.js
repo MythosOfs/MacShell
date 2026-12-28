@@ -105,7 +105,7 @@ var MEDIA_RES = [
 var WINDOW_OR_MEDIA_HINT = /schlie|close|fenster|window|\szu$|workspace|arbeits|desktop|schreibtisch|maxim|voll|full|float|paus|play|resume|weiter|stop|skip|spiel|lied|song|track|titel|stück|video|musi|media|medien|wiedergabe/i;
 
 function parseNumber(tok) {
-    var t = String(tok || "").toLowerCase(), n = NUMBER_WORDS.hasOwnProperty(t) ? NUMBER_WORDS[t] : Number(t);
+    var t = String(tok || "").toLowerCase(), n = Object.prototype.hasOwnProperty.call(NUMBER_WORDS, t) ? NUMBER_WORDS[t] : Number(t);
     return n >= 1 && n <= 99 ? n : 0;
 }
 

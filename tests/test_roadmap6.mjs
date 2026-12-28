@@ -2,12 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
-
-function loadPragmaLib(relPath, exportsList) {
-    const src = readFileSync(new URL(`../${relPath}`, import.meta.url), "utf8")
-        .replace(/^\s*\.pragma\s+library\s*/m, "");
-    return new Function(`${src}\nreturn { ${exportsList.join(", ")} };`)();
-}
+import { loadPragmaLib } from "./qml_pragma_lib.mjs";
 
 const SP = loadPragmaLib("MacShell/SystemSettingsPanes.js", [
     "parseStorageBreakdown", "parseAutostartList", "parsePrinters", "parseTimedatectl", "parseUpdatesCount"
