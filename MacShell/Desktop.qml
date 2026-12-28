@@ -37,13 +37,21 @@ Scope {
     readonly property string dir: xdgDesktop !== "" ? xdgDesktop : home + "/Desktop"
     onDirChanged: { rawItems = []; lastScanText = ""; scan(); }
 
+    // the icons only (folder scan, watcher, folder SVGs): the right-click menu works without them
     readonly property bool enabled: dock ? dock.desktopIcons : true
 
     onXdgDesktopChanged: {
         root.lastScanText = "";
         if (root.deskWatchReady) root.deskWatchReady = false;
     }
-    onEnabledChanged: if (enabled && deskWatchReady) scan()
+    onEnabledChanged: {
+        if (enabled) { if (deskWatchReady) scan(); return; }
+        scanSeq++;                          // a scan still running must not bring the icons back
+        scanPending = false;
+        lastScanText = "";
+        activeStack = null;
+        rawItems = [];
+    }
     property var rawItems: []               // ungrouped files on Desktop
     property bool useStacks: false          // macOS Desktop Stacks
     property string stackGroupBy: "kind"    // "kind" | "date"
@@ -780,10 +788,11 @@ Scope {
     function rescanSoon() { rescan.restart(); }
     Timer { interval: 3000; repeat: true; running: root.enabled && root.deskPoll && root.xdgDesktop !== ""; triggeredOnStart: true; onTriggered: root.scan() }
 
-    // On an empty desktop the full macdesktop window stays unmounted (no permanent fullscreen surface/swapchain). A
-    // non-consuming Hyprland right-click bind forwards the click to Desktop's IPC handler, which hit-tests windows,
-    // layers and interactive widgets before opening the overlay menu. Left clicks are not bound and pass through.
-    readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing
+    // On an empty desktop (no files, or the icons turned off) the full macdesktop window stays unmounted (no permanent
+    // fullscreen surface/swapchain). A non-consuming Hyprland right-click bind forwards the click to Desktop's IPC handler,
+    // which hit-tests windows, layers and interactive widgets before opening the overlay menu. Left clicks are not bound
+    // and pass through.
+    readonly property bool emptyBindWanted: root.items.length === 0 && !root.widgetsEditing
     function syncEmptyBind() {
         var bind = 'hl.bind("mouse:273", hl.dsp.exec_cmd("qs -c MacShell ipc call desktopmenu menu"), { non_consuming = true }); macshell_desktop_rc = true';
         var lua = root.emptyBindWanted
@@ -810,7 +819,7 @@ Scope {
         return false;
     }
     function emptyMenuRequest() {
-        if (!root.enabled || root.items.length > 0 || root.widgetsEditing || root.desktopMenuOpen
+        if (root.items.length > 0 || root.widgetsEditing || root.desktopMenuOpen
                 || root.anySheetOpen || root.dragActive || root.picking) return;
         if (emptyHitProc.running) return;
         emptyHitProc.running = true;
@@ -875,7 +884,7 @@ Scope {
     }
 
     Variants {
-        model: root.enabled ? Quickshell.screens : []
+        model: Quickshell.screens
         Loader {
             id: winL
             required property var modelData
@@ -1386,6 +1395,7 @@ Scope {
                     function buildModel(it) {
                         var a = dctx.app, hasDir = a.selectedItems().some(function (x) { return x.isDir; });
                         if (it && it.widget) return [{ t: "Widget Settings\u2026", k: "widgets" }];
+                        if (!it && !a.enabled) return [{ t: "Desktop Settings\u2026", k: "settings" }, { t: "Change Wallpaper\u2026", k: "wallpaper" }];
                         if (!it) return [{ t: "New Folder", k: "newfolder" }, { t: "Add Folder to Desktop\u2026", k: "link" },
                                          { t: "sep" },
                                          { t: "Use Stacks", k: "stacks", checked: a.useStacks },

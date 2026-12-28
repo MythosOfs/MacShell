@@ -404,8 +404,10 @@ class GlassAndDesktop(unittest.TestCase):
 
     def test_empty_desktop_keeps_its_menu_and_an_empty_backdrop(self):
         dk = (SHELL / "Desktop.qml").read_text(encoding="utf-8")
-        # mapped whenever desktop icons are on, also with zero icons: right-click on an empty desktop still opens the menu
-        self.assertIn("model: root.enabled ? Quickshell.screens : []", dk)
+        # one delegate per screen whether or not the icons are on: right-click on an empty desktop still opens the menu.
+        # The delegate is only a Loader; its window must stay unloaded until something needs it.
+        self.assertRegex(dk, r"Variants \{\s*model: Quickshell\.screens\s*Loader \{\s*id: winL\s*required property var modelData\s*"
+                             r"active: root\.items\.length > 0 \|\| root\.anySheetOpen \|\| root\.desktopMenuOpen \|\| root\.dragActive\n")
         self.assertIn("readonly property bool enabled: dock ? dock.desktopIcons : true", dk)
         bd = dk[dk.index("id: desktopGlassBackdrop"):dk.index("// ── the one pointer handler")]
         self.assertRegex(bd, r"source: w\.glassNeeded && ")              # no wallpaper texture until a menu or sheet shows

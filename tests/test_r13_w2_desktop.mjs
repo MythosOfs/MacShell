@@ -130,6 +130,15 @@ try {
         c.select(folder);
         assert.ok(["rename", "copy", "share", "glyph", "emoji"].every((k) => rows(folder).includes(k)));
     }
+    // ── the empty desktop's menu: rows about icons and folders only while the icons are shown ──
+    {
+        const c = desktop(fill()), rows = (it) => plain(c.buildModel(it)).map((r) => r.k || r.t);
+        c.enabled = true;
+        assert.deepEqual(rows(null), ["newfolder", "link", "sep", "stacks", "stackmode", "sep", "settings", "wallpaper"]);
+        c.enabled = false;
+        assert.deepEqual(rows(null), ["settings", "wallpaper"]);
+        assert.deepEqual(rows({ widget: true }), ["widgets"]);
+    }
     // ── a link whose target is gone can be trashed, also when gio claims success without moving it ──
     for (const gio of [1, 0]) {
         const items = fill(), c = desktop(items), link = join(desk, "gone link");

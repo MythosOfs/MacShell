@@ -372,6 +372,65 @@ ShellRoot {{
             "added-in-b.txt did not appear after dir change:\n" + "\n".join(lines),
         )
 
+    def test_turning_desktop_icons_off_live_clears_them_and_stops_watching(self) -> None:
+        """desktopIcons true -> false -> true in one run: no ghost icons, no scan while off, the files are back afterwards."""
+        td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-desktoggle-"))
+        self.addCleanup(shutil.rmtree, td, True)
+        home = td / "home"
+        cfg = home / ".config"
+        xdg_desk = home / "Schreibtisch"
+        cfg.mkdir(parents=True)
+        xdg_desk.mkdir(parents=True)
+        (cfg / "user-dirs.dirs").write_text('XDG_DESKTOP_DIR="$HOME/Schreibtisch"\n', encoding="utf-8")
+        (xdg_desk / "one.txt").write_text("1\n", encoding="utf-8")
+
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    QtObject {{ id: fakeDock; property bool desktopIcons: true }}
+    QtObject {{ id: fakeHub; property var dock: fakeDock }}
+    MS.Desktop {{
+        id: desk
+        hub: fakeHub
+        onRawItemsChanged: {{
+            console.log("ITEMS:" + JSON.stringify(rawItems.map(x => x.name)));
+            if (step === 0 && rawItems.length === 1) {{ step = 1; off.start(); }}
+        }}
+        property int step: 0
+        property int seqOff: 0
+    }}
+    // the switch goes off while a scan is running: its late result must be dropped
+    Timer {{ id: off; interval: 300; onTriggered: {{
+        desk.lastScanText = "";
+        desk.scan();
+        fakeDock.desktopIcons = false;
+        desk.seqOff = desk.scanSeq;
+        console.log("OFF:" + desk.items.length + " bind=" + desk.emptyBindWanted);
+        still.start();
+    }} }}
+    Timer {{ id: still; interval: 1500; onTriggered: {{
+        console.log("STILL:" + desk.items.length + " scans=" + (desk.scanSeq - desk.seqOff));
+        fakeDock.desktopIcons = true;
+        console.log("ON");
+    }} }}
+}}
+"""
+        qs = self._run_harness(qml, home, cfg)
+        lines: list[str] = []
+        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, 10.0, lines), "\n".join(lines))
+        self.assertIn("OFF:0 bind=true", lines[-1])
+        self.assertTrue(_wait_until(lambda: not _child_inotifywait_cmds(qs.pid), 1.0), "the watcher outlived the switch")
+        (xdg_desk / "two.txt").write_text("2\n", encoding="utf-8")
+        self.assertTrue(_read_lines_until(qs, lambda ln: "STILL:" in ln, 5.0, lines), "\n".join(lines))
+        self.assertIn("STILL:0 scans=0", lines[-1])
+        self.assertTrue(
+            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "one.txt" in ln and "two.txt" in ln, 5.0, lines),
+            "the icons did not come back:\n" + "\n".join(lines),
+        )
+
     def test_desktop_init_follows_desktop_icons(self) -> None:
         """Item 297 R4-6: with desktopIcons off neither xdg-user-dir nor the folder SVGs run; turning it on initializes."""
         td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskgate-"))

@@ -50,7 +50,7 @@ for (const needle of ["xdg-user-dir", "folderGenCommand()"]) {
     const b = processBlock(desk, needle);
     assert.match(b, /running: root\.enabled/, `${needle} is not gated on desktopIcons`);
 }
-assert.match(desk, /onEnabledChanged: if \(enabled && deskWatchReady\) scan\(\)/, "runtime enable does not rescan");
+assert.match(desk, /onEnabledChanged: \{\s*if \(enabled\) \{ if \(deskWatchReady\) scan\(\); return; \}/, "runtime enable does not rescan");
 
 // ── R4-8: bar settings FileView loads from its own path; the merge waits for both files, dock look first ──
 const bar = [read("MacBar.qml"), read("ControlCenterPanel.qml"), read("MacHub.qml"), read("SpotlightPanel.qml")].join("\n");

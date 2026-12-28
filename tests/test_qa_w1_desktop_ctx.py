@@ -70,7 +70,7 @@ class DesktopContextMenuTests(unittest.TestCase):
         # the IPC target must not collide with shell.qml's "desktop" handler (duplicate targets: only one registers)
         self.assertEqual(read("ShellMain.qml").count('target: "desktopmenu"'), 0)
         self.assertNotIn("mouse:272", desk)
-        self.assertIn("readonly property bool emptyBindWanted: root.enabled && root.items.length === 0 && !root.widgetsEditing", desk)
+        self.assertIn("readonly property bool emptyBindWanted: root.items.length === 0 && !root.widgetsEditing", desk)
         self.assertIn('target: "desktopmenu"', desk)
         self.assertIn("function menu(): void { root.emptyMenuRequest(); }", desk)
         self.assertIn('if (name === "configreloaded") root.syncEmptyBind();', desk)
