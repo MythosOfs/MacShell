@@ -70,9 +70,14 @@ class SplitPaletteReferenceTests(unittest.TestCase):
             declared = set(re.findall(r"^    property var (\w+): null", src, re.M))
             call = re.search(r'setSource\(Qt\.resolvedUrl\("' + re.escape(name) + r'"\),\s*\{(.*?)\}\)', screen, re.S)
             self.assertIsNotNone(call, name)
-            injected = set(re.findall(r"(\w+):", call.group(1)))
+            injected = dict(re.findall(r"(\w+): ([^,]+?)(?=, \w+:|\s*$)", call.group(1)))
             self.assertGreaterEqual(len(declared), 3, name)
-            self.assertEqual(declared - injected, set(), f"{name}: references left null")
+            self.assertEqual(declared - set(injected), set(), f"{name}: references left null")
+            self.assertNotIn("null", injected.values(), name)
+            self.assertEqual(injected["palRef"], "barPal", name)
+            for own in ("menuPop", "cal", "trayPop", "kbPop"):
+                self.assertEqual(injected.get(own, own), own, name)
+            self.assertEqual(injected.get("notifToastsRef", "barNotifToasts"), "barNotifToasts", name)
 
     def test_wifi_and_bluetooth_load_without_reference_errors(self):
         out = run_qml(PAL + r"""

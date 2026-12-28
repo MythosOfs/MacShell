@@ -111,7 +111,8 @@ Item {
         function dockState() { return {} }
         function revertDisplayChanges() {}
         function keepDisplayChanges() {}
-        function setPrimary(n) {}
+        property string primarySet: ""
+        function setPrimary(n) { primarySet = n }
         function fontForWeight(w, f) { return f }
     }
     QtObject {
@@ -211,8 +212,15 @@ Item {
         function test_disabled_display_stays_selectable_and_leaves_main_picker() {
             pane.initDraft();
             pane.selected = "DP-2";
-            pane.setEntry("DP-2", { enabled: false });
-            compare(entry("DP-2").enabled, false);
+            var row = find(function(o) { return o.title === "Second" && o.subtitle !== undefined; });
+            verify(row !== null, "row of the selected display");
+            var sw = null;
+            walk(row, function(o) { if (!sw && o.checked !== undefined && o.toggled !== undefined) sw = o; });
+            verify(sw !== null, "on/off switch");
+            mouseClick(sw);
+            compare(entry("DP-2").enabled, false, "the switch turns the display off");
+            compare(entry("DP-1").enabled, true);
+            dockObj.monList = dockObj.monList.slice();
             compare(pane.selectedMonitor.name, "DP-2", "still selected, so the switch can turn it back on");
             compare(pane.allRects().length, 2, "still in the arrangement");
             var box = find(function(o) { return o.monRect !== undefined && o.modelData && o.modelData.name === "DP-2"; });
@@ -223,8 +231,26 @@ Item {
             var picker = function(names) { return find(function(o) { return o.segWidth !== undefined && o.model && Array.from(o.model).join() === names; }); };
             verify(picker("DP-1") !== null, "Main display picker offers only the active display");
             verify(picker("DP-1,DP-2") === null);
-            pane.setEntry("DP-2", { enabled: true });
+            mouseClick(sw);
+            compare(entry("DP-2").enabled, true, "the switch turns it back on");
             verify(picker("DP-1,DP-2") !== null, "back in the picker once it is on again");
+        }
+
+        function test_main_display_picker_sets_the_display_it_shows() {
+            var two = dockObj.monList;
+            dockObj.monList = two.concat([Object.assign({}, two[1], { name: "DP-3", description: "Third" })]);
+            pane.initDraft();
+            pane.setEntry("DP-1", { enabled: false });
+            var seg = find(function(o) { return o.segWidth !== undefined && o.model && Array.from(o.model).join() === "DP-2,DP-3"; });
+            verify(seg !== null, "switched-off first display is not offered");
+            compare(seg.current, 0);
+            dockObj.monitorPrimary = "DP-3";
+            compare(seg.current, 1, "highlights the current main display");
+            seg.picked(0);
+            compare(dockObj.primarySet, "DP-2", "index maps to the shown list, not to all displays");
+            dockObj.monitorPrimary = "DP-1";
+            dockObj.monList = two;
+            pane.initDraft();
         }
     }
 }
@@ -237,7 +263,7 @@ Item {
         const r = spawnSync(runner, ["-input", join(dir, "tst_customscale.qml"), "-o", "-,txt"], { env, encoding: "utf8" });
         const out = `${r.stdout || ""}\n${r.stderr || ""}`;
         assert.equal(r.status, 0, `custom scale offscreen QML test failed:\n${out}`);
-        for (const name of ["test_monitor_switch_discards_uncommitted_text", "test_preset_choice_wins_over_uncommitted_custom_text", "test_escape_clears_validation_error", "test_disabled_display_stays_selectable_and_leaves_main_picker"])
+        for (const name of ["test_monitor_switch_discards_uncommitted_text", "test_preset_choice_wins_over_uncommitted_custom_text", "test_escape_clears_validation_error", "test_disabled_display_stays_selectable_and_leaves_main_picker", "test_main_display_picker_sets_the_display_it_shows"])
             assert.match(out, new RegExp(`PASS\\s+.*::${name}\\(\\)`), `${name} did not pass:\n${out}`);
         console.log("ok item1307 custom scale QML");
     } finally {

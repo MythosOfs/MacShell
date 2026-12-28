@@ -12,6 +12,7 @@ class QaW7SettingsPolishTest(unittest.TestCase):
     def test_bug11_font_loaders_guarded_by_existence_probe(self):
         src = (SHELL / "SettingsPaneClockLock.qml").read_text(encoding="utf-8")
         self.assertIn("lockFontProbe.running = true", src)
+        self.assertNotRegex(src, r"(?m)^\s*FontLoader\s*\{", "a FontLoader outside its Loader warns when the font is missing")
         self.assertIn("active: lockPane.nunitoFontExists", src)
         self.assertIn("active: lockPane.serifFontExists", src)
         m = re.search(r'id: lockFontProbe\s*\n\s*command: \["sh", "-c", "(.*)"\]', src)

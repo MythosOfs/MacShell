@@ -69,7 +69,10 @@ function extractFn(src, name) {
 
 // ── QA BUG-12: the sidebar scrolls the active pane's row into view ──
 {
-    const { body } = extractFn(read("MacShell/SettingsWindow.qml"), "scrollNavToCur");
+    const settingsSrc = read("MacShell/SettingsWindow.qml");
+    for (const trigger of ["onCurChanged", "onQueryChanged"])
+        assert.match(settingsSrc, new RegExp(`${trigger}:[^\\n]*\\bscrollNavToCur\\b`), `${trigger} must scroll the sidebar`);
+    const { body } = extractFn(settingsSrc, "scrollNavToCur");
     const run = new Function("navModel", "navFlick", "acct", "navCol", "cur", body);
     const navModel = Array.from({ length: 20 }, (_, i) => ({ k: "pane", i }));       // 20 rows, 32 px high, 2 px apart
     const scroll = (cur, contentY) => {

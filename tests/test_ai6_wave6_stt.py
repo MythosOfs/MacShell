@@ -216,6 +216,11 @@ class SlowlorisAndSubscribeIsolationTests(unittest.TestCase):
         self.assertEqual(CORE_SRC.count("inotify_watch_dir("), 2)
         self.assertEqual(CORE_SRC.count("drain_inotify("), 2)
         self.assertIn("socket_matches(sock_path, bound_inode)", CORE_SRC)
+        self.assertEqual(CORE_SRC.count("server.setblocking(False)"), 2)
+
+    def test_daemon_connection_threads_are_capped_and_availability_is_cached(self):
+        self.assertEqual(CORE_SRC.count("conn_sem = _threading().BoundedSemaphore(32)"), 2)
+        self.assertIn("daemon.status(avail=cached_avail)", CORE_SRC)
 
     def _serve(self, td: str, idle: float = 10.0):
         sock_path = os.path.join(td, "ai6-daemon.sock")

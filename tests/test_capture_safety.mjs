@@ -431,6 +431,7 @@ function extractFn(src, name) {
         assert.ok(m, `missing binding ${name}`);
         return (s) => new Function("s", `with (s) { return (${m[1]}); }`)(s);
     };
+    assert.match(safeCapQml, /^\s*captureSource: held$/m, "the capture may only follow the gated toplevel");
     const gone = binding("gone"), live = binding("live"), armed = binding("armed");
     const win = { fullscreen: false }, full = { fullscreen: true };
     const state = (want, up = true) => {
