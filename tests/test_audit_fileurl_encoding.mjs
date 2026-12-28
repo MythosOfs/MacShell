@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
-const src = readFileSync(new URL("../MacShell/shared/FileUrl.js", import.meta.url), "utf8")
+const src = readFileSync(new URL("../shared/FileUrl.js", import.meta.url), "utf8")
     .replace(/^\s*\.pragma\s+library\s*/m, "");
 const FileUrl = new Function(`${src}\nreturn { fromPath };`)();
 

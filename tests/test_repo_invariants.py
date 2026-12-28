@@ -7599,6 +7599,71 @@ class RepoInvariantsTest(unittest.TestCase):
                         offenders.append(f"{rel}:{no}: import STRICT_TIMING from strict_timing: {line.strip()}")
         self.assertEqual(offenders, [], "\n".join(offenders))
 
+    def test_tab_mixer_extension_and_ladybird_helper_parity(self):
+        """Chromium MV3 and Ladybird tab-mixer extensions ship standalone background.js files for packaging;
+        guard their shared volume/injection/listing helpers against silent drift.
+        """
+        ext_src = _read_repo_text(ROOT / "contrib" / "helium-tab-mixer" / "extension" / "background.js")
+        lb_src = _read_repo_text(ROOT / "contrib" / "helium-tab-mixer" / "ladybird" / "background.js")
+
+        # Exact match for the regex constant (compared raw so // inside the regex literal is preserved verbatim).
+        const_re = re.compile(r"^const\s+PERMANENT_INJECT_ERROR\s*=.*;$", re.M)
+        ext_const = const_re.search(ext_src)
+        lb_const = const_re.search(lb_src)
+        self.assertIsNotNone(ext_const, "PERMANENT_INJECT_ERROR missing in extension/background.js")
+        self.assertIsNotNone(lb_const, "PERMANENT_INJECT_ERROR missing in ladybird/background.js")
+        self.assertEqual(
+            ext_const.group(0).strip(),
+            lb_const.group(0).strip(),
+            "PERMANENT_INJECT_ERROR drifted between extension/background.js and ladybird/background.js",
+        )
+
+        def extract_fn(src: str, name: str) -> str:
+            m = re.search(rf"(?:async\s+)?function\s+{re.escape(name)}\s*\(", src)
+            self.assertIsNotNone(m, f"function {name} missing")
+            open_idx = src.index("{", m.start())
+            depth = 0
+            for idx in range(open_idx, len(src)):
+                ch = src[idx]
+                if ch == "{":
+                    depth += 1
+                elif ch == "}":
+                    depth -= 1
+                    if depth == 0:
+                        return src[m.start() : idx + 1]
+            self.fail(f"unclosed function {name}")
+
+        def normalize_fn(body: str) -> str:
+            body = re.sub(r"/\*.*?\*/", "", body, flags=re.S)
+            body = re.sub(r"(?<!:)//[^\n]*", "", body)
+            body = re.sub(r"\bext\.", "chrome.", body)
+            return re.sub(r"\s+", " ", body).strip()
+
+        shared_fns = (
+            "clampVolume",
+            "volumeOf",
+            "shouldList",
+            "domainOf",
+            "isPermanentInjectError",
+            "ensureInjected",
+            "sendVolume",
+            "onHostMessage",
+        )
+        for fn_name in shared_fns:
+            ext_norm = normalize_fn(extract_fn(ext_src, fn_name))
+            lb_norm = normalize_fn(extract_fn(lb_src, fn_name))
+            self.assertEqual(
+                ext_norm,
+                lb_norm,
+                f"tab-mixer helper {fn_name}() drifted between extension/background.js and ladybird/background.js",
+            )
+
+        # Sanity-check that a real behavioral mutation is caught by the normalizer.
+        self.assertNotEqual(
+            normalize_fn(extract_fn(ext_src, "clampVolume")),
+            normalize_fn(extract_fn(lb_src.replace("Math.min(100, v)", "Math.min(99, v)", 1), "clampVolume")),
+        )
+
 
 if __name__ == "__main__":
     unittest.main()
