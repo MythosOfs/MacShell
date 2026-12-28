@@ -83,18 +83,6 @@ class StructureTests(unittest.TestCase):
         self.assertIn("root._remSeeded = true", s)
         self.assertNotRegex(s, r"_(?:notes|rem)Seeded = true;\s*_writing")
 
-    def test_safe_capture_gates_on_fullscreen_unmap(self):
-        s = (ROOT / "MacShell" / "SafeCapture.qml").read_text()
-        self.assertRegex(s, r"readonly property bool gone:.*!alive\(want\).*fullscreen === true")
-        self.assertRegex(s, r"live:.*!gone")
-        self.assertIn("captureSource: held", s)
-        self.assertIn("t.appId !== undefined || t.fullscreen !== undefined", s)
-        self.assertIn("rejoinT.stop(); reviveA.stop(); reviveB.stop(); reviving = false;", s)
-        self.assertRegex(s, r"readonly property bool armed:.*!gone")
-        self.assertRegex(s, r"if \(gone\) return;\s*Gate\.noteFail\(\);")
-        self.assertIn("sc.held = null", s)
-        self.assertRegex(s, r"if \(want === null \|\| !alive\(want\) \|\| want\.fullscreen === true\) return;")
-
 
 if __name__ == "__main__":
     unittest.main()

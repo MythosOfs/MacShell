@@ -208,11 +208,9 @@ class AtomicBindTests(unittest.TestCase):
 
 
 class SlowlorisAndSubscribeIsolationTests(unittest.TestCase):
-    def test_request_deadline_is_five_seconds_and_not_the_old_thirty(self):
+    def test_request_deadline_and_subscriber_cap(self):
         self.assertEqual(lt.REQUEST_READ_TIMEOUT, 5.0)
         self.assertEqual(lt.MAX_SUBSCRIBER_CONNS, 8)
-        self.assertIn("conn.settimeout(REQUEST_READ_TIMEOUT)", CORE_SRC)
-        self.assertNotIn("conn.settimeout(30.0)", CORE_SRC)
 
     def test_inotify_stale_socket_watch_is_wired_into_both_select_loops(self):
         self.assertEqual(CORE_SRC.count("inotify_watch_dir("), 2)
@@ -235,6 +233,20 @@ class SlowlorisAndSubscribeIsolationTests(unittest.TestCase):
         self.addCleanup(th.join, 3.0)
         _wait_for_socket(sock_path)
         return sock_path, th
+
+    def test_half_request_is_disconnected_at_the_read_deadline(self):
+        with tempfile.TemporaryDirectory() as td, mock.patch.object(lt, "REQUEST_READ_TIMEOUT", 0.2):
+            sock_path, th = self._serve(td)
+            c = _connect(sock_path, timeout=5.0)
+            try:
+                c.sendall(b'{"cmd":"sta')
+                with c.makefile("rb") as f:      # read() returns only once the daemon has closed the connection
+                    self.assertFalse(json.loads(f.read())["ok"])
+            finally:
+                c.close()
+                lt.request({"cmd": "shutdown"}, timeout=2.0)
+                th.join(timeout=3.0)
+            self.assertFalse(th.is_alive())
 
     def test_subscribe_streams_are_isolated_from_twelve_busy_rpc_slots(self):
         with tempfile.TemporaryDirectory() as td:
@@ -460,11 +472,6 @@ class VadIncrementalCacheTests(unittest.TestCase):
 
 
 class ZeroLutPcmTests(unittest.TestCase):
-    def test_no_permanent_lut_exists_anymore(self):
-        self.assertFalse(hasattr(lt, "_f32_bytes_lut"))
-        self.assertFalse(hasattr(lt, "_F32_BYTES_LUT"))
-        self.assertNotIn("_f32_bytes_lut", CORE_SRC)
-
     def test_conversion_matches_the_reference_scaling_exactly(self):
         values = [-32768, -32767, -12345, -1, 0, 1, 2, 1000, 32766, 32767, -256, 256]
         raw = struct.pack(f"<{len(values)}h", *values)

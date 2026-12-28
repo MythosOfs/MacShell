@@ -377,9 +377,6 @@ class MacBarIdleGates(unittest.TestCase):
         rows = max(y for y, _ in occ) + 1
         self.assertEqual(len(occ), rows * 4, "reset Control Center layout has a hole")
 
-    def test_fresh_settings_keep_the_default_layout(self):
-        self.assertIn("root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true;", MACBAR)
-
     def test_spotlight_clients_idle_only_while_closed(self):
         self.assertIn("onTriggered: if (!root.spotContent.panelOpen) root.stopSpotlightSearchClients()", MACBAR)
         pre = qml_function(SPOT_BACKEND, "prewarmSpotlightSearch")

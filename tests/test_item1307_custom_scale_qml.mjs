@@ -206,18 +206,38 @@ Item {
             compare(row.customScaleInvalid, false, "Escape resets error state");
             compare(entry("DP-1").scale, 1, "Escape does not apply invalid value");
         }
+
+        // QA BUG-13: switching a display off in the draft hides it only from the Main display picker
+        function test_disabled_display_stays_selectable_and_leaves_main_picker() {
+            pane.initDraft();
+            pane.selected = "DP-2";
+            pane.setEntry("DP-2", { enabled: false });
+            compare(entry("DP-2").enabled, false);
+            compare(pane.selectedMonitor.name, "DP-2", "still selected, so the switch can turn it back on");
+            compare(pane.allRects().length, 2, "still in the arrangement");
+            var box = find(function(o) { return o.monRect !== undefined && o.modelData && o.modelData.name === "DP-2"; });
+            verify(box !== null && box.visible, "arrangement box still there");
+            var offs = 0;
+            walk(box, function(o) { if (o.visible && typeof o.text === "string" && /(^|\\W)Off$/.test(o.text)) offs++; });
+            compare(offs, 1, "box is marked Off exactly once");
+            var picker = function(names) { return find(function(o) { return o.segWidth !== undefined && o.model && Array.from(o.model).join() === names; }); };
+            verify(picker("DP-1") !== null, "Main display picker offers only the active display");
+            verify(picker("DP-1,DP-2") === null);
+            pane.setEntry("DP-2", { enabled: true });
+            verify(picker("DP-1,DP-2") !== null, "back in the picker once it is on again");
+        }
     }
 }
 `);
 
-        const env = { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_ASSUME_STDERR_HAS_CONSOLE: "1" };
+        const env = { ...process.env, QT_QPA_PLATFORM: "offscreen", QT_ASSUME_STDERR_HAS_CONSOLE: "1", LC_ALL: "C.UTF-8" };   // the lookups below use the English labels
         delete env.WAYLAND_DISPLAY;
         delete env.DISPLAY;
         delete env.HYPRLAND_INSTANCE_SIGNATURE;
         const r = spawnSync(runner, ["-input", join(dir, "tst_customscale.qml"), "-o", "-,txt"], { env, encoding: "utf8" });
         const out = `${r.stdout || ""}\n${r.stderr || ""}`;
         assert.equal(r.status, 0, `custom scale offscreen QML test failed:\n${out}`);
-        for (const name of ["test_monitor_switch_discards_uncommitted_text", "test_preset_choice_wins_over_uncommitted_custom_text", "test_escape_clears_validation_error"])
+        for (const name of ["test_monitor_switch_discards_uncommitted_text", "test_preset_choice_wins_over_uncommitted_custom_text", "test_escape_clears_validation_error", "test_disabled_display_stays_selectable_and_leaves_main_picker"])
             assert.match(out, new RegExp(`PASS\\s+.*::${name}\\(\\)`), `${name} did not pass:\n${out}`);
         console.log("ok item1307 custom scale QML");
     } finally {

@@ -330,10 +330,6 @@ class StaleSocketAndInputHardeningTests(unittest.TestCase):
         self.assertEqual(lt.ACCEPT_BACKLOG, 64)
         self.assertEqual(lt.MAX_CONCURRENT_CONNS, 32)
         self.assertEqual(lt.REQUEST_READ_TIMEOUT, 5.0)
-        src = Path(os.path.join(ASSETS, "live_transcribe_core.py")).read_text(encoding="utf-8")
-        self.assertIn("server.listen(64)", src)
-        self.assertIn("_threading().BoundedSemaphore(32)", src)
-        self.assertIn("allow_nan=False", src)
 
 
 class BrokenPipeClientTests(unittest.TestCase):

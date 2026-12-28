@@ -28,7 +28,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
 LIVE_TRANSCRIBE_PATH = os.path.join(ASSETS, "live-transcribe.py")
-POPOVER_PATH = os.path.join(REPO, "MacShell", "LiveTranscribePopover.qml")
 BUILD_SCRIPT = os.path.join(REPO, "scripts", "build-vec-accel.sh")
 CORE_SRC = Path(CORE_PATH).read_text(encoding="utf-8")
 
@@ -516,18 +515,13 @@ class SignalAndIdleSafetyTests(unittest.TestCase):
             finally_pos = src.rindex("finally:")
             self.assertLess(src.index("sig_guard.teardown()", finally_pos), src.index("close_wake()", finally_pos))
 
-    def test_idle_status_is_lightweight_and_full_status_events_present(self):
+    def test_idle_status_is_lightweight(self):
         with mock.patch.object(lt, "availability", return_value={"available": False}), \
                 mock.patch.object(lt, "SttWorkerClient", side_effect=AssertionError("allocated")):
             status = lt.idle_status()
         self.assertEqual(status["state"], "idle")
         self.assertFalse(status["recording"])
         self.assertFalse(status["available"])
-        pop = Path(POPOVER_PATH).read_text(encoding="utf-8")
-        self.assertNotIn("applyEvent", pop)
-        self.assertNotIn('"type": "tick"', CORE_SRC)
-        self.assertIn('send_line(conn, {"type": "event", **st})', CORE_SRC)
-        self.assertIn('daemon.status(avail=cached_avail)', CORE_SRC)
 
 
 if __name__ == "__main__":

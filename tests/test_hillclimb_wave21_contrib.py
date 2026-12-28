@@ -482,6 +482,7 @@ class TermglassWave21Test(unittest.TestCase):
         self.assertIn("ringInteriorRect", src)
         self.assertIn("canReuseSnapshot", src)
         self.assertIn("termglass::CClassMatcher", src)
+        self.assertIn(".setPattern(", src, "the user's classes option must reach the matcher")
         self.assertNotIn("std::regex_search", src, "hot path must delegate regex search to CClassMatcher cache")
 
 

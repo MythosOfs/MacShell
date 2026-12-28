@@ -36,15 +36,13 @@ class MacLockGlassUniforms(unittest.TestCase):
 
 
 class MacLockClockContrast(unittest.TestCase):
-    def test_clock_has_drop_shadow_for_direct_render(self):
+    def test_directly_rendered_clock_has_a_shadow(self):
+        # secondary monitors and the shader fallback draw the digits without the glass pipeline
         src = LOCK.read_text(encoding="utf-8")
-        self.assertRegex(src, r"layer\.enabled:\s*ls\.shown\s*&&\s*visible")
-        self.assertIn("layer.effect: MultiEffect { shadowEnabled: true; shadowBlur: 1.0; shadowOpacity: 0.6; shadowVerticalOffset: 2 }", src)
-
-    def test_secondary_monitor_renders_clock_directly_with_shadow(self):
-        src = LOCK.read_text(encoding="utf-8")
-        self.assertRegex(src, r"visible:\s*!ls\.isPrimary\s*\|\|\s*!timeGlassLoader\.active")
-        self.assertRegex(src, r"layer\.enabled:[^\n]*\n\s*layer\.effect: MultiEffect \{ shadowEnabled: true; shadowBlur: 1\.0; shadowOpacity: 0\.6; shadowVerticalOffset: 2 \}")
+        digits = src[:src.index("id: timeGlassLoader")]
+        digits = digits[digits.rindex("visible: !ls.isPrimary"):]
+        self.assertRegex(digits, r"layer\.enabled:\s*ls\.shown")
+        self.assertIn("shadowEnabled: true", digits)
 
 
 if __name__ == "__main__":

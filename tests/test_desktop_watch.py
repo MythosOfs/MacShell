@@ -727,6 +727,30 @@ ShellRoot {{
         self.assertIn("LADDER:10000,20000,40000,80000,160000,300000,300000,300000", "\n".join(lines))
         self.assertIn("RESET:5000:5000", "\n".join(lines))
 
+    def test_watcher_retry_env_can_only_shorten_the_delay(self) -> None:
+        """MAC-031: MACSHELL_WATCHER_RETRY_MS never lengthens the delay and never allows a tight respawn loop."""
+        qml = f"""
+import QtQuick
+import Quickshell
+import "{MACSHELL_DIR.as_uri()}" as MS
+
+ShellRoot {{
+    MS.WatcherRetry {{ id: retry }}
+    Timer {{ interval: 50; running: true; onTriggered: console.log("BASE:" + retry.baseDelayMs) }}
+}}
+"""
+        for value in ("60000", "10"):
+            with self.subTest(value=value):
+                td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-retry-env-"))
+                self.addCleanup(shutil.rmtree, td, True)
+                cfg = td / "home" / ".config"
+                cfg.mkdir(parents=True)
+                qs = self._run_harness(qml, td / "home", cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": value})
+                lines: list[str] = []
+                self.assertTrue(_read_lines_until(qs, lambda ln: "BASE:" in ln, timeout=8.0, collected=lines),
+                                "no output:\n" + "\n".join(lines))
+                self.assertRegex("\n".join(lines), r"BASE:5000\b")
+
 
 if __name__ == "__main__":
     unittest.main()

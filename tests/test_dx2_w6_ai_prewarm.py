@@ -274,7 +274,7 @@ class QmlCaller(unittest.TestCase):
     def test_open_sends_prewarm(self):
         src = (ROOT / "MacShell" / "WritingTools.qml").read_text()
         body = src[src.index("function openPanel()"):src.index("function closePanel()")]
-        self.assertIn('sendClient({ op: "prewarm", id: ++reqSeq })', body)
+        self.assertRegex(body, r'\bop:\s*"prewarm"')
 
 
 if __name__ == "__main__":

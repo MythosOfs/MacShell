@@ -63,14 +63,16 @@ def run_qml(body: str) -> str:
 
 
 class SplitPaletteReferenceTests(unittest.TestCase):
-    def test_split_components_use_declared_palette_state(self):
-        for name in ("WifiContent.qml", "BluetoothContent.qml"):
-            src = (MAC / name).read_text(encoding="utf-8")
-            self.assertNotIn("pp === ccPal", src, name)
-            self.assertIn("readonly property bool inControlCenter: pp !== palRef", src)
+    def test_bar_screen_injects_every_declared_reference(self):
         screen = (MAC / "MacBarScreen.qml").read_text(encoding="utf-8")
-        for prop in ("palRef: barPal", "notifToastsRef: barNotifToasts", "menuPop: menuPop", "cal: cal", "trayPop: trayPop", "kbPop: kbPop"):
-            self.assertIn(prop, screen)
+        for name in ("NotificationPopups.qml", "WifiContent.qml", "BluetoothContent.qml"):
+            src = (MAC / name).read_text(encoding="utf-8")
+            declared = set(re.findall(r"^    property var (\w+): null", src, re.M))
+            call = re.search(r'setSource\(Qt\.resolvedUrl\("' + re.escape(name) + r'"\),\s*\{(.*?)\}\)', screen, re.S)
+            self.assertIsNotNone(call, name)
+            injected = set(re.findall(r"(\w+):", call.group(1)))
+            self.assertGreaterEqual(len(declared), 3, name)
+            self.assertEqual(declared - injected, set(), f"{name}: references left null")
 
     def test_wifi_and_bluetooth_load_without_reference_errors(self):
         out = run_qml(PAL + r"""

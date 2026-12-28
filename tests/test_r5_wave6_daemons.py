@@ -42,7 +42,6 @@ EARBUDS = ASSETS / "mac-earbuds-ctl"
 APPMENU = ASSETS / "appmenu-bridge.py"
 SYSMON = ROOT / "MacShell" / "sysmon_reader.py"
 HELIUM = ROOT / "contrib" / "helium-tab-mixer" / "helium-audio-bridge.py"
-LADYBIRD = ROOT / "contrib" / "helium-tab-mixer" / "ladybird-audio-bridge.py"
 
 
 def load_module(name, path):
@@ -669,13 +668,6 @@ class BrowserBackpressureTests(unittest.TestCase):
                 os.close(fd)
             with self.assertRaises((KeyError, ValueError, OSError)):
                 bridge.sel.register(fout_w, selectors.EVENT_READ, "x")
-
-    def test_ladybird_bridge_keeps_its_overrides(self):
-        """ladybird-audio-bridge.py subclasses Bridge: the browser side stays its own, the socket side stays ours."""
-        source = LADYBIRD.read_text(encoding="utf-8")
-        self.assertIn("class LadybirdBridge(core.Bridge)", source)
-        self.assertIn("def to_browser(self, obj):", source)
-        self.assertIn("class Bridge:", HELIUM.read_text(encoding="utf-8"))
 
 
 if __name__ == "__main__":

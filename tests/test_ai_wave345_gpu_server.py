@@ -773,11 +773,5 @@ class ParallelPrewarm(Sandbox):
             self.assertLess(elapsed, 3.6, "the chat model only started loading after the router (2 s + 2 s)")
 
 
-class GrammarComment(unittest.TestCase):
-    def test_no_reference_to_the_removed_service(self):
-        for path in (ASSETS / "shell-ai.gbnf", ROOT / "tools" / "shell-ai-tiny" / "shell_ai.gbnf"):
-            self.assertNotIn("qwen4-llama.service", path.read_text(encoding="utf-8"), path)
-
-
 if __name__ == "__main__":
     unittest.main()

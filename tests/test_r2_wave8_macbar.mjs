@@ -257,6 +257,16 @@ test("R2-BUG-014 / R2-PERF-008: mergeSettings deduplicates startup load (1x) and
     assert.equal(root.settingsMergeCount, 1, "identical merge signature skips duplicate merge");
     assert.equal(root.settingsMerged, true);
 
+    // An unreadable bar settings file keeps the default Control Center layout: no migration may add or move controls
+    Object.assign(root, {
+        settingsMerged: false, settingsReady: false, barSettingsText: "", barSettingsFailed: true,
+        ccControls: ["focus"], ccMigGame: false, ccMigRec: false, ccMigTv: false,
+    });
+    runMerge(root, MB, TvMode, FocusModes, inputApplyT);
+    assert.equal(root.settingsReady, true);
+    assert.deepEqual(root.ccControls, ["focus"]);
+    assert.deepEqual([root.ccMigGame, root.ccMigRec, root.ccMigTv], [true, true, true], "no migration on a later merge either");
+
     // 3. FileView write coalescing + in-flight serialization
     const storeAt = barSrc.search(/id:\s*store\b/);
     assert.ok(storeAt >= 0, "MacBar.qml must declare FileView { id: store }");

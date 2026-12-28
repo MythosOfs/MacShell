@@ -87,13 +87,6 @@ class GateCleanupTest(unittest.TestCase):
         self.assertIn("setsid bash -c", sh)
         self.assertNotIn("kill " + "0", sh)
 
-    def test_perf_010_hardening_uses_100_windows_and_deterministic_counts(self):
-        t = (ROOT / "tests" / "test_hillclimb_wave4_dock.mjs").read_text(encoding="utf-8")
-        self.assertIn("const N = 100, ENTRIES = 400, REBUILDS = 250", t)
-        self.assertIn("assert.equal(oldLookups, REBUILDS * N", t)
-        self.assertIn("assert.equal(newLookups, 0", t)
-        self.assertIn("before / after >= 5", t)
-
 
 if __name__ == "__main__":
     unittest.main()

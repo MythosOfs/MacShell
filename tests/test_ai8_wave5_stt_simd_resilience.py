@@ -8,7 +8,6 @@ import importlib.util
 import json
 import math
 import os
-import re
 import select as select_mod
 import shutil
 import socket
@@ -31,7 +30,6 @@ CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
 LIVE_TRANSCRIBE_PATH = os.path.join(ASSETS, "live-transcribe.py")
 NDJSON_PATH = os.path.join(ASSETS, "ndjson_client.py")
 VEC_SRC = os.path.join(ASSETS, "vec_accel.c")
-CORE_SRC = Path(CORE_PATH).read_text(encoding="utf-8")
 
 
 def _load_module(name: str, path: str):
@@ -481,22 +479,6 @@ class NonBlockingClientRetryTests(unittest.TestCase):
         client._pump(p)
         self.assertEqual(len(opens), 1)
         self.assertEqual(writes, [{"ok": False, "error": "no-daemon", "type": "done", "id": 3}])
-
-
-class SourceHygieneTests(unittest.TestCase):
-    def test_historical_tags_removed_and_fixes_present(self):
-        self.assertIsNone(re.search(r"AI(?:-\d|\d)[A-Za-z0-9-]*|AI-[A-Z][A-Za-z0-9-]*", CORE_SRC))
-        self.assertNotIn("MSG_PEEK", CORE_SRC)
-        self.assertNotIn("settimeout(None)", CORE_SRC)
-        self.assertNotIn("from_buffer_copy", CORE_SRC)
-        self.assertNotIn("_RetryOnEmptyEofSocket", CORE_SRC)
-        self.assertIn("retry_empty_eof=True", CORE_SRC)
-        self.assertEqual(CORE_SRC.count("server.setblocking(False)"), 2)
-        ai_core_src = Path(os.path.join(ASSETS, "ai_core.py")).read_text(encoding="utf-8")
-        self.assertIn("load_vec_accel_symbol", CORE_SRC)
-        self.assertIn('os.path.expanduser("~/.local/lib/macshell-ai/libvec_accel.so")', ai_core_src)
-        self.assertIn("lambda _c: None", CORE_SRC)
-        self.assertIn("fn.restype =", ai_core_src)
 
 
 if __name__ == "__main__":

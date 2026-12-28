@@ -424,4 +424,46 @@ function extractFn(src, name) {
     assert.match(logged, /want gone/);
 }
 
+{
+    // A fullscreen or unmapped window: the stream stops at once, no frame may be requested, nothing is attached or rebuilt
+    const binding = (name) => {
+        const m = safeCapQml.match(new RegExp(`^\\s*(?:readonly property bool )?${name}: ([^\\n]+?)(?:\\s+//[^\\n]*)?$`, "m"));
+        assert.ok(m, `missing binding ${name}`);
+        return (s) => new Function("s", `with (s) { return (${m[1]}); }`)(s);
+    };
+    const gone = binding("gone"), live = binding("live"), armed = binding("armed");
+    const win = { fullscreen: false }, full = { fullscreen: true };
+    const state = (want, up = true) => {
+        const s = { want, held: want, wantLive: true, pulse: false, reviving: false, dead: false, hold: false, hasContent: true, alive: () => up };
+        s.gone = gone(s);
+        return s;
+    };
+    for (const [s, ok, what] of [[state(win), true, "window"], [state(full), false, "fullscreen window"], [state(win, false), false, "unmapped window"]]) {
+        assert.equal(s.gone, !ok, what);
+        assert.equal(live(s), ok, `live: ${what}`);
+        assert.equal(armed(s), ok, `armed: ${what}`);
+    }
+
+    const fail = () => { throw new Error("must not touch the capture of a fullscreen window"); };
+    const timer = { set interval(v) { fail(); }, restart: fail };
+    const Gate = { slotDelay: fail, noteFail: fail, isStorm: fail };
+    const run = (name, scope) => new Function("s", `with (s) { ${extractFn(safeCapQml, name).body} }`)(scope);
+    const scope = { ...state(full), Gate, attachT: timer, reviveA: timer, wakeT: timer, log() {}, stagger: true, tries: 0, hadContent: true, ended: false, recover: fail };
+    run("attach", { ...scope, held: null });
+    run("recover", scope);
+    run("lostPicture", scope);
+
+    // going fullscreen cancels every pending rebuild and releases the source only after the grace period
+    const at = safeCapQml.indexOf("onGoneChanged: {");
+    const body = safeCapQml.slice(at + 16, safeCapQml.indexOf("\n    }", at));
+    const stopped = [], started = [];
+    const t = (n) => ({ stop: () => stopped.push(n), restart: () => started.push(n) });
+    const g = { ...state(full), reviving: true, attachT: t("attachT"), rejoinT: t("rejoinT"), reviveA: t("reviveA"), reviveB: t("reviveB"), goneT: t("goneT") };
+    new Function("s", `with (s) { ${body} }`)(g);
+    assert.deepEqual(stopped.sort(), ["attachT", "rejoinT", "reviveA", "reviveB"]);
+    assert.deepEqual(started, ["goneT"]);
+    assert.equal(g.reviving, false);
+    assert.equal(g.held, full, "a frame may still be in flight");
+}
+
 console.log("ok");

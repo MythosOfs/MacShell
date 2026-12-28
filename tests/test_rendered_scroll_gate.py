@@ -116,17 +116,6 @@ class FeatherBlurRenderGates(unittest.TestCase):
         self.assertNotIn("layer.enabled: fb.active", self.fb)
 
 
-class WatcherRetryGates(unittest.TestCase):
-    def setUp(self):
-        self.src = (ROOT / "MacShell" / "WatcherRetry.qml").read_text(encoding="utf-8")
-
-    def test_ladder_derives_from_the_5000ms_default(self):
-        self.assertRegex(self.src, r"return ms >= 50 \? Math\.min\(ms, 5000\) : 5000")
-        self.assertIn("quickExitMs: retry.baseDelayMs * 6", self.src)
-        self.assertIn("maxDelayMs: retry.baseDelayMs * 60", self.src)
-        self.assertIn("property int backoff: retry.baseDelayMs", self.src)
-
-
 class RenderedScrollGateWiringTests(unittest.TestCase):
     _CASE_BLOCK_RE = re.compile(
         r'(case "\$sr_path" in\s*\n\s*([^\n]+?)\)\s*\n\s*sr_need_py=1\s*\n\s*break\s*\n\s*;;\s*\n\s*esac)',

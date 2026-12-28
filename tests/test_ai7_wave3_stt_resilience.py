@@ -1,5 +1,5 @@
 """Item 563 AI7-Wave 3: Live Transcribe resilience (inotify fd ownership, idle-shutdown handshake,
-empty-EOF retry, zero-copy VAD hot path, persistent pread fd, availability cache, QML accent cache).
+empty-EOF retry, zero-copy VAD hot path, persistent pread fd, availability cache).
 
 100% CPU-only and isolated: no GPU, no llama-server, no live microphone, no real transcription
 model. Every test uses temporary directories and socket paths only.
@@ -31,7 +31,6 @@ REPO = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 ASSETS = os.path.join(REPO, "MacShell", "assets")
 CORE_PATH = os.path.join(ASSETS, "live_transcribe_core.py")
 LIVE_TRANSCRIBE_PATH = os.path.join(ASSETS, "live-transcribe.py")
-POPOVER_PATH = os.path.join(REPO, "MacShell", "LiveTranscribePopover.qml")
 
 
 def _load_module(name: str, path: str):
@@ -44,7 +43,6 @@ def _load_module(name: str, path: str):
 
 lt = _load_module("ai7_w3_live_transcribe", LIVE_TRANSCRIBE_PATH)
 CORE_SRC = Path(CORE_PATH).read_text(encoding="utf-8")
-POPOVER_SRC = Path(POPOVER_PATH).read_text(encoding="utf-8")
 
 SAMPLE_RATE = 16000
 FRAME_SAMPLES = max(1, int(SAMPLE_RATE * lt.STREAM_VAD_FRAME_MS / 1000))
@@ -319,7 +317,6 @@ class ZeroCopyAudioTests(unittest.TestCase):
             for pcm in seen:
                 self.assertIs(pcm, st._vad_buf,
                               "a poll tick copied the whole VAD tail with bytes() instead of passing the buffer")
-            self.assertNotIn("tail = bytes(self._vad_buf)", CORE_SRC)
 
     def test_finalize_runs_no_extra_pcm_frame_rms_scan(self):
         with tempfile.TemporaryDirectory() as td:
@@ -399,14 +396,6 @@ class AvailabilityCacheTests(unittest.TestCase):
                 Path(model_b).write_text("", encoding="utf-8")
                 lt._AVAIL_CACHE["at"] = 0.0        # force the short TTL to expire
                 self.assertTrue(lt.availability()["available"])
-
-
-class PopoverAccentTests(unittest.TestCase):
-    def test_accent_color_is_computed_once_and_reused(self):
-        self.assertLessEqual(POPOVER_SRC.count("Qt.color("), 1,
-                             "Qt.color() must be evaluated once and cached in _accentColor")
-        self.assertIn("readonly property color _accentColor: Qt.color(_pal.accent)", POPOVER_SRC)
-        self.assertIn("txPop._accentColor.r", POPOVER_SRC)
 
 
 if __name__ == "__main__":

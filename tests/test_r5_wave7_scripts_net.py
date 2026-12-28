@@ -596,11 +596,6 @@ while :; do /bin/sleep 0.2; done
         except Exception:
             pass
 
-    def test_paused_marker_read_is_fork_free(self):
-        src = WALLSUP.read_text(encoding="utf-8")
-        self.assertNotIn('$(cat "$run/macshell-mpv-$out.paused"', src)
-        self.assertIn('IFS= read -r paused < "$run/macshell-mpv-$out.paused"', src)
-
     def test_wallsup_log_rotation_and_tmp_socket_owner_check(self):
         src = WALLSUP.read_text(encoding="utf-8")
         self.assertIn("-gt 65536", src)

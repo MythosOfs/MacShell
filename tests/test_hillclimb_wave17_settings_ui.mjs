@@ -67,6 +67,24 @@ function extractFn(src, name) {
     assert.equal(FM.shouldAllowNotification(mailProf, "EmailClient", 1), false);
 }
 
+// ── QA BUG-12: the sidebar scrolls the active pane's row into view ──
+{
+    const { body } = extractFn(read("MacShell/SettingsWindow.qml"), "scrollNavToCur");
+    const run = new Function("navModel", "navFlick", "acct", "navCol", "cur", body);
+    const navModel = Array.from({ length: 20 }, (_, i) => ({ k: "pane", i }));       // 20 rows, 32 px high, 2 px apart
+    const scroll = (cur, contentY) => {
+        const navFlick = { contentY, height: 200, contentHeight: 678 };
+        run(navModel, navFlick, { visible: false }, { spacing: 2 }, cur);
+        return navFlick.contentY;
+    };
+    assert.equal(scroll(2, 0), 0, "a visible row does not scroll");
+    for (const [cur, from] of [[5, 0], [12, 0], [19, 0], [3, 400], [0, 478]]) {
+        const y = scroll(cur, from), top = cur * 34;
+        assert.ok(y <= top && top + 32 <= y + 200, `pane ${cur} must be visible (contentY ${y})`);
+        assert.ok(y >= 0 && y <= 478, `contentY ${y} stays in range`);
+    }
+}
+
 // ── SettingsWindow.qml ──
 {
     const sw = Object.values(loadSources()).join("\n");

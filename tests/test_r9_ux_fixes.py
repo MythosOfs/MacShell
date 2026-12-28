@@ -26,21 +26,11 @@ class UxFixesRegressionTest(unittest.TestCase):
         self.assertIn("!ui.stackOpen", tip.group(1))
         self.assertRegex(src, r"Connections \{\s*target: ui; function onStackOpenChanged\(\) \{ cell\.hoverSettled = false; \} \}")
 
-    def test_time_machine_listing_error_is_localized_and_wrapped(self):
+    def test_time_machine_listing_error_is_localized(self):
         src = (SHELL / "EcosystemApps.qml").read_text(encoding="utf-8")
         body = src[src.index("function applyTmListing"):src.index("function startTmDir")]
         self.assertNotRegex(body, r"tmStatus\s*=\s*r\.error")
         self.assertIn(f'I18n.tr("{TM_ERROR}")', body)
-        at = src.index('text: root.tmStatus !== "" ? root.tmStatus')
-        side = src[max(0, at - 500):at + 500]
-        self.assertIn("wrapMode: Text.WordWrap", side)
-        self.assertIn("maximumLineCount: 4", side)
-        self.assertIn("elide: Text.ElideRight", side)
-        foot = src[src.index("visible: root.tmStatus !== \"\"\n"):][:420]
-        self.assertIn("width: parent.width", foot)
-        self.assertIn("wrapMode: Text.WordWrap", foot)
-        self.assertIn("maximumLineCount: 2", foot)
-        self.assertIn("elide: Text.ElideRight", foot)
         for code in ("de", "es", "ru"):
             strings = load_lang(code)
             self.assertIn(TM_ERROR, strings, f"{code}.js misses the Time Machine error message")

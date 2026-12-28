@@ -126,13 +126,6 @@ class R2Wave6TermglassTest(unittest.TestCase):
             log_lines = [ln for ln in run.stderr.splitlines() if "invalid class regex" in ln]
             self.assertEqual(len(log_lines), 3, run.stderr)
 
-    def test_source_invariants(self):
-        logic = (TERMGLASS_SRC / "termglass_logic.hpp").read_text()
-        self.assertIn("m_lastPattern", logic)
-        self.assertIn("1.5 * (double)((1 << mipLevel) * ds)", logic)
-        main = (TERMGLASS_SRC / "main.cpp").read_text()
-        self.assertIn("g_matcher.setPattern(cfg.classes->value())", main)
-
 
 class GlassPluginStampTest(unittest.TestCase):
     """Item 563 · R6-Wave 7: the plugin source hash keeps relative paths, so a renamed source file

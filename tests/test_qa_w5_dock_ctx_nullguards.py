@@ -7,7 +7,6 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-QML = ROOT / "MacShell" / "DockContextMenu.qml"
 QML_BIN = shutil.which("qml6") or "/usr/lib/qt6/bin/qml"
 
 HARNESS = r"""
@@ -18,7 +17,8 @@ Window {
     visible: true
     width: 300
     height: 200
-    DockContextMenu { id: m; visible: true; width: 160; height: 80; app: null; hostUi: null }
+    // No width/height here: they would replace the guarded bindings under test.
+    DockContextMenu { id: m; visible: true; app: null; hostUi: null }
     Timer { interval: 150; running: true; onTriggered: { console.log("LOADED_NULLS"); Qt.quit(); } }
 }
 """
@@ -59,17 +59,6 @@ class DockContextMenuNullGuardTests(unittest.TestCase):
             self.assertEqual(proc.returncode, 0, output)
             self.assertIn("LOADED_NULLS", output)
             self.assertEqual(faults, [], output)
-
-    def test_original_typeerror_bindings_are_guarded(self):
-        src = QML.read_text(encoding="utf-8")
-        for snippet in (
-            "opacity: hostUi && hostUi.menuOpen",
-            "width: hostUi ? hostUi.menuW : 0",
-            "x: app && hostUi ?",
-            "y: app && hostUi ?",
-            "tailX: hostUi && hostUi.menuTailX",
-        ):
-            self.assertIn(snippet, src)
 
 
 if __name__ == "__main__":
