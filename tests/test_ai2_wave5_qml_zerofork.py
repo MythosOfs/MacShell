@@ -516,7 +516,10 @@ class DaemonRaceAndPeerCredTest(IsolatedBase):
                 except OSError:
                     pass
             time.sleep(0.01)
-        # 3 losers exit 0 promptly; 1 winner serves the socket with 0600 perms.
+        # 3 losers exit 0 as soon as they have started and seen the lock; 1 winner serves the socket with 0600 perms.
+        deadline = time.monotonic() + 10.0
+        while sum(p.poll() is None for p in procs) > 1 and time.monotonic() < deadline:
+            time.sleep(0.02)
         time.sleep(0.25)
         alive = [p for p in procs if p.poll() is None]
         self.assertEqual(len(alive), 1, f"expected 1 winning serve(), got {len(alive)}")

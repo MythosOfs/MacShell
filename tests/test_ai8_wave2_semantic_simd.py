@@ -172,7 +172,8 @@ class VecAccelKernels(unittest.TestCase):
 
     def test_dot_f32_batch_four_row_tiling_beats_scalar_kernel(self):
         rnd = random.Random(5754)
-        n, dim = 8192, 384
+        # 256 rows (384 KiB) stay in the L2/L3 cache: a larger matrix measures the RAM of the host, not the kernel.
+        n, dim, rounds = 256, 384, 32
         mat = array.array("f", (rnd.uniform(-1.0, 1.0) for _ in range(n * dim)))
         qvec = array.array("f", (rnd.uniform(-1.0, 1.0) for _ in range(dim)))
         out = array.array("f", [0.0]) * n
@@ -185,7 +186,8 @@ class VecAccelKernels(unittest.TestCase):
             samples = []
             for _ in range(7):
                 start = time.perf_counter()
-                lib.dot_f32_batch(mat_ptr, q_ptr, n, dim, out_ptr)
+                for _ in range(rounds):
+                    lib.dot_f32_batch(mat_ptr, q_ptr, n, dim, out_ptr)
                 samples.append(time.perf_counter() - start)
             return min(samples) * 1000.0
 

@@ -48,15 +48,17 @@ class SysmonPaceTest(unittest.TestCase):
             // how many nvidia-smi (the stub ends as sleep) are alive
             function look(name, next) { after(1200, () => sh("pgrep -c -x sleep; true", n => { seen[name] = Number(n); next(); })); }
             when(() => bar._sysResSrc && bar._sysReads > 0, () => {
-                bar.showGpu = false; bar.gpuUsage = 0;
+                bar.showGpu = false;
+                // a host with an NVIDIA card has already started nvidia-smi for the value in the bar: forget that call
+                after(300, () => sh("rm -f %s", () => { bar.gpuUsage = 0;
                 bar._sysResSrc = { temps: [], gpu: "NVIDIA", gpuPath: "" };
                 look("closedHidden", () => { bar.sysOpenCount = 1;
                 look("open", () => { seen.gpu = bar.gpuUsage; bar.sysOpenCount = 0;
                 look("closedAgain", () => { bar.showGpu = true;
                 look("closedShown", () => { bar.sysOpenCount = 1;
                 look("openShown", () => { bar.gamingMode = true;
-                look("game", () => done(seen)); }); }); }); }); });
-            });""")
+                look("game", () => done(seen)); }); }); }); }); }); }));
+            });""" % box.calls_file)
         self.assertEqual(out, {"closedHidden": 0, "open": 1, "gpu": 42, "closedAgain": 0, "closedShown": 1, "openShown": 1, "game": 0})
         paces = [c.split("--loop-ms=")[1].split()[0] for c in box.calls("nvidia-smi")]
         self.assertEqual(paces, ["2000", "10000", "2000"])

@@ -388,7 +388,10 @@ class StartAndVerifyTest(InstallLibTest):
         bindir.mkdir()
         (bindir / "macshell-start").write_text(start_body, encoding="utf-8")
         (bindir / "macshell-start").chmod(0o755)
-        stub(stub_dir, "qs", f"#!/bin/sh\nprintf '%s\\n' \"$$\" >> {sh_quote(root / 'qs.pids')}\nexec sleep 30\n")
+        # no `exec sleep`: shell_running looks for "qs -c MacShell" in the command line, and with exec only a real
+        # MacShell on the host would match
+        stub(stub_dir, "qs", f"#!/bin/sh\nprintf '%s\\n' \"$$\" >> {sh_quote(root / 'qs.pids')}\n"
+                             "sleep 30 &\ntrap 'kill $!; exit' TERM\nwait\n")
         harness = root / "harness.sh"
         harness.write_text(
             "export MACSHELL_INSTALL_LIB_ONLY=1\n"

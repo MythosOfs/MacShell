@@ -34,11 +34,15 @@ done
 if command -v git >/dev/null 2>&1 && ! { prefix=$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ]; }; then
     missing+=("git repository (.git)")
 fi
+# On another distro (the laptop) the whole gate runs in a container that has them.
+if [ "${#missing[@]}" -gt 0 ] && command -v docker >/dev/null 2>&1 && ! command -v pacman >/dev/null 2>&1; then
+    exec bash scripts/check-container/run.sh "$@"
+fi
 if [ "${#missing[@]}" -gt 0 ]; then
     {
         echo "check.sh: cannot run here ($(uname -n)), missing:"
         printf '  - %s\n' "${missing[@]}"
-        echo "Run it in a git checkout on the PC, not via laptop-run or worker-job --portable:"
+        echo "Run it in a git checkout on the PC, or with laptop-run on a host with docker:"
         echo "  worker-job --local --kind test --run-timeout 900 bash scripts/check.sh"
     } >&2
     exit 3

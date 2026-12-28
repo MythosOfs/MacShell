@@ -115,7 +115,7 @@ class PreflightTest(unittest.TestCase):
 
     TOOLS = ("git", "python3", "node", "bwrap", "dbus-daemon", "quickshell")
 
-    def run_check(self, *, git_repo=True, without=(), prefix=()):
+    def run_check(self, *, git_repo=True, without=(), prefix=(), extra=(), args=()):
         with tempfile.TemporaryDirectory() as tmp:
             repo, tools = Path(tmp) / "repo", Path(tmp) / "bin"
             (repo / "scripts").mkdir(parents=True)
@@ -133,9 +133,13 @@ class PreflightTest(unittest.TestCase):
                 subprocess.run(["git", "init", "-q", str(repo)], check=True)
             for name in without:
                 (tools / name).unlink()
+            for name in extra:
+                (tools / name).symlink_to("/bin/true")
+            (repo / "scripts/check-container").mkdir()
+            (repo / "scripts/check-container/run.sh").write_text('echo container "$@"\n', encoding="utf-8")
             env = {"PATH": str(tools), "HOME": tmp, "GIT_CEILING_DIRECTORIES": tmp}
             start = time.monotonic()
-            r = subprocess.run([*prefix, shutil.which("bash"), str(repo / "scripts/check.sh")], env=env,
+            r = subprocess.run([*prefix, shutil.which("bash"), str(repo / "scripts/check.sh"), *args], env=env,
                                capture_output=True, text=True, timeout=30)
             return r, time.monotonic() - start
 
@@ -153,6 +157,15 @@ class PreflightTest(unittest.TestCase):
 
     def test_mirror_without_git_stops(self):
         self.assert_stops(["git repository (.git)"], git_repo=False)
+
+    def test_other_distro_with_docker_runs_the_gate_in_the_container(self):
+        r, _ = self.run_check(git_repo=False, without=["quickshell"], extra=["docker"], args=["--strict"])
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "container --strict\n", ""))
+
+    def test_docker_changes_nothing_on_arch_or_with_all_tools(self):
+        self.assert_stops(["quickshell"], without=["quickshell"], extra=["docker", "pacman"])
+        r, _ = self.run_check(extra=["docker"])
+        self.assertEqual((r.returncode, r.stdout), (0, "passed preflight\n"))
 
     def test_each_missing_tool_is_named(self):
         for tool in self.TOOLS:

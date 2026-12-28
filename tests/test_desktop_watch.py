@@ -475,7 +475,10 @@ ShellRoot {{
         self.assertTrue(saw_toggle, "no TOGGLE line:\n" + "\n".join(lines))
         saw_folder = _read_lines_until(qs, lambda ln: "FOLDER:true" in ln, timeout=8.0, collected=lines)
         self.assertTrue(saw_folder, "folder SVGs did not run after desktopIcons was enabled:\n" + "\n".join(lines))
-        saw_xdg = _read_lines_until(qs, lambda ln: "XDG:" + str(xdg_desk) in ln, timeout=8.0, collected=lines)
+        def is_xdg(ln):
+            return "XDG:" + str(xdg_desk) in ln
+        # either of the two may finish first
+        saw_xdg = any(map(is_xdg, lines)) or _read_lines_until(qs, is_xdg, timeout=8.0, collected=lines)
         self.assertTrue(saw_xdg, "xdg-user-dir did not run after desktopIcons was enabled:\n" + "\n".join(lines))
 
         svgs = sorted(p.name for p in svg_dir.iterdir()) if svg_dir.is_dir() else []

@@ -2,7 +2,7 @@
 
 PERF-104: every glass caller passes blurPx 1.0-1.5 on a backdrop that MultiEffect already blurred, and the 24-tap disk
 cost 73 texture fetches per glass pixel with dispersion on. Small radii now take one mip fetch per colour channel. The
-render test below draws the shipped .qsb and the pre-change shader (compiled from REF_REV) for every caller's
+render test below draws the shipped .qsb and the pre-change shader (compiled from REF_DIR) for every caller's
 parameters over a colourful backdrop and holds the output to the old look.
 
 PERF-109: CornerBorder was a Canvas that re-rasterised on the CPU (and uploaded a texture) on every size or tint
@@ -37,7 +37,9 @@ from strict_timing import STRICT_TIMING
 ROOT = Path(__file__).resolve().parents[1]
 QML = Path("/usr/lib/qt6/bin/qml")
 QSB = Path("/usr/lib/qt6/bin/qsb")
-REF_REV = "8ebc3bc7d3de8469da6ae5874af5f421ff407c32"   # last revision before PERF-104 / PERF-109
+# The shaders and CornerBorder.qml as of 8ebc3bc7, the last revision before PERF-104 / PERF-109. Files instead of
+# `git show`, so the comparison also runs in a shallow clone or a laptop-run mirror. .txt keeps lint and .qsb checks out.
+REF_DIR = ROOT / "tests" / "fixtures" / "glass_ref"
 LIVE_SESSION_VARS = ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "SWAYSOCK",
                      "DBUS_SESSION_BUS_ADDRESS")
 SHADERS = {"liquidglass": "shared/liquidglass.frag", "dockglass": "MacShell/dockglass.frag"}
@@ -278,11 +280,9 @@ _HARNESS_SEQ = itertools.count(1)
 
 
 def compile_ref(rel, out_dir):
-    """The pre-change shader (REF_REV) compiled to a .qsb (cached by source hash), or None when history is absent."""
-    src = subprocess.run(["git", "-C", str(ROOT), "show", f"{REF_REV}:{rel}"], capture_output=True, text=True)
-    if src.returncode != 0:
-        return None
-    digest = hashlib.sha256(src.stdout.encode("utf-8")).hexdigest()
+    """The pre-change shader (REF_DIR) compiled to a .qsb (cached by source hash)."""
+    src = (REF_DIR / (Path(rel).name + ".txt")).read_text(encoding="utf-8")
+    digest = hashlib.sha256(src.encode("utf-8")).hexdigest()
     out_qsb = out_dir / ("ref-" + Path(rel).name + ".qsb")
     with _QSB_LOCK:
         cached = _QSB_CACHE.get(digest)
@@ -290,7 +290,7 @@ def compile_ref(rel, out_dir):
         out_qsb.write_bytes(cached)
         return out_qsb
     f = out_dir / ("ref-" + Path(rel).name)
-    f.write_text(src.stdout)
+    f.write_text(src)
     subprocess.run([str(QSB), "--qt6", "-o", str(out_qsb), str(f)], check=True, capture_output=True)
     with _QSB_LOCK:
         _QSB_CACHE[digest] = out_qsb.read_bytes()
@@ -378,8 +378,8 @@ def diff_stats(a_path, b_path, box):
 
 
 def require_tools():
-    if not (np is not None and QML.exists() and QSB.exists() and shutil.which("sway") and shutil.which("git")):
-        raise RuntimeError("the render tests need numpy+Pillow, Qt qml + qsb, git and sway (private headless compositor)")
+    if not (np is not None and QML.exists() and QSB.exists() and shutil.which("sway")):
+        raise RuntimeError("the render tests need numpy+Pillow, Qt qml + qsb and sway (private headless compositor)")
 
 
 class ShaderSourceTests(unittest.TestCase):
@@ -430,9 +430,6 @@ class GlassRenderTests(unittest.TestCase):
         cls.tmp = tempfile.TemporaryDirectory()
         d = cls.d = Path(cls.tmp.name)
         refs = compile_refs(SHADERS, d)
-        if None in refs.values():
-            cls.tmp.cleanup()
-            raise RuntimeError(f"git history without {REF_REV} (fetch it; a shallow clone cannot compare)")
         runtime = d / "run"
         runtime.mkdir(mode=0o700)
         cls.sway, env = private_sway_env(runtime)
@@ -494,13 +491,9 @@ class CornerBorderRenderTests(unittest.TestCase):
         require_tools()
         cls.tmp = tempfile.TemporaryDirectory()
         d = cls.d = Path(cls.tmp.name)
-        old = subprocess.run(["git", "-C", str(ROOT), "show", f"{REF_REV}:shared/CornerBorder.qml"],
-                             capture_output=True, text=True)
-        if old.returncode != 0:
-            cls.tmp.cleanup()
-            raise RuntimeError(f"git history without {REF_REV} (fetch it; a shallow clone cannot compare)")
+        old = (REF_DIR / "CornerBorder.qml.txt").read_text(encoding="utf-8")
         (d / "old").mkdir()
-        (d / "old" / "CornerBorder.qml").write_text(old.stdout)
+        (d / "old" / "CornerBorder.qml").write_text(old)
         runtime = d / "run"
         runtime.mkdir(mode=0o700)
         cls.sway, env = private_sway_env(runtime)
