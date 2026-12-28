@@ -41,8 +41,11 @@ assert.doesNotMatch(bar, /\bSpotlightPanel \{/, "SpotlightPanel must not be inst
 assert.match(bar, /component OverlayLoader: Loader \{[\s\S]*?Timer \{ id: overlayIdleT; interval: 45000; onTriggered: if \(!overlayLoader\.open\) \{ overlayLoader\.active = false; gc\(\); overlayFrameT\.start\(\); \} \}/, "Spotlight is not dropped 45 s after it closed");
 assert.match(spotPanel, /id: spotRoot/, "SpotlightPanel.qml has no spotRoot id");
 // first open: ui.onPopChanged ran before the tree existed, so the tree kicks the search focus itself
-assert.match(spotPanel, /Component\.onCompleted: if \(uiCtx\.pop === "spot"\) spFocusTimer\.restart\(\)/, "first open loses search focus");
-assertSealed(spot, ["spotRoot", "spot", "spInput", "appsInput", "clipInput", "emojiInput", "spFocusTimer", "clipGhost"]);
+assert.match(spotPanel, /Component\.onCompleted: if \(uiCtx\.pop === "spot"\) focusSearch\(\)/, "first open loses search focus");
+// the field has focus before the surface is mapped: any delay here drops the keys typed right after the hotkey
+assert.match(spotPanel, /function focusSearch\(\) \{ spot\.curInput\.forceActiveFocus\(\); \}/, "search focus is delayed");
+assert.match(spotPanel, /Window\.onWindowChanged: if \(Window\.window && uiCtx\.pop === "spot"\) focusSearch\(\)/, "a reopened window drops the keys typed before Qt activates it");
+assertSealed(spot, ["spotRoot", "spot", "spInput", "appsInput", "clipInput", "emojiInput", "clipGhost"]);
 for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
     assert.match(spotPanel, new RegExp(`function ${fn}\\(`), `spotRoot.${fn} missing`);
     assert.match(bar.slice(0, spot.open), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);

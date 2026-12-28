@@ -19,7 +19,7 @@ Item {
                         id: spotRoot
                         readonly property Item spotItem: spot
                         function clearSearchInputs() { spInput.text = ""; appsInput.text = ""; clipInput.text = ""; emojiInput.text = ""; agentPanel.input.text = ""; }
-                        function focusSearch() { spFocusTimer.restart(); }
+                        function focusSearch() { spot.curInput.forceActiveFocus(); }
                         function setSearch(t) { spInput.text = t; spInput.cursorPosition = t.length; }
                         function takeAgentText() { var t = agentPanel.input.text.trim(); agentPanel.input.text = ""; return t; }
                         function scrollAgent(pages) { agentPanel.scrollPages(pages); }
@@ -64,7 +64,10 @@ Item {
                             function onSpScopeChanged() { resFlick.contentY = 0; }
                         }
                         // first open: uiCtx's onPopChanged ran before this tree existed, so the focus kick happens here
-                        Component.onCompleted: if (uiCtx.pop === "spot") spFocusTimer.restart()
+                        Component.onCompleted: if (uiCtx.pop === "spot") focusSearch()
+                        // every open maps a new window. Focusing the field once more inside it also focuses the window's root item; Qt would
+                        // do that only when it reports the window active, and drops the keys that arrive with the keyboard focus before.
+                        Window.onWindowChanged: if (Window.window && uiCtx.pop === "spot") focusSearch()
                         Component.onDestruction: if (barCtx && barCtx.spotContent && typeof barCtx.spotContent.onPanelClosed === "function") barCtx.spotContent.onPanelClosed()
 
                         // a clipboard entry being dragged out of Spotlight
@@ -438,6 +441,9 @@ Item {
                             Behavior on y { enabled: spot.vis > 0.99 && !spotRoot.agentUp; NumberAnimation { duration: 150; easing.type: Easing.OutCubic } }
                             // opens with a springy pop; dismiss: quick fade + shrink
                             property real vis: 0
+                            // true from the start of the opening animation to the end of the closing one. `vis` cannot tell: when the state is
+                            // left it jumps to 0 for a moment before the closing animation starts, which would unmap and remap the window.
+                            property bool shown: false
                             // fully closed (fade finished, not reopening): reset to the home layout and stop search clients
                             onVisChanged: if (vis <= 0.001 && uiCtx.pop !== "spot") {
                                 uiCtx.spResetClosed();
@@ -469,6 +475,7 @@ Item {
                                 Transition {
                                     from: ""; to: "open"
                                     ParallelAnimation {
+                                        ScriptAction { script: spot.shown = true }
                                         // opening: 220 ms OutCubic, opacity 0 -> 1 and scale 0.97 -> 1 (no bounce: the surface is revealed, it doesn't fly in)
                                         NumberAnimation { property: "vis"; duration: barCtx.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
                                         NumberAnimation { property: "scale"; duration: barCtx.reduceMotion ? 0 : 220; easing.type: Easing.OutCubic }
@@ -476,10 +483,13 @@ Item {
                                 },
                                 Transition {
                                     from: "open"; to: ""
-                                    ParallelAnimation {
-                                        // closing: faster than opening (160 ms InCubic), opacity 1 -> 0 and scale 1 -> 0.98
-                                        NumberAnimation { property: "vis"; duration: barCtx.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
-                                        NumberAnimation { property: "scale"; to: spot.uiS * 0.98; duration: barCtx.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
+                                    SequentialAnimation {
+                                        ParallelAnimation {
+                                            // closing: faster than opening (160 ms InCubic), opacity 1 -> 0 and scale 1 -> 0.98
+                                            NumberAnimation { property: "vis"; duration: barCtx.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
+                                            NumberAnimation { property: "scale"; to: spot.uiS * 0.98; duration: barCtx.reduceMotion ? 0 : 160; easing.type: Easing.InCubic }
+                                        }
+                                        ScriptAction { script: spot.shown = false }
                                     }
                                 }
                             ]
@@ -487,11 +497,6 @@ Item {
                             // the pill is smoked glass (also in light mode), translucent like the results card under it: just enough
                             // smoke for crisp white text, following the glass opacity the user chose within a light band
                             readonly property real smokeLow: Math.max(0.38, Math.min(0.62, spg.tint * (barCtx.panelDarkMode ? 1 : 0.55)))
-                            Timer {
-                                id: spFocusTimer
-                                interval: 60
-                                onTriggered: spot.curInput.forceActiveFocus()
-                            }
 
                             // ── search pill (full width, centred; the modes are reached by hot words, see barCtx.spHotWord) ──
                             Item {

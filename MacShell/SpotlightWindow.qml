@@ -25,7 +25,7 @@ PanelWindow {
     // looks off:  layerrule = noanim, macspot
     visible: barRef.spotlightEnabled && openish
     function spotItem() { var su = barRef.loaderItem(spotUi); return su ? su.spotItem : null; }
-    readonly property bool openish: uiRef.pop === "spot" || (spotItem() !== null && spotItem().vis > 0)
+    readonly property bool openish: uiRef.pop === "spot" || (spotItem() !== null && spotItem().shown)
     onOpenishChanged: { syncPopCount(); if (!openish) glassGo = false; bdLinger = true; }     // keeps the window-geometry poller running while Spotlight is open
     // The windows behind Spotlight only start STREAMING once its open animation is over: starting every window capture
     // (a compositor round trip each) in the middle of the 220 ms pop was what made toggling Spotlight stutter. Until then the
