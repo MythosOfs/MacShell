@@ -32,7 +32,10 @@ WIDGETS = {"widgets": [
     {"id": "d-clock", "type": "clock", "size": "small", "screen": "DP-1", "x": 200, "y": 300},
     {"id": "d-notes", "type": "notes", "size": "small", "screen": "DP-1", "x": 200, "y": 700}]}
 IDLE_VRAM_MIB = 78                      # without icons, with LEAN below, measured before the menu worked without them
-LEAN = {"macbar": {"barGlass": False}, "macdock": {"glassLive": False, "iconSize": 52, "hideMode": "smart"}}
+LEAN = {"macbar": {"barGlass": False, "txEnabled": False, "showGpu": True, "glassBlur": 43, "glassLiquid": 1.75, "glassRim": 0.45,
+                   "weekStartsMonday": True, "showBatteryPercent": True, "clockAppEnabled": True,
+                   "barWidgets": ["appleMenu", "volume", "cpuRam", "appMenus", "bluetooth", "notifications", "wifi", "controlCenter", "clock"]},
+        "macdock": {"glassLive": False, "iconSize": 52, "magnification": 1.7, "hideMode": "smart"}}
 base_prepare = dog.prepare
 
 
@@ -206,6 +209,8 @@ def d3_rest(ctx, sc):
     (ctx.W / "home/.config/macwidgets/settings.json").unlink()      # widgets have video memory of their own
     for name, look in LEAN.items():
         p = ctx.W / f"home/.config/{name}/settings.json"
+        if name == "macdock":
+            look = dict(look, dockFolders=[{"path": str(ctx.W / "home/Downloads"), "name": "Downloads", "view": "fan"}])
         p.write_text(json.dumps(dict(json.loads(p.read_text()), **look)) + "\n")
     set_icons(ctx, False)
     (ctx.W / "home/Desktop/while-off.txt").write_text("x\n")
