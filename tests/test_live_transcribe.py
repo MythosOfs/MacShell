@@ -5,6 +5,7 @@ import importlib.util
 import io
 import json
 import os
+import random
 import shutil
 import subprocess
 import sys
@@ -200,6 +201,24 @@ class QuietSpeechTests(unittest.TestCase):
         for pcm in (_tone(2.0, 4000) + gap + quiet + gap + _tone(2.0, 4000), _tone(2.0, 4000) + gap + quiet):
             final, _ = self._final_pcm(pcm)
             self.assertGreaterEqual(final.count(_tone(0.005, 150)), 390)
+
+    def test_recording_with_only_quiet_speech_is_transcribed_completely(self):
+        final, partials = self._final_pcm(_tone(2.0, 150) + b"\0\0" * 8000 + _tone(2.0, 110))
+        self.assertEqual((final, partials), (None, 0))   # None: the whole WAV
+
+    def test_very_quiet_sentence_between_loud_ones_reaches_the_final_model(self):
+        gap = _tone(0.5, 15)
+        words = (_tone(0.2, 80) + _tone(0.1, 15)) * 7    # speech rises above the room, noise does not
+        loud = _tone(2.0, 4000)
+        for pcm in (loud + gap + words + gap + loud, loud + gap + words):
+            final, _ = self._final_pcm(pcm)
+            self.assertGreaterEqual(final.count(_tone(0.005, 80)), 270)
+
+    def test_steady_noise_stays_out(self):
+        rng = random.Random(1)
+        noise = array.array("h", [round(rng.gauss(0, 100)) for _ in range(16000 * 6)]).tobytes()
+        final, _ = self._final_pcm(_tone(2.0, 4000) + noise)
+        self.assertLess(len(final), 32000 * 4)
 
     def test_silence_stays_out(self):
         final, partials = self._final_pcm(_tone(2.0, 4000) + b"\0\0" * 16000 * 6)

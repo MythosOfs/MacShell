@@ -94,6 +94,8 @@ STREAM_VAD_FRAME_MS = 30
 STREAM_VAD_SILENCE_MS = 240
 STREAM_VAD_RMS_THRESHOLD = 350.0
 FINAL_QUIET_RMS_THRESHOLD = 130.0       # too quiet for a live partial, but the final model still gets it
+FINAL_FAINT_RMS_THRESHOLD = 60.0        # fainter still: only speech when it also rises above the chunk's own noise
+FINAL_FAINT_RISE = 2.5                  # steady noise peaks at 1.1-2.2x its 20th percentile, speech well above
 FINAL_VOICED_PAD_MS = 150
 STREAM_POLL_INTERVAL_S = _env_float("MACSHELL_STT_STREAM_POLL_S", 0.10, 0.02, 2.0)
 _L = {}
@@ -2742,7 +2744,12 @@ class StreamingTranscriber:
         return bytes(self._vad_buf)
 
     def _quiet_speech(self, rms: list[float]) -> bool:
-        return pcm_has_speech(b"", sample_rate=self._sample_rate, threshold=FINAL_QUIET_RMS_THRESHOLD, rms=rms)
+        if pcm_has_speech(b"", sample_rate=self._sample_rate, threshold=FINAL_QUIET_RMS_THRESHOLD, rms=rms):
+            return True
+        if len(rms) < 4:
+            return False
+        ordered = sorted(rms)
+        return ordered[-4] >= max(FINAL_FAINT_RMS_THRESHOLD, FINAL_FAINT_RISE * ordered[len(ordered) // 5])
 
     def _collect_voiced_span(self, start_rel: int, end_rel: int) -> None:
         if not self._ensure_header():
@@ -2945,7 +2952,11 @@ class StreamingTranscriber:
             # Hybrid dual-model: Nano Q8 gave <50 ms live partials; Q4 renders the authoritative final text.
             if self.failed_chunks == 0:
                 tail = self._read_available_pcm()
-                if tail and self._quiet_speech(self._vad_rms):
+                if self.chunks_processed == 0 and not pcm_has_speech(
+                    tail, sample_rate=self._sample_rate, rms=self._vad_rms
+                ):
+                    self._final_pcm.clear()   # nothing but quiet speech: no span is certain, so take the whole WAV
+                elif tail and self._quiet_speech(self._vad_rms):
                     self._collect_voiced_span(self._cursor, self._cursor + len(tail))
             voiced_pcm = bytes(self._final_pcm) if self.failed_chunks == 0 else b""
             if len(voiced_pcm) > MAX_WORKER_PCM_BYTES:
