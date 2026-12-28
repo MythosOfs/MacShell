@@ -110,6 +110,42 @@ def _run_isolated_method(test, method_name: str) -> subprocess.CompletedProcess:
     )
 
 
+class RetryAloneTest(unittest.TestCase):
+    """Laptop only: a second, lone run decides about a failed job, and a real failure stays one."""
+
+    def retry(self, results, second=0, **env):
+        with tempfile.TemporaryDirectory() as tmp:
+            jobs = Path(tmp) / "jobs"
+            jobs.mkdir()
+            (Path(tmp) / "joblist").write_text("".join(f"{n}\n" for n in results), encoding="utf-8")
+            for name, rc in results.items():
+                (jobs / f"{name}.rc").write_text(f"{rc}\n", encoding="utf-8")
+                (jobs / f"{name}.log").write_text(f"first log of {name}\n", encoding="utf-8")
+            script = "\n".join([
+                "work=$1; second=$2; declare -A cache_hit_jobs=()",
+                'run_one_job() { ( echo "$second" > "$work/jobs/$1.rc"; exit "$second" ) & last_job_pid=$!; }',
+                _extract_bash_function(CHECK, "retry_alone"), "retry_alone"])
+            r = subprocess.run(["bash", "-c", script, "_", tmp, str(second)], capture_output=True, text=True, timeout=30,
+                               env={"PATH": os.environ["PATH"], **env})
+            self.assertEqual(r.stderr, "")
+            return r.stdout, {n: int((jobs / f"{n}.rc").read_text()) for n in results}
+
+    def test_off_by_default(self):
+        self.assertEqual(self.retry({"py-a.py": 1}), ("", {"py-a.py": 1}))
+
+    def test_second_run_decides_and_is_reported(self):
+        jobs = {"py-a.py": 1, "pym-b.C": 0, "node-d.mjs": 1}
+        out, rcs = self.retry(jobs, MACSHELL_RETRY_ALONE="1")
+        self.assertEqual(rcs, {**jobs, "py-a.py": 0})
+        self.assertIn("first log of py-a.py", out)
+        self.assertEqual(re.findall("RETRIED ALONE: .*", out), ["RETRIED ALONE: py-a.py (exit 0)"])
+        self.assertEqual(self.retry(jobs, second=1, MACSHELL_RETRY_ALONE="1")[1], jobs)
+
+    def test_many_failures_are_not_retried(self):
+        jobs = {f"py-{i}.py": 1 for i in range(11)}
+        self.assertEqual(self.retry(jobs, MACSHELL_RETRY_ALONE="1"), ("", jobs))
+
+
 class PreflightTest(unittest.TestCase):
     """check.sh stops at once where it cannot pass, e.g. in a laptop-run mirror (Item 1690)."""
 

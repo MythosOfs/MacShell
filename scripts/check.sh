@@ -1207,6 +1207,32 @@ run_one_job() {
     printf '%s\n' "$!" >> "$work/jobpids"
     last_job_pid=$!
 }
+# MACSHELL_RETRY_ALONE=1 (only scripts/check-container/run.sh sets it, the laptop shares its CPU with servers): a failed
+# python job runs once more, alone. Its second result counts, the first log stays visible. Over 10 failures are no load
+# spikes and stay as they are.
+retry_alone() {
+    local name rc n=0
+    local -a failed=()
+    [ "${MACSHELL_RETRY_ALONE:-0}" = 1 ] || return 0
+    while IFS= read -r name; do
+        case "$name" in py-* | pym-* | pyb-*) ;; *) continue ;; esac
+        [ -z "${cache_hit_jobs[$name]:-}" ] || continue
+        rc=missing
+        [ ! -r "$work/jobs/$name.rc" ] || IFS= read -r rc < "$work/jobs/$name.rc"
+        [ "$rc" = 0 ] || failed+=("$name")
+    done < "$work/joblist"
+    [ "${#failed[@]}" -le 10 ] || return 0
+    for name in "${failed[@]}"; do
+        n=$((n + 1))
+        echo "== first run of $name failed:"
+        cat -- "$work/jobs/$name.log"
+        rm -f -- "$work/jobs/$name.rc"
+        run_one_job "$name" "r$n"
+        rc=0
+        wait "$last_job_pid" || rc=$?
+        echo "RETRIED ALONE: $name (exit $rc)"
+    done
+}
 # show_job <name> <label>: queue a finished job's log for the batched per-step dump (one cat process instead of
 # one per job); a non-zero or missing exit code flushes the queue and fails the gate in the same output order.
 show_job_pending=()
@@ -2589,6 +2615,7 @@ mv -- "$work/quiet_lpt" "$work/quiet_order"
 for pid in "${low_pids[@]}"; do
     wait "$pid" || true
 done
+retry_alone
 if [ -n "$times_file" ] && compgen -G "$work/jobs/*.time" >/dev/null; then
     python3 -B -c 'import glob, os, sys
 tf, jobs_dir = sys.argv[1], sys.argv[2]

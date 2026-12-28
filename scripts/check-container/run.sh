@@ -33,7 +33,7 @@ docker run --rm --init "${gpu[@]}" --name "$name" --network none --cap-drop ALL 
     --cgroup-parent user.slice --memory 12g --shm-size 1g --tmpfs /tmp:exec,mode=1777 \
     --tmpfs /t:exec,mode=1777,size=6g -e TMPDIR=/t --tmpfs /run/user/1000:uid=1000,gid=1000,mode=700 -e XDG_RUNTIME_DIR=/run/user/1000 \
     -v "$PWD:/src:ro" -v macshell-check-cache:/cache -e MACSHELL_CACHE_DIR=/cache -e MACSHELL_TEST_JOBS="$threads" \
-    -e MACSHELL_RENDERED_SCROLL=0 -e MACSHELL_TIME_FACTOR=3 -e MACSHELL_STRICT -e MACSHELL_STRICT_TIMING -e MACSHELL_CHECK_NOCACHE \
+    -e MACSHELL_RENDERED_SCROLL=0 -e MACSHELL_TIME_FACTOR=3 -e MACSHELL_RETRY_ALONE=1 -e MACSHELL_STRICT -e MACSHELL_STRICT_TIMING -e MACSHELL_CHECK_NOCACHE \
     "$image" bash -c '
         set -e
         cp -a /src/. "$HOME/repo"

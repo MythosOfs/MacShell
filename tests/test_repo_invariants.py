@@ -16,6 +16,8 @@ import threading
 import unittest
 from urllib.parse import unquote, urlparse
 
+from strict_timing import TIME_FACTOR
+
 try:
     from PyQt6.QtCore import QUrl as _QUrl
 except Exception:
@@ -3537,7 +3539,7 @@ def _compile_qml_audit(
             ["g++", *_QML_AUDIT_BASE_FLAGS, f"-I{td}", str(cpp), str(moc_cpp), "-o", str(out_path), *flags],
             capture_output=True,
             text=True,
-            timeout=60,
+            timeout=60 * TIME_FACTOR,
         )
         if comp.returncode != 0:
             raise AssertionError(f"failed to compile qml_audit.cpp:\n{comp.stderr[:1200]}")
