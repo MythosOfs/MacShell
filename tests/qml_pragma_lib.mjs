@@ -14,7 +14,7 @@ export function loadPragmaLib(relPath, exportsList = null) {
         .replace(/^\s*\.import\s+"([^"]+)"\s+as\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*$/gm, (_, target, alias) => {
             const targetAbs = resolve(dirname(absPath), target);
             const targetSrc = readFileSync(targetAbs, "utf8").replace(/^\s*\.pragma\s+library\s*$/gm, "");
-            const fnNames = [...targetSrc.matchAll(/\bfunction\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/g)].map((m) => m[1]);
+            const fnNames = [...targetSrc.matchAll(/^function\s+([A-Za-z_$][A-Za-z0-9_$]*)\s*\(/gm)].map((m) => m[1]);
             const mod = new Function(`${targetSrc}\nreturn { ${[...new Set(fnNames)].join(", ")} };`)();
             imports.push([alias, mod]);
             return "";

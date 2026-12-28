@@ -17,7 +17,7 @@ import tempfile
 import time
 import unittest
 
-from py_helpers import import_from, load_module
+from py_helpers import import_from
 
 sys.dont_write_bytecode = True
 
