@@ -19,9 +19,10 @@ trap 'exit 130' INT
 trap 'exit 143' TERM HUP
 # bwrap in the tests needs user namespaces and its own /proc, which Docker's default profiles forbid. In return the
 # container has no network, no capabilities, no host path but the read-only tree, and an unprivileged user.
+# --init is needed: as a direct child of the container runtime, bwrap may not set up its loopback device on Ubuntu.
 # TMPDIR is not under /tmp because tests check that nothing falls back to /tmp; Quickshell crashes without a runtime dir.
 # user.slice is the laptop's idle group for builds; Docker's default, system.slice, would compete with its services.
-docker run --rm --init --name "$name" --network none --cap-drop ALL \
+docker run --rm --init --name "$name" --network none --cap-drop ALL --security-opt no-new-privileges \
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
     --cgroup-parent user.slice --memory 12g --shm-size 1g --tmpfs /tmp:exec,mode=1777 \
     --tmpfs /t:exec,mode=1777,size=6g -e TMPDIR=/t --tmpfs /run/user/1000:uid=1000,gid=1000,mode=700 -e XDG_RUNTIME_DIR=/run/user/1000 \
@@ -37,7 +38,7 @@ docker run --rm --init --name "$name" --network none --cap-drop ALL \
             git add -A
             git -c user.name=check -c user.email=check@localhost commit -qm "laptop mirror"
         fi
-        exec bash scripts/check.sh "$@"
+        exec timeout 3600 bash scripts/check.sh "$@"  # ends the container even if this script was killed with SIGKILL
     ' check "$@" &
 rc=0
 wait $! || rc=$?
