@@ -18,8 +18,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
 import { qmlSource } from "./qml_source.mjs";
-
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const qml = [qmlSource("MacDock.qml"), ...["DockBackdrop.qml", "DockGlass.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8"))].join("\n");
 const frag = readFileSync(new URL("../MacShell/dockglass.frag", import.meta.url), "utf8");

@@ -2,8 +2,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
-
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const shell = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 

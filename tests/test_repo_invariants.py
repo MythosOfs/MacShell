@@ -7574,6 +7574,31 @@ class RepoInvariantsTest(unittest.TestCase):
         res = subprocess.run(["node", "-e", node_script], capture_output=True, text=True, timeout=15, check=False)
         self.assertEqual(res.returncode, 0, f"shared/OwnKey.js behavioral check failed:\n{res.stderr}")
 
+    def test_strict_timing_single_source(self):
+        """Unit tests must import STRICT_TIMING from tests/strict_timing.py or tests/strict_timing.mjs rather than
+        re-parsing MACSHELL_STRICT_TIMING inline.
+        """
+        py_mod = ROOT / "tests" / "strict_timing.py"
+        mjs_mod = ROOT / "tests" / "strict_timing.mjs"
+        self.assertTrue(py_mod.is_file(), "tests/strict_timing.py must exist")
+        self.assertTrue(mjs_mod.is_file(), "tests/strict_timing.mjs must exist")
+
+        offenders: list[str] = []
+        for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "tests"):
+            name = os.path.basename(rel)
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            if name.startswith("test_") and name.endswith(".mjs"):
+                for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
+                    if "MACSHELL_STRICT_TIMING" in line:
+                        offenders.append(f"{rel}:{no}: import STRICT_TIMING from ./strict_timing.mjs: {line.strip()}")
+            elif name.startswith("test_") and name.endswith(".py") and name != "test_repo_invariants.py":
+                for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
+                    if re.search(r'os\.environ(?:\.get)?\s*[\[\(]\s*["\']MACSHELL_STRICT_TIMING["\']', line):
+                        offenders.append(f"{rel}:{no}: import STRICT_TIMING from strict_timing: {line.strip()}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
 
 if __name__ == "__main__":
     unittest.main()

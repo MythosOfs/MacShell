@@ -2,8 +2,8 @@
 // python (-I) plus no keystroke flicker on query changes.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const lib = (rel, names) => {
     const src = read(rel).replace(/^\s*\.pragma\s+library\s*/m, "");

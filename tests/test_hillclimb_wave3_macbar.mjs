@@ -8,8 +8,8 @@ import { spawnSync, spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { qmlSource } from "./qml_source.mjs";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
 const timingBudget = (strictMs) => STRICT_TIMING ? strictMs : Math.max(strictMs * 5, 10000);
 
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");

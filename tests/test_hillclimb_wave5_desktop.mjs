@@ -11,8 +11,7 @@ import { mkdtempSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import vm from "node:vm";
-
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const qml = readFileSync(new URL("../MacShell/Desktop.qml", import.meta.url), "utf8");
 const ctxQml = readFileSync(new URL("../MacShell/DesktopContextOverlay.qml", import.meta.url), "utf8");

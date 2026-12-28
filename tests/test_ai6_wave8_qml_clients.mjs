@@ -4,8 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { performance } from "node:perf_hooks";
-
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 

@@ -5,8 +5,8 @@ import { readFileSync, mkdtempSync, writeFileSync } from "node:fs";
 import { spawn } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
 const qml = readFileSync(new URL("../MacInstaller/shell.qml", import.meta.url), "utf8");
 
 function extract(source, name) { // `function name(args) { ... }` by brace depth

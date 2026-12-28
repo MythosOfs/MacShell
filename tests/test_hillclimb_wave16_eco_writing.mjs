@@ -7,10 +7,10 @@ import { join, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import { spawnSync } from "node:child_process";
 import { loadPragmaLib } from "./qml_pragma_lib.mjs";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const root = join(dirname(fileURLToPath(import.meta.url)), "..");
 const read = rel => readFileSync(join(root, rel), "utf8");
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
 const lib = (rel, names) => loadPragmaLib(rel, names);
 function fnOf(src, name) {
     const at = src.indexOf("function " + name + "(");

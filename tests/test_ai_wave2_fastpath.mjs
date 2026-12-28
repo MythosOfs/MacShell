@@ -1,8 +1,7 @@
 // Tests for AI-PERF-002: client-side FastPath for open_app and focus_window + runAction handler parity.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-
-const STRICT_TIMING = process.env.MACSHELL_STRICT_TIMING === "1";
+import { STRICT_TIMING } from "./strict_timing.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const src = read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "");
