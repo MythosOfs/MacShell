@@ -6,7 +6,6 @@ boolean/numeric equality in the eval scorer.
 """
 from __future__ import annotations
 
-import importlib.util
 import json
 import os
 from pathlib import Path
@@ -18,27 +17,18 @@ import tempfile
 import time
 import unittest
 
+from py_helpers import import_from, load_module
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools" / "shell-ai-tiny"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
-
-import eval as eval_mod  # noqa: E402
-import gbnf  # noqa: E402
-import wire  # noqa: E402
+eval_mod = import_from(TOOLS, "eval")
+gbnf = import_from(TOOLS, "gbnf")
+wire = import_from(TOOLS, "wire")
 
 GREETER = ROOT / "MacGreeter" / "macshell-greeter"
 BRIDGE = ROOT / "contrib" / "helium-tab-mixer" / "helium-audio-bridge.py"
-
-
-def load_module(name: str, path: Path):
-    spec = importlib.util.spec_from_file_location(name, path)
-    assert spec and spec.loader
-    mod = importlib.util.module_from_spec(spec)
-    spec.loader.exec_module(mod)
-    return mod
 
 
 class GbnfZeroRepetitionTest(unittest.TestCase):

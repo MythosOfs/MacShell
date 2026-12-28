@@ -16,6 +16,7 @@ import time
 import unittest
 from pathlib import Path
 
+from py_helpers import import_from
 from strict_timing import STRICT_TIMING
 
 sys.dont_write_bytecode = True
@@ -31,10 +32,7 @@ INSTALL_LADYBIRD = ROOT / "contrib" / "helium-tab-mixer" / "install-ladybird-bri
 INSTALL_NATIVE = ROOT / "contrib" / "helium-tab-mixer" / "install-native-host.sh"
 BENCH_MJS = ROOT / "tools" / "bench_macshell_100x.mjs"
 TINY_DIR = ROOT / "tools" / "shell-ai-tiny"
-if str(TINY_DIR) not in sys.path:
-    sys.path.insert(0, str(TINY_DIR))
-
-import phase2c_data  # noqa: E402
+phase2c_data = import_from(TINY_DIR, "phase2c_data")
 
 
 FAKE_MPVPAPER = """#!/bin/sh

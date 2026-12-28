@@ -16,12 +16,12 @@ import unittest
 import unittest.mock
 import warnings
 
+from py_helpers import import_from
 from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
-sys.path.insert(0, str(ASSETS))
-import ai_core  # noqa: E402
+ai_core = import_from(ASSETS, "ai_core")
 
 
 def _load(name, filename):

@@ -12,8 +12,7 @@ import time
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-from test_r4_e2e_headless import _base_env, _copy_tree, _filter_qml_warnings, _make_sandbox, transform_panels  # noqa: E402
+from test_r4_e2e_headless import _base_env, _copy_tree, _filter_qml_warnings, _make_sandbox, transform_panels
 
 ROOT = Path(__file__).resolve().parents[1]
 

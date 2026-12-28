@@ -6938,6 +6938,7 @@ class RepoInvariantsTest(unittest.TestCase):
         import tokenize
 
         noqa_re = re.compile(r"(?i)#\s*noqa\b")
+        noqa_e402_re = re.compile(r"(?i)#\s*noqa:\s*[^\n]*\bE402\b")
         explained_noqa_re = re.compile(
             r"(?i)^#\s*noqa:\s*[A-Z0-9]+(?:\s*,\s*[A-Z0-9]+)*\s*(?:-|—|:|\(|#)\s*\S"
         )
@@ -6966,6 +6967,24 @@ class RepoInvariantsTest(unittest.TestCase):
                 if noqa_re.search(tok.string) and not explained_noqa_re.match(tok.string.strip()):
                     offenders.append(
                         f"{rel}:{tok.start[0]}: unexplained noqa suppression (tighten or add `- <why>`): {tok.string.strip()}"
+                    )
+
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "tests",
+        ):
+            if not Path(rel).name.startswith("test_") or not rel.endswith(".py"):
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            src = _read_repo_text(path)
+            for tok in tokenize.generate_tokens(io.StringIO(src).readline):
+                if tok.type != tokenize.COMMENT:
+                    continue
+                if noqa_e402_re.search(tok.string):
+                    offenders.append(
+                        f"{rel}:{tok.start[0]}: E402 suppression in test (use py_helpers.import_from or top-level import): {tok.string.strip()}"
                     )
 
         for rel in git_paths(

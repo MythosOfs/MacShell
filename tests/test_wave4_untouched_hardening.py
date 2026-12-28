@@ -11,15 +11,15 @@ import time
 import unittest
 from pathlib import Path
 
+from py_helpers import import_from
 from strict_timing import STRICT_TIMING
 
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tools" / "shell-ai-tiny"))
-
-import gbnf  # noqa: E402
-import wire  # noqa: E402
+TOOLS = ROOT / "tools" / "shell-ai-tiny"
+gbnf = import_from(TOOLS, "gbnf")
+wire = import_from(TOOLS, "wire")
 
 GENIE = ROOT / "contrib" / "genie" / "macshell-genie"
 BRIDGE = ROOT / "contrib" / "helium-tab-mixer" / "helium-audio-bridge.py"

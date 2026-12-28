@@ -16,12 +16,10 @@ import sys
 import tempfile
 import unittest
 
+import test_repo_invariants as tri
+
 sys.dont_write_bytecode = True
 TESTS_DIR = Path(__file__).resolve().parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-import test_repo_invariants as tri  # noqa: E402
 
 
 class TestR2Wave10AllowlistMutations(unittest.TestCase):

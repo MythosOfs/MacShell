@@ -19,13 +19,11 @@ import tempfile
 import unittest
 from unittest import mock
 
+import test_repo_invariants as tri
+
 sys.dont_write_bytecode = True
 TESTS_DIR = Path(__file__).resolve().parent
 ROOT = TESTS_DIR.parent
-if str(TESTS_DIR) not in sys.path:
-    sys.path.insert(0, str(TESTS_DIR))
-
-import test_repo_invariants as tri  # noqa: E402
 
 
 def _extract_qml_block(src: str, anchor: str) -> str:

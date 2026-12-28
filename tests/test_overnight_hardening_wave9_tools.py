@@ -18,15 +18,14 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
+from py_helpers import import_from
+
 sys.dont_write_bytecode = True
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / "tools" / "shell-ai-tiny"
-if str(TOOLS) not in sys.path:
-    sys.path.insert(0, str(TOOLS))
-
-import benchmark_cpu  # noqa: E402
-import generate_data  # noqa: E402
+benchmark_cpu = import_from(TOOLS, "benchmark_cpu")
+generate_data = import_from(TOOLS, "generate_data")
 
 WALLPAPER = ROOT / "hypr-macshell" / "scripts" / "macshell-wallpaper.sh"
 GREETER_APPLY = ROOT / "MacGreeter" / "macshell-greeter-apply"
