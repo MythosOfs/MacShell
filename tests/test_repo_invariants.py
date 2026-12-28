@@ -7489,7 +7489,7 @@ class RepoInvariantsTest(unittest.TestCase):
             "scripts/check.sh must discover *.sh dynamically via git ls-files '*.sh'",
         )
 
-        # Extract the sh_files definition block between `# Shell scripts,` and `bg_syntax()`
+        # Extract the sh_files_arr definition block between `# Shell scripts,` and `bg_syntax()`
         start = check_src.index("# Shell scripts,")
         end = check_src.index("\nbg_syntax()", start)
         block = check_src[start:end]
@@ -7500,7 +7500,7 @@ class RepoInvariantsTest(unittest.TestCase):
                     "bash",
                     "-c",
                     f'work={shlex.quote(td)}; fail=0\n{block}\n'
-                    'set -f\nfor f in $sh_files; do printf "%s\\0" "$f"; done',
+                    'for f in "${sh_files_arr[@]}"; do printf "%s\\0" "$f"; done',
                 ],
                 cwd=str(ROOT),
                 capture_output=True,
@@ -7520,7 +7520,60 @@ class RepoInvariantsTest(unittest.TestCase):
                 expected.add(rel)
 
         missing = sorted(expected - covered)
-        self.assertEqual(missing, [], f"shell scripts missed by scripts/check.sh sh_files: {missing}")
+        self.assertEqual(missing, [], f"shell scripts missed by scripts/check.sh sh_files_arr: {missing}")
+
+        # Regression: filenames containing spaces must survive discovery and shell_syntax_check intact.
+        sh_syn_start = check_src.index("shell_syntax_check() {")
+        sh_syn_end = check_src.index("\nsyntax_checks() {", sh_syn_start)
+        sh_syn_fn = check_src[sh_syn_start:sh_syn_end]
+        with tempfile.TemporaryDirectory(prefix="inv-shspace-") as td:
+            repo = Path(td) / "repo"
+            work = Path(td) / "work"
+            cache = Path(td) / "cache"
+            repo.mkdir()
+            work.mkdir()
+            spaced = repo / "has space.sh"
+            spaced.write_text("#!/bin/sh\nx=1\n", encoding="utf-8")
+            subprocess.run(["git", "init", "-q"], cwd=str(repo), check=True, timeout=15)
+            subprocess.run(["git", "add", "has space.sh"], cwd=str(repo), check=True, timeout=15)
+            harness = (
+                f"work={shlex.quote(str(work))}\n"
+                f"cache_base={shlex.quote(str(cache))}\n"
+                "fail=0\n"
+                'run() { "$@" || fail=1; }\n'
+                f"{block}\n"
+                'sh_files_arr=("has space.sh")\n'
+                f"{sh_syn_fn}\n"
+                "shell_syntax_check\n"
+                'exit "$fail"\n'
+            )
+            # First verify discovery itself preserves "has space.sh" as a single array element.
+            disc = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f"work={shlex.quote(str(work))}; fail=0\n{block}\n"
+                    'for f in "${sh_files_arr[@]}"; do printf "%s\\0" "$f"; done',
+                ],
+                cwd=str(repo),
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(disc.returncode, 0, disc.stderr.decode("utf-8", "replace"))
+            disc_items = [p for p in disc.stdout.decode("utf-8").split("\0") if p]
+            self.assertIn("has space.sh", disc_items, f"spaced filename was split during discovery: {disc_items!r}")
+
+            syn = subprocess.run(
+                ["bash", "-c", harness],
+                cwd=str(repo),
+                capture_output=True,
+                text=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(syn.returncode, 0, syn.stdout + syn.stderr)
+            self.assertIn("shell syntax: 1 ran, 0 cached", syn.stdout)
 
     def test_single_canonical_own_key_helper(self):
         """Own-property prototype-key checks must live canonically in shared/OwnKey.js; no duplicate ownKey() helpers

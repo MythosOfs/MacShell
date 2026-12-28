@@ -914,8 +914,12 @@ sys.exit(bad)' "$list_file" "$cache_dir" "$nocache"
 shell_syntax_check() {
     local cache_dir="$cache_base/sh-syntax" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
     local -a shell_files=()
-    # shellcheck disable=SC2206 # sh_files is an intentional glob list
-    shell_files=($sh_files)
+    if [ "${sh_files_arr+set}" = set ]; then
+        shell_files=("${sh_files_arr[@]}")
+    elif [ -n "${sh_files:-}" ]; then
+        # shellcheck disable=SC2206 # fallback for isolated test harnesses passing sh_files as a string
+        shell_files=($sh_files)
+    fi
     run python3 -B -c 'import hashlib, os, subprocess, sys
 cache_dir, nocache, files = sys.argv[1], sys.argv[2], sys.argv[3:]
 if nocache != "1":
@@ -979,8 +983,12 @@ syntax_checks() {
     local py_cache_dir="$cache_base/py-syntax" sh_cache_dir="$cache_base/sh-syntax" nocache="${MACSHELL_CHECK_NOCACHE:-0}"
     local report_path="$work/shell_syntax_report"
     local -a shell_files=()
-    # shellcheck disable=SC2206 # sh_files is an intentional glob list
-    shell_files=($sh_files)
+    if [ "${sh_files_arr+set}" = set ]; then
+        shell_files=("${sh_files_arr[@]}")
+    elif [ -n "${sh_files:-}" ]; then
+        # shellcheck disable=SC2206 # fallback for isolated test harnesses passing sh_files as a string
+        shell_files=($sh_files)
+    fi
     run python3 -B -c 'import ast, concurrent.futures, hashlib, os, subprocess, sys, threading
 py_list, py_cache, sh_cache, nocache, report_path = sys.argv[1], sys.argv[2], sys.argv[3], sys.argv[4], sys.argv[5]
 shell_files = sys.argv[6:]
@@ -1249,8 +1257,17 @@ if command -v shellcheck >/dev/null; then
     local sc_dir="$work/bg/sc" sc_cache_dir="$cache_base/shellcheck" k=1 s
     mkdir -p "$sc_dir"
     local sc_all=()
-    # shellcheck disable=SC2206 # sh_files is an intentional glob list
-    sc_all=($sh_files)
+    if [ "${sh_files_arr+set}" = set ]; then
+        sc_all=("${sh_files_arr[@]}")
+    elif [ -n "${sh_files:-}" ]; then
+        # shellcheck disable=SC2206 # fallback for isolated test harnesses passing sh_files as a string
+        sc_all=($sh_files)
+    fi
+    if [ "${#sc_all[@]}" -eq 0 ]; then
+        rm -f -- "$work/bg/shellcheck.run"
+        echo "shellcheck: 0 ran, 0 cached"
+        return 0
+    fi
     local sc_excl="SC2010,SC2034,SC2046,SC2088,SC2115,SC2164,SC2174,SC2336,SC2337"
     local sc_ver sc_key_base sc_hits=0
     sc_ver=$(shellcheck --version 2>/dev/null | tr '\n' ' ')
@@ -1938,14 +1955,13 @@ sh_extra=(
     contrib/quickshell-capture-fix/manage
     contrib/hypr-terminal-glass/macshell-glass-plugin
 )
+sh_files_arr=()
 if git ls-files -z --cached --others --exclude-standard -- '*.sh' > "$work/sh_list"; then
-    mapfile -d '' -t _sh_all < "$work/sh_list"
-    _sh_all+=("${sh_extra[@]}")
-    sh_files="${_sh_all[*]}"
+    mapfile -d '' -t sh_files_arr < "$work/sh_list"
+    sh_files_arr+=("${sh_extra[@]}")
 else
     echo "FAILED: git ls-files '*.sh'"
     fail=1
-    sh_files=""
 fi
 
 bg_syntax() {
