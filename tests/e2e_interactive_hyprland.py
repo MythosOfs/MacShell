@@ -387,6 +387,17 @@ hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(qs .. "hardware brightnessUp"), {
 """
 
 
+def precompile_like_installer(installer: Path, root: Path) -> None:
+    """The bytecode the tree's own install.sh puts next to the QML, so a start here loads what users have. Trees whose
+    installer ships plain sources (or that come without one) stay plain."""
+    text = installer.read_text() if installer.is_file() else ""
+    step = re.search(r"^precompile_qml\(\) \{.*?<<'PY'\n(.*?)^PY$", text, re.M | re.S)
+    tool = Path("/usr/lib/qt6/qmlcachegen")
+    if step and tool.exists():
+        subprocess.run([sys.executable, "-I", "-", str(tool), str(root)], input=step[1], text=True, check=True,
+                       stdout=subprocess.DEVNULL)
+
+
 def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient: Path) -> dict:
     for d in ("log", "shots", "bus", "home/.config/quickshell", "home/.config/macbar", "home/.config/macdock",
               "home/.local/share/applications", "home/.cache", "home/.local/state", "home/Documents"):
@@ -395,6 +406,7 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     shutil.copytree(src, cfg / "quickshell/MacShell", symlinks=True)
     if (src.parent / "shared").is_dir():
         shutil.copytree(src.parent / "shared", cfg / "quickshell/shared", symlinks=True)
+    precompile_like_installer(src.parent / "install.sh", cfg / "quickshell")
     shutil.copytree(mac_apps.binaries(), work / "apps")
     wall = work / "wall.png"
     shutil.copyfile(gradient, work / "cover.png")
@@ -4896,7 +4908,7 @@ def outer(a) -> int:
 
 # ───────────────────────────── baseline cache ─────────────────────────────
 BASELINE_DIR = Path(os.environ.get("XDG_CACHE_HOME") or Path.home() / ".cache") / "macshell-gate-baselines"
-SRC_DIRS = ("MacShell", "shared")    # what prepare() copies
+SRC_DIRS = ("MacShell", "shared", "install.sh")    # what prepare() copies, and the installer whose precompile step it runs
 # Drift of the control run: more than 10 % and more than 20 ms. Frame pacing alone moved medians of the same commit on a
 # quiet host by up to 18.5 ms (30-45 % on the 30 ms metrics). The Apple menu's layer lands on very different frames: its
 # medians for one commit ranged from 15 to 51 ms.
@@ -4911,7 +4923,7 @@ def git_out(repo: Path, *args: str) -> str | None:
 
 def clean_commit(src: Path) -> str | None:
     """The commit `src` holds, None if it is not an unmodified checkout."""
-    dirs = [d for d in (src, *(src.parent / n for n in SRC_DIRS[1:])) if d.is_dir()]
+    dirs = [d for d in (src, *(src.parent / n for n in SRC_DIRS[1:])) if d.exists()]
     status = git_out(src, "status", "--porcelain", "--", *map(str, dirs))
     return git_out(src, "rev-parse", "HEAD") if status == "" else None
 

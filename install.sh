@@ -88,7 +88,7 @@
 #
 # Environment: MACSHELL_FROM_DIR (install from this folder instead of downloading: the graphical installer sets it),
 #              MACSHELL_REPO (default 0-ss/MacShell), MACSHELL_BRANCH (default main), MACSHELL_CHANNEL, MACSHELL_DEST,
-#              MACLOCK_DEST, GITHUB_TOKEN
+#              MACLOCK_DEST, GITHUB_TOKEN, MACSHELL_QMLCACHEGEN (path of Qt's qmlcachegen; empty = do not precompile)
 
 set -euo pipefail
 
@@ -1736,6 +1736,7 @@ find_component_root() { # find_component_root <source-root> <name> [allow-root-f
 
 # ───────────────────────── get the files ─────────────────────────
 TMP=""
+PRECOMPILE_TMP=""
 # Single EXIT trap: it runs for every way out, including `die` and a failed command inside a function. Under plain
 # `set -e` (no `set -E`) an ERR trap does not fire inside functions, so the rollback must live here instead.
 cleanup() {
@@ -1746,6 +1747,7 @@ cleanup() {
         update_notify "The MacShell update failed and was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
     fi
     [ -n "$TMP" ] && rm -rf "$TMP"
+    [ -n "$PRECOMPILE_TMP" ] && rm -rf "$PRECOMPILE_TMP"
     return "$rc"
 }
 trap cleanup EXIT
@@ -1990,7 +1992,8 @@ sync_files() { # sync_files <source-folder> <dest> <exclude>...
         if [ -d "$dest" ]; then
             # Update a live directory in place (rsync --delay-updates swaps files, not the watched root folder):
             # replacing the root inode made a running Quickshell miss the reload and stay on the old version.
-            if ! rsync -a --delete --delay-updates "${args[@]}" "$stage"/ "$dest"/; then
+            # --ignore-times: "same size, same second" would keep an old mtime, and Qt then rejects the bytecode stamped for it.
+            if ! rsync -a --delete --ignore-times --delay-updates "${args[@]}" "$stage"/ "$dest"/; then
                 rm -rf "$stage" "$dest/.~tmp~"; warn "could not copy $qml_root"; return 1
             fi
             rm -rf "$stage"
@@ -2028,7 +2031,7 @@ sync_shared() { # sync_shared <component-root> <dest-config-dir>
             if ! cp -a "$s"/. "$stage"/; then rm -rf "$stage"; return 1; fi
         fi
         if [ -d "$dest/shared" ] && have rsync; then
-            if ! rsync -a --delete --delay-updates "$stage"/ "$dest/shared"/; then
+            if ! rsync -a --delete --ignore-times --delay-updates "$stage"/ "$dest/shared"/; then
                 rm -rf "$stage" "$dest/shared/.~tmp~"; return 1
             fi
             rm -rf "$stage"
@@ -2038,6 +2041,79 @@ sync_shared() { # sync_shared <component-root> <dest-config-dir>
     else
         warn "shared/ not found next to $(basename "$root"): the config will not load"
     fi
+    return 0
+}
+
+find_qmlcachegen() { # Qt keeps it outside PATH; the Qt 6 folders come first because a bare "qmlcachegen" may be Qt 5's
+    local q
+    if [ -n "${MACSHELL_QMLCACHEGEN+set}" ]; then
+        [ -n "$MACSHELL_QMLCACHEGEN" ] && have "$MACSHELL_QMLCACHEGEN" && printf '%s' "$MACSHELL_QMLCACHEGEN"
+        return
+    fi
+    for q in /usr/lib/qt6/qmlcachegen /usr/lib/qt6/libexec/qmlcachegen /usr/lib64/qt6/libexec/qmlcachegen /usr/libexec/qt6/qmlcachegen qmlcachegen6 qmlcachegen; do
+        if have "$q"; then printf '%s' "$q"; return 0; fi
+    done
+    return 1
+}
+
+# precompile_qml <component-root>: copies the component and its shared/ to $PRECOMPILE_TMP/{$NAME,shared} and puts Qt's
+# bytecode (X.qmlc / X.jsc) next to every X.qml / X.js there, so the first start after an update need not compile
+# them. The source tree is never written to. Returns 1 when there is nothing better to install than the plain source.
+precompile_qml() {
+    local root="$1" tool shared out
+    tool=$(find_qmlcachegen) || { say "  qmlcachegen was not found: installing without precompiled QML (the first start takes a little longer)"; return 1; }
+    have python3 || { say "  python3 was not found: installing without precompiled QML"; return 1; }
+    PRECOMPILE_TMP=$(mktemp -d "${TMPDIR:-/tmp}/macshell-qml.XXXXXX") || { PRECOMPILE_TMP=""; return 1; }
+    sync_files "$root" "$PRECOMPILE_TMP/$NAME" "${EXCLUDES[@]}" || { warn "could not stage the files: installing without precompiled QML"; return 1; }
+    shared="$(cd "$(dirname "$root")" && pwd)/shared"
+    if [ -d "$shared" ]; then
+        { mkdir "$PRECOMPILE_TMP/shared" && cp -a "$shared"/. "$PRECOMPILE_TMP/shared"/; } || { warn "could not stage shared/: installing without precompiled QML"; return 1; }
+    fi
+    out=$(python3 -I - "$tool" "$PRECOMPILE_TMP" <<'PY'
+# Header of a .qmlc/.jsc (Qt 6, QV4::CompiledData::Unit), every number little-endian on every CPU:
+#   0-7 magic "qv4cdata" | 8-11 format version | 12-15 Qt version | 16-23 int64: mtime of the source in ms since 1970
+# Qt ignores the bytecode when 16-23 differs from the source file's mtime, but skips that check when the field is 0, and
+# qmlcachegen always writes 0: unstamped bytecode would keep running after its source was edited.
+import os, shutil, struct, subprocess, sys, time
+from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
+
+tool, root = sys.argv[1], Path(sys.argv[2])
+deadline = time.monotonic() + 60
+for old in [*root.rglob("*.qmlc"), *root.rglob("*.jsc")]:
+    old.unlink()
+# the installer touches the main shell.qml at the very end, which would outdate its bytecode anyway
+files = [f for ext in ("*.qml", "*.js") for f in root.rglob(ext)
+         if f.is_file() and not f.is_symlink() and f.name != "shell.qml"]
+
+def build(src):
+    out = src.with_name(src.name + "c")
+    try:
+        subprocess.run([tool, "--only-bytecode", "-o", str(out), str(src)], check=True, stdin=subprocess.DEVNULL,
+                       stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=max(0.1, deadline - time.monotonic()))
+        data = bytearray(out.read_bytes())
+        if data[:8] != b"qv4cdata" or len(data) < 24 or struct.unpack_from("<q", data, 16)[0] != 0:
+            raise ValueError("unknown bytecode header")
+        # whole seconds survive every way of copying (tar drops the fraction); 0 would switch Qt's check off
+        sec = int(src.stat().st_mtime)
+        if sec <= 0:
+            sec = int(time.time())
+        os.utime(src, (sec, sec))
+        struct.pack_into("<q", data, 16, sec * 1000)
+        out.write_bytes(data)
+        shutil.copymode(src, out)
+        return True
+    except (OSError, ValueError, subprocess.SubprocessError):
+        out.unlink(missing_ok=True)
+        return False
+
+with ThreadPoolExecutor(min(4, os.cpu_count() or 1)) as pool:
+    done = list(pool.map(build, files))
+print(sum(done), len(done))
+PY
+    ) || { warn "precompiling failed: installing without precompiled QML"; return 1; }
+    if [ "${out% *}" = "${out#* }" ]; then ok "${out% *} QML/JS files precompiled"
+    else warn "${out% *} of ${out#* } QML/JS files precompiled; the others are compiled at the first start"; fi
     return 0
 }
 
@@ -2985,9 +3061,11 @@ if [ "$UPDATE_MODE" = 1 ]; then UPDATE_IN_PROGRESS=1; UPDATE_OK=0; fi
 # new files land (BUG-108).
 verify_log_mark
 step "Installing MacShell to $DEST"
+SHELL_SRC="$QML_ROOT"
+if precompile_qml "$QML_ROOT"; then SHELL_SRC="$PRECOMPILE_TMP/$NAME"; fi
 backup_current "$DEST" "$NAME"
-sync_files "$QML_ROOT" "$DEST" "${EXCLUDES[@]}"
-sync_shared "$QML_ROOT" "$DEST" || warn "could not install shared/ for MacShell"
+sync_files "$SHELL_SRC" "$DEST" "${EXCLUDES[@]}"
+sync_shared "$SHELL_SRC" "$DEST" || warn "could not install shared/ for MacShell"
 ok "MacShell files copied"
 if [ -n "$LOCK_ROOT" ]; then
     step "Installing MacLock to $LOCK_DEST"
