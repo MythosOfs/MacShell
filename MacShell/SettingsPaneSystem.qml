@@ -5,6 +5,7 @@ import QtQuick.Controls
 import QtQuick.Effects
 import Quickshell
 import Quickshell.Io
+import "shared/Contrast.js" as Contrast
 import "shared/I18n.js" as I18n
 import "SearchCore.js" as SearchCore
 import "SystemSettingsPanes.js" as SysPanes
@@ -16,17 +17,13 @@ Loader {
     readonly property var root: ctx ? ctx.dock : null
     readonly property var pal: ctx ? ctx.settingsPal : null
     sourceComponent: ({ storage: paneStorage, sysupdate: paneSysUpdate, datetime: paneDateTime, loginitems: paneLoginItems, sharing: paneSharing, accessibility: paneAccessibility, privacy: panePrivacy, printers: panePrinters, apps: paneApps, about: paneAbout })[paneId]
-    function _lin(v) { return v <= 0.03928 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4); }
-    function _lum(c) { return 0.2126 * _lin(c.r) + 0.7152 * _lin(c.g) + 0.0722 * _lin(c.b); }
-    function _ratio(a, b) { var la = _lum(a), lb = _lum(b); return (Math.max(la, lb) + 0.05) / (Math.min(la, lb) + 0.05); }
-    function contrastOn(c) { return _lum(c) > 0.35 ? "#000000" : "#FFFFFF"; }
     function accentOnCard(c, bg) {
-        if (_ratio(c, bg) >= 4.5) return c;
+        if (Contrast.ratio(c, bg) >= 4.5) return c;
         for (var f = 2; f <= 5; f += 0.5) {
             var d = Qt.darker(c, f);
-            if (_ratio(d, bg) >= 4.5) return d;
+            if (Contrast.ratio(d, bg) >= 4.5) return d;
         }
-        return _lum(bg) > 0.35 ? "#000000" : "#FFFFFF";
+        return Contrast.textFor(bg);
     }
 
     // ── Applications ──
@@ -1378,7 +1375,7 @@ Loader {
                         color: careMa.pressed ? Qt.darker(pal.accent, 1.15) : pal.accent
                         scale: careMa.pressed ? 0.96 : 1
                         Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutQuint } }
-                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Add AppleCare+"); color: contrastOn(pal.accent); font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                        Text { anchors.centerIn: parent; textFormat: Text.PlainText; text: I18n.tr("Add AppleCare+"); color: Contrast.textFor(pal.accent); font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
                         MouseArea { id: careMa; anchors.fill: parent; cursorShape: Qt.PointingHandCursor }
                     }
                 }

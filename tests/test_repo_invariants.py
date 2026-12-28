@@ -7402,6 +7402,61 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(res.returncode, 0, res.stderr)
         self.assertEqual(res.stdout.strip(), "", f"unexpected stdlib imports pulled in by which(): {res.stdout.strip()}")
 
+    def test_shared_module_manifest_and_contrast_single_source(self):
+        """Every tracked file in shared/ must be registered in scripts/sync-shared.sh (including stale-import checks),
+        and luminance/contrast helpers must live canonically in shared/Contrast.js without QML/JS copies.
+        """
+        sync_sh = _read_repo_text(ROOT / "scripts" / "sync-shared.sh")
+        m_files = re.search(r"shared_files=\((.*?)\)", sync_sh, re.S)
+        self.assertIsNotNone(m_files, "scripts/sync-shared.sh must declare shared_files=(...)")
+        listed = set(m_files.group(1).split())
+        tracked = {
+            rel[len("shared/"):]
+            for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "shared")
+            if rel.startswith("shared/")
+        }
+        self.assertEqual(
+            sorted(tracked - listed),
+            [],
+            f"files in shared/ missing from scripts/sync-shared.sh shared_files: {sorted(tracked - listed)}",
+        )
+        self.assertEqual(
+            sorted(listed - tracked),
+            [],
+            f"entries in scripts/sync-shared.sh shared_files missing on disk: {sorted(listed - tracked)}",
+        )
+
+        # Every top-level shared/*.js module must be covered by sync-shared.sh's stale local-import check.
+        m_stale = re.search(r'import "\(([^"]+)\)\\\.js"', sync_sh)
+        self.assertIsNotNone(m_stale, "scripts/sync-shared.sh must check stale local imports of shared/*.js")
+        stale_covered = set(m_stale.group(1).split("|"))
+        top_shared_js = {f[:-3] for f in tracked if f.endswith(".js") and "/" not in f}
+        self.assertEqual(
+            sorted(top_shared_js - stale_covered),
+            [],
+            f"shared/*.js modules missing from sync-shared.sh stale-import check: {sorted(top_shared_js - stale_covered)}",
+        )
+
+        # Canonical shared/Contrast.js must exist and no other QML/JS file may duplicate luminance/contrast helpers.
+        contrast_js = ROOT / "shared" / "Contrast.js"
+        self.assertTrue(contrast_js.is_file(), "canonical shared/Contrast.js must exist")
+        dup_re = re.compile(r"\bfunction\s+(?:_lin|_lum|_ratio|contrastOn|accentText)\s*\(")
+        lum_formula_re = re.compile(r"0\.2126\s*\*\s*\w+\([^)]*\.r\)\s*\+\s*0\.7152\s*\*\s*\w+\([^)]*\.g\)")
+        offenders: list[str] = []
+        for rel in git_paths(
+            "ls-files", "-z", "--cached", "--others", "--exclude-standard",
+            "--", "MacShell", "MacLock", "MacInstaller", "shared",
+        ):
+            if not rel.endswith((".qml", ".js")) or rel == "shared/Contrast.js":
+                continue
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            for no, line in enumerate(_read_repo_text(path).splitlines(), 1):
+                if dup_re.search(line) or lum_formula_re.search(line):
+                    offenders.append(f"{rel}:{no}: duplicated contrast/luminance helper (use shared/Contrast.js): {line.strip()}")
+        self.assertEqual(offenders, [], "\n".join(offenders))
+
 
 if __name__ == "__main__":
     unittest.main()

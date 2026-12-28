@@ -34,6 +34,7 @@ shared_files=(
     Fonts.js
     FileUrl.js
     BatchSplit.js
+    Contrast.js
     LiquidGlass.js
     liquidglass.frag
     liquidglass.frag.qsb
@@ -124,9 +125,9 @@ for c in "${configs[@]}"; do
 done
 
 # 4. No config may import a shared JS module by a local path that no longer exists.
-if grep -rn --include='*.qml' -E 'import "(I18n|Fonts|FileUrl|LiquidGlass)\.js"' "${configs[@]}" >/dev/null 2>&1; then
-    grep -rn --include='*.qml' -E 'import "(I18n|Fonts|FileUrl|LiquidGlass)\.js"' "${configs[@]}" >&2
-    echo "stale import: shared JS must be imported as \"shared/I18n.js\" / \"shared/Fonts.js\" / \"shared/FileUrl.js\" / \"shared/LiquidGlass.js\"" >&2
+if grep -rn --include='*.qml' -E 'import "(BatchSplit|Contrast|FileUrl|Fonts|I18n|LiquidGlass)\.js"' "${configs[@]}" >/dev/null 2>&1; then
+    grep -rn --include='*.qml' -E 'import "(BatchSplit|Contrast|FileUrl|Fonts|I18n|LiquidGlass)\.js"' "${configs[@]}" >&2
+    echo "stale import: shared JS must be imported as \"shared/<Name>.js\"" >&2
     fail=1
 fi
 

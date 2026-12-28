@@ -54,31 +54,25 @@ const read = (name) => readFileSync(new URL(`../MacShell/${name}`, import.meta.u
 
 // Light accents need dark foreground; one shared helper avoids diverging copies.
 {
-    const contrast = readFileSync(new URL("../shared/Contrast.js", import.meta.url), "utf8");
-    const m = contrast.match(/function textFor\(c\) \{([\s\S]*?)\n\}/);
-    assert.ok(m, "Contrast.textFor helper missing");
-    const textFor = new Function("c", m[1]);
+    const contrast = readFileSync(new URL("../shared/Contrast.js", import.meta.url), "utf8")
+        .replace(/^\s*\.pragma\s+library\s*/m, "");
+    const { textFor, luminance, ratio } = new Function(`${contrast}\nreturn { textFor, luminance, ratio };`)();
     const focus = read("SettingsPaneFocusNotif.qml");
     const displays = read("SettingsPaneDisplays.qml");
-    for (const [name, src] of [["Focus", focus], ["Displays", displays]]) {
+    const system = read("SettingsPaneSystem.qml");
+    for (const [name, src] of [["Focus", focus], ["Displays", displays], ["System", system]]) {
         assert.match(src, /import "shared\/Contrast\.js" as Contrast/, `${name} must import shared Contrast helper`);
-        assert.doesNotMatch(src, /function accentText\(/, `${name} must not duplicate the accent contrast helper`);
+        assert.doesNotMatch(src, /function (?:accentText|contrastOn|_lin|_lum|_ratio)\(/, `${name} must not duplicate contrast helpers`);
     }
     assert.match(focus, /color: fDayBtn\.picked \? Contrast\.textFor\(pal\.accent\) : pal\.text2/);
     assert.match(displays, /color: chip\.active \? Contrast\.textFor\(root\.accent\) : pal\.text/);
     assert.match(displays, /color: Contrast\.textFor\(root\.accent\); font\.family: pal\.fam; font\.pixelSize: 9/);
+    assert.match(system, /color: Contrast\.textFor\(pal\.accent\);/);
     assert.doesNotMatch(focus, /fDayBtn\.picked \? "white"/);
     assert.doesNotMatch(displays, /chip\.active \? "white"/);
 
     const hex = (h) => ({ r: parseInt(h.slice(1, 3), 16) / 255, g: parseInt(h.slice(3, 5), 16) / 255, b: parseInt(h.slice(5, 7), 16) / 255 });
-    const lum = (c) => {
-        const lin = (v) => (v <= 0.03928 ? v / 12.92 : ((v + 0.055) / 1.055) ** 2.4);
-        return 0.2126 * lin(c.r) + 0.7152 * lin(c.g) + 0.0722 * lin(c.b);
-    };
-    const ratio = (a, b) => {
-        const [hi, lo] = [lum(a), lum(b)].sort((x, y) => y - x);
-        return (hi + 0.05) / (lo + 0.05);
-    };
+    assert.ok(luminance(hex("#ffffff")) > 0.99 && luminance(hex("#000000")) === 0);
     const accents = [["blue", "#0a84ff"], ["purple", "#bf5af2"], ["pink", "#ff375f"], ["red", "#ff453a"],
                      ["orange", "#ff9f0a"], ["yellow", "#ffd60a"], ["green", "#30d158"], ["graphite", "#8e8e93"]];
     for (const [name, color] of accents) {
