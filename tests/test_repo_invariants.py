@@ -6946,6 +6946,7 @@ class RepoInvariantsTest(unittest.TestCase):
             r"^#\s*shellcheck\s+disable=SC\d{4}(?:\s*,\s*SC\d{4})*\s+#\s*\S"
         )
         sc3_re = re.compile(r"#\s*shellcheck\s+disable=[^\n]*\bSC3\d{3}\b")
+        sc2012_re = re.compile(r"#\s*shellcheck\s+disable=[^\n]*\bSC2012\b")
         shell_shebang_re = re.compile(rb"^#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba)?sh\b")
 
         offenders: list[str] = []
@@ -6988,6 +6989,10 @@ class RepoInvariantsTest(unittest.TestCase):
                 if is_posix_sh and sc3_re.search(line):
                     offenders.append(
                         f"{rel}:{no}: #!/bin/sh script suppresses POSIX bashism warning (use POSIX sh instead): {stripped}"
+                    )
+                if sc2012_re.search(line):
+                    offenders.append(
+                        f"{rel}:{no}: SC2012 suppression (use find/stat/globs instead of parsing ls): {stripped}"
                     )
                 if sc_disable_re.search(stripped):
                     if not seen_code:

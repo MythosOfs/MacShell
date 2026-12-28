@@ -35,6 +35,5 @@ case $opaque in
     [Tt]rue) sync "$t"; mv -f "$t" "$b.jpg" ;;
     *) : >"$b.none" ;;
 esac
-# shellcheck disable=SC2012  # only our own names in there
 # the 24 used last stay
-ls -t "$dir" | tail -n +25 | while IFS= read -r old; do rm -f "$dir/$old"; done
+find "$dir" -maxdepth 1 -mindepth 1 -printf '%T@ %f\n' | sort -rn | tail -n +25 | while IFS=' ' read -r _ old; do rm -f -- "$dir/$old"; done
