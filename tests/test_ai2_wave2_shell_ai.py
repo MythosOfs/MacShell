@@ -21,7 +21,7 @@ import unittest
 import unittest.mock
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
-from strict_timing import STRICT_TIMING
+from strict_timing import STRICT_TIMING, TIME_FACTOR
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -413,7 +413,7 @@ class VisionStreamingAndResizeTests(unittest.TestCase):
             png = pathlib.Path(td) / "big.png"
             subprocess.run(
                 ["magick", "-size", "2560x1440", "plasma:fractal", str(png)],
-                check=True, capture_output=True, timeout=15,
+                check=True, capture_output=True, timeout=15 * TIME_FACTOR,
             )
             raw = png.read_bytes()
         resized, mime = core.resize_image_jpeg(raw)
@@ -421,7 +421,7 @@ class VisionStreamingAndResizeTests(unittest.TestCase):
         self.assertTrue(resized.startswith(b"\xff\xd8\xff"))
         self.assertLess(len(resized), len(raw))
         ident = subprocess.run(["magick", "identify", "-format", "%w %h", "jpeg:-"],
-                               input=resized, capture_output=True, check=True, timeout=10)
+                               input=resized, capture_output=True, check=True, timeout=10 * TIME_FACTOR)
         w, h = [int(x) for x in ident.stdout.decode("ascii").split()]
         self.assertLessEqual(max(w, h), 1440)
         b64 = base64.b64encode(resized).decode("ascii")

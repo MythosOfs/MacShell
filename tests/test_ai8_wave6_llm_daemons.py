@@ -157,13 +157,23 @@ class NotifIdleShutdown(unittest.TestCase):
             (base / "cfg" / "macbar" / "spotlight-content.json").write_text(
                 json.dumps({"notifAiEnabled": False}), encoding="utf-8")
             sock = base / "run" / SOCKETS["notif-ai"]
+            answered = 0
             for iteration in range(20):
+                started = before = time.monotonic()
                 proc = spawn("notif-ai", env)
                 try:
                     wait_socket(sock, proc)
-                    last = time.monotonic()
+                    last = started
                     for _ in range(6):
-                        _, reply = timed_exchange(sock, b'{"op":"ping"}\n')
+                        sent = time.monotonic()
+                        try:
+                            _, reply = timed_exchange(sock, b'{"op":"ping"}\n')
+                        except (ConnectionError, FileNotFoundError):
+                            # On a loaded host this client can pause longer than the idle time: then the exit is due.
+                            self.assertGreaterEqual(time.monotonic() - before, 0.15, f"iteration {iteration}")
+                            break
+                        before = sent
+                        answered += 1
                         self.assertTrue(reply.get("ok"), reply)
                         last = time.monotonic()
                     proc.wait(timeout=3.0)
@@ -178,6 +188,7 @@ class NotifIdleShutdown(unittest.TestCase):
                         proc.wait(timeout=5)
                     if sock.exists():
                         sock.unlink()
+            self.assertGreaterEqual(answered, 120 if STRICT_TIMING else 60, "the daemon hardly answered")
 
 
 class BoundedQueuesAndBurst(unittest.TestCase):

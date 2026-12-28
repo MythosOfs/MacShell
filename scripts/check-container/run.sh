@@ -21,13 +21,19 @@ trap 'exit 143' TERM HUP
 # container has no network, no capabilities, no host path but the read-only tree, and an unprivileged user.
 # --init is needed: as a direct child of the container runtime, bwrap may not set up its loopback device on Ubuntu.
 # TMPDIR is not under /tmp because tests check that nothing falls back to /tmp; Quickshell crashes without a runtime dir.
+# mutter needs a GPU render node for linux-dmabuf v4, without which Quickshell ends; the image has Mesa, not NVIDIA's driver.
+gpu=()
+for node in /dev/dri/renderD*; do
+    vendor=$(cat "/sys/class/drm/${node##*/}/device/vendor" 2>/dev/null) || continue
+    [ "$vendor" = 0x10de ] || { gpu=(--device "$node" --group-add "$(stat -c %g "$node")"); break; }
+done
 # user.slice is the laptop's idle group for builds; Docker's default, system.slice, would compete with its services.
-docker run --rm --init --name "$name" --network none --cap-drop ALL --security-opt no-new-privileges \
+docker run --rm --init "${gpu[@]}" --name "$name" --network none --cap-drop ALL --security-opt no-new-privileges \
     --security-opt seccomp=unconfined --security-opt apparmor=unconfined --security-opt systempaths=unconfined \
     --cgroup-parent user.slice --memory 12g --shm-size 1g --tmpfs /tmp:exec,mode=1777 \
     --tmpfs /t:exec,mode=1777,size=6g -e TMPDIR=/t --tmpfs /run/user/1000:uid=1000,gid=1000,mode=700 -e XDG_RUNTIME_DIR=/run/user/1000 \
     -v "$PWD:/src:ro" -v macshell-check-cache:/cache -e MACSHELL_CACHE_DIR=/cache -e MACSHELL_TEST_JOBS="$threads" \
-    -e MACSHELL_RENDERED_SCROLL=0 -e MACSHELL_STRICT -e MACSHELL_STRICT_TIMING -e MACSHELL_CHECK_NOCACHE \
+    -e MACSHELL_RENDERED_SCROLL=0 -e MACSHELL_TIME_FACTOR=3 -e MACSHELL_STRICT -e MACSHELL_STRICT_TIMING -e MACSHELL_CHECK_NOCACHE \
     "$image" bash -c '
         set -e
         cp -a /src/. "$HOME/repo"

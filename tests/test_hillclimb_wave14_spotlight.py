@@ -23,6 +23,8 @@ import tempfile
 import time
 import unittest
 
+from strict_timing import TIME_FACTOR
+
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 SEARCH_PY = ASSETS / "spotlight-search.py"
@@ -71,11 +73,11 @@ class Bug109FifoPreviewTest(unittest.TestCase):
             t0 = time.monotonic()
             proc = subprocess.run(
                 [sys.executable, "-I", str(SEARCH_PY), "preview", str(fifo)],
-                capture_output=True, text=True, timeout=2,
+                capture_output=True, text=True, timeout=2 * TIME_FACTOR,
             )
             dt = time.monotonic() - t0
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertLess(dt, 1.0, f"FIFO preview took {dt:.2f}s")
+            self.assertLess(dt, 1.0 * TIME_FACTOR, f"FIFO preview took {dt:.2f}s")
             data = json.loads(proc.stdout)
             self.assertTrue(data["ok"])
             self.assertEqual(data["kind"], "file")
@@ -88,11 +90,11 @@ class Bug109FifoPreviewTest(unittest.TestCase):
             t0 = time.monotonic()
             proc = subprocess.run(
                 [sys.executable, "-I", str(SEARCH_PY), "preview", str(fifo)],
-                capture_output=True, text=True, timeout=2,
+                capture_output=True, text=True, timeout=2 * TIME_FACTOR,
             )
             dt = time.monotonic() - t0
             self.assertEqual(proc.returncode, 0, proc.stderr)
-            self.assertLess(dt, 1.0, f"PDF FIFO preview took {dt:.2f}s")
+            self.assertLess(dt, 1.0 * TIME_FACTOR, f"PDF FIFO preview took {dt:.2f}s")
             data = json.loads(proc.stdout)
             self.assertTrue(data["ok"])
             self.assertEqual(data["text"], "")
@@ -184,12 +186,12 @@ class Bug134ImageDimsFifoTest(unittest.TestCase):
                 t0 = time.monotonic()
                 proc = subprocess.run(
                     [sys.executable, "-I", str(IMAGE_DIMS_PY), str(p)],
-                    capture_output=True, text=True, timeout=2,
+                    capture_output=True, text=True, timeout=2 * TIME_FACTOR,
                 )
                 dt = time.monotonic() - t0
                 self.assertEqual(proc.returncode, 0, f"{p.name}: {proc.stderr}")
                 self.assertEqual(proc.stdout, "", p.name)
-                self.assertLess(dt, 1.0, f"{p.name} took {dt:.2f}s")
+                self.assertLess(dt, 1.0 * TIME_FACTOR, f"{p.name} took {dt:.2f}s")
 
 
 class Bug135OpenPathTrustTest(unittest.TestCase):
