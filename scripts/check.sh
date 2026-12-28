@@ -1929,8 +1929,24 @@ fi
 
 }
 
-# Shell scripts, split by shebang.
-sh_files="install.sh MacShell/macshell-update MacShell/assets/*.sh MacGreeter/*.sh MacGreeter/macshell-greeter* MacLock/*.sh hypr-macshell/scripts/*.sh scripts/build-deptrace.sh scripts/check.sh scripts/sync-shared.sh scripts/gate.sh scripts/gate/*.sh contrib/quickshell-capture-fix/manage contrib/hypr-terminal-glass/macshell-glass-plugin contrib/helium-tab-mixer/install-native-host.sh tests/e2e/*.sh"
+# Shell scripts, split by shebang: dynamically discover all *.sh plus extensionless shell scripts.
+sh_extra=(
+    MacShell/macshell-update
+    MacGreeter/macshell-greeter
+    MacGreeter/macshell-greeter-apply
+    MacGreeter/macshell-greeter-sync
+    contrib/quickshell-capture-fix/manage
+    contrib/hypr-terminal-glass/macshell-glass-plugin
+)
+if git ls-files -z --cached --others --exclude-standard -- '*.sh' > "$work/sh_list"; then
+    mapfile -d '' -t _sh_all < "$work/sh_list"
+    _sh_all+=("${sh_extra[@]}")
+    sh_files="${_sh_all[*]}"
+else
+    echo "FAILED: git ls-files '*.sh'"
+    fail=1
+    sh_files=""
+fi
 
 bg_syntax() {
     if git ls-files -z --cached --others --exclude-standard > "$list_file"; then

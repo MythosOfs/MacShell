@@ -7457,6 +7457,47 @@ class RepoInvariantsTest(unittest.TestCase):
                     offenders.append(f"{rel}:{no}: duplicated contrast/luminance helper (use shared/Contrast.js): {line.strip()}")
         self.assertEqual(offenders, [], "\n".join(offenders))
 
+    def test_check_sh_covers_all_shell_scripts(self):
+        """scripts/check.sh must discover *.sh dynamically via git ls-files and cover every tracked shell script."""
+        check_src = _read_repo_text(ROOT / "scripts" / "check.sh")
+        self.assertTrue(
+            re.search(r"git ls-files[^\n]*'\*\.sh'", check_src),
+            "scripts/check.sh must discover *.sh dynamically via git ls-files '*.sh'",
+        )
+
+        # Extract the sh_files definition block between `# Shell scripts,` and `bg_syntax()`
+        start = check_src.index("# Shell scripts,")
+        end = check_src.index("\nbg_syntax()", start)
+        block = check_src[start:end]
+
+        with tempfile.TemporaryDirectory(prefix="inv-shfiles-") as td:
+            res = subprocess.run(
+                [
+                    "bash",
+                    "-c",
+                    f'work={shlex.quote(td)}; fail=0\n{block}\n'
+                    'set -f\nfor f in $sh_files; do printf "%s\\0" "$f"; done',
+                ],
+                cwd=str(ROOT),
+                capture_output=True,
+                timeout=15,
+                check=False,
+            )
+            self.assertEqual(res.returncode, 0, res.stderr.decode("utf-8", "replace"))
+            covered = {p for p in res.stdout.decode("utf-8").split("\0") if p}
+
+        shell_shebang_re = re.compile(rb"^#!\s*/(?:usr/)?bin/(?:env\s+)?(?:ba)?sh\b")
+        expected: set[str] = set()
+        for rel in git_paths("ls-files", "-z"):
+            path = ROOT / rel
+            if path.is_symlink() or not path.is_file():
+                continue
+            if rel.endswith(".sh") or shell_shebang_re.match(_read_repo_bytes(path)[:80]):
+                expected.add(rel)
+
+        missing = sorted(expected - covered)
+        self.assertEqual(missing, [], f"shell scripts missed by scripts/check.sh sh_files: {missing}")
+
 
 if __name__ == "__main__":
     unittest.main()
