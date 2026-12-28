@@ -988,11 +988,70 @@ static int build_mirror_list(const char *existing, bool include_parent,
     return 0;
 }
 
+/* The shim's own path does not exist here (bwrap child after pivot_root): ld.so would complain on the stderr of every
+ * program in the sandbox. Return envp without this library; other preloads stay. */
+static char *const *drop_self_preload(char *const envp[], struct env_alloc *ea) {
+    const char *cur_ld = NULL;
+    size_t count = 0;
+    for (; envp && envp[count] != NULL; count++) {
+        if (strncmp(envp[count], "LD_PRELOAD=", 11) == 0) {
+            cur_ld = envp[count] + 11;
+        }
+    }
+    if (!preload_contains_self(cur_ld)) {
+        return envp;
+    }
+    char **out = (char **)malloc((count + 1) * sizeof(char *));
+    char *ld = (char *)malloc(11 + strlen(cur_ld) + 1);
+    if (!out || !ld) {
+        free(out);
+        free(ld);
+        return envp;
+    }
+    size_t out_n = 0;
+    for (size_t i = 0; i < count; i++) {
+        if (strncmp(envp[i], "LD_PRELOAD=", 11) != 0) {
+            out[out_n++] = envp[i];
+        }
+    }
+    memcpy(ld, "LD_PRELOAD=", 11);
+    size_t n = 11;
+    for (const char *p = cur_ld; *(p += strspn(p, ": \t")) != '\0'; ) {
+        size_t len = strcspn(p, ": \t");
+        if (len != g_self_lib_len || memcmp(p, g_self_lib, len) != 0) {
+            if (n > 11) {
+                ld[n++] = ':';
+            }
+            memcpy(ld + n, p, len);
+            n += len;
+        }
+        p += len;
+    }
+    ld[n] = '\0';
+    if (n > 11) {
+        out[out_n++] = ld;
+    }
+    out[out_n] = NULL;
+    ea->ld_str = ld;
+    ea->envp = out;
+    return out;
+}
+
 static char *const *prepare_envp(char *const envp[], struct env_alloc *ea, bool exec_ctx) {
     ea->envp = NULL;
     ea->ld_str = NULL;
     ea->dir_str = NULL;
     ea->mirror_str = NULL;
+    if (g_self_lib_len > 0) {
+        int saved = errno;
+        bool hidden = syscall(SYS_faccessat, AT_FDCWD, g_self_lib, R_OK, 0) != 0;
+        errno = saved;
+        if (hidden) {
+            /* Untraced from here on; reaches the log only if the trace dir is still visible. */
+            log_record_ctx('E', "shim-hidden", exec_ctx, true);
+            return drop_self_preload(envp, ea);
+        }
+    }
     if (!g_enabled || g_trace_dir_len == 0 || g_self_lib_len == 0) {
         return envp;
     }

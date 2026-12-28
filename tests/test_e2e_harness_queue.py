@@ -127,6 +127,7 @@ class ReExec(unittest.TestCase):
         self.assertIn("queued: --kind test --cpu-slots 4 -- bash scripts/check.sh --strict", self.run_with_stub(sh))
         head = (ROOT / "scripts" / "check.sh").read_text().split("# No check may reach", 1)[0]
         with tempfile.TemporaryDirectory() as repo:
+            subprocess.run(["git", "init", "-q", repo], check=True)
             (Path(repo) / "scripts").mkdir()
             script = Path(repo) / "scripts" / "check.sh"
             script.write_text(head + "echo ran\n")

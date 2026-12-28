@@ -16,6 +16,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 import unittest
 from contextlib import redirect_stdout
 
@@ -107,6 +108,60 @@ def _run_isolated_method(test, method_name: str) -> subprocess.CompletedProcess:
         text=True,
         timeout=60 if STRICT_TIMING else 180,
     )
+
+
+class PreflightTest(unittest.TestCase):
+    """check.sh stops at once where it cannot pass, e.g. in a laptop-run mirror (Item 1690)."""
+
+    TOOLS = ("git", "python3", "node", "bwrap", "dbus-daemon", "quickshell")
+
+    def run_check(self, *, git_repo=True, without=(), prefix=()):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo, tools = Path(tmp) / "repo", Path(tmp) / "bin"
+            (repo / "scripts").mkdir(parents=True)
+            shutil.copy(ROOT / "scripts" / "check.sh", repo / "scripts")
+            tools.mkdir()
+            for name in ("bash", "dirname", "uname", "git"):
+                (tools / name).symlink_to(shutil.which(name))
+            for name in self.TOOLS:
+                if name != "git":
+                    (tools / name).symlink_to("/bin/true")
+            # the first thing after the preflight: proves that it let the run through
+            (tools / "worker-job").write_text("#!/bin/sh\necho passed preflight\n", encoding="utf-8")
+            (tools / "worker-job").chmod(0o755)
+            if git_repo:
+                subprocess.run(["git", "init", "-q", str(repo)], check=True)
+            for name in without:
+                (tools / name).unlink()
+            env = {"PATH": str(tools), "HOME": tmp, "GIT_CEILING_DIRECTORIES": tmp}
+            start = time.monotonic()
+            r = subprocess.run([*prefix, shutil.which("bash"), str(repo / "scripts/check.sh")], env=env,
+                               capture_output=True, text=True, timeout=30)
+            return r, time.monotonic() - start
+
+    def assert_stops(self, missing, **kw):
+        r, took = self.run_check(**kw)
+        self.assertEqual((r.returncode, r.stdout), (3, ""), r.stderr)
+        self.assertEqual(re.findall(r"^  - (.*)$", r.stderr, re.M), missing)
+        self.assertIn("worker-job --local --kind test", r.stderr)
+        if STRICT_TIMING:
+            self.assertLess(took, 1.0)
+
+    def test_complete_checkout_passes(self):
+        r, _ = self.run_check()
+        self.assertEqual((r.returncode, r.stdout, r.stderr), (0, "passed preflight\n", ""))
+
+    def test_mirror_without_git_stops(self):
+        self.assert_stops(["git repository (.git)"], git_repo=False)
+
+    def test_each_missing_tool_is_named(self):
+        for tool in self.TOOLS:
+            with self.subTest(tool):
+                self.assert_stops([tool], without=[tool])
+
+    def test_missing_qt_tools_are_named(self):
+        # both are also looked up by absolute path, so that directory has to go
+        self.assert_stops(["qsb", "qml6"], prefix=[shutil.which("bwrap"), "--dev-bind", "/", "/", "--tmpfs", "/usr/lib/qt6/bin"])
 
 
 class CheckGateWiringTest(unittest.TestCase):

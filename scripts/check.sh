@@ -22,6 +22,27 @@ done
 [ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
 # A pass cached from a functional run never measured the budgets.
 [ "${MACSHELL_STRICT_TIMING:-0}" = 1 ] && export MACSHELL_CHECK_NOCACHE=1
+# Without these the suite cannot pass: it would run for minutes and report dozens of false failures. Typical case is a
+# laptop-run / worker-job --portable mirror, which has no .git. Tools with a plain skip (luac, shellcheck) are not listed.
+missing=()
+for tool in git python3 node bwrap dbus-daemon quickshell; do
+    command -v "$tool" >/dev/null 2>&1 || missing+=("$tool")
+done
+[ -x /usr/lib/qt6/bin/qsb ] || command -v qsb >/dev/null 2>&1 || missing+=(qsb)
+[ -x /usr/lib/qt6/bin/qml ] || command -v qml6 >/dev/null 2>&1 || command -v qml >/dev/null 2>&1 || missing+=(qml6)
+# A non-empty prefix means some repo further up, not this one.
+if command -v git >/dev/null 2>&1 && ! { prefix=$(git rev-parse --show-prefix 2>/dev/null) && [ -z "$prefix" ]; }; then
+    missing+=("git repository (.git)")
+fi
+if [ "${#missing[@]}" -gt 0 ]; then
+    {
+        echo "check.sh: cannot run here ($(uname -n)), missing:"
+        printf '  - %s\n' "${missing[@]}"
+        echo "Run it in a git checkout on the PC, not via laptop-run or worker-job --portable:"
+        echo "  worker-job --local --kind test --run-timeout 900 bash scripts/check.sh"
+    } >&2
+    exit 3
+fi
 # Queue in worker-job (the one queue for heavy work on this host) unless a job of it already holds us: its ticket file
 # exists exactly as long as that job. MACSHELL_NO_WORKER_JOB=1 is for isolated tests and sub-calls.
 if [ "${MACSHELL_NO_WORKER_JOB:-0}" != 1 ] && [ ! -e "${WORKER_JOB_TICKET:-}" ] && command -v worker-job >/dev/null 2>&1; then

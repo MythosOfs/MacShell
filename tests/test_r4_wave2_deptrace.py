@@ -309,6 +309,38 @@ class DeptraceRuntimeTests(unittest.TestCase):
             outer_logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in outer_dt.glob("*.log"))
             self.assertIn("E nested-deptrace", outer_logs)
 
+    def test_sandbox_that_hides_the_shim_gets_no_loader_errors(self) -> None:
+        box = ["bwrap", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc", "--die-with-parent"]
+        # under check.sh an outer shim sits in this process too and adds itself while it is visible
+        outer = [p for p in re.split(r"[: ]+", os.environ.get("LD_PRELOAD", "")) if "libdeptrace-" in p]
+        hide = [a for d in {self._td.name, *map(os.path.dirname, outer)} for a in ("--tmpfs", d)]
+        # two execs deep: bwrap -> sh -> env
+        show = ["sh", "-c", "env | grep ^LD_PRELOAD= ; true"]
+        other = "/usr/lib/libdl.so.2"
+        with tempfile.TemporaryDirectory(prefix="macshell-w2-box-") as td:
+            box += ["--bind", td, td]      # only this trace dir is writable, an outer trace stays as it is
+            for traced in (False, True):
+                env = _clean_env(self.cache_dir)
+                if traced:
+                    env["MACSHELL_DEPTRACE_DIR"] = td
+
+                def run(preload: str, *opts: str) -> str:
+                    r = subprocess.run([*box, *opts, *show], env={**env, "LD_PRELOAD": preload},
+                                       capture_output=True, text=True, timeout=30)
+                    self.assertEqual((r.returncode, r.stderr), (0, ""), f"traced={traced} {preload}")
+                    return r.stdout
+
+                with self.subTest(traced=traced):
+                    self.assertEqual(run(self.so, *hide), "")
+                    if os.path.exists(other):
+                        for mixed in (f"{other}:{self.so}", f"{self.so} {other}"):
+                            self.assertEqual(run(mixed, *hide), f"LD_PRELOAD={other}\n")
+                    # a sandbox that still shows the shim keeps it
+                    self.assertIn(self.so, run(self.so))
+            logs = "".join(p.read_text(encoding="utf-8", errors="replace") for p in Path(td).glob("*.log"))
+            self.assertRegex(logs, r"(?m)^X .*/env$", "the sandbox that shows the shim must stay traced")
+            self.assertIn("E shim-hidden", logs, "an untraced sandbox must mark the trace incomplete")
+
     def test_vfork_clone_small_stack_no_tls_or_fd_leak(self) -> None:
         true_bin = shutil.which("true")
         if not true_bin:
