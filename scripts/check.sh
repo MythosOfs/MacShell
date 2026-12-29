@@ -2,6 +2,9 @@
 # Read-only verification gate for MacShell. Run from anywhere: bash scripts/check.sh [--strict]
 # MACSHELL_STRICT_TIMING=1 also enforces the latency budgets; they need a quiet host.
 # --strict (or MACSHELL_STRICT=1) turns "tool not installed" skips into failures, for CI.
+# Tests of changed files run first (against the merge base with main; on a clean main against HEAD~1), another base:
+# MACSHELL_CHANGED_BASE=<ref>, off: MACSHELL_CHANGED_BASE=none. The first failure that is red again on its own ends the
+# run; MACSHELL_FAILFAST=0 runs everything and shows all failures.
 cd "$(dirname "$0")/.." || exit 1
 fail=0
 strict=0
@@ -57,6 +60,9 @@ fi
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
 # Inherited pathspec modes make the gate's '*.qml'-style git ls-files calls match nothing and pass silently.
 unset GIT_GLOB_PATHSPECS GIT_NOGLOB_PATHSPECS GIT_LITERAL_PATHSPECS GIT_ICASE_PATHSPECS
+# Not exported: every MACSHELL_* variable is part of the result cache key.
+failfast=${MACSHELL_FAILFAST:-1} changed_base=${MACSHELL_CHANGED_BASE:-}
+unset MACSHELL_FAILFAST MACSHELL_CHANGED_BASE
 export MACSHELL_GATE=1
 export PYTHONDONTWRITEBYTECODE=1
 cache_base="${MACSHELL_CACHE_DIR:-${XDG_CACHE_HOME:-$HOME/.cache}/macshell-check}"
@@ -86,6 +92,7 @@ require_tool() {
     fi
 }
 work=$(mktemp -d)
+export CHECK_RUN_DIR=$work # marks every process of this run for stop_tree
 list_file=$work/list
 smoke_dir=$work/smoke
 mkdir "$smoke_dir"
@@ -94,6 +101,50 @@ never_pids=()
 low_pids=()
 bg_pids=()
 cleaned=0
+# End every process of this run, also those in sessions of their own or orphaned by a test that was killed: descendants
+# of this shell, processes with our CHECK_RUN_DIR, and what was seen as one of them before its parent died.
+stop_tree() {
+    python3 -I -S -c 'import os, signal, sys, time
+root, mark = int(sys.argv[1]), b"CHECK_RUN_DIR=" + os.fsencode(sys.argv[2])
+seen = set()
+def ours():
+    procs = {}
+    for d in os.listdir("/proc"):
+        if not d.isdigit():
+            continue
+        try:
+            with open(f"/proc/{d}/stat", "rb") as fh:
+                f = fh.read().rpartition(b")")[2].split()
+        except OSError:
+            continue
+        if f[0] not in (b"Z", b"X"):
+            procs[int(d)] = (int(f[1]), f[19])
+    for pid, (ppid, start) in procs.items():
+        up = pid
+        while up in procs and up != root:
+            up = procs[up][0]
+        if up != root and (pid, start) not in seen:
+            try:
+                with open(f"/proc/{pid}/environ", "rb") as fh:
+                    if mark not in fh.read().split(b"\0"):
+                        continue
+            except OSError:
+                continue
+        seen.add((pid, start))
+    return [p for p, (_, start) in procs.items() if (p, start) in seen and p not in (root, os.getpid())]
+begin = time.monotonic()
+while time.monotonic() - begin < 10:
+    pids = ours()
+    if not pids:
+        sys.exit(0)
+    for pid in pids:
+        try:
+            os.kill(pid, signal.SIGTERM if time.monotonic() - begin < 2 else signal.SIGKILL)
+        except OSError:
+            pass
+    time.sleep(0.1)
+print("check.sh: still running:", *ours(), file=sys.stderr)' "$$" "$work"
+}
 # Stop only this gate's own child jobs (never signal process group zero: it may hold the live session).
 cleanup() {
     [ "$cleaned" = 1 ] && return
@@ -123,8 +174,8 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-trap 'cleanup; exit 130' INT
-trap 'cleanup; exit 143' TERM
+trap 'stop_tree; cleanup; exit 130' INT
+trap 'stop_tree; cleanup; exit 143' TERM
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
@@ -1148,6 +1199,7 @@ run_one_job() {
     local name=$1 slot=$2 policy tree_roots record_time=${6:-1}
     policy=$(job_cache_policy "$name")
     tree_roots=$(job_cache_tree_roots "$name")
+    while [ -e "$work/hold" ]; do sleep 0.1; done
     mkdir "$work/$slot"
     setsid bash -c '
         name=$1; work=$2; slot=$3; policy=$4; tree_roots=$5; record_time=$6
@@ -1201,6 +1253,7 @@ run_one_job() {
         fi
         rc=$?
         echo "$rc" > "$work/jobs/$name.rc"
+        [ "$rc" = 0 ] || [ ! -e "$work/red" ] || echo "$name" >> "$work/red"
         [ "$record_time" = 1 ] && echo "$start ${EPOCHREALTIME/[!0-9]/} $name" > "$work/jobs/$name.time"
         exit "$rc"
     ' _ "$name" "$work" "$slot" "$policy" "$tree_roots" "$record_time" < /dev/null > "$work/jobs/$name.log" 2>&1 &
@@ -1268,6 +1321,7 @@ bg_start() {
         list_file=$work/bg/$name.list
         "bg_$name"
         rm -f -- "$work/bg/$name.run"
+        [ "$fail" = 0 ] || [ ! -e "$work/red" ] || echo "bg:$name" >> "$work/red"
         exit "$fail"
     ) > "$work/bg/$name.out" 2>&1 &
     bg_pids+=("$!")
@@ -1277,6 +1331,84 @@ bg_show() {
     local v="bg_pid_$1"
     wait "${!v}" || fail=1
     cat -- "$work/bg/$1.out"
+}
+# Fail-fast: failed jobs and static checks add their name to $work/red (it exists only while red_watch runs).
+# confirm_red <name>: true if it fails again. The static checks are deterministic, all but the qml smoke count at once.
+# Of a python job only the failed tests run again. No new job starts meanwhile. With MACSHELL_RETRY_ALONE a job that is
+# green alone counts as green, so there it really has to be alone before its failure may end the run.
+confirm_red() {
+    local name=$1 rc=0 pid id
+    local -a ids=()
+    case "$name" in bg:smoke) ;; bg:*) return 0 ;; esac
+    : > "$work/hold"
+    if [ "${MACSHELL_RETRY_ALONE:-0}" = 1 ]; then
+        while IFS= read -r pid; do
+            while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+        done < "$work/jobpids"
+    fi
+    red_n=$((red_n + 1))
+    case "$name" in
+        py*)
+            while IFS= read -r id; do
+                [ -f "tests/${id%%.*}.py" ] && ids+=("$id")
+            done < <(sed -nE 's/^(FAIL|ERROR): [^ ]+ \(([A-Za-z0-9_.]+)\).*/\2/p' "$work/jobs/$name.log" | sort -u)
+            if [ "${#ids[@]}" -gt 0 ]; then
+                name=pyb-red$red_n
+                printf '%s\n' "${ids[@]}" > "$work/args/$name"
+            fi
+            ;;
+    esac
+    (
+        work=$work/again
+        if [ "$name" = bg:smoke ]; then
+            smoke_dir=$work/smoke$red_n fail=0
+            mkdir "$smoke_dir"
+            bg_smoke > /dev/null 2>&1
+            exit "$fail"
+        fi
+        job_cache_policy() { echo never; }
+        run_one_job "$name" "r$red_n" "" "" "" 0
+        wait "$last_job_pid"
+    ) || rc=$?
+    rm -f -- "$work/hold"
+    [ "$rc" != 0 ]
+}
+red_watch() {
+    local seen=0 last=0 red_n=0 name
+    local -a names=()
+    mkdir -p "$work/again/jobs" "$work/again/bg"
+    ln -s "$work/args" "$work/again/args"
+    ln -s "$work/jobpids" "$work/again/jobpids"
+    while :; do
+        [ -e "$work/red_end" ] && last=1
+        mapfile -t -s "$seen" names < "$work/red"
+        for name in "${names[@]}"; do
+            seen=$((seen + 1))
+            if confirm_red "$name"; then
+                printf '%s\n' "$name" > "$work/confirmed"
+                kill -USR1 "$$"
+                return
+            fi
+            printf '%s\n' "$name" >> "$work/unconfirmed"
+        done
+        [ "$last" = 1 ] && return
+        sleep 0.2
+    done
+}
+red_stop() {
+    trap '' USR1
+    local name log
+    name=$(cat -- "$work/confirmed")
+    stop_tree
+    case "$name" in bg:*) log=$work/bg/${name#bg:}.out ;; *) log=$work/jobs/$name.log ;; esac
+    step "stopped at the first confirmed failure"
+    cat -- "$log"
+    [ "$name" != bg:syntax ] || cat -- "$work/shell_syntax_report"
+    echo "FAILED: $name"
+    echo "The checks after it did not run; MACSHELL_FAILFAST=0 runs everything."
+    echo "CHECKS FAILED"
+    cleanup
+    exit 1
 }
 bg_shellcheck() {
 if command -v shellcheck >/dev/null; then
@@ -2178,6 +2310,7 @@ fi
 # Gate-self tests never use the result cache, so the per-module (py-*) ones start at t=0 instead of after the
 # preflight below; batched entries need a "$work/args" line that the planner writes later and fall through to the
 # normal pool instead. These jobs run outside the scheduler, so their pids are tracked for an explicit reap.
+[ "$failfast" = 0 ] || : > "$work/red"
 never_started=()
 never_pids=()
 never_i=0
@@ -2332,6 +2465,12 @@ with open(out_p, "w", encoding="utf-8") as fh:
     fi
 }
 mkdir -- "$work/bg"
+red_pid=""
+if [ "$failfast" != 0 ]; then
+    trap red_stop USR1
+    ( red_watch ) 2>/dev/null &
+    red_pid=$!
+fi
 [ "${MACSHELL_CHECK_NOCACHE:-0}" = 1 ] || mkdir -p "$cache_base"
 bg_start shellcheck
 bg_start qmllint
@@ -2480,6 +2619,73 @@ lpt_order_jobs() {
     [ -s "$out_path" ] || cp "$list_path" "$out_path"
 }
 lpt_order_jobs "$times_file" "$work/main_list" "$work/order"
+lpt_order_jobs "$times_file" "$work/wait_list" "$work/wait_order"
+# Tests of changed files first: jobs of a changed test file, then jobs whose test file names another changed file. The
+# order is all that changes, except that a quiet job of a changed test file may not wait for the quiet tail: it runs
+# after the static checks and before the pools fill the host ($work/first_quiet), and so does what precedes it ($work/first).
+: > "$work/first"
+: > "$work/first_quiet"
+list_changed() {
+    local base=$changed_base head
+    head=$(git rev-parse --verify -q HEAD) || return 0
+    if [ -z "$base" ]; then
+        base=$(git merge-base HEAD main 2>/dev/null || git merge-base HEAD origin/main 2>/dev/null) || base=HEAD
+        if [ "$(git rev-parse "$base")" = "$head" ] && [ -z "$(git status --porcelain | head -n 1)" ]; then
+            base=HEAD~1
+            git rev-parse --verify -q "$base" >/dev/null || return 0
+        fi
+    fi
+    git diff --name-only --no-renames -z "$base" -- || echo "MACSHELL_CHANGED_BASE: cannot compare with $base" >&2
+    git ls-files -z --others --exclude-standard
+}
+if [ "$changed_base" != none ] && list_changed > "$work/changed" && [ -s "$work/changed" ]; then
+    python3 -I -c 'import os, re, sys
+work = sys.argv[1]
+def lines(path):
+    with open(path, encoding="utf-8") as fh:
+        return [x for x in fh.read().split("\n") if x]
+def save(name, jobs):
+    with open(os.path.join(work, name), "w", encoding="utf-8") as fh:
+        fh.write("".join(j + "\n" for j in jobs))
+with open(os.path.join(work, "changed"), "rb") as fh:
+    changed = {os.fsdecode(x) for x in fh.read().split(b"\0") if x}
+is_test = re.compile(r"tests/test[^/]*\.(py|mjs)").fullmatch
+names = [os.path.basename(f) for f in changed if not is_test(f)]
+names = [n[:-3] if n.endswith(".py") and "tests/" + n in changed else n for n in names]
+named = re.compile(r"(?<![\w-])(?:" + "|".join(map(re.escape, names)) + r")(?![\w-])") if names else None
+memo = {}
+def file_rank(path):
+    if path in changed:
+        return 0
+    if path not in memo:
+        try:
+            with open(path, encoding="utf-8", errors="replace") as fh:
+                memo[path] = 1 if named and named.search(fh.read()) else 2
+        except OSError:
+            memo[path] = 2
+    return memo[path]
+def rank(job):
+    kind, _, rest = job.partition("-")
+    if kind in ("nodeb", "pyb"):
+        rest = lines(os.path.join(work, "args", job))
+        files = rest if kind == "nodeb" else ["tests/" + rest[0].split(".")[0] + ".py"]
+    else:
+        files = ["tests/" + (rest.split(".")[0] + ".py" if kind == "pym" else rest)]
+    return min(map(file_rank, files))
+order, wait, quiet, stt = (lines(os.path.join(work, n)) for n in ("order", "wait_order", "quiet_order", "quiet_stt_order"))
+first_quiet = [j for j in quiet + stt if rank(j) == 0]
+order.sort(key=rank)
+if first_quiet:
+    save("first", [j for j in order if rank(j) == 0])
+    order = [j for j in order if rank(j) != 0]
+save("order", order)
+save("wait_order", sorted(wait, key=rank))
+save("first_quiet", first_quiet)
+save("quiet_order", [j for j in quiet if rank(j) != 0])
+save("quiet_stt_order", [j for j in stt if rank(j) != 0])
+print("changed files:", len(changed), "- their tests run first")' "$work" || fail=1
+fi
+[ ! -s "$work/first_quiet" ] || : > "$work/bg/first.run" # the wait pool starts after it
 # Start near-zero-CPU timer sleepers at t=0 so their wall clocks overlap the main pool and quiet tail.
 ln=0
 low_jobs=()
@@ -2496,7 +2702,7 @@ done
 # - Once static checks finish, expand to full njobs; latency-sensitive (and 10-thread STT) jobs run alone afterwards.
 # - Read the queue into memory via mapfile before spawning so no child job can ever inherit or drain the queue FD.
 run_main_pool() {
-    local order_file=$1
+    local order_file=$1 slot=${2:-m}
     bg_live() {
         local c=0 f
         for f in "$work"/bg/*.run; do [ -e "$f" ] && c=$((c + 1)); done
@@ -2533,11 +2739,25 @@ run_main_pool() {
             fi
         done
         n=$((n + 1))
-        run_one_job "$name" "m$n"
+        run_one_job "$name" "$slot$n"
     done
     wait || true
 }
-( run_main_pool "$work/order"; : > "$work/main_done" ) &
+run_first_quiet() {
+    local name pid n=0
+    [ -s "$work/first_quiet" ] || return 0
+    while compgen -G "$work/bg/*.run" | grep -qv '/first\.run$'; do sleep 0.1; done
+    for pid in "${never_pids[@]}"; do
+        while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+    done
+    while IFS= read -r -u 9 name; do
+        n=$((n + 1))
+        run_one_job "$name" "fq$n" 9<&-
+        wait "$last_job_pid" || true
+    done 9< "$work/first_quiet"
+    rm -f -- "$work/bg/first.run"
+}
+( run_main_pool "$work/first" f; run_first_quiet; run_main_pool "$work/order"; : > "$work/main_done" ) &
 sched=$!
 job_pids=("$sched")
 # 2 jobs per CPU slot once the main pool is done
@@ -2559,7 +2779,6 @@ run_wait_pool() {
     wait || true
     rm -f -- "$work/bg/wait.run"
 }
-lpt_order_jobs "$times_file" "$work/wait_list" "$work/wait_order"
 ( run_wait_pool "$work/wait_order" ) &
 wait_sched=$!
 
@@ -2611,10 +2830,16 @@ done
 # single-thread latency jobs run with a bounded cap, then multi-thread STT jobs strictly one at a time.
 lpt_order_jobs "$times_file" "$work/quiet_order" "$work/quiet_lpt"
 mv -- "$work/quiet_lpt" "$work/quiet_order"
-( run_quiet_tail )
+( run_quiet_tail ) & # not in the foreground, so that red_stop can interrupt it
+wait $! || true
 for pid in "${low_pids[@]}"; do
     wait "$pid" || true
 done
+if [ -n "$red_pid" ]; then
+    : > "$work/red_end"
+    wait "$red_pid" || true
+    rm -f -- "$work/red"
+fi
 retry_alone
 if [ -n "$times_file" ] && compgen -G "$work/jobs/*.time" >/dev/null; then
     python3 -B -c 'import glob, os, sys
@@ -2859,5 +3084,6 @@ elif [ "$scroll_mode" != 0 ]; then
 fi
 
 echo
+[ ! -s "$work/unconfirmed" ] || sed 's/^/FLAKY, red in the run but green alone: /' "$work/unconfirmed"
 [ "$fail" = 0 ] && echo "ALL CHECKS PASSED" || echo "CHECKS FAILED"
 exit "$fail"
