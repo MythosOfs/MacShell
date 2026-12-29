@@ -8,12 +8,12 @@ A script with a 'luciole-shortcut: Ctrl+D' line in its first 1 KiB runs on the s
 when that chord is pressed. The list is read at start and whenever the Scripts menu opens.
 ---
  docs/user/scripts.md                | 12 ++++++++
- src/app/page/browser_page.cpp       |  7 +++++
+ src/app/page/browser_page.cpp       |  8 +++++
  src/app/page/program_controller.cpp | 47 ++++++++++++++++++++++++++++-
  src/app/page/program_controller.h   | 11 ++++++-
  src/platform/program_launcher.cpp   | 29 +++++++++++++++++-
  src/platform/program_launcher.h     |  2 ++
- 6 files changed, 105 insertions(+), 3 deletions(-)
+ 6 files changed, 106 insertions(+), 3 deletions(-)
 
 diff --git a/docs/user/scripts.md b/docs/user/scripts.md
 index f47c585..2d7877b 100644
@@ -39,13 +39,14 @@ index f47c585..2d7877b 100644
  
  The scripts folder, its `luciole` parent and each executable target must be owned by you or root, and not writable by group or others. Symbolic links to qualifying targets work, including read-only declarative scripts. Luciole never makes an unsafe folder writable for you.
 diff --git a/src/app/page/browser_page.cpp b/src/app/page/browser_page.cpp
-index ffce851..acb4a52 100644
+index ffce851..d089d30 100644
 --- a/src/app/page/browser_page.cpp
 +++ b/src/app/page/browser_page.cpp
-@@ -1361,6 +1361,13 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
-   if (!editing && !event.repeat && dispatchShortcut(event, {Action::Terminal})) {
+@@ -1420,6 +1420,14 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
+     m_surface->requestUpdate();
      return true;
    }
++  // Last, so every built-in shortcut wins over a script's chord.
 +  if (!editing
 +      && !event.repeat
 +      && !choosing()
@@ -53,9 +54,9 @@ index ffce851..acb4a52 100644
 +      && m_programs.runShortcut(actionRequest(true), event.sym, event.modifiers)) {
 +    return true;
 +  }
-   if (!editing
-       && !event.repeat
-       && dispatchShortcut(
+   return false;
+ }
+ 
 diff --git a/src/app/page/program_controller.cpp b/src/app/page/program_controller.cpp
 index 6718cca..66289ab 100644
 --- a/src/app/page/program_controller.cpp
