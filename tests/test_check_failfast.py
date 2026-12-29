@@ -5,6 +5,7 @@ Runs the real script in a small git repo of its own, with stubs for what the rep
 import contextlib
 import os
 import re
+import shlex
 import shutil
 import signal
 import subprocess
@@ -14,10 +15,61 @@ import unittest
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
-STUB_SH = ("MacShell/macshell-update", "MacGreeter/macshell-greeter", "MacGreeter/macshell-greeter-apply",
-           "MacGreeter/macshell-greeter-sync", "contrib/quickshell-capture-fix/manage",
-           "contrib/hypr-terminal-glass/macshell-glass-plugin", "contrib/luciole/macshell-luciole",
-           "contrib/luciole/scripts/Duplicate", "scripts/sync-shared.sh")
+
+
+def parse_sh_extra(check_text: str, root: Path) -> tuple[str, ...]:
+    match = re.search(r"^sh_extra=\(\n(.*?)^\)$", check_text, flags=re.M | re.S)
+    if not match:
+        raise AssertionError(
+            "scripts/check.sh: sh_extra=(...) block not found; keep it parseable or update parse_sh_extra "
+            "in tests/test_check_failfast.py"
+        )
+    entries = []
+    for line in match.group(1).splitlines():
+        line = line.strip()
+        if line and not line.startswith("#"):
+            entries.extend(shlex.split(line, comments=True))
+    if not entries:
+        raise AssertionError(
+            "scripts/check.sh: sh_extra has no entries; add the shell scripts or update parse_sh_extra "
+            "in tests/test_check_failfast.py"
+        )
+    expanded = []
+    for entry in entries:
+        if any(ch in entry for ch in "*?["):
+            matches = sorted(p.relative_to(root).as_posix() for p in root.glob(entry) if p.is_file())
+            if not matches:
+                raise AssertionError(
+                    f"scripts/check.sh: sh_extra glob {entry!r} matches no file under {root}; "
+                    "fix sh_extra or update parse_sh_extra in tests/test_check_failfast.py"
+                )
+            expanded.extend(matches)
+        else:
+            if not (root / entry).is_file():
+                raise AssertionError(
+                    f"scripts/check.sh: sh_extra entry {entry!r} is not a file under {root}; "
+                    "fix sh_extra or update parse_sh_extra in tests/test_check_failfast.py"
+                )
+            expanded.append(entry)
+    return tuple(expanded)
+
+
+CHECK_SH = (ROOT / "scripts/check.sh").read_text(encoding="utf-8")
+SH_EXTRA = parse_sh_extra(CHECK_SH, ROOT)
+STUB_SH = tuple(dict.fromkeys((*SH_EXTRA, "scripts/sync-shared.sh")))
+
+
+def assert_sh_extra_stubbed(stubs: tuple[str, ...], check_text: str = CHECK_SH, root: Path = ROOT) -> None:
+    missing = sorted(set(parse_sh_extra(check_text, root)) - set(stubs))
+    if missing:
+        raise AssertionError(
+            "tests/test_check_failfast.py STUB_SH is missing sh_extra scripts from scripts/check.sh: "
+            + ", ".join(missing)
+            + "; derive STUB_SH from parse_sh_extra instead of hardcoding"
+        )
+
+
+assert_sh_extra_stubbed(STUB_SH)
 HEAD = "import os, subprocess, time, unittest\nBOX = os.environ['FAILFAST_BOX']\n" \
        "def note(x):\n    with open(BOX + '/ran', 'a') as fh:\n        fh.write(x + '\\n')\n"
 
@@ -142,6 +194,35 @@ class CheckFailFastTest(unittest.TestCase):
         self.assertIn("broken a", out)
         self.assertIn("broken b", out)
         self.assertEqual(sorted(self.ran()), ["a", "b"])
+
+    def test_sh_extra_parser_tracks_check_sh_and_real_files(self) -> None:
+        parsed = parse_sh_extra(CHECK_SH, ROOT)
+        self.assertEqual(parsed, SH_EXTRA)
+        for rel in ("MacShell/macshell-update", "contrib/luciole/macshell-luciole",
+                    "contrib/luciole/scripts/Duplicate", "contrib/luciole/scripts/Tag Blue"):
+            self.assertIn(rel, parsed)
+        for path in sorted((ROOT / "contrib/luciole/scripts").iterdir()):
+            if path.is_file() and os.access(path, os.X_OK):
+                self.assertIn(path.relative_to(ROOT).as_posix(), parsed)
+        for rel in parsed:
+            self.assertTrue((ROOT / rel).is_file(), rel)
+            self.assertTrue(os.access(ROOT / rel, os.X_OK), rel)
+        self.assertEqual(set(STUB_SH), set(parsed) | {"scripts/sync-shared.sh"})
+        unstubbed = tuple(p for p in STUB_SH if p != "contrib/luciole/scripts/Duplicate")
+        with self.assertRaisesRegex(AssertionError, "contrib/luciole/scripts/Duplicate"):
+            assert_sh_extra_stubbed(unstubbed)
+
+    def test_sh_extra_parser_fails_loudly_on_bad_definition(self) -> None:
+        for text in ("#!/bin/sh\n", "sh_extra=(\n    MacShell/macshell-update\n"):
+            with self.subTest(text=text):
+                with self.assertRaisesRegex(AssertionError, "sh_extra"):
+                    parse_sh_extra(text, ROOT)
+        with self.assertRaisesRegex(AssertionError, "sh_extra"):
+            parse_sh_extra("sh_extra=(\n)\n", ROOT)
+        with self.assertRaisesRegex(AssertionError, "matches no file"):
+            parse_sh_extra("sh_extra=(\n    missing-glob/*\n)\n", ROOT)
+        with self.assertRaisesRegex(AssertionError, "not a file"):
+            parse_sh_extra("sh_extra=(\n    missing-script\n)\n", ROOT)
 
     def test_tests_of_changed_files_run_first_and_all_run_once(self) -> None:
         names = ["a", "b", "c", "names_it", "changed"]
