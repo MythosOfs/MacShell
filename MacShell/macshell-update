@@ -67,6 +67,16 @@ atomic_restore_dir() { # atomic_restore_dir <backup-src> <dest> <var-name>
         rm -rf -- "$stage"
         return 1
     fi
+    if [ -d "$dest" ] && command -v rsync >/dev/null 2>&1; then
+        # In place, like restore_component in install.sh: a running Quickshell watches this folder's inode. With another
+        # folder in its place it can lose all its watches: no reload, now and at the next update.
+        if rsync -a --delete --delay-updates --ignore-times "$stage"/ "$dest"/; then
+            rm -rf -- "$stage"
+            return 0
+        fi
+        rm -rf -- "$stage" "$dest/.~tmp~"
+        return 1
+    fi
     if [ -e "$dest" ]; then
         prev=$(mktemp -d "${dest}.prev.XXXXXX") || { rm -rf -- "$stage"; return 1; }
         if ! mv -T -- "$dest" "$prev/old"; then

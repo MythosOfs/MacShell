@@ -216,23 +216,23 @@ def killed_cgroup_leaves_no_frozen_shell(lab: Lab) -> None:
 
 def rollback_command_reloads_once(lab: Lab) -> None:
     write_version(lab.src, "new")
-    assert lab.update().wait(120) == 0, "update failed"
-    # a slow disk: the pause between moving the new folder away and moving the old one in
-    mv = lab.lab / "bin/mv"
-    mv.write_text(f'#!/bin/sh\n{shutil.which("mv")} "$@"; rc=$?\ncase "$*" in *.prev.*/old*|*exchange*) sleep 1 ;; esac\nexit $rc\n')
-    mv.chmod(0o755)
-    before = len(lab.log.read_text(errors="replace"))
+    assert lab.update(SLOW_S="0").wait(120) == 0, "update failed"
+    assert wait_for(lambda: lab.version() == "new", 10), "the update is not running"
+    before, folder = len(lab.log.read_text(errors="replace")), lab.dest.stat().st_ino
     r = subprocess.run(["bash", str(lab.src / "MacShell/macshell-update"), "rollback", "--yes"], env=lab.env,
                        stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
     assert r.returncode == 0, r.stdout + r.stderr
-    assert wait_for(lambda: lab.version() == "old", 10), "old version does not answer"
+    # With another folder in its place about every third qs process lost all its file watches and stayed on the newer version
+    # (it depends on the process, not on the timing), so the reload below alone would find that only now and then.
+    assert lab.dest.stat().st_ino == folder, "the folder that the shell watches was replaced"
+    assert wait_for(lambda: lab.version() == "old", 10), "rolled back, but the old version is not running"
     log = lab.log.read_text(errors="replace")[before:]
     assert "is not a type" not in log and "ERROR" not in log, "reloaded a half-restored version"
     assert log.count("Configuration Loaded") == 1, "expected exactly one reload"
     assert not (lab.dest / "ZNew.qml").exists(), "files of the newer version are left"
-    # the folder is another one now: the next update still has to reach the running shell
+    # the next update still has to reach the running shell
     write_version(lab.src, "new")
-    assert lab.update().wait(120) == 0, "update after the rollback failed"
+    assert lab.update(SLOW_S="0").wait(120) == 0, "update after the rollback failed"
     assert wait_for(lambda: lab.version() == "new", 10), "update after the rollback is not running"
 
 
