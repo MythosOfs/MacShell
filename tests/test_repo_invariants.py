@@ -2932,10 +2932,16 @@ def self_matching_process_pattern_violations(src: str) -> list[int]:
         r"\b(?:pgrep|pkill)\b[^;|&\n]*?\s-(?:[A-Za-z]*f[A-Za-z]*|-full)(?:\s+-[\w-]+)*\s+(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&)]+))"
     )
     lines = set()
-    for line, text in _qml_commands(src, r"\b(?:pgrep|pkill)\b[^;|&]*\s-\w*f|^.(?:pgrep|pkill).$"):
+    for line, text in _qml_commands(src, r"\b(?:pgrep|pkill)\b[^;|&]*\s-(?:\w*f|-full)|^.(?:pgrep|pkill).$"):
         for m in call.finditer(text):
             pattern = next(g for g in m.groups() if g is not None)
-            if not re.search(r"\$[\w{(@*]", pattern) and re.search(pattern, text):
+            if re.search(r"\$[\w{(@*]", pattern):
+                continue
+            try:
+                matches = re.search(pattern, text) is not None
+            except re.error:
+                matches = True
+            if matches:
                 lines.add(line)
     return sorted(lines)
 
@@ -5374,6 +5380,9 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(own('x(["sh", "-c", "a; "\n + "pgrep -f -- \\"-c [M]acLock\\" || qs -c MacLock"])'), [2])
         self.assertEqual(own("x(\"pkill -f '[m]acshell-start'\") // pkill -f macshell-start"), [])
         self.assertEqual(own('x(["pkill", "-x", "localsend"]); y(["sh", "-c", "pgrep -f \\"$1\\"", "sh", re])'), [])
+        self.assertEqual(own('x(["sh", "-c", "pkill --full warpinator"])'), [1])
+        self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '[unclosed'\"])"), [1])
+        self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '[[:space:]]'\"])"), [1])
         self.assertEqual(foreign_player_kill_violations("pkill -TERM -x mpvpaper"), [1])
         self.assertEqual(foreign_player_kill_violations('pkill -g "$g" -x mpvpaper\npgrep -x mpvpaper; pkill -P 1'), [])
         play = unbounded_pw_play_violations
