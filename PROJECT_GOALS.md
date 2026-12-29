@@ -8,7 +8,7 @@ Ist-Werte: Runde 10 des Desktop-Ledgers (`c703c7ee`, 23.12.2026; Gate dort wegen
 
 | Subsystem | Metrik | Ist-Stand | Ziel | Messbefehl | Hard-Invariant |
 |---|---|---|---|---|---|
-| Start | kalt bis Leiste und Dock stehen (`shell_layers_ready_cold_ms`) | 536 ms | ≤ 150 ms | `BENCH` | alle Elemente sichtbar und klickbar, 0 QML-Warnungen |
+| Start | kalt bis Leiste und Dock stehen (`shell_layers_ready_cold_ms`) | 417 ms statt 977 ms auf `main` im selben Lauf (Item 1780, 29.12.2026, Median aus je 10 Starts im Wechsel, Last um 25; auf ruhigem Host war `main` 536 ms, neu dort noch nicht gemessen). Dock-Icons kommen erst nach dem ersten Frame und zählen nicht mit | ≤ 150 ms | `BENCH` | alle Elemente sichtbar und klickbar, 0 QML-Warnungen |
 | Popups und Panels | Öffnen je Fläche, p99 | Spotlight 17,3 ms, Rest unbekannt | ≤ 16 ms (1 Frame bei 60 Hz) | `BENCH`; BAUEN: Zeile je Popup und Panel | erster Frame zeigt Inhalt, erster Tastendruck geht nicht verloren |
 | Spotlight | Treffer stehen (`spotlight_search_settle_ms`) | 166 ms, davon rund 122 ms Untergrenze der Messung (`spotlight_settle_floor_ms`); letzte Taste bis letzte sichtbare Änderung 42 ms (Item 1781, 29.12.2026, PC unter Last) | ≤ 30 ms | `BENCH` | gleiche Treffer, gleiche Reihenfolge |
 | Einstellungen | Öffnen kalt per IPC | 59,5 ms (warm 32,4 ms), davon rund 23 ms leerer `qs ipc`-Aufruf (Item 1781, 29.12.2026, PC unter Last) | ≤ 16 ms, kalt und warm | `scripts/gate.sh --out LEERER_ORDNER` | Fenster hat danach den Fokus |
