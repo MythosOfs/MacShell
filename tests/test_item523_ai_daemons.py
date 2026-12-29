@@ -228,7 +228,6 @@ class ShellAiDeadPaths(unittest.TestCase):
         self.assertEqual(out["files"], [str(t / "notes" / "garden.md")])
         self.assertIn("garden.md", out["answer"])
 
-    @unittest.skipUnless(shutil.which("rg"), "ripgrep not installed")
     def test_search_files_tool_waits_for_a_slow_ripgrep(self):
         """Folders with more than 4000 documents have no index, and ripgrep may need longer than Spotlight's 150 ms: the
         assistant then said that no document has the words."""
@@ -239,7 +238,8 @@ class ShellAiDeadPaths(unittest.TestCase):
             for i in range(4000):
                 (t / "notes" / f"{i}.md").touch()
             (t / "bin").mkdir()
-            (t / "bin" / "rg").write_text(f'#!/bin/sh\nsleep 0.6\nexec {shutil.which("rg")} "$@"\n', encoding="utf-8")
+            (t / "bin" / "rg").write_text(f"#!/bin/sh\nsleep 0.6\nprintf '%s\\0001:%s\\n' '{t}/notes/garden.md' 'Die Quokkazebra-Liste'\n",
+                                         encoding="utf-8")
             (t / "bin" / "rg").chmod(0o755)
             env = {"HOME": td, "XDG_CONFIG_HOME": str(t / "cfg"), "XDG_CACHE_HOME": str(t / "cache"),
                    "PATH": f"{t / 'bin'}:/usr/bin:/bin", "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(t / "notes"),
