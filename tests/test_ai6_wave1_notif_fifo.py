@@ -412,9 +412,10 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
 class AcceptLoopStarvationTests(unittest.TestCase):
     """AI6-Wave 1: status/stop answer < 50 ms while all 32 worker slots are blocked in triage calls."""
 
-    def _fake_llama(self, path: pathlib.Path) -> pathlib.Path:
+    def _fake_llama(self, path: pathlib.Path, start_delay: float) -> pathlib.Path:
         script = f"""#!{sys.executable}
 import http.server, socketserver, time
+time.sleep({start_delay})
 
 class Handler(http.server.BaseHTTPRequestHandler):
     protocol_version = "HTTP/1.1"
@@ -469,11 +470,18 @@ Server(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serv
         return env
 
     def test_status_and_stop_under_32_blocked_triage_slots_under_50ms(self):
+        self._status_and_stop_with_32_blocked_slots()
+
+    def test_status_and_stop_answer_while_the_model_is_still_starting(self):
+        # Item 1866: status waited for the lock that the model start holds until /health answers
+        self._status_and_stop_with_32_blocked_slots(start_delay=20)
+
+    def _status_and_stop_with_32_blocked_slots(self, start_delay=0):
         with tempfile.TemporaryDirectory() as td:
             base = pathlib.Path(td)
             cfg = base / "cfg"
             run = base / "run"
-            fake = self._fake_llama(base / "fake-llama.py")
+            fake = self._fake_llama(base / "fake-llama.py", start_delay)
             dummy = base / "dummy.gguf"
             dummy.write_bytes(b"fake")
             (cfg / "macbar").mkdir(parents=True)

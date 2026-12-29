@@ -834,8 +834,8 @@ class NotifDaemon:
         if op == "stop":
             return {"ok": True, "stopped": True}
         if op in ("status", "ping"):
-            with self._proc_guard():
-                running, model = self.proc is not None, self.model
+            # without _proc_guard: ensure_llama() holds it for the whole model start, up to START_TIMEOUT
+            running, model = self.proc is not None, self.model
             return {"ok": True, "running": running, "model": model,
                     "idleSec": self.idle, "pid": os.getpid()}
         if not config()["notifAiEnabled"]:
