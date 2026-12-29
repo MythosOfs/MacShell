@@ -3,7 +3,7 @@
 #
 #   macshell-update check [--json]     is there a newer version?   (exit 0 = up to date, 10 = update available)
 #   macshell-update update [--yes] [--force] [--notify] [--ref REF] [--sha256 HEX] [--require-sha256]
-#   macshell-update rollback           go back to the previous install
+#   macshell-update rollback           go back to the previous install (shell, lock screen, keybinds, helper scripts, tools, login screen files)
 #   macshell-update status             what is installed
 #
 # The shell calls this itself (UpdateChecker.qml). Environment: MACSHELL_REPO, MACSHELL_BRANCH, GITHUB_TOKEN,
@@ -17,6 +17,7 @@ CONFIG_HOME="${XDG_CONFIG_HOME:-$HOME/.config}"
 STATE_DIR="$DATA_HOME/macshell"
 STATE_FILE="$STATE_DIR/state.env"
 BACKUP_DIR="$STATE_DIR/backups"
+GREETER_SYS="/usr/local/share/macshell-greeter"
 
 state_get() { [ -f "$STATE_FILE" ] && sed -n "s/^$1=//p" "$STATE_FILE" | head -n1; }
 
@@ -457,8 +458,19 @@ PY
     return "$rc"
 }
 
+restore_files() { # restore_files <backup folder> <dest folder>: put every backed-up file back, leave all other files alone
+    local src="$1" dest="$2" f tmp rc=0
+    while IFS= read -r -d '' f; do
+        f="${f#./}"
+        # a new file each time: bash still reads this very script from the old one
+        mkdir -p -- "$(dirname -- "$dest/$f")" && tmp=$(mktemp "$dest/$f.restore.XXXXXX") || { rc=1; continue; }
+        if ! { cp -a -- "$src/$f" "$tmp" && mv -fT -- "$tmp" "$dest/$f"; }; then rm -f -- "$tmp"; rc=1; fi
+    done < <(cd "$src" && find . -type f -print0)
+    return "$rc"
+}
+
 cmd_rollback() {
-    local last
+    local last failed=""
     last=$(ls -1dt "$BACKUP_DIR"/*/ 2>/dev/null | head -n1)
     [ -n "$last" ] && [ -d "${last}MacShell" ] && [ -f "${last}MacShell/shell.qml" ] || { echo "No valid backup to restore." >&2; return 1; }
     safe_dest "$DEST" MACSHELL_DEST || return 1
@@ -482,9 +494,21 @@ cmd_rollback() {
         atomic_restore_dir "${last}MacLock" "$lock_dest" MACLOCK_DEST || return 1
         touch "$lock_dest/shell.qml"
     fi
+    # What the same update replaced around the shell, as far as this backup has it. One part that cannot be written must not
+    # keep the others on the newer version.
     # the keybinds of that version: an older shell does not know the events newer ones send
     if [ -f "${last}hyprlua/macshell.lua" ]; then
-        cp -p -- "${last}hyprlua/macshell.lua" "$CONFIG_HOME/hypr/macshell.lua" || echo "The keybinds in $CONFIG_HOME/hypr/macshell.lua could not be restored." >&2
+        cp -p -- "${last}hyprlua/macshell.lua" "$CONFIG_HOME/hypr/macshell.lua" || failed="$failed, keybinds ($CONFIG_HOME/hypr/macshell.lua)"
+    fi
+    # only the helper scripts: custom/ and icc/ next to them are the user's and may be newer than the backup
+    if [ -d "${last}hypr-macshell/scripts" ]; then
+        restore_files "${last}hypr-macshell/scripts" "$CONFIG_HOME/hypr-macshell/scripts" || failed="$failed, helper scripts ($CONFIG_HOME/hypr-macshell/scripts)"
+    fi
+    if [ -d "${last}bin" ]; then
+        restore_files "${last}bin" "$STATE_DIR/bin" || failed="$failed, tools ($STATE_DIR/bin)"
+    fi
+    if [ -f "${last}MacGreeter/shell.qml" ]; then
+        atomic_restore_dir "${last}MacGreeter" "$STATE_DIR/MacGreeter" GREETER_DEST || failed="$failed, login screen files ($STATE_DIR/MacGreeter)"
     fi
     if [ -f "$STATE_FILE" ]; then
         # Rewrite atomically so a crash mid-write cannot leave a truncated state.env.
@@ -499,7 +523,15 @@ cmd_rollback() {
     fi
     touch "$DEST/shell.qml"
     resume_shell
+    if [ -n "$failed" ]; then
+        echo "MacShell is restored and reloads by itself, but these parts are still on the newer version: ${failed#, }" >&2
+        return 1
+    fi
     echo "Restored. MacShell reloads by itself."
+    # the copy greetd runs belongs to root, so only the installer (which asks for the password) replaces it
+    if [ -f "$GREETER_SYS/shell.qml" ] && [ -d "${last}MacGreeter" ]; then
+        echo "Login screen: run  macshell-install --login-screen  to bring it to this version too."
+    fi
 }
 
 cmd_status() {

@@ -112,6 +112,85 @@ class MacShellUpdateTest(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         self.assertEqual((tmp / "config" / "hypr" / "macshell.lua").read_text(), "old-keys\n")
 
+    def _extras_fixture(self):
+        """What install.sh also replaces and backs up: helper tree, tools, login screen files; plus files of the user."""
+        self._rollback_fixture()
+        tmp = Path(self._tmp.name)
+        backup = next((tmp / "data" / "macshell" / "backups").iterdir())
+        live = {"hypr-macshell": tmp / "config" / "hypr-macshell", "bin": tmp / "data" / "macshell" / "bin",
+                "MacGreeter": tmp / "data" / "macshell" / "MacGreeter"}
+        for rel in ("hypr-macshell/scripts/macshell-setwall.sh", "hypr-macshell/custom/hyprland.lua",
+                    "hypr-macshell/icc/settings.json", "bin/macshell-start", "bin/macshell-install",
+                    "bin/macshell-greeter-sync", "MacGreeter/shell.qml"):
+            top, _, rest = rel.partition("/")
+            for path, text in ((backup / rel, "old\n"), (live[top] / rest, "new\n")):
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_text(text)
+                path.chmod(0o755)
+        (live["hypr-macshell"] / "scripts" / "my-own.sh").write_text("mine\n")
+        # the tool that runs the rollback is replaced by it, too
+        shutil.copy(SCRIPT, live["bin"] / "macshell-update")
+        (backup / "bin" / "macshell-update").write_text("#!/bin/sh\necho old tool\n")
+        return backup, live
+
+    def _run_installed_rollback(self, live):
+        return subprocess.run(["bash", str(live["bin"] / "macshell-update"), "rollback", "--yes"], env=self.env,
+                              stdin=subprocess.DEVNULL, capture_output=True, text=True)
+
+    def test_rollback_restores_helpers_tools_and_login_screen_files(self):
+        # Item 1985: these stayed on the newer version, so an old shell ran with new helpers and tools.
+        _, live = self._extras_fixture()
+        r = self._run_installed_rollback(live)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        self.assertEqual(r.stderr, "")
+        for path in (live["hypr-macshell"] / "scripts/macshell-setwall.sh", live["bin"] / "macshell-start",
+                     live["bin"] / "macshell-install", live["bin"] / "macshell-greeter-sync", live["MacGreeter"] / "shell.qml"):
+            self.assertEqual(path.read_text(), "old\n", path)
+            self.assertTrue(os.access(path, os.X_OK), path)
+        self.assertIn("old tool", (live["bin"] / "macshell-update").read_text())
+        self.assertEqual([p for d in live.values() for p in d.rglob("*.restore.*")], [])
+
+    def test_rollback_keeps_the_users_own_files_in_the_helper_folder(self):
+        # custom/ holds the user's Hyprland config, icc/ the display profiles: both may be newer than the backup.
+        _, live = self._extras_fixture()
+        self.assertEqual(self._run_installed_rollback(live).returncode, 0)
+        self.assertEqual((live["hypr-macshell"] / "custom/hyprland.lua").read_text(), "new\n")
+        self.assertEqual((live["hypr-macshell"] / "icc/settings.json").read_text(), "new\n")
+        self.assertEqual((live["hypr-macshell"] / "scripts/my-own.sh").read_text(), "mine\n")
+
+    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
+    def test_rollback_names_a_part_it_may_not_write_and_restores_the_rest(self):
+        _, live = self._extras_fixture()
+        scripts = live["hypr-macshell"] / "scripts"
+        scripts.chmod(0o555)
+        self.addCleanup(scripts.chmod, 0o755)
+        r = self._run_installed_rollback(live)
+        self.assertEqual(r.returncode, 1, r.stdout + r.stderr)
+        self.assertIn(f"still on the newer version: helper scripts ({scripts})", r.stderr)
+        self.assertNotIn("Restored.", r.stdout)
+        self.assertEqual((live["bin"] / "macshell-start").read_text(), "old\n")
+        self.assertEqual((live["MacGreeter"] / "shell.qml").read_text(), "old\n")
+        self.assertIn("installed=unknown", (Path(self._tmp.name) / "data/macshell/state.env").read_text())
+
+    def test_rollback_points_to_the_installer_for_the_login_screen_of_the_system(self):
+        # the copy greetd runs belongs to root: never written, only named, and only where it is set up
+        _, live = self._extras_fixture()
+        tool, system = live["bin"] / "macshell-update", Path(self._tmp.name) / "system-greeter"
+        text = tool.read_text()
+        self.assertIn('GREETER_SYS="/usr/local/share/macshell-greeter"', text)
+        tool.write_text(text.replace("/usr/local/share/macshell-greeter", str(system)))
+        original = tool.read_text()
+        r = self._run_installed_rollback(live)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertNotIn("--login-screen", r.stdout)
+        system.mkdir()
+        (system / "shell.qml").write_text("system\n")
+        tool.write_text(original)
+        r = self._run_installed_rollback(live)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertIn("macshell-install --login-screen", r.stdout)
+        self.assertEqual((system / "shell.qml").read_text(), "system\n")
+
     def test_rollback_lock_dest_from_state_env(self):
         # MAC-026: a custom MacLock location recorded by install.sh is honoured.
         dest, default_lock = self._rollback_fixture()
@@ -135,7 +214,49 @@ class MacShellUpdateTest(unittest.TestCase):
 
     def test_installer_gui_rollback_passes_yes(self):
         qml = (SCRIPT.parents[1] / "MacInstaller" / "shell.qml").read_text()
-        self.assertIn('"/macshell-update", "rollback", "--yes"]', qml)
+        # with bash: the script needs it, and /bin/sh is dash on Debian and Ubuntu
+        self.assertIn('["bash", root.binDir + "/macshell-update", "rollback", "--yes"]', qml)
+
+    def test_update_and_rollback_bring_every_backed_up_part_to_the_old_version(self):
+        """The real installer twice, then the installed tool: a part that install.sh replaces without a backup stays new."""
+        from test_install_qml_precompile import SESSION_TOOLS
+        tmp = Path(self._tmp.name) / "e2e"
+        src, home, stubs = tmp / "src", tmp / "home", tmp / "stubs"
+        for folder in (home, stubs):
+            folder.mkdir(parents=True)
+        for name in SESSION_TOOLS:
+            (stubs / name).write_text("#!/bin/sh\nexit 1\n")
+            (stubs / name).chmod(0o755)
+        env = {"HOME": str(home), "PATH": f"{stubs}:/usr/local/bin:/usr/bin:/bin", "LANG": "C", "TERM": "dumb",
+               "XDG_RUNTIME_DIR": str(tmp / "run"), "MACSHELL_QMLCACHEGEN": "/nonexistent"}
+        share, config = home / ".local/share/macshell", home / ".config"
+        parts = {"MacShell/shell.qml": config / "quickshell/MacShell/shell.qml",
+                 "MacLock/shell.qml": config / "quickshell/MacLock/shell.qml",
+                 "MacGreeter/shell.qml": share / "MacGreeter/shell.qml",
+                 "MacGreeter/macshell-greeter-sync": share / "bin/macshell-greeter-sync",
+                 "hypr-macshell/scripts/macshell-setwall.sh": config / "hypr-macshell/scripts/macshell-setwall.sh"}
+
+        def install(version):
+            for rel in parts:
+                (src / rel).parent.mkdir(parents=True, exist_ok=True)
+                (src / rel).write_text(f"import QtQuick\nItem {{}} // {version}\n" if rel.endswith(".qml") else f"#!/bin/sh\n# {version}\n")
+            shutil.copy(SCRIPT, src / "MacShell/macshell-update")
+            (src / "install.sh").write_text((SCRIPT.parents[1] / "install.sh").read_text() + f"\n# {version}\n")
+            r = subprocess.run(["bash", str(src / "install.sh"), "--from-dir", str(src), "--yes", "--no-deps", "--no-gui",
+                                "--no-start", "--no-services", "--no-autostart", "--no-rules"], env=env, cwd=tmp,
+                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120, start_new_session=True)
+            self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+
+        parts_and_installer = [*parts.values(), share / "bin/macshell-install"]
+        install("version-one")      # another length than the next one: rsync skips files of the same size and second
+        install("second-version")
+        for path in parts_and_installer:
+            self.assertIn("second-version", path.read_text(), path)
+        r = subprocess.run(["bash", str(share / "bin/macshell-update"), "rollback", "--yes"], env=env, cwd=tmp,
+                           stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=60)
+        self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
+        for path in parts_and_installer:
+            self.assertIn("version-one", path.read_text(), path)
 
 
 UPDATE_CURL_STUB = """#!/bin/sh

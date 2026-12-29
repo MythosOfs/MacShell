@@ -1287,7 +1287,7 @@ Scope {
                     SRow {
                         title: "Roll Back"
                         subtitle: "Go back to the version that was installed before the last update"
-                        SButton { text: "Roll Back"; destructive: true; enabled: !root.busy; onClicked: root.runMain("rollback", ["sh", root.binDir + "/macshell-update", "rollback", "--yes"]) }
+                        SButton { text: "Roll Back"; destructive: true; enabled: !root.busy; onClicked: root.runMain("rollback", ["bash", root.binDir + "/macshell-update", "rollback", "--yes"]) }
                     }
                 }
                 ProgressBar { running: root.busy && (root.runKind === "update" || root.runKind === "rollback" || root.runKind === "check") }

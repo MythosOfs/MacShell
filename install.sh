@@ -3169,6 +3169,8 @@ if [ -n "$LOCK_ROOT" ]; then
     GREETER_ROOT=$(find_component_root "$SRC_ROOT" "$GREETER_NAME" || true)
     if [ -n "$GREETER_ROOT" ]; then
         GREETER_DEST=$(safe_dest "$GREETER_DEST" GREETER_DEST "$DATA_HOME/macshell")
+        backup_current "$GREETER_DEST" "$GREETER_NAME"
+        backup_file bin "$BIN_DIR/macshell-greeter-sync"
         sync_files "$GREETER_ROOT" "$GREETER_DEST" .git
         fix_modes "$GREETER_DEST"
         chmod +x "$GREETER_DEST"/macshell-greeter* 2>/dev/null || true
