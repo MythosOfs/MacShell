@@ -154,8 +154,9 @@ const loadLang = (p) => new Function(read(p).replace(/^\.pragma library/m, "") +
     assert.match(sh, /printf '%s\\n' "\$!" >> "\$work\/jobpids"/, "job PIDs are recorded");
     assert.doesNotMatch(sh, /kill\s+-?\w*\s*0\b/, "never kill process group 0");
     const watch = read("tests/test_desktop_watch.py");
-    assert.match(watch, /deadline = time\.monotonic\(\) \+ 5\.0[\s\S]*watcher did not come back after the backoff/,
-        "desktop watcher backoff retry window is 5 s under parallel load");
+    assert.match(watch, /_watching\(qs\.pid, xdg_desk\), HANG\),\s*"watcher did not come back after the backoff/,
+        "the desktop watcher's return is waited for as an event, not in a window that parallel load outlasts");
+    assert.ok(Number(watch.match(/^HANG = ([\d.]+)$/m)?.[1]) >= 5, "its hang bound stays above the old 5 s window");
 }
 
 console.log("ok: hillclimb wave23a hygiene + i18n parity");

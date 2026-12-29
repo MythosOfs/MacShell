@@ -138,8 +138,8 @@ Item {
         name: "Spotlight"
         when: windowShown
 
-        // wait(), then until the window has drawn: only a frame lays the panel out and tells it that it opened under a
-        // resting pointer. On a busy host wait() alone can end before the first one.
+        // wait(), then until the window has drawn: only a frame lays the panel out. On a busy host wait() alone can end
+        // before the first one.
         function settle(ms) {
             wait(ms);
             var goal = win.frames + 3;
@@ -244,6 +244,8 @@ const cases = {
             ui.spCloseActions(); settle(60);
             mouseMove(win, p.x, p.y); settle(60);
             ui.spOpenActions(); settle(120);
+            // Qt reports the resting pointer some frames after the list appeared; a move before that would be the report
+            tryVerify(function () { return !isNaN(panel.pointerX); }, 30000, "the list saw the resting pointer");
             compare(ui.spActionSel, 0, "the pointer never moved");
             mouseMove(win, p.x + 9, p.y); settle(60);
             compare(ui.spActionSel, 4, "a real move selects the action under the pointer");`,

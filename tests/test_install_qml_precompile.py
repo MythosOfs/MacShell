@@ -13,9 +13,9 @@ import unittest
 import unittest.mock
 from pathlib import Path
 
+import e2e_interactive_hyprland as e2e
+
 ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "tests"))
-import e2e_interactive_hyprland as e2e  # noqa: E402
 
 INSTALL = ROOT / "install.sh"
 
