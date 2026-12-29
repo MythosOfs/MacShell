@@ -554,9 +554,31 @@ function extractBlock(src, header) {
     vm.runInContext(ensureSrc + "\n" + extractFn(hostQml, "prewarm"), pre);
     fakeWin.visible = false;
     pre.prewarm({});
-    assert.equal(pre.ensure({}), fakeWin);
+    pre.ensure({});
     assert.deepEqual(calls, ["loading=true", "active=true"]);
     assert.equal(fakeWin.visible, false, "neither shows the window by itself");
+
+    // Quickshell builds the window of a host made in the same call only on the next turn: that open must not get lost
+    const later = { host: { window: null, ensure() {} } };
+    const lateCtx = vm.createContext({
+        settingsEnabled: true, bar: null, prefsPending: "",
+        Qt: { resolvedUrl: (u) => u, callLater: (fn) => fn() },
+        root: { ensureUserName() {}, loaderItem: () => later.host, get prefsPending() { return lateCtx.prefsPending; }, openPrefs: (p) => lateCtx.openPrefs(p) },
+        prefsLoader: { source: "", active: false },
+        get prefsWindow() { return later.host.window; },
+    });
+    vm.runInContext(stripCasts(openPrefsSrc), lateCtx);
+    const onWindow = /onPrefsWindowChanged: (.*)/.exec(dockQml)[1];
+    lateCtx.openPrefs("dock");
+    assert.equal(fakeWin.visible, false);
+    wentTo = -1;
+    later.host.window = fakeWin;
+    vm.runInContext(onWindow, lateCtx);
+    assert.equal(fakeWin.visible, true, "the open is made up for once the window exists");
+    assert.equal(wentTo, 1, "on the pane that was asked for");
+    fakeWin.visible = false;
+    vm.runInContext(onWindow, lateCtx);
+    assert.equal(fakeWin.visible, false, "a later prewarm does not open the window again");
 }
 
 // ── 5. R2-PERF-009: scheduleRebuild() Qt.callLater coalescing ──

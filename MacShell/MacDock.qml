@@ -330,6 +330,8 @@ Scope {
     readonly property var prefsWindow: { var host = root.loaderItem(prefsLoader); return host ? host.window : null; }
     // a closed Settings window is destroyed 45 s later so its window, GL context and textures do not stay resident
     readonly property bool prefsShown: !!prefsWindow && prefsWindow.visible
+    property string prefsPending: ""
+    onPrefsWindowChanged: if (prefsWindow && prefsPending) Qt.callLater(function () { if (root.prefsPending) root.openPrefs(root.prefsPending); })
     onPrefsShownChanged: if (prefsShown) prefsUnloadT.stop(); else prefsUnloadT.restart()
     Timer { id: prefsUnloadT; interval: 45000; onTriggered: if (!root.prefsShown) prefsLoader.active = false }
     Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) { prefsPrewarmT.restart(); Qt.callLater(function () { gc(); }); } } }
@@ -459,7 +461,9 @@ Scope {
         prefsLoader.active = true;
         var host = root.loaderItem(prefsLoader);
         if (host) host.ensure(root);
-        if (!prefsWindow) return;
+        // a host made in this very call can build its window only on the next event loop turn: open it then
+        if (!prefsWindow) { prefsPending = pane || "general"; return; }
+        prefsPending = "";
         var wasVisible = prefsWindow.visible;
         if (bar) {
             darkMode = bar.darkMode;

@@ -10,8 +10,8 @@ Ist-Werte: Runde 10 des Desktop-Ledgers (`c703c7ee`, 23.12.2026; Gate dort wegen
 |---|---|---|---|---|---|
 | Start | kalt bis Leiste und Dock stehen (`shell_layers_ready_cold_ms`) | 536 ms | ≤ 150 ms | `BENCH` | alle Elemente sichtbar und klickbar, 0 QML-Warnungen |
 | Popups und Panels | Öffnen je Fläche, p99 | Spotlight 17,3 ms, Rest unbekannt | ≤ 16 ms (1 Frame bei 60 Hz) | `BENCH`; BAUEN: Zeile je Popup und Panel | erster Frame zeigt Inhalt, erster Tastendruck geht nicht verloren |
-| Spotlight | Treffer stehen (`spotlight_search_settle_ms`) | 149 ms | ≤ 30 ms | `BENCH` | gleiche Treffer, gleiche Reihenfolge |
-| Einstellungen | Öffnen kalt per IPC | 70,5 ms (warm 19,6 ms) | ≤ 16 ms, kalt und warm | `scripts/gate.sh --out LEERER_ORDNER` | Fenster hat danach den Fokus |
+| Spotlight | Treffer stehen (`spotlight_search_settle_ms`) | 166 ms, davon rund 122 ms Untergrenze der Messung (`spotlight_settle_floor_ms`); letzte Taste bis letzte sichtbare Änderung 42 ms (Item 1781, 29.12.2026, PC unter Last) | ≤ 30 ms | `BENCH` | gleiche Treffer, gleiche Reihenfolge |
+| Einstellungen | Öffnen kalt per IPC | 59,5 ms (warm 32,4 ms), davon rund 23 ms leerer `qs ipc`-Aufruf (Item 1781, 29.12.2026, PC unter Last) | ≤ 16 ms, kalt und warm | `scripts/gate.sh --out LEERER_ORDNER` | Fenster hat danach den Fokus |
 | Leerlauf | CPU | 0,0 % | halten: 0,0 % | `BENCH` | Uhr, Akku, Mitteilungen bleiben aktuell |
 | Leerlauf | RAM von `qs` | 391 MB | ≤ 200 MB | `BENCH` | Öffnen bleibt ≤ 16 ms |
 | VRAM | Leerlauf | 156 MB | ≤ 100 MB | `scripts/gate.sh --out LEERER_ORDNER` | Glas im Screenshot gleich |
