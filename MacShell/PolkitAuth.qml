@@ -412,6 +412,7 @@ Scope {
     Loader {
         id: polkitLoader
         active: root.open || keepT.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: pkWin
             visible: root.open

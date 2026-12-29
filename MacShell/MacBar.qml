@@ -4285,6 +4285,23 @@ Scope {
         function cancel(): void { root.swCancel(); }
     }
 
+    // The video driver keeps the memory of dropped windows and textures until something else is freed more than half a
+    // second later, which an idle shell never does. So some seconds after a tree was dropped the bar draws and drops a few
+    // empty layers of different sizes: the first pass returns the parts to the driver's cache, the later ones empty it.
+    readonly property var trimSizes: [640, 480, 400, 340, 290, 240, 200, 170, 140]
+    property bool trimLayers: false
+    property int trimStep: 0
+    function trimVram() { trimLayers = false; trimStep = 0; trimT.restart(); }
+    Timer {
+        id: trimT
+        // each pass: draw the layers, drop them, one more frame (the render thread frees them only there)
+        interval: root.trimStep === 0 ? 2000 : (root.trimStep % 3 ? 150 : 700)
+        onTriggered: {
+            root.trimLayers = root.trimStep % 3 === 0;
+            if (++root.trimStep < 9) restart();
+        }
+    }
+
     MacBarScreen {
         barRef: root
         barBpal: bpal

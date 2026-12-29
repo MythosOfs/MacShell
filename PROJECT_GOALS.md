@@ -16,7 +16,7 @@ Ist-Werte: Runde 10 des Desktop-Ledgers (`c703c7ee`, 23.12.2026; Gate dort wegen
 | Leerlauf | RAM von `qs` | 391 MB | ≤ 200 MB | `BENCH` | Öffnen bleibt ≤ 16 ms |
 | VRAM | Leerlauf | 156 MB | ≤ 100 MB | `scripts/gate.sh --out LEERER_ORDNER` | Glas im Screenshot gleich |
 | VRAM | Deckel unter Benutzung (Spitze) | 245 MB | ≤ 160 MB, hart | `scripts/gate.sh --out LEERER_ORDNER` | kein Flackern beim Öffnen |
-| VRAM | Zuwachs über 100 Öffnen/Schließen-Zyklen | unbekannt (65 s nach Benutzung 180 statt 156 MB) | 0 MiB | BAUEN: 100-Zyklen-Lauf im privaten Hyprland | Zyklen öffnen wirklich jede Fläche (Screenshot-Stichprobe) |
+| VRAM | Zuwachs über 100 Öffnen/Schließen-Zyklen | 15,7 MiB (vorher 48,9), davon 4,0 nach dem ersten Zyklus | 0 MiB | `GATE_MODE=leak GATE_OUT=LEERER_ORDNER worker-job --kind e2e --gpu shared --class light --vram-gib 0.8 --run-timeout 9000 scripts/gate/stack.sh MacShell` | Zyklen öffnen wirklich jede Fläche (Screenshot-Stichprobe) |
 | Bedienung | bekannte sichtbare E2E- und Dogfood-Fehler | 0 | 0 | `docs/visible-bugs.md` (Schritte und Prüfung je Fehler) | ein Fehler gilt erst nach Nachstellen als behoben |
 | Bedienung | E2E-Szenarien | 20/20, zweimal | 100 % in 10 Läufen am Stück, 0 Flakes | `python3 -I tests/e2e_interactive_hyprland.py`, 10-mal | kein Szenario gestrichen, nur privates Headless-Hyprland |
 | Zeitbudgets | S12 (50 ms) und S17 (CPU in Pause) | nicht erreicht: S12 0 von 2 Läufen, Median 50,2 und 50,0 ms (Grenze: unter 50; Messraster rund 17 ms, also drei Bilder); S17 1 von 2 (einmal 3,33 statt höchstens 3 ms/s über „kein Player“); ruhiger Host, 29.12.2026 | 100 % | `MACSHELL_STRICT_TIMING=1 python3 -I tests/e2e_interactive_hyprland.py --only S12,S17` | Budget wird nie erhöht |

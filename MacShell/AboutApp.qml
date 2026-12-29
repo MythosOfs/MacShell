@@ -147,6 +147,12 @@ Scope {
         return "";
     }
 
+    // a closed window keeps its GL context and textures, so it is destroyed 45 s later
+    Timer {
+        interval: 45000
+        running: !!winLoader.item && !root.winIsVisible(winLoader.item)
+        onTriggered: { root.winEver = false; if (root.bar) root.bar.trimVram(); }
+    }
     Loader {
         id: winLoader
         active: root.winEver

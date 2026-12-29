@@ -375,6 +375,7 @@ class MacShellHeadlessE2E(unittest.TestCase):
             "    }\n"
             "    QtObject {\n"
             "        id: mockBar\n"
+            "        function trimVram() {}\n"
             "        property bool darkMode: true\n"
             "        property bool use24h: true\n"
             "        property real uiScale: 1.0\n"

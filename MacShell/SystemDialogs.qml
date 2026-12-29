@@ -296,6 +296,7 @@ Scope {
     Loader {
         id: fqLoader
         active: root.forceQuitOpen || fqKeep.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: fqWin
             visible: root.forceQuitOpen
@@ -447,6 +448,7 @@ Scope {
     Loader {
         id: actLoader
         active: root.activityOpen || actKeep.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: actWin
             visible: root.activityOpen

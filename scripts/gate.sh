@@ -1,6 +1,7 @@
 #!/bin/bash
 # The MacShell release gate. Functional jobs run side by side, then every timing figure in one quiet ticket.
 # usage: scripts/gate.sh --out DIR [--baseline-ref REF (default main)] [--e2e-runs 1|2 (2 if the E2E harness changed)]
+# GATE_MEASURE_KIND=e2e: the timing series takes normal slots instead of a quiet host (timings are then only good against the baseline).
 # Every job queues itself in worker-job, so do not wrap this script in worker-job. Exit 0 = all green.
 set -u
 ROOT=$(cd "$(dirname "$0")/.." && pwd); G=$ROOT/scripts/gate
@@ -75,7 +76,7 @@ fi
 
 # 2) measurements: one quiet ticket for the whole series; pointless if something above is broken
 if [ "$rc" = 0 ]; then
-    start measure worker-job --kind bench --gpu shared --class light --vram-gib 2 --label macshell-gate-measure --wait 7200 -- \
+    start measure worker-job --kind "${GATE_MEASURE_KIND:-bench}" --gpu shared --class light --vram-gib 2 --label macshell-gate-measure --wait 7200 --run-timeout 7200 -- \
         "$G/measure.sh" "$OUT" "$BASE" "$REF"
     collect
 else

@@ -2,8 +2,9 @@
 # One private headless stack of the gate: mutter --headless -> nested Hyprland (one 2560x1440 output), own runtime dir,
 # own dbus (mock UPower / power-profiles-daemon / tray) and env -i. Nothing of the live session is read or written.
 # usage: gpu-job --shared scripts/gate/stack.sh <MacShell dir>   (the candidate's harness files, any revision's sources)
-#   GATE_MODE=ui|fbo  GATE_OUT=<dir for shots and log>  LIGHT=1  GATE_MEASURE=1 (real idle / reclaim windows)
+#   GATE_MODE=ui|fbo|leak  GATE_OUT=<dir for shots and log>  LIGHT=1  GATE_MEASURE=1 (real idle / reclaim windows)
 #   FBO_RT=true|false (live glass)  FBO_Y
+#   LEAK_ROUNDS=100  LEAK_SURFACES=all|name,name... (GATE_MODE=leak, see leak.py)
 set -e
 HERE=$(cd "$(dirname "$0")" && pwd); H=$(cd "$HERE/../../tests/e2e" && pwd)
 if [ "$1" = --inner ]; then
@@ -43,6 +44,9 @@ full() { sleep "${2:-0.4}"; grim "$S/$1.png"; }
 p0() { echo "P0 $1 alive=$(kill -0 "$qspid" 2> /dev/null && echo 1 || echo 0) wl_display=$(grep -c 'wl_display' "$L/qs.log" || true) fatal=$(grep -c 'fatal error' "$L/qs.log" || true) screencopy_fail=$(grep -c 'screencopy failure' "$L/qs.log" || true)" >> "$F"; }
 qml_checks() {
   expect "qs alive" "$(kill -0 "$qspid" 2> /dev/null && echo 1 || echo 0)" 1
+  # quickshell restarts itself after a crash and keeps its pid, so "alive" alone does not notice one
+  expect "no crash" "$(grep -c 'has crashed' "$L/qs.log" || true)" 0
+  [ ! -d "$HOME/.cache/quickshell/crashes" ] || cp -a "$HOME/.cache/quickshell/crashes" "$L/"
   expect "no wl_display/fatal" "$(grep -cE 'wl_display|fatal error' "$L/qs.log" || true)" 0
   expect "no QML errors" "$(grep -cE '(MacBar|MacWidgets|SettingsWindow|DockGlass|shell)\.qml:[0-9]+.*(TypeError|ReferenceError|Cannot|unavailable)' "$L/qs.log" || true)" 0
   echo "warn $(grep -cE 'WARN|ERROR' "$L/qs.log" || true)" >> "$F"
@@ -66,6 +70,14 @@ for spec in fw-alpha:Alpha:c0504a fw-beta:Beta:4a90c0 fw-gamma:Gamma:6ab04a fw-d
   fw "$fa" "$ft" "$fc"; FWP="$FWP $!"
   sleep 0.5
 done
+if [ "$GATE_MODE" = leak ]; then
+  sleep 2
+  rc=0; python3 -I "$HERE/leak.py" "$S" "$qspid" "${LEAK_ROUNDS:-100}" "${LEAK_SURFACES:-all}" >> "$F" 2>> "$L/steps.txt" || rc=$?
+  p0 end
+  qml_checks
+  [ "$rc" = 0 ] || echo "FAIL leak exit $rc" >> "$F"
+  exit 0
+fi
 measure() { python3 -I "$HERE/mem.py" "$qspid"; }
 cpu() { awk '{print $14+$15}' "/proc/$qspid/stat"; }
 rec() { echo "VRAM $1 $(measure)" >> "$F"; }
@@ -140,6 +152,8 @@ for s in killall nmcli bluetoothctl; do printf '#!/bin/sh\nexit 0\n' > "$W/stubs
 # only this stack's own processes: the cgroup is shared by all stacks of one job
 for s in pgrep pkill; do printf '#!/bin/sh\nexec /usr/bin/%s --cgroup "%s" --env "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" "$@"\n' "$s" "$CG" > "$W/stubs/$s"; done
 chmod +x "$W/stubs/"*
+# the qs that macshell-start runs: stock Quickshell crashes when a captured window closes (contrib/quickshell-capture-fix)
+qsbin=$("$HOME/.local/share/quickshell-capture-fix/manage" select 2> /dev/null || true); [ ! -x "$qsbin" ] || ln -s "$qsbin" "$W/stubs/qs"
 printf '#include <sys/prctl.h>\n__attribute__((constructor)) static void nodump(void) { prctl(PR_SET_DUMPABLE, 0); }\n' > "$W/nodump.c"; gcc -shared -fPIC -o "$W/nodump.so" "$W/nodump.c"
 wayland-scanner client-header "$H/protocols/wlr-virtual-pointer-unstable-v1.xml" "$W/vp.h"; wayland-scanner private-code "$H/protocols/wlr-virtual-pointer-unstable-v1.xml" "$W/vp.c"
 wayland-scanner client-header "$H/protocols/virtual-keyboard-unstable-v1.xml" "$W/vk.h"; wayland-scanner private-code "$H/protocols/virtual-keyboard-unstable-v1.xml" "$W/vk.c"
@@ -197,7 +211,7 @@ set +e
 # the allocator settings this revision's own start script gives the shell
 MC=$(sed -n 's/^export MALLOC_CONF="${MALLOC_CONF:-\(.*\)}"$/\1/p' "$SRC/../install.sh" | head -n 1)
 setsid -w env -i HOME="$Hm" USER="$USER" LANG=C.UTF-8 MALLOC_CONF="$MC" PATH="$W/stubs:/usr/local/bin:/usr/bin:/bin" \
-  GATE_MODE="$GATE_MODE" GATE_MEASURE="${GATE_MEASURE:-0}" FBO_Y="${FBO_Y:-}" \
+  GATE_MODE="$GATE_MODE" GATE_MEASURE="${GATE_MEASURE:-0}" FBO_Y="${FBO_Y:-}" LEAK_ROUNDS="${LEAK_ROUNDS:-}" LEAK_SURFACES="${LEAK_SURFACES:-}" \
   XDG_RUNTIME_DIR="$R" XDG_CONFIG_HOME="$C" XDG_DATA_HOME="$Hm/.local/share" XDG_CACHE_HOME="$Hm/.cache" \
   XDG_STATE_HOME="$Hm/.local/state" XDG_DATA_DIRS=/usr/local/share:/usr/share \
   dbus-run-session --config-file="$W/bus.conf" -- "$HERE/stack.sh" --inner "$W" > "$W/log/scope.log" 2>&1 &

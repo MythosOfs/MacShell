@@ -97,6 +97,7 @@ Scope {
         z: 10
         active: false
         onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
+        onItemChanged: if (!item) screenRoot.barRef.trimVram()
         Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) { popLoader.active = false; gc(); popFrameT.start(); } }
         // the render thread frees the dropped tree's textures only when the window draws its next frame
         Timer { id: popFrameT; interval: 250; onTriggered: if (popLoader.Window.window) popLoader.Window.window.update() }
@@ -108,6 +109,7 @@ Scope {
         property bool open: false
         active: false
         onOpenChanged: if (open) { overlayIdleT.stop(); active = true; } else if (active) overlayIdleT.restart()
+        onItemChanged: if (!item) screenRoot.barRef.trimVram()
         Component.onCompleted: if (open) active = true
         Timer { id: overlayIdleT; interval: 45000; onTriggered: if (!overlayLoader.open) { overlayLoader.active = false; gc(); overlayFrameT.start(); } }
         Timer { id: overlayFrameT; interval: 250; onTriggered: if (overlayLoader.Window.window) overlayLoader.Window.window.update() }
@@ -1196,6 +1198,21 @@ Scope {
                         blur: barRef.glassBlur
                         debug: barRef.glassDebug
                         onShaderError: barRef.glassState = "failed"
+                    }
+
+                    // see MacBar.trimVram: fully transparent, one pixel on screen
+                    Connections {
+                        target: barRef
+                        function onTrimStepChanged() { if (barRef.trimStep % 3 === 0 && ui.Window.window) ui.Window.window.update(); }
+                    }
+                    Repeater {
+                        model: barRef.trimLayers ? barRef.trimSizes : 0
+                        Item {
+                            required property int modelData
+                            width: 1; height: 1
+                            layer.enabled: true
+                            layer.textureSize: Qt.size(modelData, modelData)
+                        }
                     }
 
                     // Feather: when the bar is completely clear (no glass, no fill) a soft, small fade just behind it keeps the text readable.

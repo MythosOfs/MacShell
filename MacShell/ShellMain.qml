@@ -1052,7 +1052,7 @@ ShellRoot {
         id: mcIdleUnload
         interval: 60000
         running: { var m = shellRoot.loaded(mcL); return !!m && !m.shown; }
-        onTriggered: { mcL.active = false; gc(); }
+        onTriggered: { mcL.active = false; gc(); macBar.trimVram(); }
     }
     Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
     Module { id: captureL; Component.onCompleted: captureL.setSource(Qt.resolvedUrl("CaptureSuite.qml"), { hub: sharedHub }) }

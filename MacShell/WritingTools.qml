@@ -377,6 +377,7 @@ Scope {
     Loader {
         id: winLoader
         active: root.open || keepT.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         source: Qt.resolvedUrl("WritingToolsWindow.qml")
         onLoaded: root.attachWindow(item)
     }

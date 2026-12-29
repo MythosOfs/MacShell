@@ -90,6 +90,7 @@ Scope {
     Loader {
         id: continuityLoader
         active: root.continuityOpen || contKeep.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: contWin
             visible: root.continuityOpen && root.contScreen !== null
@@ -403,6 +404,7 @@ Scope {
     Loader {
         id: tmLoader
         active: root.timeMachineOpen || tmKeep.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: tmWin
             visible: root.timeMachineOpen && root.tmScreen !== null
@@ -710,6 +712,7 @@ Scope {
     Loader {
         id: finderLoader
         active: root.finderOpen
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: fnWin
             visible: root.finderScreen !== null

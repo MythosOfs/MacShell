@@ -140,6 +140,7 @@ Scope {
     Loader {
         id: qlWinLoader
         active: root.open || keepT.running
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: qlWin
             visible: root.open && root.openScreen !== null

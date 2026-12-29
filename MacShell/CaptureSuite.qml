@@ -273,6 +273,7 @@ Scope {
     Loader {
         id: toolbarLoader
         active: root.toolbarOpen || root.countdown > 0
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             visible: !root.screenGone
             screen: root.toolbarScreen
@@ -473,6 +474,7 @@ Scope {
     Loader {
         id: thumbLoader
         active: root.thumbOpen && root.thumbPath !== ""
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             visible: !root.screenGone
             screen: root.thumbScreen
@@ -550,6 +552,7 @@ Scope {
     Loader {
         id: markupLoader
         active: root.markupOpen && root.markupPath !== ""
+        onItemChanged: if (!item && root.bar) root.bar.trimVram()
         sourceComponent: PanelWindow {
             id: mkWin
             visible: !root.screenGone
