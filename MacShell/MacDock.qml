@@ -567,6 +567,7 @@ Scope {
         dockFolders = DockLogic.normalizeFolders(dockFolders, Quickshell.env("HOME") || "");
     }
 
+    function loadSettingsNow() { settingsStore.waitForJob(); store.waitForJob(); }
     FileView {
         id: settingsStore
         path: root.configDir + "/settings.json"
@@ -687,6 +688,7 @@ Scope {
             var p = Quickshell.iconPath("user-trash-full", true);
             if (p !== "") return p;
         }
+        if (it && it.special === "apps") return Quickshell.iconPath(it.icon, true) || FileUrl.fromPath(appsIconPath);
         return iconSrc(it ? it.icon : "");
     }
 
@@ -971,7 +973,7 @@ Scope {
         if (changed) launching = L;
 
         var list = [], seen = {};
-        var appsItem = { kind: "app", key: "__apps", name: I18n.tr("Apps"), icon: Quickshell.iconPath("view-app-grid", true) !== "" ? "view-app-grid" : appsIconPath,
+        var appsItem = { kind: "app", key: "__apps", name: I18n.tr("Apps"), icon: "view-app-grid",
                          entry: null, running: false, pinned: false, special: "apps" };
         var appsPlaced = false;
         for (var p = 0; p < pinned.length; p++) {
@@ -1538,13 +1540,20 @@ Scope {
                 id: dragOverlay
                 active: ui.tearing || ui.dragging || ui.tearItem !== null || ui.oldOutRunning
                 Component.onCompleted: dragOverlay.setSource(Qt.resolvedUrl("DockDragOverlay.qml"), { root: root, ui: ui, win: win })
-                onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
+                onActiveChanged: if (!active && win.backingWindowVisible) Qt.callLater(function () { gc(); })     // not for the start-up value
             }
 
 
             Item {
                 id: ui
                 anchors.fill: parent
+
+                // The icon theme is read after the first frame: cells have their final size and take clicks before that.
+                property bool iconsReady: false
+                Connections {
+                    target: ui.iconsReady ? null : ui.Window.window
+                    function onFrameSwapped() { ui.iconsReady = true; }
+                }
 
                 // the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
                 // handler at all. The surface takes focus only while a popup is open (see WlrLayershell.keyboardFocus above),
@@ -2451,7 +2460,7 @@ Scope {
                                     y: root.isVertical
                                        ? Math.round((parent.height - height) / 2)
                                        : (parent.height - height - Math.round(lift + armLift) - Math.round((full - width) / 2))
-                                    source: cell.isSep ? "" : root.cellIconSrc(cell.modelData)
+                                    source: cell.isSep || !ui.iconsReady ? "" : root.cellIconSrc(cell.modelData)
                                     sourceSize: cell.fboTexBase
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true
@@ -2866,7 +2875,7 @@ Scope {
                     z: 58
                     active: ui.stackOpen
                     Component.onCompleted: stackPopLoader.setSource(Qt.resolvedUrl("DockStackPopover.qml"), { app: root, hostUi: ui, barItem: dock, fanItemTransform: function (index, count) { return DockLogic.fanItemTransform(index, count); } })
-                    onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
+                    onActiveChanged: if (!active && win.backingWindowVisible) Qt.callLater(function () { gc(); })     // not for the start-up value
                 }
 
                 // ── right-click menu ──
@@ -2877,7 +2886,7 @@ Scope {
                     visible: active
                     readonly property bool live: menu.visible && root.liquidActive
                     Component.onCompleted: menu.setSource(Qt.resolvedUrl("DockContextMenu.qml"), { app: root, hostUi: ui, barItem: dock, backdropItem: Qt.binding(function () { return glassBackdrop.item; }) })
-                    onActiveChanged: if (!active) Qt.callLater(function () { gc(); })
+                    onActiveChanged: if (!active && win.backingWindowVisible) Qt.callLater(function () { gc(); })     // not for the start-up value
                     Timer { id: menuCloseT; interval: 180 }
                     Connections { target: ui; function onMenuOpenChanged() { if (ui.menuOpen) menuCloseT.stop(); else if (menu.active) menuCloseT.restart(); } }
                 }

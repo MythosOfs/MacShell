@@ -4297,6 +4297,7 @@ Scope {
         barNotifHist: notifHist
         barNotifToasts: notifToasts
     }
+    function loadSettingsNow() { dockStore.waitForJob(); store.waitForJob(); }
     FileView {
         id: dockStore
         path: root.dockConfigDir + "/settings.json"

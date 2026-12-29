@@ -1064,6 +1064,9 @@ ShellRoot {
     Component.onCompleted: {
         sharedHub.bar = macBar;
         sharedHub.dock = macDock;
+        // read now instead of waiting for the event loop: both windows are built from the settings (about 40 ms sooner)
+        macBar.loadSettingsNow();
+        macDock.loadSettingsNow();
     }
     // the bar and the Dock show their first frame right after their settings load; 150 ms later the first module follows,
     // then one every 80 ms. A call that needs a module earlier loads it synchronously through mod().
