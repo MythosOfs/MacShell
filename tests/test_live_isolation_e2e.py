@@ -3,7 +3,6 @@
 Each case runs a small script under the real strace audit against a made-up live session in a temporary directory.
 """
 import os
-import shutil
 import socket
 import subprocess
 import sys
@@ -12,8 +11,7 @@ import textwrap
 import unittest
 from pathlib import Path
 
-sys.path.insert(0, str(Path(__file__).resolve().parent))
-import measure_live_isolation as iso  # noqa: E402
+import measure_live_isolation as iso
 
 PRELUDE = "import os, signal, socket, subprocess, sys\nT, PID = sys.argv[1], int(sys.argv[2])\n" + textwrap.dedent("""
     def connect(path):
@@ -24,7 +22,6 @@ PRELUDE = "import os, signal, socket, subprocess, sys\nT, PID = sys.argv[1], int
 """)
 
 
-@unittest.skipUnless(shutil.which("strace"), "strace not installed")
 class LiveIsolation(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory(prefix="iso.", dir="/tmp")      # short: socket paths end at 108 bytes
