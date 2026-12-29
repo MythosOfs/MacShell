@@ -1878,7 +1878,6 @@ update_rollback() { # revert every component this run backed up (no-op when noth
         pause_shell "$LOCK_DEST" "$LOCK_NAME"
         restore_component "$LOCK_DEST" "$LOCK_NAME" || true
     fi
-    resume_shell
     [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
     # The same run also replaced the helper tree and the bin tools (macshell-start/update); leaving those new
     # kept the installation in a mixed state after a rollback (BUG-212).
@@ -1887,6 +1886,7 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     restore_file hyprlua "$HYPR_DIR" || true            # an older shell does not know the events newer keybinds send
     # otherwise the version that did not start counts as installed and the next check says "up to date"
     [ -z "$STATE_BEFORE" ] || printf '%s\n' "$STATE_BEFORE" > "$STATE_DIR/state.env"
+    resume_shell    # last: the old shell needs its old helpers back when it reloads
     return 0
 }
 
