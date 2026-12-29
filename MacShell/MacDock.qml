@@ -682,16 +682,12 @@ Scope {
         }
         return p !== "" ? p : Quickshell.iconPath("application-x-executable", true);
     }
-    // The icon theme is read after the first frame: cells have their final size and take clicks before that.
-    property bool iconsReady: false
     // icon of a dock cell; the Trash switches to the "full" icon while there is something in it
     function cellIconSrc(it) {
-        if (!iconsReady) return "";
         if (it && it.special === "trash" && trashFull) {
             var p = Quickshell.iconPath("user-trash-full", true);
             if (p !== "") return p;
         }
-        if (it && it.special === "apps") return Quickshell.iconPath(it.icon, true) || FileUrl.fromPath(appsIconPath);
         return iconSrc(it ? it.icon : "");
     }
 
@@ -976,7 +972,7 @@ Scope {
         if (changed) launching = L;
 
         var list = [], seen = {};
-        var appsItem = { kind: "app", key: "__apps", name: I18n.tr("Apps"), icon: "view-app-grid",
+        var appsItem = { kind: "app", key: "__apps", name: I18n.tr("Apps"), icon: Quickshell.iconPath("view-app-grid", true) !== "" ? "view-app-grid" : appsIconPath,
                          entry: null, running: false, pinned: false, special: "apps" };
         var appsPlaced = false;
         for (var p = 0; p < pinned.length; p++) {
@@ -1550,11 +1546,6 @@ Scope {
             Item {
                 id: ui
                 anchors.fill: parent
-
-                Connections {
-                    target: root.iconsReady ? null : ui.Window.window
-                    function onFrameSwapped() { root.iconsReady = true; }
-                }
 
                 // the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
                 // handler at all. The surface takes focus only while a popup is open (see WlrLayershell.keyboardFocus above),

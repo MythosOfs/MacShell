@@ -140,7 +140,7 @@ class PrecompileTest(unittest.TestCase):
         self.assertEqual(self.caches(), ["Logic.jsc", "shared/Theme.qmlc", "sub/Deep.qmlc"])
         self.assertEqual((self.dest / "My Bar.qml").read_text(), "BROKEN {\n")
 
-    def test_an_unknown_bytecode_format_is_not_shipped(self):
+    def test_bytecode_with_an_unknown_header_is_not_shipped(self):
         write(self.tool, FAKE_TOOL.replace("0x060b00, 0)", "0x060b00, 7)"), 0o755)
         self.assertIn("0 of 4 QML/JS files precompiled", self.install())
         self.assertEqual(self.caches(), [])
