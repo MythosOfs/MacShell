@@ -27,12 +27,12 @@ import unittest
 import unittest.mock
 
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = Path(__file__).resolve().parents[1]
 ASSETS = ROOT / "MacShell" / "assets"
 SHOT = ASSETS / "screenshot-search.py"
 
-DAEMON_START_TIMEOUT_S = 4.0 if STRICT_TIMING else 10.0
 DAEMON_STOP_TIMEOUT_S = 3.0 if STRICT_TIMING else 10.0
 DAEMON_GONE_TIMEOUT_S = 0.5 if STRICT_TIMING else 3.0
 SOCKET_SEARCH_TIMEOUT_S = 3.0 if STRICT_TIMING else 10.0
@@ -148,20 +148,7 @@ class IsolatedBase(unittest.TestCase):
             if stderr_path:
                 err.close()
         self.track_proc(proc)
-        deadline = time.monotonic() + DAEMON_START_TIMEOUT_S
-        while time.monotonic() < deadline:
-            if proc.poll() is not None:
-                break
-            if os.path.exists(sock_path):
-                probe = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                try:
-                    probe.settimeout(0.1)
-                    probe.connect(sock_path)
-                    probe.close()
-                    break
-                except OSError:
-                    probe.close()
-            time.sleep(0.01)
+        wait_ready(proc, sock_path, hang=4.0 if STRICT_TIMING else 10.0)
         return proc
 
 

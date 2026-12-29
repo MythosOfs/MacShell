@@ -33,6 +33,31 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 EXPECTED_ALLOWLIST_COUNT = 29
 EXPECTED_ALLOWLIST_SHA256 = "e1500ff95abbc0f8c1257655f51219fcf05ab651eac361dde9d5ed72ff5ff169"
 
+# Existing socket-file wait loops outside daemon_ready.wait_ready; every entry must still occur exactly as counted.
+SOCKET_EXISTS_WAIT_ALLOWLIST = {
+    "tests/test_ai2_wave3_transcribe.py": {
+        "while not os.path.exists(sock) and time.monotonic() < deadline:": 1,
+    },
+    "tests/test_ai2_wave5_qml_zerofork.py": {
+        "if os.path.exists(sock):": 1,
+    },
+    "tests/test_ai4_wave5_stt_dual_model.py": {
+        "while not os.path.exists(sock_path) and time.monotonic() < deadline:": 2,
+    },
+    "tests/test_ai7_wave2_screenshot_push.py": {
+        "while not os.path.exists(sock) and time.monotonic() < deadline:": 1,
+    },
+    "tests/test_overnight_hardening_wave11_tools.py": {
+        "if os.path.exists(self.sock_path):": 1,
+    },
+    "tests/test_r4_wave6_daemons.py": {
+        "while time.monotonic() < deadline and not os.path.exists(sock_path):": 1,
+    },
+    "tests/test_r5_wave6_daemons.py": {
+        "while time.monotonic() < deadline and not os.path.exists(sock_path):": 1,
+    },
+}
+
 SEMVER_RE = re.compile(r"^\d+\.\d+\.\d+(?:[.-][0-9A-Za-z]+)*$")
 TAR_VARIANT_RE = re.compile(r"\.tar\.[^/]+$")
 ARCHIVE_SUFFIXES = (
@@ -2946,6 +2971,71 @@ def self_matching_process_pattern_violations(src: str) -> list[int]:
     return sorted(lines)
 
 
+def _call_name(func: ast.AST) -> str:
+    if isinstance(func, ast.Name):
+        return func.id
+    if isinstance(func, ast.Attribute):
+        return func.attr
+    return ""
+
+
+def _socket_exists_call(node: ast.AST) -> bool:
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "exists"):
+        return False
+    owner = node.func.value
+    if not (isinstance(owner, ast.Attribute) and owner.attr == "path"
+            and isinstance(owner.value, ast.Name) and owner.value.id == "os"
+            and len(node.args) == 1):
+        return False
+    parts = []
+    for child in ast.walk(node.args[0]):
+        if isinstance(child, ast.Name):
+            parts.append(child.id)
+        elif isinstance(child, ast.Attribute):
+            parts.append(child.attr)
+        elif isinstance(child, ast.Constant) and isinstance(child.value, str):
+            parts.append(child.value)
+    return "sock" in " ".join(parts).lower()
+
+
+def _exists_calls(node: ast.AST, negated: bool = False) -> list[int]:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _exists_calls(node.operand, not negated)
+    if _socket_exists_call(node):
+        return [] if negated else [node.lineno]
+    return [line for child in ast.iter_child_nodes(node) for line in _exists_calls(child, negated)]
+
+
+def _negated_exists_calls(node: ast.AST, negated: bool = False) -> list[int]:
+    if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
+        return _negated_exists_calls(node.operand, not negated)
+    if _socket_exists_call(node):
+        return [node.lineno] if negated else []
+    return [line for child in ast.iter_child_nodes(node) for line in _negated_exists_calls(child, negated)]
+
+
+def _has_polling(nodes: list[ast.AST]) -> bool:
+    return any(
+        isinstance(n, ast.Call) and _call_name(n.func) in {"sleep", "monotonic", "perf_counter"}
+        for body in nodes for n in ast.walk(body)
+    )
+
+
+def socket_exists_wait_violations(src: str) -> list[int]:
+    """Lines polling `os.path.exists(<...sock...>)` instead of waiting for a daemon to answer on its socket."""
+    lines: set[int] = set()
+    for node in ast.walk(ast.parse(src)):
+        if isinstance(node, ast.While):
+            lines.update(_negated_exists_calls(node.test))
+            lines.update(line for stmt in node.body for line in _exists_calls(stmt))
+        elif isinstance(node, ast.For) and _has_polling(node.body):
+            lines.update(line for stmt in node.body for line in _exists_calls(stmt))
+        elif isinstance(node, ast.Call) and "wait" in _call_name(node.func).lower():
+            for arg in [*node.args, *(kw.value for kw in node.keywords)]:
+                lines.update(_exists_calls(arg))
+    return sorted(lines)
+
+
 def foreign_player_kill_violations(code: str) -> list[int]:
     """Lines that signal mpvpaper by name only, which also hits players the user started. `code` has no comments."""
     return [
@@ -5392,6 +5482,38 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(drop("function a() { p.command = x; p.running = true; }\nfunction b() { p.command = y; p.running = true; }"), [1, 2])
         self.assertEqual(drop("function a() { if (p.running) return; p.command = x; }\nfunction b() { p.running = false; p.command = y; }"), [])
         self.assertEqual(drop("function a() { if (c) p.command = x; else p.command = y; p.running = true; }"), [])
+
+    def test_daemon_start_waits_use_daemon_ready(self):
+        seen: dict[str, Counter[str]] = {}
+        for path in sorted((ROOT / "tests").glob("*.py")):
+            src = _read_repo_text(path)
+            try:
+                violations = socket_exists_wait_violations(src)
+            except SyntaxError:
+                continue
+            if violations:
+                rel = path.relative_to(ROOT).as_posix()
+                lines = src.splitlines()
+                seen[rel] = Counter(lines[no - 1].strip() for no in violations)
+        expected = {
+            rel: Counter({line: count for line, count in entries.items()})
+            for rel, entries in SOCKET_EXISTS_WAIT_ALLOWLIST.items()
+        }
+        self.assertEqual(
+            seen,
+            expected,
+            "hand-rolled os.path.exists(sock) wait loops must use daemon_ready.wait_ready "
+            "(only listed legacy protocol/thread/bind-race exceptions may remain)",
+        )
+
+    def test_socket_exists_wait_check_counterexamples(self):
+        check = socket_exists_wait_violations
+        self.assertEqual(check("def f():\n    while not os.path.exists(sock):\n        time.sleep(0.01)\n"), [2])
+        self.assertEqual(check("def f():\n    wait_for(lambda: os.path.exists(self.sock_path), timeout=3.0)\n"), [2])
+        self.assertEqual(check("def f():\n    while time.monotonic() < end:\n        if os.path.exists(sock):\n            connect(sock)\n        time.sleep(0.01)\n"), [3])
+        self.assertEqual(check("def f():\n    while os.path.exists(sock):\n        time.sleep(0.01)\n"), [])
+        self.assertEqual(check("def f():\n    assert os.path.exists(sock_path)\n"), [])
+        self.assertEqual(check("def f():\n    wait_ready(proc, sock_path)\n"), [])
 
     def test_single_canonical_inotify_ctypes_wrapper(self):
         """Linux ctypes inotify bindings must live exclusively in MacShell/assets/inotify_core.py.

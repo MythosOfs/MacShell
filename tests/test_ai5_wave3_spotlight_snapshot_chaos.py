@@ -18,6 +18,7 @@ import time
 import unittest
 from unittest import mock
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROVIDERS_PY = ROOT / "MacShell" / "assets" / "spotlight-providers.py"
@@ -334,21 +335,8 @@ class ProviderDaemonChaosTests(unittest.TestCase):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
             env=env,
         )
-        self.assertTrue(_wait_until(lambda: os.path.exists(sock_path), timeout=3.0))
-        self.assertTrue(_wait_until(lambda: self._ping(sock_path), timeout=3.0))
+        wait_ready(proc, sock_path, hang=3.0 if STRICT_TIMING else 60.0)
         return proc, sock_path, env
-
-    @staticmethod
-    def _ping(sock_path: str) -> bool:
-        try:
-            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
-                s.settimeout(1.0)
-                s.connect(sock_path)
-                s.sendall(b'{"op":"ping"}\n')
-                data = s.recv(4096)
-                return b'"pong":true' in data or b'"pong": true' in data
-        except OSError:
-            return False
 
     def _recv_json_line(self, s: socket.socket, timeout: float = 2.0) -> dict:
         s.settimeout(timeout)

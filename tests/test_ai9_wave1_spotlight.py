@@ -18,6 +18,7 @@ import unittest
 import zlib
 from unittest import mock
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEARCH_CORE = ROOT / "MacShell" / "assets" / "spotlight_search_core.py"
@@ -656,7 +657,7 @@ class SpotlightClientAndDaemonTests(unittest.TestCase):
             stderr=subprocess.DEVNULL,
         )
         self.addCleanup(lambda: proc.poll() is None and (proc.kill(), proc.wait()))
-        self.assertTrue(_wait_until(lambda: os.path.exists(self.sock_path), 3.0), "daemon socket missing")
+        wait_ready(proc, self.sock_path, hang=3.0 if STRICT_TIMING else 60.0)
         return proc
 
     @staticmethod

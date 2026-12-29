@@ -23,6 +23,7 @@ import time
 import unittest
 from unittest import mock
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 PROVIDERS_PY = ROOT / "MacShell" / "assets" / "spotlight-providers.py"
@@ -524,7 +525,7 @@ class BoundedBufferAndZeroHzIdleTests(unittest.TestCase):
                 env=env,
             )
             try:
-                self.assertTrue(_wait_until(lambda: os.path.exists(sock_path), timeout=3.0))
+                wait_ready(daemon, sock_path, hang=3.0 if STRICT_TIMING else 60.0)
                 with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
                     s.settimeout(5.0)
                     s.connect(sock_path)
