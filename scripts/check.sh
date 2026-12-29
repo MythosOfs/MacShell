@@ -151,6 +151,7 @@ cleanup() {
     cleaned=1
     trap - EXIT INT TERM
     local pid
+    stop_tree
     # Stop the schedulers first so they cannot start another job while the recorded jobs are reaped.
     for pid in "${sched:-}" "${wait_sched:-}"; do
         [ -n "$pid" ] || continue
@@ -174,8 +175,8 @@ cleanup() {
     rm -rf -- "$work"
 }
 trap cleanup EXIT
-trap 'stop_tree; cleanup; exit 130' INT
-trap 'stop_tree; cleanup; exit 143' TERM
+trap 'cleanup; exit 130' INT
+trap 'cleanup; exit 143' TERM
 # Node tests and python test modules run as parallel jobs from the start, next to the static checks below; their logs
 # are printed in a fixed order in the "node tests" / "python tests" steps. Each job gets its own short TMPDIR (tests put
 # Wayland sockets below it; test_desktop_watch's sway stack fails from ~50 chars on). MACSHELL_TEST_JOBS caps the
@@ -1343,7 +1344,7 @@ confirm_red() {
     : > "$work/hold"
     if [ "${MACSHELL_RETRY_ALONE:-0}" = 1 ]; then
         while IFS= read -r pid; do
-            while kill -0 "$pid" 2>/dev/null; do sleep 0.2; done
+            while [ -d "/proc/$pid" ]; do sleep 0.2; done
         done < "$work/jobpids"
     fi
     red_n=$((red_n + 1))
@@ -2668,7 +2669,7 @@ def rank(job):
     kind, _, rest = job.partition("-")
     if kind in ("nodeb", "pyb"):
         rest = lines(os.path.join(work, "args", job))
-        files = rest if kind == "nodeb" else ["tests/" + rest[0].split(".")[0] + ".py"]
+        files = rest if kind == "nodeb" else ["tests/" + i.split(".")[0] + ".py" for i in rest]
     else:
         files = ["tests/" + (rest.split(".")[0] + ".py" if kind == "pym" else rest)]
     return min(map(file_rank, files))
@@ -2748,7 +2749,7 @@ run_first_quiet() {
     [ -s "$work/first_quiet" ] || return 0
     while compgen -G "$work/bg/*.run" | grep -qv '/first\.run$'; do sleep 0.1; done
     for pid in "${never_pids[@]}"; do
-        while kill -0 "$pid" 2>/dev/null; do sleep 0.1; done
+        while [ -d "/proc/$pid" ]; do sleep 0.1; done
     done
     while IFS= read -r -u 9 name; do
         n=$((n + 1))
