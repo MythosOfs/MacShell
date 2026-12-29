@@ -24,7 +24,7 @@ preview_path() {
 }
 
 umask 077
-mkdir -p "$dir" && exec 9>"$dir/lock" && flock 9 || exit 1     # one key press after the other
+mkdir -p "$dir" && exec 9<"$dir" && flock 9 || exit 1     # one key press after the other
 if shown; then quicklook close; settle 1; exit; fi
 rm -f "$dir"/*.png     # no preview is open, so nobody reads the older ones any more
 
