@@ -122,22 +122,11 @@ for (const [k, v] of Object.entries(de)) {
 
 // ── literal notify-send texts ──
 // User-visible notify-send titles/messages must come from I18n.tr or shell argv vars, not literal strings.
-// Only pre-existing lines in files touched by active Chief branches (EcosystemApps, MacDock, MacBar) are allowlisted;
-// the allowlist is exact, and all other notify-send calls (including MacBarScreenshotBackend.qml) must be translated.
+// Only the pre-existing line in MacDock.qml, which the active Chief branch goals-blitz-macshell-r8 still touches,
+// is allowlisted until that branch lands; the allowlist is exact, and all other notify-send calls must be translated.
 const notifyBaseline = {
-    "MacShell/EcosystemApps.qml": [
-        "\"notify-send 'AirDrop / Continuity' \\\"$2\\\"\", \"sh\", p, I18n.tr(\"Install LocalSend or pair a device in KDE Connect\")]);",
-        "if (id === \"localsend\") Quickshell.execDetached([\"sh\", \"-c\", \"command -v localsend >/dev/null 2>&1 && exec localsend || command -v localsend_app >/dev/null 2>&1 && exec localsend_app || notify-send 'AirDrop' 'Install LocalSend for nearby file drops'\"]);",
-        "else if (id === \"scrcpy\") Quickshell.execDetached([\"sh\", \"-c\", \"command -v scrcpy >/dev/null 2>&1 && exec scrcpy --turn-screen-off || notify-send 'Phone Mirroring' 'Install scrcpy to mirror your phone'\"]);",
-        "Quickshell.execDetached([\"notify-send\", \"-a\", \"macbar\", \"Time Machine\", I18n.tr(\"Restored to \") + shown]);"
-    ],
     "MacShell/MacDock.qml": [
         "\"notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true\",",
-    ],
-    "MacShell/MacBar.qml": [
-        "Quickshell.execDetached([\"sh\", \"-c\", \"run=\\\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\\\"; rm -f \\\"$run/macbar-recorder.pid\\\"; if [ -s \\\"$1\\\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \\\"$run/macbar-recorder.log\\\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \\\"$1${w:+ ($w)}\\\"; \"",
-        "+ \"elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; \"",
-        "+ \"else notify-send -a macbar 'Screen Recording Failed' \\\"$(grep -v '^\\\\s*$' \\\"$run/macbar-recorder.log\\\" 2>/dev/null | tail -n 2)\\\"; fi\", \"sh\", finishedFile]);"
     ]
 };
 const notifyProperNouns = new Set(["AirDrop"]);

@@ -64,7 +64,8 @@ try {
                 root, barCtx: root, ...timers, recordProc: recorder,
                 Date: Object.assign(function () { return { t: now }; }, { now: () => now }),
                 Qt: { formatDateTime: (d) => String(d.t) },
-                Quickshell: { env: () => "/home/u", execDetached(c) { const f = c[c.length - 1]; if (String(f).endsWith(".mp4")) saved.push(f); } },
+                I18n: { tr: (s) => s },
+                Quickshell: { env: () => "/home/u", execDetached(c) { const f = c.find((a) => String(a).endsWith(".mp4")); if (f) saved.push(f); } },
             };
             root.lazyIds = { recordProc: recorder };
             scope(hub, ["toggleRecording"], env);

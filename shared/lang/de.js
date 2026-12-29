@@ -1797,5 +1797,12 @@ var strings = {
     "Copied to the clipboard": "In die Zwischenablage kopiert",
     "Screenshot saved": "Bildschirmfoto gespeichert",
     " (only temporary, no folder is writable)": " (nur vorübergehend, kein Ordner beschreibbar)",
-    " (could not copy it to the clipboard)": " (konnte nicht in die Zwischenablage kopiert werden)"
+    " (could not copy it to the clipboard)": " (konnte nicht in die Zwischenablage kopiert werden)",
+    "AirDrop / Continuity": "AirDrop / Integration",
+    "Install LocalSend for nearby file drops": "Installiere LocalSend für Dateiübertragungen in der Nähe",
+    "Install scrcpy to mirror your phone": "Installiere scrcpy, um dein Smartphone zu spiegeln",
+    "Time Machine": "Time Machine",
+    "Screen Recording Saved": "Bildschirmaufnahme gespeichert",
+    "Screen Recording Failed": "Bildschirmaufnahme fehlgeschlagen",
+    "wf-recorder is not installed": "wf-recorder ist nicht installiert"
 };

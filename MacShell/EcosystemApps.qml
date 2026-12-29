@@ -63,7 +63,7 @@ Scope {
             "f=\"$1\"; if command -v localsend >/dev/null 2>&1; then exec localsend \"$f\"; " +
             "elif command -v localsend_app >/dev/null 2>&1; then exec localsend_app \"$f\"; " +
             "elif command -v kdeconnect-cli >/dev/null 2>&1; then id=$(kdeconnect-cli -a --id-only 2>/dev/null | head -n1); [ -n \"$id\" ] && exec kdeconnect-cli -d \"$id\" --share \"$f\"; fi; " +
-            "notify-send 'AirDrop / Continuity' \"$2\"", "sh", p, I18n.tr("Install LocalSend or pair a device in KDE Connect")]);
+            "notify-send \"$2\" \"$3\"", "sh", p, I18n.tr("AirDrop / Continuity"), I18n.tr("Install LocalSend or pair a device in KDE Connect")]);
     }
     Process {
         id: kdeClipProc
@@ -150,8 +150,8 @@ Scope {
                                         id: cActMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                         onClicked: {
                                             var id = cAct.modelData.id;
-                                            if (id === "localsend") Quickshell.execDetached(["sh", "-c", "command -v localsend >/dev/null 2>&1 && exec localsend || command -v localsend_app >/dev/null 2>&1 && exec localsend_app || notify-send 'AirDrop' 'Install LocalSend for nearby file drops'"]);
-                                            else if (id === "scrcpy") Quickshell.execDetached(["sh", "-c", "command -v scrcpy >/dev/null 2>&1 && exec scrcpy --turn-screen-off || notify-send 'Phone Mirroring' 'Install scrcpy to mirror your phone'"]);
+                                            if (id === "localsend") Quickshell.execDetached(["sh", "-c", "command -v localsend >/dev/null 2>&1 && exec localsend || command -v localsend_app >/dev/null 2>&1 && exec localsend_app || notify-send \"$1\" \"$2\"", "sh", I18n.tr("AirDrop"), I18n.tr("Install LocalSend for nearby file drops")]);
+                                            else if (id === "scrcpy") Quickshell.execDetached(["sh", "-c", "command -v scrcpy >/dev/null 2>&1 && exec scrcpy --turn-screen-off || notify-send \"$1\" \"$2\"", "sh", I18n.tr("Phone Mirroring"), I18n.tr("Install scrcpy to mirror your phone")]);
                                             else if (!kdeProc.running) kdeProc.running = true;
                                         }
                                     }
@@ -318,7 +318,7 @@ Scope {
             if (exitCode === 0) {
                 root.tmStatusOk = true;
                 root.tmStatus = I18n.tr("Restored copy to ") + shown;
-                Quickshell.execDetached(["notify-send", "-a", "macbar", "Time Machine", I18n.tr("Restored to ") + shown]);
+                Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("Time Machine"), I18n.tr("Restored to ") + shown]);
             } else {
                 root.tmStatusOk = false;
                 root.tmStatus = I18n.tr("Restore failed for ") + shown;
