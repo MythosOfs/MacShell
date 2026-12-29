@@ -732,3 +732,22 @@ function parsePlaylists(text) {
                    .filter(function (r) { return /^\/[A-Za-z0-9_\/]+$/.test(r.id) && r.name !== ""; });
     } catch (e) { return []; }
 }
+
+// Where the pointer on the bar is heading: feeds one position (x px, t ms) into `aim` (one object per bar, reused, so a move
+// allocates nothing) and returns the x it will come to rest at, or -1 while that is open. A hand brakes on its target; a pointer
+// that crosses the bar at a steady or rising speed is only passing. aim = { x, t, v, peak }, t = 0: no position yet.
+function aimStep(aim, x, t) {
+    var dt = t - aim.t;
+    if (aim.t > 0 && dt < 6) return -1;                 // several events per frame: the next one covers them
+    if (aim.t === 0 || dt > 100) {                      // just arrived, or moving again after a rest
+        aim.x = x; aim.t = t; aim.v = 0; aim.peak = 0;
+        return -1;
+    }
+    var v = (x - aim.x) / dt;
+    if (v * aim.v < 0) aim.peak = 0;                    // turned round: the braking so far was not for a target
+    aim.v = v; aim.x = x; aim.t = t;
+    var speed = Math.abs(v);
+    aim.peak = Math.max(aim.peak, speed);
+    if (aim.peak < 0.2 || speed > 0.5 || speed > aim.peak * 0.5) return -1;     // below 0.2 px/ms whole pixels look like braking
+    return x + v * 30;                                  // about what is left of the way at this speed
+}

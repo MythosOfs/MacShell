@@ -26,7 +26,7 @@ LAZY_FILES = (
     "SystemMonitorPopover", "CalendarPopover", "BatteryPopover", "WeatherPopover", "VolumePopover",
     "WifiContent", "BluetoothContent", "WindowSwitcherPanel", "WidgetVisual", "DesktopIcon",
     "SpotlightContent", "ScreenshotSearch", "NotifAi", "ClockApp",
-    "BarTray", "BarLiveActivities", "BarFocusPill", "BarPinned", "BarWeather", "BarSystemMonitor", "BarBattery",
+    "BarAim", "BarTray", "BarLiveActivities", "BarFocusPill", "BarPinned", "BarWeather", "BarSystemMonitor", "BarBattery",
     "BarMediaIsland", "MediaIslandBtn", "MediaIslandPopover",
     "DockTip", "DockThumb", "DockBackdrop", "DockGlass", "Backdrop", "BackdropPool", "GlassCapture", "LiveWall",
 )

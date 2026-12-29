@@ -60,7 +60,7 @@ PREFIX = "msh-e2e."
 SW, SH = 2560, 1440
 # Wall-clock and CPU-time budgets only hold on a quiet host; parallel builds break them on an unchanged tree.
 STRICT_TIMING = os.environ.get("MACSHELL_STRICT_TIMING") == "1"
-TOOLS = ["mutter", "Hyprland", "hyprctl", "qs", "grim", "awww", "awww-daemon", "dbus-run-session", "gcc", "wayland-scanner",
+TOOLS = ["mutter", "Hyprland", "hyprctl", "qs", "grim", "inotifywait", "awww", "awww-daemon", "dbus-run-session", "gcc", "wayland-scanner",
          "pkg-config", "notify-send", "cliphist", "wl-paste"]
 # Lines in the shell log that are bugs whatever the scenario
 FAULT_RE = re.compile(
@@ -4458,6 +4458,136 @@ def s22_quicklook_clipboard(ctx: Ctx, sc: Scenario):
     sc.check("no copied picture stays behind after the next press", not left, left)
 
 
+def s23_prewarm(ctx: Ctx, sc: Scenario):
+    """S23: the pointer heading for the Control Center or the hub builds it before the click (MenuBar.js aimStep). Seen from outside: the
+    shell opens the popup's .qml or .qmlc file to load it, and a popup that was never opened has its file read only when it was
+    prewarmed. With --prewarm-runs N also: time from releasing the button to the first picture, N rounds, unbuilt popups."""
+    popups = {"AppMenuDropdown", "MacHub", "BtPopover", "VolumePopover", "SystemMonitorPopover", "NotifCenterPanel", "WifiPopover",
+              "ControlCenterPanel"}
+    watch = Proc(["inotifywait", "-m", "-q", "-e", "open", "--format", "%f",
+                  str(Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell")], log=ctx.L / "inotifywait.log")
+    built = lambda since=0: sorted(popups & {ln.split(".")[0] for _, ln in watch.lines[since:]})
+    cfg = Path(os.environ["XDG_CONFIG_HOME"]) / "macbar/settings.json"
+    old = cfg.read_text()
+    base_items = bar_items(ctx)
+    try:
+        cfg.write_text(json.dumps(dict(json.loads(old), barWidgets=["appleMenu", "appMenus", "workspaces", "volume", "keyboard",
+                       "cpuRam", "notifications", "wifi", "bluetooth", "privacy", "controlCenter", "clock"])) + "\n")
+        ctx.stop_shell()
+        ctx.start_shell(cold_cache=True)
+        time.sleep(2.0)
+        ctx.shell_settled()
+        items = bar_items(ctx)
+        names = BAR_NAMES + [""] * (len(base_items) - len(BAR_NAMES))
+        mid = lambda c: (c[0] + c[1]) // 2
+        sc.shot("S23-bar", (0, 0, SW, 28))
+        ctx.say(f"  S23 bar: {len(base_items)} -> {len(items)} clusters: {items}")
+        after = len(items) - len(names)          # the System Monitor's clusters sit between volume and bell
+        at = {n: mid(items[i if i <= names.index("volume") else i + after]) for i, n in enumerate(names) if n}
+        at["sysmon"] = mid(items[names.index("volume") + 1])
+        sc.check("the bar shows its known items and the System Monitor", 0 <= len(names) - len(BAR_NAMES) <= 3 and after >= 1, items)
+
+        def glide(x0, y0, x1, y1, ms, eased=True):
+            t0 = now()
+            while True:
+                t = min(1.0, ms_since(t0) / ms)
+                k = t ** 3 * (10 - 15 * t + 6 * t * t) if eased else t      # minimum jerk: how a hand moves to a target
+                ctx.inp.move(x0 + (x1 - x0) * k, y0 + (y1 - y0) * k)
+                if t >= 1:
+                    return
+                time.sleep(0.007)
+
+        def approach(x):
+            """From the desktop above the windows (focus follows the pointer) to the bar and along it, slowing down on the item."""
+            side = 1 if x < SW / 2 else -1
+            ctx.inp.move(x + side * 300, 90)
+            glide(x + side * 300, 90, x + side * 120, 14, 200)
+            glide(x + side * 120, 14, x, 14, 200)
+
+        ctx.focus(WIN["A"][0])
+        n = len(watch.lines)
+        ctx.inp.move(20, 300)
+        ctx.inp.move(20, 14)
+        glide(20, 14, SW - 20, 14, 500, eased=False)
+        ctx.move_neutral()
+        time.sleep(1.0)
+        sc.check("sweeping along the bar builds no popup", built(n) == [], built(n))
+        below = (0, 30, SW, 600)
+        base = steady(ctx, below, 0.3, 3.0)
+        approach(at["ccbutton"])
+        ctx.wait(lambda: "ControlCenterPanel" in built(n), 3.0, 0.005)
+        time.sleep(1.0)
+        sc.check("aiming at the Control Center builds it, and only it, before the click", built(n) == ["ControlCenterPanel"], built(n))
+        seen = {"menu open": ctx.menu_open(), "changed px": ctx.diff(base, ctx.grab(below)), "active": ctx.active_class()}
+        sc.check("nothing shows and the window keeps the focus before the click",
+                 not seen["menu open"] and seen["changed px"] < 80 and seen["active"] == WIN["A"][0], seen)
+        # the hub's click lands 5 ms after the resting pointer started its build (40 ms)
+        m = ctx.log_mark()
+        for name, x in (("the Control Center", at["ccbutton"]), ("the audio hub", at["audiohub"])):
+            if name == "the audio hub":
+                ctx.inp.move(x, 14)
+                time.sleep(0.045)
+            ctx.inp.cmd("click l")
+            sc.check(f"the click opens {name}", ctx.wait(ctx.menu_open, 2.0)[0])
+            sc.shot(f"S23-{name.split()[-1].lower()}", (0, 0, SW, 700))
+            ctx.inp.key("Escape")
+            ctx.wait(lambda: not ctx.menu_open(), 1.5)
+        sc.info["built_after_clicks"] = built(n)
+        faults = [ln for ln in ctx.log_since(m) if FAULT_RE.search(ln)]
+        sc.check("no runtime errors from prewarmed popups", not faults, faults[:3])
+
+        rounds = int(ctx.args.get("prewarm_runs") or 0)
+        rows = {}
+        targets = ["apple", "audiohub", "bluetooth", "volume", "sysmon", "bell", "wifi", "search", "ccbutton", "calendar"]
+        for r in range(rounds * 2):
+            ctx.move_neutral()
+            time.sleep(48)                       # everything unloaded (45 s)
+            for name in targets:
+                x = at["clock" if name == "calendar" else name]
+                btn = "r" if name == "calendar" else "l"
+                region = (900, 200, 760, 600) if name == "search" else (max(0, min(SW - 420, x - 210)), 34, 420, 300)
+                for mode in ("approach" if r % 2 else "jump", "warm"):
+                    ctx.move_neutral()
+                    time.sleep(0.5)
+                    pic = steady(ctx, region, 0.2, 2.0)
+                    if mode == "approach":
+                        approach(x)
+                        time.sleep(0.06)
+                        hold = 0.07
+                    else:
+                        ctx.inp.move(x, 14)
+                        hold = 0.0
+                    ctx.inp.cmd(f"down {btn}")
+                    time.sleep(hold)
+                    shots, t0 = [], now()
+                    ctx.inp.proc.send(f"up {btn}")
+                    while ms_since(t0) < 900:
+                        img = ctx.grab(region)
+                        shots.append((ms_since(t0), img))
+                    first = next((ms for ms, img in shots if ctx.diff(pic, img) >= 1500), None)
+                    settled = next((ms for (_, a), (ms, _) in zip(reversed(shots[:-1]), reversed(shots[1:]))
+                                    if ctx.diff(a, shots[-1][1]) >= 200), None)
+                    rows.setdefault(name, {}).setdefault(mode, []).append([first, settled])
+                    ctx.inp.key("Escape")
+                    time.sleep(0.4)
+                ctx.say(f"  prewarm {name}: {rows[name]}")
+        if rounds:
+            sc.info["prewarm_first_picture_and_settled_ms"] = rows
+            ctx.move_neutral()
+            time.sleep(48)
+            sc.info["idle"] = [ctx.idle_sample(10) for _ in range(3)]
+            shell0 = ctx.proc_sample(ctx.qs.pid)
+            for _ in range(10):
+                glide(20, 14, SW - 20, 14, 500, eased=False)
+                glide(SW - 20, 14, 20, 14, 500, eased=False)
+            shell1 = ctx.proc_sample(ctx.qs.pid)
+            sc.info["sweep_cpu_ms_per_s"] = round((shell1["cpu_s"] - shell0["cpu_s"]) * 1000 / (shell1["t"] - shell0["t"]), 1)
+    finally:
+        watch.p.terminate()
+        cfg.write_text(old)
+        reload_shell_config(ctx)
+
+
 def s7_all(ctx: Ctx, sc: Scenario):
     s7_mission_control(ctx, sc)
     dock_close_capture_safety(ctx, sc)
@@ -4486,6 +4616,7 @@ SCENARIOS = [
     ("S20", "Spotlight ask & voice over IPC, confirm before closing", s20_spotlight_voice),
     ("S21", "Popups and panels: opening time, first picture, first key", s21_popups),
     ("S22", "Quick Look of the clipboard (Super+X)", s22_quicklook_clipboard),
+    ("S23", "Pointer heading for the Control Center or hub builds it, sweeping does not", s23_prewarm),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 # Stacks of a full run, balanced by measured duration. S9 stops the shell, so it is last in its stack; it follows every scenario
@@ -4504,7 +4635,7 @@ SHARDS = [
     ["S17a", "S9"],
     ["S17b", "S9"],
     ["S17c", "S9"],
-    ["S21", "S9"],
+    ["S21", "S23", "S9"],
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
@@ -4997,6 +5128,7 @@ def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path
             "focus_diag": a.focus_diag,
             "reclaim_runs": a.reclaim_runs,
             "popup_runs": a.popup_runs,
+            "prewarm_runs": a.prewarm_runs,
         }))
         env = clean_env(work, rt, a.lang)
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"):
@@ -5351,6 +5483,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="always attach full focus diagnostics (layers/activewindow/fakewin events) to scenario results")
     ap.add_argument("--bench-ui", type=int, default=0, help="UI latency benchmark with N repetitions instead of scenarios")
     ap.add_argument("--popup-runs", type=positive_int, default=3, metavar="N", help="openings per popup in S21 (default %(default)s)")
+    ap.add_argument("--prewarm-runs", type=int, default=0, metavar="N", help="S23: measure N rounds with and without an approach (~3 min each)")
     ap.add_argument("--reclaim-runs", type=int, default=None, metavar="N",
                     help="idle windows in --bench-ui (default 1, all of them if the load is 4 or more; 0 skips them)")
     ap.add_argument("--compare-baseline", default="", metavar="REV",

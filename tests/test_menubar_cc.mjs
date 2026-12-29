@@ -10,7 +10,7 @@ function loadPragmaLib(relPath, exportsList) {
     return fn();
 }
 
-const MB = loadPragmaLib("MacShell/MenuBar.js", [
+const MB = loadPragmaLib("MacShell/MenuBar.js", ["aimStep",
     "DEFAULT_RIGHT_ORDER", "normalizeRightOrder", "reorderRightItems", "hideableBarItem",
     "shouldAutoHideBar", "parseWifiStatus", "cleanMnemonic", "formatShortcut", "flattenMenuItems", "nextMenuRow", "adjacentMenuTitle", "overflowSlots",
     "fmtShortClock", "buildLiveActivities", "computeScreenCoverage"
@@ -234,5 +234,32 @@ assert.ok(settingsWin.includes("Automatically hide and show the menu bar"), "Set
 
 const shellQml = readFileSync(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
 assert.ok(shellQml.includes('target: "focus"') && shellQml.includes('target: "menubar"'), "shell.qml focus/menubar IPC handlers missing");
+
+// ── aimStep: which bar item the pointer is heading for ──
+// path(t) → x, sampled every `step` ms; returns every predicted x
+function aimRun(path, ms, step, aim = { x: 0, t: 0, v: 0, peak: 0 }, t0 = 1000) {
+    const out = [];
+    for (let t = 0; t <= ms; t += step) { const x = MB.aimStep(aim, Math.round(path(t)), t0 + t); if (x >= 0) out.push(x); }
+    return out;
+}
+const jerk = (a, b, ms) => t => { const k = t / ms; return a + (b - a) * k ** 3 * (10 - 15 * k + 6 * k * k); };
+for (const step of [7, 8, 16]) {
+    for (const [from, to] of [[2000, 2300], [2300, 2000], [500, 38]]) {
+        const hits = aimRun(jerk(from, to, 300), 300, step);
+        assert.ok(hits.length > 0, `no prediction for ${from} -> ${to} at ${step} ms`);
+        assert.ok(Math.abs(hits[0] - to) <= 15, `first prediction ${hits[0]} misses the item at ${to} (${step} ms)`);
+    }
+    for (const v of [0.3, 0.8, 2, 5]) assert.deepEqual(aimRun(t => 100 + v * t, 400, step), [], `steady pass at ${v} px/ms`);
+    assert.deepEqual(aimRun(t => 100 + 0.004 * t * t, 400, step), [], "speeding up is no aim");
+}
+{   // turning round forgets the braking before it, a rest starts over, events within one frame are skipped
+    const aim = { x: 0, t: 0, v: 0, peak: 0 };
+    aimRun(t => 100 + 0.9 * t, 80, 8, aim);
+    assert.equal(MB.aimStep(aim, 100 + 72 - 4, 1088), -1);
+    assert.equal(MB.aimStep(aim, 100, 1090), -1);
+    assert.equal(aim.x, 168);
+    assert.equal(MB.aimStep(aim, 900, 5000), -1);
+    assert.deepEqual(aim, { x: 900, t: 5000, v: 0, peak: 0 });
+}
 
 console.log("ok");

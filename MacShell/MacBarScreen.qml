@@ -97,6 +97,7 @@ Scope {
         z: 10
         active: false
         onOpenChanged: if (open) { popIdleT.stop(); active = true; } else popIdleT.restart()
+        onActiveChanged: if (active && !open) popIdleT.restart()   // built ahead of the click (BarAim.qml)
         onItemChanged: if (!item) screenRoot.barRef.trimVram()
         Timer { id: popIdleT; interval: 45000; onTriggered: if (!popLoader.open) { popLoader.active = false; gc(); popFrameT.start(); } }
         // the render thread frees the dropped tree's textures only when the window draws its next frame
@@ -1127,6 +1128,7 @@ Scope {
                             }
                         }
                     }
+                    Loader { id: aimL; asynchronous: true; active: false; readonly property bool go: barHover.hovered; onGoChanged: active = true; Component.onCompleted: aimL.setSource(Qt.resolvedUrl("BarAim.qml"), { barRef: screenRoot.barRef, uiRef: ui, hoverRef: barHover, titles: menuTitleRep, ccBtnRef: ccBtn, shelfRef: overflowShelf, hubLoader: hubPopL, ccLoader: ccL }) }
                     // refresh while the pointer rests on the bar with nothing open; a snapshot is "fresh" for 3 s
                     Timer { interval: 600; repeat: true; running: barHover.hovered && ui.pop === "" && win.barShown; onTriggered: screenSnap.grab() }
                     Timer {
@@ -2023,12 +2025,11 @@ Scope {
                     }
 
                     // ═════════════ LEFT-SIDE LIQUID GLASS HUB (TAHOE BENTO DASHBOARD) ═════════════
-                    // Built on the exact same architecture as MacShell's Control Center (`cc`):
-                    // No opaque wrapper box — every tile, capsule, pill, and slider knob is its own independent piece of Liquid Glass (`CCTile` / `CCBtn` / `CCPill` / `CCSlider`)
+                    // Built on the exact same architecture as MacShell's Control Center (`cc`): no opaque wrapper box — every tile, capsule, pill, and slider knob is its own independent piece of Liquid Glass (`CCTile` / `CCBtn` / `CCPill` / `CCSlider`)
                     // refracting the live windows + wallpaper directly beneath it, with staggered spring entrance, `MorphText`, and `ContourGlow`.
                     PopLoader {
                         id: hubPopL
-                        open: ui.pop === "hub"
+                        asynchronous: true; open: ui.pop === "hub"
                         Component.onCompleted: hubPopL.setSource(Qt.resolvedUrl("MacHub.qml"), { barCtx: barRef, uiCtx: ui, ccPalCtx: barCcPal, hostLoader: hubPopL, barHoverCtx: barHover, screenSnapCtx: screenSnap })
                     }
 
@@ -2224,8 +2225,7 @@ Scope {
                     // No panel behind it: every tile and every button is its own piece of Liquid Glass.
                     PopLoader {
                         id: ccL
-                        asynchronous: true
-                        open: ui.pop === "cc"
+                        asynchronous: true; open: ui.pop === "cc"
                         Component.onCompleted: ccL.setSource(Qt.resolvedUrl("ControlCenterPanel.qml"), { barCtx: barRef, uiCtx: ui, ccPalCtx: barCcPal, palCtx: barPal, hostLoader: ccL, wifiContentComp: wifiContent, btContentComp: btContent })
                     }
                 }
