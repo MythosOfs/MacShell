@@ -74,16 +74,24 @@ proc = subprocess.Popen(
     text=True, bufsize=1,
 )
 
+pending = b""
+
 def read_until(pred, timeout=5.0):
+    # Own line buffer: select() does not see a second line that readline() already took from the pipe.
+    global pending
     end = time.monotonic() + timeout
     seen = []
     while time.monotonic() < end:
-        r, _, _ = select.select([proc.stdout], [], [], max(0.05, end - time.monotonic()))
-        if not r:
+        if b"\n" not in pending:
+            r, _, _ = select.select([proc.stdout], [], [], max(0.05, end - time.monotonic()))
+            if not r:
+                continue
+            data = os.read(proc.stdout.fileno(), 65536)
+            if not data:
+                break
+            pending += data
             continue
-        line = proc.stdout.readline()
-        if not line:
-            break
+        line, _, pending = pending.partition(b"\n")
         try:
             obj = json.loads(line)
         except Exception:
