@@ -541,7 +541,7 @@ class DaemonAsyncIndexTest(Base):
             proc = subprocess.Popen(
                 [sys.executable, "-B", SHOT, "client"],
                 stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                text=True, env=env)
+                bufsize=0, env=env)    # unbuffered: select() does not see a second line that a buffered readline() already took
             try:
                 ready = proc.stdout.readline()
                 self.assertEqual(json.loads(ready).get("type"), "ready")
@@ -550,8 +550,7 @@ class DaemonAsyncIndexTest(Base):
                     '{"id":5,"op":"search","query":"x"}\n'
                 ) % str(self.folder).replace("\\", "\\\\").replace('"', '\\"')
                 started_at = time.perf_counter()
-                proc.stdin.write(payload)
-                proc.stdin.flush()
+                proc.stdin.write(payload.encode())
                 replies = []
                 deadline = started_at + 1.0
                 while time.monotonic() < deadline and len(replies) < 2:

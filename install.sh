@@ -1754,6 +1754,7 @@ cleanup() {
         update_rollback
         update_notify "The MacShell update failed and was rolled back (backup: $BACKUP_DIR/$BACKUP_TS)."
     fi
+    resume_shell
     [ -n "$TMP" ] && rm -rf "$TMP"
     [ -n "$PRECOMPILE_TMP" ] && rm -rf "$PRECOMPILE_TMP"
     return "$rc"
@@ -1877,8 +1878,13 @@ update_notify() { # update_notify <message> — desktop notice even when the upd
 
 update_rollback() { # revert every component this run backed up (no-op when nothing was installed yet)
     [ -n "$BACKUP_TS" ] || return 0
+    pause_shell "$DEST" "$NAME"
     restore_component "$DEST" "$NAME" || true
-    [ -n "${LOCK_ROOT:-}" ] && { restore_component "$LOCK_DEST" "$LOCK_NAME" || true; }
+    [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
+    if [ -n "${LOCK_ROOT:-}" ]; then
+        pause_shell "$LOCK_DEST" "$LOCK_NAME"
+        restore_component "$LOCK_DEST" "$LOCK_NAME" || true
+    fi
     [ -n "${GREETER_ROOT:-}" ] && { restore_component "$GREETER_DEST" "$GREETER_NAME" || true; }
     # The same run also replaced the helper tree and the bin tools (macshell-start/update); leaving those new
     # kept the installation in a mixed state after a rollback (BUG-212).
@@ -1887,7 +1893,7 @@ update_rollback() { # revert every component this run backed up (no-op when noth
     restore_file hyprlua "$HYPR_DIR" || true            # an older shell does not know the events newer keybinds send
     # otherwise the version that did not start counts as installed and the next check says "up to date"
     [ -z "$STATE_BEFORE" ] || printf '%s\n' "$STATE_BEFORE" > "$STATE_DIR/state.env"
-    [ -d "$DEST" ] && touch "$DEST/shell.qml" 2>/dev/null || true
+    resume_shell    # last: the old shell needs its old helpers back when it reloads
     return 0
 }
 
@@ -1949,6 +1955,43 @@ dir_path() {
     local p="${1:-}"
     while [ "${#p}" -gt 1 ] && [ "${p%/}" != "$p" ]; do p="${p%/}"; done
     printf '%s' "$p"
+}
+
+# Quickshell reloads as soon as ONE watched file changes. Halfway through a copy that is a mix of two versions: a QML type the
+# update adds "is not a type" yet, and the logged error rolls a good update back. So the shells running from <dest> are paused
+# while its files change; afterwards they see all changes at once and reload once, with everything in place.
+PAUSED_PIDS=()
+PAUSED_DIRS=()
+PAUSE_GUARDS=()
+pause_shell() { # pause_shell <dest> <config name>
+    local p e conf new=()
+    for p in $(pgrep -u "$(id -u)" -f "(^|/)(qs|quickshell)( .*)? (-c|--config) $2( |\$)" 2>/dev/null || true); do
+        # only shells that read this folder: another HOME or XDG_CONFIG_HOME is another installation
+        e=$(tr '\0' '\n' 2>/dev/null < "/proc/$p/environ") || continue
+        conf=$(sed -n 's/^XDG_CONFIG_HOME=//p' <<<"$e")
+        [ -n "$conf" ] || conf="$(sed -n 's/^HOME=//p' <<<"$e")/.config"
+        if [ "$conf/quickshell/$2" -ef "$1" ]; then new+=("$p"); fi
+    done
+    [ "${#new[@]}" -gt 0 ] || return 0
+    # wakes them when this script dies without its EXIT trap (SIGKILL), and after 60 s in any case;
+    # its own session, so that killing the installer's process group does not take it along
+    setsid bash -c 'timeout 60 tail --pid="$1" -f /dev/null; shift; kill -CONT "$@"' _ $$ "${new[@]}" >/dev/null 2>&1 </dev/null &
+    PAUSE_GUARDS+=("$!")
+    PAUSED_PIDS+=("${new[@]}")
+    PAUSED_DIRS+=("$1")
+    kill -STOP "${new[@]}" 2>/dev/null || true
+}
+resume_shell() { # resumes everything pause_shell stopped and makes it look at its files
+    local d _
+    [ "${#PAUSED_PIDS[@]}" -gt 0 ] || return 0
+    { kill "${PAUSE_GUARDS[@]}"; wait "${PAUSE_GUARDS[@]}"; kill -CONT "${PAUSED_PIDS[@]}"; } 2>/dev/null || true
+    # Quickshell only notes a replaced file as deleted and reloads on the next event of the folder. All folder events of the
+    # copy arrive together with the files, so it needs one more, after it has read those. Once reloaded it ignores the rest.
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+        sleep 0.2
+        for d in "${PAUSED_DIRS[@]}"; do { : > "$d/.reload" && rm -f "$d/.reload"; } 2>/dev/null || true; done
+    done
+    PAUSED_PIDS=(); PAUSED_DIRS=(); PAUSE_GUARDS=()
 }
 
 # swap_tree <staged folder> <dest folder>: replace <dest> with <staged> in one rename. Both live in the same parent,
@@ -3084,15 +3127,16 @@ step "Installing MacShell to $DEST"
 SHELL_SRC="$QML_ROOT"
 if precompile_qml "$QML_ROOT"; then SHELL_SRC="$PRECOMPILE_TMP/$NAME"; fi
 backup_current "$DEST" "$NAME"
-sync_files "$SHELL_SRC" "$DEST" "${EXCLUDES[@]}"
-sync_shared "$SHELL_SRC" "$DEST" || warn "could not install shared/ for MacShell"
-ok "MacShell files copied"
 if [ -n "$LOCK_ROOT" ]; then
     step "Installing MacLock to $LOCK_DEST"
     backup_current "$LOCK_DEST" "$LOCK_NAME"
+    pause_shell "$LOCK_DEST" "$LOCK_NAME"
     sync_files "$LOCK_ROOT" "$LOCK_DEST" "${LOCK_EXCLUDES[@]}"
     sync_shared "$LOCK_ROOT" "$LOCK_DEST" || warn "could not install shared/ for MacLock"
     fix_modes "$LOCK_DEST"
+    apply_compat "$SRC_ROOT" "$LOCK_DEST"
+    touch "$LOCK_DEST/shell.qml"
+    resume_shell
     ok "MacLock files copied"
     GREETER_ROOT=$(find_component_root "$SRC_ROOT" "$GREETER_NAME" || true)
     if [ -n "$GREETER_ROOT" ]; then
@@ -3106,21 +3150,26 @@ if [ -n "$LOCK_ROOT" ]; then
         ok "login screen files ($GREETER_NAME) -> $GREETER_DEST   (set it up with: macshell-install --login-screen)"
     fi
 fi
-fix_modes "$DEST"
 install_extras "$SRC_ROOT"
-apply_compat "$SRC_ROOT" "$DEST" "${LOCK_ROOT:+$LOCK_DEST}"
 if [ -n "$GUI_ROOT" ]; then install_gui_files || true; fi
 install_mac_apps "$SRC_ROOT" || true
 [ "$SET_DEFAULT_APPS" = 1 ] && set_default_apps
 setup_python_deps
-build_shaders "$DEST"
 build_optional_helpers "$SRC_ROOT"
 write_env_template
 ensure_dirs
-write_state
-# make Quickshell reload once, after every file is in place
+# The shell itself comes last: it reloads right away and then finds its new helpers in place.
+# everything that changes a file below $DEST belongs between pause_shell and resume_shell
+pause_shell "$DEST" "$NAME"
+sync_files "$SHELL_SRC" "$DEST" "${EXCLUDES[@]}"
+sync_shared "$SHELL_SRC" "$DEST" || warn "could not install shared/ for MacShell"
+fix_modes "$DEST"
+apply_compat "$SRC_ROOT" "$DEST"
+build_shaders "$DEST"
 touch "$DEST/shell.qml"
-[ -n "$LOCK_ROOT" ] && touch "$LOCK_DEST/shell.qml" || true
+resume_shell
+ok "MacShell files copied"
+write_state
 
 if [ "$UPDATE_MODE" = 1 ]; then
     # the autostart block may need a newer start command: refresh it only if we wrote it

@@ -29,10 +29,11 @@ def load_sysmon():
 
 
 def read_line(proc, timeout=10.0):
+    # needs an unbuffered pipe (bufsize=0): select() does not see a second line that a buffered readline() already took
     ready, _, _ = select.select([proc.stdout], [], [], timeout)
     if not ready:
         return ""
-    return proc.stdout.readline()
+    return proc.stdout.readline().decode()
 
 
 class SysmonPersistentTests(unittest.TestCase):
@@ -55,7 +56,7 @@ class SysmonPersistentTests(unittest.TestCase):
     def test_stream_reuses_one_process_and_stops_cleanly(self):
         with tempfile.TemporaryDirectory() as d:
             proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", "0.1"],
-                                    env=self._env(d), stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+                                    env=self._env(d), stdout=subprocess.PIPE, stderr=subprocess.PIPE, bufsize=0)
             try:
                 samples = []
                 for _ in range(5):
@@ -155,7 +156,7 @@ class SysmonPersistentTests(unittest.TestCase):
     def test_stream_interval_is_honoured(self):
         with tempfile.TemporaryDirectory() as d:
             proc = subprocess.Popen(["python3", "-I", "-B", str(SCRIPT), "--stream", "0.4"],
-                                    env=self._env(d), stdout=subprocess.PIPE, text=True)
+                                    env=self._env(d), stdout=subprocess.PIPE, bufsize=0)
             try:
                 stamps = []
                 for _ in range(3):
