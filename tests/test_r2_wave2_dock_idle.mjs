@@ -477,7 +477,7 @@ function extractBlock(src, header) {
     // SettingsWindowHost.qml contract
     assert.match(hostQml, /\bScope\s*\{/);
     assert.match(hostQml, /LazyLoader \{\s*id: winLoader\s*SettingsWindow \{ dock: host\.dock \}/, "SettingsWindowHost passes the required dock into SettingsWindow");
-    assert.match(hostQml, /Component\.onDestruction:[\s\S]*window\.destroy\(\)/);
+    assert.match(hostQml, /Component\.onDestruction: winLoader\.active = false/);
 
     // Execute openPrefs + host.ensure behavior in VM
     const openPrefsSrc = extractFn(dockQml, "openPrefs");

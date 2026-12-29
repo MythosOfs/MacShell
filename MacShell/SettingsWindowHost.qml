@@ -19,6 +19,7 @@ Scope {
         dock = d;
         winLoader.loading = true;
     }
+    Component.onDestruction: winLoader.active = false      // destroys the window with the host
     LazyLoader {
         id: winLoader
         SettingsWindow { dock: host.dock }
