@@ -467,8 +467,9 @@ def toggle_deaf(explicit=None, mic_before=None):
                     "source": source_before,
                     "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
                 }
-            elif mic_before is not None and isinstance(saved["muteBeforeDeafen"], dict):
-                # left over from an undeafen that reported a failure: the user may have muted the microphone since
+            elif (isinstance(saved["muteBeforeDeafen"], dict) and saved["muteBeforeDeafen"].pop("undeafenFailed", False)
+                    and mic_before is not None):
+                # the user may have muted the microphone since that undeafen; while still deafened it is muted by us
                 saved["muteBeforeDeafen"]["source"] = mic_before == "1"
             if not set_source_mute(True):
                 return {"ok": False, "error": "microphone not changed"}
@@ -479,6 +480,8 @@ def toggle_deaf(explicit=None, mic_before=None):
             if not isinstance(prev, dict):
                 prev = {}
             if not set_source_mute(bool(prev.get("source"))):
+                saved["muteBeforeDeafen"] = {**prev, "undeafenFailed": True}
+                save_state(saved)
                 return {"ok": False, "error": "microphone not changed"}
             prev_streams = prev.get("streams")
             if not isinstance(prev_streams, dict):

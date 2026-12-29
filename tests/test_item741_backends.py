@@ -423,12 +423,21 @@ if [ "$1" = set-mute ]; then [ {set_rc} -eq 0 ] && echo "$3" > "{flag}"; exit {s
         self.assertFalse(self.ctl("toggle-mute", "1")["ok"])
 
     def test_a_state_left_over_from_a_failed_undeafen_does_not_open_the_microphone(self):
+        self.wpctl(0, muted=False)
+        self.assertTrue(self.ctl("toggle-deaf", "1", "0")["ok"])
+        self.wpctl(1, muted=True)
+        self.assertFalse(self.ctl("toggle-deaf", "0")["ok"])
         self.wpctl(0, muted=True)                                # muted by the user after that undeafen
-        self.state.write_text(json.dumps({"muted": True, "deafened": True,
-                                          "muteBeforeDeafen": {"source": False, "streams": {}}}))
         self.assertTrue(self.ctl("toggle-deaf", "1", "1")["ok"])
         self.assertTrue(self.ctl("toggle-deaf", "0")["ok"])
         self.assertEqual(self.mic(), "1", "the muted microphone was opened")
+
+    def test_a_repeated_deafen_keeps_the_microphone_state_from_before_the_first(self):
+        self.wpctl(0, muted=False)
+        self.assertTrue(self.ctl("toggle-deaf", "1", "0")["ok"])
+        self.assertTrue(self.ctl("toggle-deaf", "1", "1")["ok"])  # a restarted bar does not know "deafened" yet
+        self.assertTrue(self.ctl("toggle-deaf", "0")["ok"])
+        self.assertEqual(self.mic(), "0", "the open microphone stayed muted")
 
     def test_a_hung_sound_server_still_ends_with_a_failure(self):
         self.stub("wpctl", "exec sleep 60")
