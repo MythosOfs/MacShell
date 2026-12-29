@@ -1,0 +1,35 @@
+{
+  "architecture": true,
+  "markdown": {
+    "allow": [
+      "docs/[a-z]*.md"
+    ]
+  },
+  "ignore": [
+    "tests/fixtures/**"
+  ],
+  "rules": [
+    {
+      "id": "bare-except",
+      "paths": [
+        "MacShell/**",
+        "MacLock/**",
+        "shared/**",
+        "hypr-macshell/**"
+      ],
+      "forbid": "^\\s*except\\s*:",
+      "reason": "name the exceptions: this also swallows Ctrl+C"
+    },
+    {
+      "id": "tls-off",
+      "paths": [
+        "install.sh",
+        "MacShell/**",
+        "MacLock/**",
+        "contrib/**"
+      ],
+      "forbid": "\\bverify\\s*=\\s*False\\b|_create_unverified_context|\\bcurl\\b.*\\s--insecure\\b",
+      "reason": "installer and updater run downloaded code"
+    }
+  ]
+}
