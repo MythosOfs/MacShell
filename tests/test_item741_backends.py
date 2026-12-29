@@ -394,6 +394,46 @@ if [ "$1" = set-mute ]; then [ {set_rc} -eq 0 ] && echo "$3" > "{flag}"; exit {s
         self.assertEqual((self.dir / "muted").read_text().strip(), "1", "the muted microphone was opened")
         self.assertTrue(self.saved()["muted"])
 
+    # Item 1866: wpctl that is only slow (busy host) is not wpctl that failed
+    def slow_wpctl(self, call, rc=0, muted=False):
+        self.wpctl(rc, muted=muted)
+        path = self.dir / "bin/wpctl"
+        body = path.read_text().removeprefix("#!/bin/sh\n")
+        self.stub("wpctl", f'case "$*" in {call}) sleep 1.2;; esac\n{body}')
+
+    def mic(self):
+        return (self.dir / "muted").read_text().strip()
+
+    def test_a_slow_set_mute_does_not_lose_the_click(self):
+        self.slow_wpctl('"set-mute @DEFAULT_AUDIO_SOURCE@"*')
+        self.assertEqual(self.ctl("toggle-deaf", "1", "0"), {"ok": True, "deafened": True})
+        self.assertEqual(self.mic(), "1", "deafened, but the microphone is open")
+        self.assertEqual(self.ctl("toggle-deaf", "0"), {"ok": True, "deafened": False})
+        self.assertEqual(self.mic(), "0")
+
+    def test_a_slow_readout_does_not_open_a_muted_microphone(self):
+        self.slow_wpctl('"get-volume @DEFAULT_AUDIO_SOURCE@"', muted=True)
+        self.state.write_text(json.dumps({"muted": True, "deafened": False}))
+        self.assertTrue(self.ctl("toggle-deaf", "1")["ok"])      # queued click: the bar passes no state from before it
+        self.assertTrue(self.ctl("toggle-deaf", "0")["ok"])
+        self.assertEqual(self.mic(), "1", "the muted microphone was opened")
+
+    def test_a_failed_mute_with_a_slow_readout_is_not_reported_as_muted(self):
+        self.slow_wpctl('"get-volume @DEFAULT_AUDIO_SOURCE@"', rc=1)
+        self.assertFalse(self.ctl("toggle-mute", "1")["ok"])
+
+    def test_a_state_left_over_from_a_failed_undeafen_does_not_open_the_microphone(self):
+        self.wpctl(0, muted=True)                                # muted by the user after that undeafen
+        self.state.write_text(json.dumps({"muted": True, "deafened": True,
+                                          "muteBeforeDeafen": {"source": False, "streams": {}}}))
+        self.assertTrue(self.ctl("toggle-deaf", "1", "1")["ok"])
+        self.assertTrue(self.ctl("toggle-deaf", "0")["ok"])
+        self.assertEqual(self.mic(), "1", "the muted microphone was opened")
+
+    def test_a_hung_sound_server_still_ends_with_a_failure(self):
+        self.stub("wpctl", "exec sleep 60")
+        self.assertFalse(self.ctl("toggle-mute", "1")["ok"])
+
 
 # ── MS2-5: iPhone keyboard and mouse ──────────────────────────────────────────
 

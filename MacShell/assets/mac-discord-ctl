@@ -36,13 +36,29 @@ def _run_cmd_impl(args, timeout=2.5):
 run_cmd = _run_cmd_impl
 
 
+# A click must not get lost on a busy host: wpctl that is only slow gets this long. A hung sound server still ends.
+MIC_TIMEOUT = 6.0
+
+
 def set_source_mute(muted):
     """Mutes or unmutes the microphone. False when that failed: a failure must never be shown as "muted"."""
-    if run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if muted else "0"], timeout=0.8) is not None:
+    import time
+    deadline = time.monotonic() + MIC_TIMEOUT
+    if run_cmd(["wpctl", "set-mute", "@DEFAULT_AUDIO_SOURCE@", "1" if muted else "0"], timeout=MIC_TIMEOUT) is not None:
         return True
+    left = deadline - time.monotonic()
+    if left <= 0:
+        return False
     # without any microphone there is nothing to mute; the sound server itself must answer though
-    return (run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=0.8) is None
+    return (run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=left) is None
+            and time.monotonic() < deadline      # no answer in time is not "no microphone"
             and run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SINK@"], timeout=0.8) is not None)
+
+
+def source_muted(fallback):
+    """The microphone's mute state, or fallback when it does not answer: that must not count as "open"."""
+    raw = run_cmd(["wpctl", "get-volume", "@DEFAULT_AUDIO_SOURCE@"], timeout=MIC_TIMEOUT)
+    return _parse_default_mic(raw)[0] if raw else bool(fallback)
 
 
 def _parse_discord_window(raw):
@@ -438,8 +454,8 @@ def toggle_deaf(explicit=None, mic_before=None):
         in_streams, out_streams = get_pw_state()
         if target_deaf:
             if "muteBeforeDeafen" not in saved:
-                mic_muted, _ = get_default_mic()
-                source_before = bool(mic_muted)
+                mic_muted = source_muted(saved.get("muted", False))
+                source_before = mic_muted
                 if mic_before is not None:
                     source_before = mic_before == "1"
                 elif explicit is not None and mic_muted:
@@ -451,6 +467,9 @@ def toggle_deaf(explicit=None, mic_before=None):
                     "source": source_before,
                     "streams": {str(s["id"]): bool(s.get("muted")) for s in in_streams},
                 }
+            elif mic_before is not None and isinstance(saved["muteBeforeDeafen"], dict):
+                # left over from an undeafen that reported a failure: the user may have muted the microphone since
+                saved["muteBeforeDeafen"]["source"] = mic_before == "1"
             if not set_source_mute(True):
                 return {"ok": False, "error": "microphone not changed"}
             for s in in_streams:
@@ -470,7 +489,7 @@ def toggle_deaf(explicit=None, mic_before=None):
                 run_cmd(["wpctl", "set-mute", sid, val], timeout=0.8)
             saved["muted"] = bool(prev.get("source"))
         else:
-            saved["muted"] = bool(get_default_mic()[0])
+            saved["muted"] = source_muted(saved.get("muted", False))
         for s in out_streams:
             run_cmd(["wpctl", "set-mute", str(s["id"]), target_val], timeout=0.8)
         if explicit is None or target_deaf != bool(saved.get("deafened", False)):
