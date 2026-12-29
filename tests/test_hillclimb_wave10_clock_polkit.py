@@ -180,6 +180,7 @@ SCAN_TOP_LEVEL = (
     "BELEGE.md",
     "DESIGN_PRINCIPLES.md",
     "LICENSE",
+    "MISTAKES.md",
     "PREREG.md",
     "PROJECT_GOALS.md",
     "README.md",

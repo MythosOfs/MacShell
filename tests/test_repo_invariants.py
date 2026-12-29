@@ -2892,6 +2892,95 @@ def loader_without_source_violations(src: str) -> list[int]:
     return sorted(violations)
 
 
+def _qml_command_text(src: str, at: int) -> str:
+    """The string literals of the innermost [...] or (...) around offset `at`, joined: the argv or shell script of one command."""
+    masked = CODE_TOKEN_RE.sub(lambda m: re.sub(r"[^\n]", " ", m.group(0)), src)
+    start, depth = at, 0
+    while start > 0:
+        start -= 1
+        if masked[start] in ")]":
+            depth += 1
+        elif masked[start] in "([":
+            if depth == 0:
+                break
+            depth -= 1
+    end, depth = at, 0
+    while end < len(masked) and depth >= 0:
+        depth += (masked[end] in "([") - (masked[end] in ")]")
+        end += 1
+    literals = [m.group(0) for m in CODE_TOKEN_RE.finditer(src, start, end) if m.group(0)[0] in "\"'`"]
+    return " ".join(re.sub(r"\\(.)", r"\1", lit[1:-1]) for lit in literals)
+
+
+def _qml_commands(src: str, tool_re: str) -> list[tuple[int, str]]:
+    """(line, command text) for every string literal in `src` that names a tool; comments do not count."""
+    return [
+        (src.count("\n", 0, m.start()) + 1, _qml_command_text(src, m.start()))
+        for m in CODE_TOKEN_RE.finditer(src)
+        if m.group(0)[0] in "\"'`" and re.search(tool_re, m.group(0))
+    ]
+
+
+def self_matching_process_pattern_violations(src: str) -> list[int]:
+    """Lines whose `pgrep -f` / `pkill -f` pattern matches the command it stands in.
+
+    `-f` compares whole command lines, and the text of a `sh -c` script is the command line of its own shell: such a
+    pattern always finds (or kills) that shell, and any other process that merely mentions the name. Patterns that come
+    from a variable are not checked.
+    """
+    call = re.compile(
+        r"\b(?:pgrep|pkill)\b[^;|&\n]*?\s-(?:[A-Za-z]*f[A-Za-z]*|-full)(?:\s+-[\w-]+)*\s+(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&)]+))"
+    )
+    lines = set()
+    for line, text in _qml_commands(src, r"\b(?:pgrep|pkill)\b[^;|&]*\s-\w*f|^.(?:pgrep|pkill).$"):
+        for m in call.finditer(text):
+            pattern = next(g for g in m.groups() if g is not None)
+            if not re.search(r"\$[\w{(@*]", pattern) and re.search(pattern, text):
+                lines.add(line)
+    return sorted(lines)
+
+
+def foreign_player_kill_violations(code: str) -> list[int]:
+    """Lines that signal mpvpaper by name only, which also hits players the user started. `code` has no comments."""
+    return [
+        no
+        for no, line in enumerate(code.splitlines(), 1)
+        for m in re.finditer(r"\b(?:pkill|killall)\b[^;|&]*\bmpvpaper\b", line)
+        if not re.search(r"\s-[gP]\b", m.group(0))
+    ]
+
+
+def unbounded_pw_play_violations(src: str) -> list[int]:
+    """Lines that start pw-play without `timeout`: it never exits while the audio device or PipeWire is stuck."""
+    return sorted({
+        line
+        for line, text in _qml_commands(src, r"\bpw-play\b")
+        for m in re.finditer(r"\bpw-play\b", text)
+        if not re.search(r"\btimeout(?:\s+-k\s+\S+)?\s+\d+\s+$", text[: m.start()])
+    })
+
+
+def dropped_command_violations(src: str) -> list[int]:
+    """Lines that set `<id>.command` without looking at `<id>.running`, for a Process started from several functions.
+
+    Quickshell ignores `running = true` on a running Process, so the later command is lost. `src` has comments and
+    strings stripped. A Process with a single start is left alone: there a busy flag or a disabled button may guard it.
+    """
+    functions = [m.start() for m in re.finditer(r"\bfunction\s+\w|\bon[A-Z]\w*\s*:", src)]
+    sites: dict[str, list[tuple[int, int]]] = {}
+    for m in re.finditer(r"\b(\w+)\.command\s*=(?!=)", src):
+        begin = max((f for f in functions if f < m.start()), default=0)
+        sites.setdefault(m.group(1), []).append((begin, m.start()))
+    lines = []
+    for proc, starts in sites.items():
+        if len({begin for begin, _ in starts}) < 2:
+            continue
+        for begin, at in starts:
+            if not re.search(rf"\b{proc}\.running\b(?!\s*=\s*true)", src[begin:at]):
+                lines.append(src.count("\n", 0, at) + 1)
+    return sorted(lines)
+
+
 _QML_MODULE_EXPORTS_CACHE: dict[str, frozenset[str]] = {}
 
 
@@ -5248,6 +5337,52 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(lines("Item {\ncomponent A: Loader { active: true }\nA { id: x; active: false }\nA { id: y }\n}"), [3])
         self.assertEqual(lines("Item {\ncomponent A: Loader { active: false }\nA { id: x; active: true }\n}"), [])
         self.assertEqual(lines("Item {\ncomponent A: Loader { id: a; Component.onCompleted: a.setSource(\"A.qml\") }\nA { active: false }\n}"), [])
+
+    def _recurring_mistake_offenders(self, check, suffixes: tuple[str, ...] = (".qml",)) -> list[str]:
+        return [
+            f"{rel}:{line}"
+            for rel in git_paths("ls-files", "-z", "--cached", "--others", "--exclude-standard")
+            if rel.endswith(suffixes) and not rel.startswith("tests/")
+            and (ROOT / rel).is_file() and not (ROOT / rel).is_symlink()
+            for line in check(_read_repo_text(ROOT / rel))
+        ]
+
+    def test_process_patterns_do_not_match_their_own_command(self):
+        """MISTAKES.md M1."""
+        self.assertEqual(self._recurring_mistake_offenders(self_matching_process_pattern_violations), [])
+
+    def test_only_own_mpvpaper_is_signalled(self):
+        """MISTAKES.md M2."""
+        def check(src: str) -> list[int]:
+            return foreign_player_kill_violations(re.sub(r"(?m)(?:^|(?<=\s))(?://|#).*$", "", src))
+
+        self.assertEqual(self._recurring_mistake_offenders(check, (".qml", ".sh")), [])
+
+    def test_sounds_are_time_limited(self):
+        """MISTAKES.md M3."""
+        self.assertEqual(self._recurring_mistake_offenders(unbounded_pw_play_violations), [])
+
+    def test_shared_process_does_not_drop_commands(self):
+        """MISTAKES.md M4."""
+        self.assertEqual(
+            self._recurring_mistake_offenders(lambda src: dropped_command_violations(strip_qml_comments_and_strings(src))), []
+        )
+
+    def test_recurring_mistake_check_counterexamples(self):
+        own = self_matching_process_pattern_violations
+        self.assertEqual(own('x(["pkill", "-f", "warpinator"])'), [1])
+        self.assertEqual(own('x(["sh", "-c", "a; "\n + "pgrep -f -- \\"-c [M]acLock\\" || qs -c MacLock"])'), [2])
+        self.assertEqual(own("x(\"pkill -f '[m]acshell-start'\") // pkill -f macshell-start"), [])
+        self.assertEqual(own('x(["pkill", "-x", "localsend"]); y(["sh", "-c", "pgrep -f \\"$1\\"", "sh", re])'), [])
+        self.assertEqual(foreign_player_kill_violations("pkill -TERM -x mpvpaper"), [1])
+        self.assertEqual(foreign_player_kill_violations('pkill -g "$g" -x mpvpaper\npgrep -x mpvpaper; pkill -P 1'), [])
+        play = unbounded_pw_play_violations
+        self.assertEqual(play('x(["pw-play", f])\ny(["sh", "-c", "timeout 5 true; pw-play a"])'), [1, 2])
+        self.assertEqual(play('x(["timeout", "-k", "2", "10", "pw-play", f])\ny(["sh", "-c", "timeout 10 pw-play a"])'), [])
+        drop = dropped_command_violations
+        self.assertEqual(drop("function a() { p.command = x; p.running = true; }\nfunction b() { p.command = y; p.running = true; }"), [1, 2])
+        self.assertEqual(drop("function a() { if (p.running) return; p.command = x; }\nfunction b() { p.running = false; p.command = y; }"), [])
+        self.assertEqual(drop("function a() { if (c) p.command = x; else p.command = y; p.running = true; }"), [])
 
     def test_single_canonical_inotify_ctypes_wrapper(self):
         """Linux ctypes inotify bindings must live exclusively in MacShell/assets/inotify_core.py.

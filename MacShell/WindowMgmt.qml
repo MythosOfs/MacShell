@@ -1105,7 +1105,7 @@ Scope {
         } else if (action === "lock-screen" || action === "screensaver") {
             Quickshell.execDetached(["sh", "-c",
                 "if [ -x \"$HOME/.config/quickshell/MacLock/lock-via-ipc.sh\" ]; then exec sh \"$HOME/.config/quickshell/MacLock/lock-via-ipc.sh\"; "
-                + "else pgrep -f -- \"-c [M]acLock\" >/dev/null 2>&1 || qs -c MacLock; fi"]);
+                + "else exec qs --no-duplicate -c MacLock; fi"]);
         } else if (action === "spotlight") {
             if (bar && bar.search) bar.search();
         }
