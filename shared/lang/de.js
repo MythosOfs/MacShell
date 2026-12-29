@@ -1245,8 +1245,8 @@ var strings = {
     "Your system is up to date": "Dein System ist auf dem neuesten Stand",
     "Update Now": "Jetzt aktualisieren",
     "MacShell Updates": "MacShell-Updates",
-    "Check or update MacShell in About": "MacShell unter „Über“ prüfen oder aktualisieren",
-    "Open About": "„Über“ öffnen",
+    "Check or update MacShell in General": "MacShell unter „Allgemein“ prüfen oder aktualisieren",
+    "Open General": "„Allgemein“ öffnen",
     "Version 0.5.3 • Hyprland • Quickshell": "Version 0.5.3 • Hyprland • Quickshell",
     "Configuration": "Konfiguration",
     "Open configuration folder": "Konfigurationsordner öffnen",
@@ -1335,7 +1335,6 @@ var strings = {
 
     // SpotlightContent
     "Shell AI is off": "Shell AI ist ausgeschaltet",
-    "Turn it on in System Settings → Spotlight": "Einschalten unter Systemeinstellungen → Spotlight",
     "Shell AI · Vision model · Return to analyse the active window": "Shell AI · Vision-Modell · Eingabetaste analysiert das aktive Fenster",
     "Shell AI · Selected text + active window · Return to explain": "Shell AI · Markierter Text + aktives Fenster · Eingabetaste erklärt",
     "Takes a screenshot of the active window and asks the local Qwen3VL-2B vision model (CPU-only).": "Macht ein Bildschirmfoto des aktiven Fensters und fragt das lokale Vision-Modell Qwen3VL-2B (nur CPU).",

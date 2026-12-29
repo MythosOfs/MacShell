@@ -138,6 +138,7 @@ Loader {
             SettingsControls.SLabel { t: pal; visible: text !== ""; text: root.bar ? root.bar.wifiError : ""; color: pal.danger }
             Row {
                 spacing: 8
+                visible: root.bar && root.bar.wifiOn
                 SettingsControls.SButton { t: pal; text: I18n.tr("Scan Again"); onClicked: if (root.bar) root.bar.scanWifi() }
             }
         }

@@ -744,7 +744,7 @@ Scope {
         var body, title, sub;
         if (!aiEnabled) {
             title = I18n.tr("Shell AI is off");
-            sub = I18n.tr("Turn it on in System Settings → Spotlight");
+            sub = I18n.tr("Turn it on in System Settings → Menu Bar");
             body = sub;
         } else if (streaming) {
             title = I18n.tr("Shell AI");
@@ -778,12 +778,12 @@ Scope {
             body = title + "\n\n" + I18n.tr("Unsaved changes in the window may be lost.") + (feedback ? "\n\n" + feedback : "");
         }
         return [{
-            title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: true,
+            title: title, sub: sub, glyph: mode === "screen" ? "image" : (mode === "sel" ? "clipboard" : "bolt"), keepOpen: aiEnabled || closing,
             card: qq === "" ? undefined : { kind: "ai", live: streaming, title: (answered || streaming) ? I18n.tr("Shell AI") : qq, subtitle: (answered || streaming) ? qq : sub, body: body },
             run: function () {
                 if (closing) sc.confirmClose();
                 else if (sc.aiEnabled) sc.ask(qq, mode);
-                else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("spotlight");
+                else if (sc.bar && sc.bar.openSettings) sc.bar.openSettings("menubar");
             }
         }];
     }
@@ -1128,7 +1128,7 @@ Scope {
         return "";
     }
 
-    // ── settings (System Settings → Spotlight) ──
+    // ── settings (System Settings → Menu Bar) ──
     property bool cfgLoaded: false
     function loadConfig() { if (!cfgProc.running) cfgProc.running = true; }
     // called each time Spotlight opens

@@ -1168,8 +1168,8 @@ Loader {
                 }
                 SettingsControls.SRow {
                     t: pal; title: I18n.tr("MacShell Updates")
-                    subtitle: I18n.tr("Check or update MacShell in About")
-                    SettingsControls.SButton { t: pal; text: I18n.tr("Open About"); onClicked: root.openPrefs("about") }
+                    subtitle: I18n.tr("Check or update MacShell in General")
+                    SettingsControls.SButton { t: pal; text: I18n.tr("Open General"); onClicked: root.openPrefs("general") }
                 }
             }
         }

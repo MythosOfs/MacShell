@@ -660,7 +660,7 @@ Scope {
                         var su = ui.spotPanel(), text = su ? su.takeAgentText() : "", content = barRef.spotContent;
                         if (text === "") { if (content.confirming) content.confirmClose(); }
                         else if (content.aiEnabled) content.ask(content.question(text), content.contextMode(text));
-                        else { pop = ""; barRef.openSettings("spotlight"); }
+                        else { pop = ""; barRef.openSettings("menubar"); }
                     }
                     function spNewChat() { barRef.spotContent.newChat(); spSetMode("home"); }
                     function spAskKey(ev) {

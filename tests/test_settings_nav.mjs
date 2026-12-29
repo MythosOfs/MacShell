@@ -1,7 +1,7 @@
 // System Settings navigation (SettingsNav.js): sidebar groups, live search over panes and single settings, history, and the
 // generated settings index staying in sync with SettingsWindow.qml and its SettingsPane*.qml pages.
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { readFileSync, readdirSync } from "node:fs";
 import { loadSources, paneFiles, regenerate } from "../scripts/gen-settings-index.mjs";
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
@@ -17,6 +17,23 @@ assert.ok(lit, "settingsPanes not found in MacDock.qml");
 const panes = new Function(`return ${lit[1]};`)();
 const ids = panes.map(p => p.id);
 const idx = id => ids.indexOf(id);
+
+// 0. every link into Settings names an existing pane: openSettings("…") / openPrefs("…") and "System Settings → …" in texts
+const names = panes.map(p => p.name);
+const shellDir = new URL("../MacShell/", import.meta.url);
+let links = 0;
+for (const f of readdirSync(shellDir, { recursive: true }).filter(f => /\.(qml|js|py)$/.test(f))) {
+    const text = readFileSync(new URL(f, shellDir), "utf8");
+    for (const m of text.matchAll(/open(?:Settings|Prefs)\("([^"]+)"\)/g)) {
+        links++;
+        assert.ok(ids.includes(m[1]), `${f}: ${m[0]} names no Settings pane`);
+    }
+    for (const m of text.matchAll(/System Settings (?:→|›|\\u2192) ([^\n]{0,40})/g)) {
+        links++;
+        assert.ok(names.some(n => m[1].startsWith(n)), `${f}: "${m[0]}" names no Settings pane`);
+    }
+}
+assert.ok(links >= 20, `only ${links} links into Settings found`);
 
 // 1. index is generated from the current SettingsWindow.qml + SettingsPane*.qml
 assert.equal(regenerate(navSrc, sources), navSrc, "SettingsNav.js index is stale: run node scripts/gen-settings-index.mjs");

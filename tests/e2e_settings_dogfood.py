@@ -4,6 +4,10 @@
   G2 Settings -> Wallpaper: Escape clears the search before it leaves the field
   G3 Settings -> Wallpaper: a favourite toggled further down keeps the scroll position
   G4 Settings -> Users: a cancelled picture chooser does not open a second one
+  G5 Settings -> Software Update: the MacShell button opens the page with "Check for updates"
+  G6 Settings -> Users: only one sidebar entry is selected
+  G7 Spotlight "Shell AI is off": Return opens the page with the switch
+  G8 Settings -> Wi-Fi: no "Scan Again" while Wi-Fi is off
   python3 -I tests/e2e_settings_dogfood.py --out <dir> [--src <MacShell dir>]
 """
 from __future__ import annotations
@@ -151,6 +155,75 @@ def g4_picture_chooser_cancel(ctx, sc):
     sc.check("cancelling the picture chooser is the end of it", calls == ["zenity"], calls)
 
 
+def g5_update_button_target(ctx, sc):
+    x, y, w, h = open_pane(ctx, "general")
+    page = (x + 240, y + 60, w - 250, 400)     # without the Software Update row, whose status text changes by itself
+    ctx.move_neutral()
+    general = ctx.grab(page)
+    open_pane(ctx, "sysupdate")
+    sc.shot("g5-software-update", (x, y, w, h))
+    sc.check("Software Update is another page than General", ctx.diff(general, ctx.grab(page)) > 5000)
+    ctx.inp.click(x + 713, y + 139)
+    ctx.move_neutral()
+    same, _ = ctx.wait(lambda: ctx.diff(general, ctx.grab(page)) < 500, 4.0, 0.1)
+    sc.shot("g5-after-click", (x, y, w, h))
+    sc.check("the MacShell Updates button opens General, where the update check is", bool(same),
+             ctx.diff(general, ctx.grab(page)))
+
+
+def g6_single_sidebar_selection(ctx, sc):
+    for theme in ("light", "dark"):
+        dogfood.set_theme(ctx, theme)
+        x, y, w, h = open_pane(ctx, "wifi")
+        card = (x + 20, y + 100, 200, 48)
+        sidebar = (x + 10, y + 160, 220, h - 170)
+        ctx.move_neutral()
+        time.sleep(0.5)
+        plain, rows = ctx.grab(card), ctx.grab(sidebar)
+        ctx.inp.click(x + 150, y + 124)
+        ctx.move_neutral()
+        time.sleep(1.0)
+        sc.shot(f"g6-users-{theme}", (x, y, w, h))
+        sc.check(f"{theme}: a click on the account card selects Users & Groups in the list",
+                 ctx.diff(rows, ctx.grab(sidebar)) > 5000)
+        changed = ctx.diff(plain, ctx.grab(card))
+        sc.check(f"{theme}: the account card is not a second selection", changed < 500, changed)
+
+
+def g7_shell_ai_off_target(ctx, sc):
+    x, y, w, h = open_pane(ctx, "menubar")
+    page = (x + 240, y + 60, w - 250, h - 70)
+    ctx.move_neutral()
+    time.sleep(0.5)
+    menubar = ctx.grab(page)
+    sc.shot("g7-menubar", (x, y, w, h))
+    open_pane(ctx, "wifi")
+    ctx.ipc("settings", "toggle")
+    ctx.wait(lambda: e2e.settings_surface(ctx) is None, 3.0, 0.05)
+    ctx.ipc("spotlight", "ask")
+    ctx.wait(lambda: ctx.layer("macspot"), 3.0, 0.05)
+    time.sleep(1.0)
+    sc.shot("g7-shell-ai-off", (800, 400, 960, 400))
+    ctx.inp.key("Return")
+    opened, _ = ctx.wait(lambda: e2e.settings_surface(ctx), 5.0, 0.05)
+    gone, _ = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.05)
+    same, _ = ctx.wait(lambda: ctx.diff(menubar, ctx.grab(page)) < 500, 4.0, 0.1)
+    sc.shot("g7-after-return", (x, y, w, h))
+    sc.check("Return opens Settings", bool(opened))
+    sc.check("Spotlight does not stay in front of it", bool(gone))
+    sc.check("on the Menu Bar page, where the Shell AI switch is", bool(same), ctx.diff(menubar, ctx.grab(page)))
+
+
+def g8_wifi_off_no_scan(ctx, sc):
+    x, y, w, h = open_pane(ctx, "wifi")
+    ctx.move_neutral()
+    time.sleep(0.5)
+    sc.shot("g8-wifi-off", (x, y, w, h))
+    # below the card with the "Off" switch the page is one plain colour
+    left = ctx.diff(ctx.grab((x + 262, y + 118, 130, 30)), ctx.grab((x + 262, y + 318, 130, 30)))
+    sc.check("no Scan Again button while Wi-Fi is off", left < 50, left)
+
+
 e2e.prepare = prepare
 e2e.PARTS = {}
 e2e.SCENARIOS = [
@@ -158,8 +231,12 @@ e2e.SCENARIOS = [
     ("G2", "Wallpaper search: Escape clears first", g2_wallpaper_search_escape),
     ("G3", "Wallpaper list keeps its place when a favourite is toggled", g3_wallpaper_favourite_scroll),
     ("G4", "Picture chooser: cancel is final", g4_picture_chooser_cancel),
+    ("G5", "Software Update: the MacShell button leads to the update check", g5_update_button_target),
+    ("G6", "Sidebar: Users & Groups is selected once", g6_single_sidebar_selection),
+    ("G7", "Spotlight: Shell AI is off leads to its switch", g7_shell_ai_off_target),
+    ("G8", "Wi-Fi off: nothing to scan", g8_wifi_off_no_scan),
 ]
-e2e.SHARDS = [["G1", "G2", "G3", "G4"]]
+e2e.SHARDS = [["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]]
 
 if __name__ == "__main__":
     sys.exit(e2e.main())

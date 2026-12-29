@@ -173,7 +173,7 @@ TINY_SYSTEM_PROMPT = (
 )
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
-                  "answer": "Shell AI is off. Turn it on in System Settings → Spotlight."}
+                  "answer": "Shell AI is off. Turn it on in System Settings → Menu Bar."}
 
 
 class _AskCancelled(Exception):
@@ -2081,7 +2081,7 @@ class Daemon(LlamaSlot):
         model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
         if not model or not model.endswith(".gguf") or not os.path.isfile(model):
             return {"ok": False, "error": "no-model",
-                    "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Spotlight."}, None
+                    "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Menu Bar."}, None
         err = self.ensure_llama(model)
         if err:
             return {"ok": False, "error": "server",
@@ -2445,7 +2445,7 @@ class Daemon(LlamaSlot):
         cfg = _h("load_config")()
         if not cfg["aiVisionEnabled"]:
             return {"ok": False, "error": "vision-disabled",
-                    "answer": "Screen context is off. Enable it in System Settings → Spotlight."}
+                    "answer": "Screen context is off. Enable it in System Settings → Menu Bar."}
         image_b64, win, shot_error = capture_screen_b64()
         if shot_error:
             return {"ok": False, "error": "screenshot", "answer": shot_error}
@@ -2460,7 +2460,7 @@ class Daemon(LlamaSlot):
             mmproj = resolve_vision_mmproj(cfg["aiVisionMmproj"])
             if not model or not mmproj:
                 return {"ok": False, "error": "no-vision-model",
-                        "answer": "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Spotlight."}
+                        "answer": "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Menu Bar."}
             err = self.ensure_vision(model, mmproj)
             if err:
                 return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}

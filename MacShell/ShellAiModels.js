@@ -1,6 +1,6 @@
 .pragma library
 
-// System Settings → Spotlight → Model: the pop-up's items and which one is chosen. Pure functions (tests/test_shell_ai_models.mjs).
+// System Settings → Menu Bar → Model: the pop-up's items and which one is chosen. Pure functions (tests/test_shell_ai_models.mjs).
 // Items are [Auto, every model from `shell-ai.py config`, Custom path…]; aiModel stays the exact path, "" = Auto.
 
 function tilde(path) { return String(path || "").replace(/^\/home\/[^\/]+/, "~"); }

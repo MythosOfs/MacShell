@@ -853,13 +853,14 @@ Window {
                 }
             }
 
-            // account card (macOS: your name + picture at the top of the sidebar) → Users & Groups
+            // account card (macOS: your name + picture at the top of the sidebar) → Users & Groups. Only the row in the list below shows
+            // the selection (scrollNavToCur keeps it in view), the card is a shortcut
             Rectangle {
                 id: acct
                 x: 10; y: 90; width: parent.width - 20; height: 52; radius: 14
                 visible: prefsWindow.query === ""
                 readonly property int idx: { for (var i = 0; i < prefsWindow.panes.length; i++) if (prefsWindow.panes[i].id === "users") return i; return 0; }
-                color: prefsWindow.cur === idx ? (prefsWindow.active ? pal.accent : pal.selInactive) : (acctMa.containsMouse ? pal.hover : "transparent")
+                color: acctMa.containsMouse ? pal.hover : "transparent"
                 Item {
                     id: acctPic
                     x: 6; anchors.verticalCenter: parent.verticalCenter; width: 38; height: 38
@@ -887,8 +888,8 @@ Window {
                 }
                 Column {
                     x: 52; anchors.verticalCenter: parent.verticalCenter
-                    Text { textFormat: Text.PlainText; text: root.userName; color: prefsWindow.cur === acct.idx && prefsWindow.active ? "white" : pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
-                    Text { textFormat: Text.PlainText; text: I18n.tr("Local Account"); color: prefsWindow.cur === acct.idx && prefsWindow.active ? Qt.rgba(1, 1, 1, 0.8) : pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
+                    Text { textFormat: Text.PlainText; text: root.userName; color: pal.text; font.family: root.fontForWeight(Font.DemiBold, pal.fam); font.pixelSize: 13; font.weight: Font.DemiBold }
+                    Text { textFormat: Text.PlainText; text: I18n.tr("Local Account"); color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 11 }
                 }
                 MouseArea { id: acctMa; anchors.fill: parent; hoverEnabled: true; onClicked: prefsWindow.go(acct.idx) }
             }

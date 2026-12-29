@@ -163,7 +163,7 @@ var INDEX = [
     {"p":"storage","t":"Empty Trash","s":"Permanently remove files from the Trash folder"},
     {"p":"storage","t":"Clear MacShell Cache","s":"Remove cached thumbnails and shader proxies in ~/.cache/macshell"},
     {"p":"sysupdate","t":"System Packages"},
-    {"p":"sysupdate","t":"MacShell Updates","s":"Check or update MacShell in About"},
+    {"p":"sysupdate","t":"MacShell Updates","s":"Check or update MacShell in General"},
     {"p":"datetime","t":"Time zone"},
     {"p":"datetime","t":"Set time and date automatically (NTP)"},
     {"p":"datetime","t":"24-hour time"},
