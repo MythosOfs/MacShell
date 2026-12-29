@@ -1683,7 +1683,7 @@ var strings = {
     "Clipboard history is off": "Zwischenablage-Verlauf ist aus",
     "Nothing copied yet": "Noch nichts kopiert",
     "Install cliphist and wl-clipboard, then open this tab again": "Installiere cliphist und wl-clipboard und öffne diesen Tab erneut",
-    "Turn it on in System Settings → Menu Bar": "Aktiviere ihn in Systemeinstellungen → Menüleiste",
+    "Turn it on in System Settings → Menu Bar": "Einschalten unter Systemeinstellungen → Menüleiste",
     "Copy some text or an image and it will show up here": "Kopiere Text oder ein Bild, dann erscheint es hier",
     "Markup Not Saved": "Markierung nicht gesichert",
     "Could not write ": "Konnte nicht schreiben: ",
