@@ -439,6 +439,24 @@ if [ "$1" = set-mute ]; then [ {set_rc} -eq 0 ] && echo "$3" > "{flag}"; exit {s
         self.assertTrue(self.ctl("toggle-deaf", "0")["ok"])
         self.assertEqual(self.mic(), "0", "the open microphone stayed muted")
 
+    # the real wpctl without a default device: this message, set-mute exits 3, get-volume exits 0
+    def lost_wpctl(self, call, times):
+        self.wpctl(0, muted=False)
+        body = (self.dir / "bin/wpctl").read_text().removeprefix("#!/bin/sh\n")
+        self.stub("wpctl", f'''case "$*" in {call}) if [ "$(cat "{self.dir}/lost" 2>/dev/null | wc -l)" -lt {times} ]; then
+echo x >> "{self.dir}/lost"; echo "Translate ID error: '-1' is not a valid ID (returned by default-nodes-api)" >&2
+[ "$1" = get-volume ]; exit $(($? * 3)); fi;; esac
+{body}''')
+
+    def test_a_click_is_not_lost_when_wpctl_misses_the_default_device_once(self):
+        self.lost_wpctl('"set-mute @DEFAULT_AUDIO_SOURCE@"*', 1)
+        self.assertEqual(self.ctl("toggle-deaf", "1", "0"), {"ok": True, "deafened": True})
+        self.assertEqual(self.mic(), "1", "deafened, but the microphone is open")
+
+    def test_deafen_works_when_the_real_wpctl_finds_no_microphone(self):
+        self.lost_wpctl("*SOURCE*", 99)
+        self.assertEqual(self.ctl("toggle-deaf", "1"), {"ok": True, "deafened": True})
+
     def test_a_hung_sound_server_still_ends_with_a_failure(self):
         self.stub("wpctl", "exec sleep 60")
         self.assertFalse(self.ctl("toggle-mute", "1")["ok"])

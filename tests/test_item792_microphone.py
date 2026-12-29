@@ -32,7 +32,11 @@ CLICKS = """
     poll();
     // the clicks count from the state PipeWire has; on a busy host the mute above needs a moment to get there
     function reached(muted, fn) {
-        sh("wpctl get-volume @DEFAULT_AUDIO_SOURCE@", v => /MUTED/.test(v) === muted ? fn() : after(30, () => reached(muted, fn)));
+        volume(v => /MUTED/.test(v) === muted ? fn() : after(30, () => reached(muted, fn)));
+    }
+    // wpctl now and then answers without a volume ("Translate ID error", exit 0): that is no state, ask again
+    function volume(fn) {
+        sh("wpctl get-volume @DEFAULT_AUDIO_SOURCE@", v => /^Volume/.test(v) ? fn(v) : after(30, () => volume(fn)));
     }
     var out = [];
     function round(i, cases) {
@@ -40,7 +44,7 @@ CLICKS = """
         var c = cases[i];
         // the F-key and the Control Center mute like this: straight on the node, unknown to the helper
         mic().muted = c.muted;
-        after(80, () => reached(c.muted, () => clicks(c.clicks, c.gap, () => sh("wpctl get-volume @DEFAULT_AUDIO_SOURCE@", v => {
+        after(80, () => reached(c.muted, () => clicks(c.clicks, c.gap, () => volume(v => {
             var want = c.clicks % 2 ? true : c.muted;
             if (/MUTED/.test(v) !== want) out.push(c);
             if (c.clicks % 2) clicks(1, 0, () => round(i + 1, cases)); else round(i + 1, cases);

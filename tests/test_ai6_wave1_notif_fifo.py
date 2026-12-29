@@ -427,7 +427,7 @@ class AcceptLoopStarvationTests(unittest.TestCase):
 
     def _fake_llama(self, path: pathlib.Path, start_delay: float) -> pathlib.Path:
         script = f"""#!{sys.executable}
-import http.server, socketserver, time
+import http.server, socketserver, sys, time
 open(__file__ + ".started", "w").close()
 time.sleep({start_delay})
 
@@ -447,7 +447,7 @@ class Handler(http.server.BaseHTTPRequestHandler):
         n = int(self.headers.get("Content-Length") or "0")
         if n > 0:
             self.rfile.read(n)
-        time.sleep(5.0)
+        time.sleep(60)      # longer than the 32 connections need on a busy host: a finished batch frees its slots
         content = "1=normal"
         body = ('{{"id":"fake","choices":[{{"index":0,"message":{{"role":"assistant",'
                 '"content":"' + content + '"}},"finish_reason":"stop"}}]}}').encode()

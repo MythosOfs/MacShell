@@ -21,16 +21,20 @@ CLIENT_NAMES = ("vesktop", "discord", "equibop", "legcord", "webcord", "armcord"
 def _run_cmd_impl(args, timeout=2.5):
     """The output, or None when the command failed."""
     try:
-        r = subprocess.run(
-            args,
-            stdout=subprocess.PIPE,
-            stderr=subprocess.DEVNULL,
-            text=True,
-            timeout=timeout,
-        )
-        return r.stdout.strip() if r.returncode == 0 else None
+        for _ in range(2):
+            r = subprocess.run(
+                args,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=timeout,
+            )
+            # wpctl now and then does not know the default device yet (get-volume then even exits 0): ask once more
+            if "Translate ID error" not in r.stderr:
+                return r.stdout.strip() if r.returncode == 0 else None
     except Exception:
-        return None
+        pass
+    return None
 
 
 run_cmd = _run_cmd_impl
