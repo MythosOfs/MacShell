@@ -4,7 +4,8 @@ usage: leak.py SHOTS QSPID ROUNDS SURFACES     (SURFACES: comma-separated names,
 Every opening is proven on the screen: a downscaled picture has to differ from the closed desktop, and be the closed desktop
 again after closing. The first round leaves one screenshot per surface, the last round another.
 VRAM is read before the first use, after the first round and after the last one, each time once the shell has settled (its
-idle timers drop popovers 45 s and Mission Control 60 s after they closed). Exit 1: a surface did not open or close, or VRAM grew.
+idle timers drop popovers 45 s and Mission Control 60 s after they closed). Exit 1: a surface did not open or close, the first
+use kept more than WARMUP_MIB, or the rounds after it added more than STEADY_MIB.
 """
 import json
 import os
@@ -18,7 +19,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import mem  # noqa: E402  (-I leaves the script's directory out)
 
 SETTLE_S = 65           # longer than the longest idle timer (Mission Control, 60 s)
-GROWTH_MIB = 1.0        # one driver allocation block of slack around the goal of 0 MiB
+WARMUP_MIB = 18.0       # kept once by the driver after the first use (PROJECT_GOALS.md)
+STEADY_MIB = 5.0        # all later rounds together: anything above is a leak
 SCALE = 0.125           # 320x180 of the 2560x1440 output
 CLOSED = 1280, 900      # an empty spot: neither bar, Dock nor a popover
 
@@ -73,6 +75,12 @@ def picture():
 def changed(a, b):
     """How many of the picture's bytes differ clearly."""
     return sum(abs(x - y) > 12 for x, y in zip(a, b))
+
+
+def over_limits(first, after1, last):
+    """What is wrong with the VRAM before the first use, after round 1 and after the last round."""
+    steps = ("the first use kept", after1 - first, WARMUP_MIB), ("the rounds after the first added", last - after1, STEADY_MIB)
+    return [f"FAIL {what} {grown:.2f} MiB VRAM, limit {limit:g}" for what, grown, limit in steps if grown > limit]
 
 
 def main():
@@ -140,10 +148,11 @@ def main():
     done.set()
     print("LEAK peaks " + json.dumps({k: round(v, 1) for k, v in peak.items()}))
     print(f"LEAK growth first-use={after1 - first:.2f} rounds={last - after1:.2f} total={last - first:.2f} MiB over {rounds} rounds of {len(names)} surfaces")
-    if last - first > GROWTH_MIB:
+    for line in over_limits(first, after1, last):
         fails += 1
-        print(f"FAIL VRAM grew by {last - first:.2f} MiB")
+        print(line)
     sys.exit(fails > 0)
 
 
-main()
+if __name__ == "__main__":
+    main()

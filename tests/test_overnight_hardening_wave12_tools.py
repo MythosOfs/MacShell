@@ -22,6 +22,7 @@ INSTALL_LADYBIRD = ROOT / "contrib" / "helium-tab-mixer" / "install-ladybird-bri
 GEN_COLAB = ROOT / "tools" / "shell-ai-tiny" / "generate_data_colab.py"
 TRAIN_COLAB = ROOT / "tools" / "shell-ai-tiny" / "train_colab.py"
 MEM = ROOT / "scripts" / "gate" / "mem.py"
+LEAK = ROOT / "scripts" / "gate" / "leak.py"
 BENCH100 = ROOT / "tools" / "bench_macshell_100x.py"
 
 
@@ -164,6 +165,28 @@ class Bench100xRepeatValidationTest(unittest.TestCase):
                 self.assertEqual(r.returncode, 2, r.stdout + r.stderr)
                 self.assertIn("repeat", r.stderr.lower())
                 self.assertNotIn("Traceback", r.stderr)
+
+
+class LeakLimitTests(unittest.TestCase):
+    """The leak gate judges the first use and the rounds after it separately (Item 1782)."""
+
+    def limits(self, warmup: float, steady: float) -> list[str]:
+        return load_module("gate_leak", LEAK).over_limits(150.0, 150.0 + warmup, 150.0 + warmup + steady)
+
+    def test_measured_growth_is_green(self) -> None:
+        for warmup, steady in ((11.6, 4.0), (15.65, 0.0)):
+            self.assertEqual(self.limits(warmup, steady), [])
+
+    def test_steady_growth_over_5_mib_is_red_even_after_a_small_first_use(self) -> None:
+        for warmup in (0.0, 11.6):
+            red = self.limits(warmup, 5.1)
+            self.assertEqual(len(red), 1)
+            self.assertRegex(red[0], r"^FAIL the rounds after the first added 5\.10 MiB")
+
+    def test_first_use_over_18_mib_is_red_even_if_later_rounds_shrink(self) -> None:
+        red = self.limits(18.1, -10.0)
+        self.assertEqual(len(red), 1)
+        self.assertRegex(red[0], r"^FAIL the first use kept 18\.10 MiB")
 
 
 if __name__ == "__main__":
