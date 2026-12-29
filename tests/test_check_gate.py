@@ -20,7 +20,7 @@ import time
 import unittest
 from contextlib import redirect_stdout
 
-from strict_timing import STRICT_TIMING
+from strict_timing import STRICT_TIMING, parse_time_factor
 
 ROOT = Path(__file__).resolve().parents[1]
 CHECK = (ROOT / "scripts" / "check.sh").read_text(encoding="utf-8")
@@ -1470,6 +1470,29 @@ _PARALLEL_SAFE_TESTS = frozenset({
     "test_smoke_cache_key_invalidates_on_macshell_assets_change",
     "test_strict_mode_turns_missing_tools_into_failures",
 })
+
+
+class StrictTimingFactor(unittest.TestCase):
+    def test_parse_time_factor_falls_back_and_clamps(self):
+        for raw in (None, "", "abc", "0", "-2", "0.5", "nan", "inf", "-inf"):
+            self.assertEqual(parse_time_factor(raw), 1.0, raw)
+        for raw, expected in (("1", 1.0), ("2.5", 2.5), (" 3 ", 3.0)):
+            self.assertEqual(parse_time_factor(raw), expected, raw)
+
+    def test_import_with_environment_values(self):
+        cases = [(None, 1.0), ("", 1.0), ("abc", 1.0), ("0", 1.0), ("-2", 1.0), ("0.5", 1.0), ("nan", 1.0), ("inf", 1.0), ("2.5", 2.5)]
+        for raw, expected in cases:
+            env = dict(os.environ)
+            if raw is None:
+                env.pop("MACSHELL_TIME_FACTOR", None)
+            else:
+                env["MACSHELL_TIME_FACTOR"] = raw
+            out = subprocess.run(
+                [sys.executable, "-B", "-c", "import strict_timing; print(strict_timing.TIME_FACTOR)"],
+                cwd=ROOT / "tests", env=env, capture_output=True, text=True, timeout=30,
+            )
+            self.assertEqual(out.returncode, 0, f"{raw!r}: {out.stderr}")
+            self.assertEqual(float(out.stdout.strip()), expected, raw)
 
 
 class _ParallelSuite(unittest.TestSuite):
