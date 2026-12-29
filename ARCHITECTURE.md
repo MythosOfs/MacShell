@@ -43,6 +43,7 @@ One page for finding your way. Usage is in [README.md](README.md), working rules
 - `contrib/genie/`: minimize animation into the Dock.
 - `contrib/helium-tab-mixer/`: volume per browser tab.
 - `contrib/hypr-terminal-glass/`: Hyprland plugin for the glass edge of terminals.
+- `contrib/luciole/`: installer, patches and scripts for the file manager Luciole.
 - `contrib/macshell-vision/`: user service for the local vision model.
 - `contrib/quickshell-capture-fix/`: Quickshell patch against disconnects by Hyprland.
 - `compat/`: QML replacements for older Qt versions.

@@ -108,7 +108,7 @@ do_build() {
     for t in git meson ninja c++ pkg-config; do command -v "$t" >/dev/null || die "$t is missing: the build needs git, meson, ninja, a C++ compiler and pkg-config"; done
     compgen -G "$here/patches/*.patch" >/dev/null || die "patches/ is missing next to this script"
     mkdir -p "$state"; work="$(mktemp -d "$state/build.XXXXXX")"
-    # shellcheck disable=SC2064
+    # shellcheck disable=SC2064  # expand $work now: it is a local, gone when the trap runs
     trap "rm -rf -- '$work'" EXIT
     say "Building Luciole $luciole_commit with ${here##*/}/patches (a few minutes)"
     git clone -q --no-checkout "$luciole_repo" "$work/src" || die "could not fetch $luciole_repo"

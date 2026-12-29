@@ -2,7 +2,8 @@
   "architecture": true,
   "markdown": {
     "allow": [
-      "docs/[a-z]*.md"
+      "docs/[a-z]*.md",
+      "contrib/luciole/NOTICE.md"
     ]
   },
   "ignore": [
