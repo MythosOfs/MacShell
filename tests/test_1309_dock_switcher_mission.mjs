@@ -66,7 +66,7 @@ test("Dock surface offsets cover bottom, left and right docks below the bar on a
 test("Dock icon resolution handles file URIs, case-sensitive Flatpak icon fallbacks and MacShell's own windows", () => {
     const theme = new Set(["org.gnome.calculator", "application-x-executable", "folder"]);
     const iconSrc = loadFn(dock, "iconSrc", {
-        root: { bar: { iconFileUrl: (n) => (n === "strata-desktop" ? "file:///home/u/.local/share/icons/strata-desktop.png" : "") } },
+        root: { bar: { freshIcons: { "strata-desktop": "/home/u/.local/share/icons/strata-desktop.png" } } },
         Quickshell: {
             iconPath(name, arg) {
                 const found = theme.has(name);
@@ -108,16 +108,21 @@ test("Dock icon resolution handles file URIs, case-sensitive Flatpak icon fallba
 });
 
 test("Icons lying loose in the user's icon folder are read by name, .png first, and never from another folder", () => {
-    const read1 = (files) => {
-        const ctx = { looseIconDir: "/home/u/.local/share/icons", looseIcons: {}, looseIconModel: { count: files.length, get: (i, role) => (role === "filePath" ? files[i] : undefined) } };
-        loadFn(read("MacBar.qml"), "readLooseIcons", ctx)();
-        return { ...ctx.looseIcons };
+    const read1 = (files, bar = { freshIcons: {} }) => {
+        const ctx = { barCtx: bar, looseIconDir: "/home/u/.local/share/icons", looseIcons: {}, looseIconModel: { count: files.length, get: (i, role) => (role === "filePath" ? files[i] : undefined) } };
+        loadFn(read("MacBarSpotlightBackend.qml"), "readLooseIcons", ctx)();
+        const first = { ...bar.freshIcons };
+        ctx.looseIconModel.count = 0;       // the files are gone again
+        ctx.readLooseIcons();
+        return [first, { ...bar.freshIcons }];
     };
     const d = "/home/u/.local/share/icons/";
     assert.deepEqual(read1([d + "dev.orchid.orchid.png", d + "b.xpm", d + "b.svg", d + "b.png", d + "c.xpm", d + "c.svg"]),
-        { "dev.orchid.orchid": d + "dev.orchid.orchid.png", b: d + "b.png", c: d + "c.svg" });
+        [{ "dev.orchid.orchid": d + "dev.orchid.orchid.png", b: d + "b.png", c: d + "c.svg" }, {}]);
     // without the icon folder the model lists the working directory
-    assert.deepEqual(read1(["/home/u/secret.png", "/home/u/.local/share/other/x.png"]), {});
+    assert.deepEqual(read1(["/home/u/secret.png", "/home/u/.local/share/other/x.png"]), [{}, {}]);
+    // what the app installer told the bar stays and wins
+    assert.deepEqual(read1([d + "a.png", d + "b.png"], { freshIcons: { a: "/x/a.svg" } }), [{ a: "/x/a.svg", b: d + "b.png" }, { a: "/x/a.svg" }]);
 });
 
 test("Window switcher resolves MacShell's own windows and desktop entries instead of showing raw app ids", () => {

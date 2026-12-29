@@ -1,4 +1,5 @@
 import QtQuick
+import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
@@ -13,6 +14,33 @@ import "WindowMgmt.js" as WM
 
 Scope {
     property var barCtx: null
+    // Icons lying directly in ~/.local/share/icons (AppImages put them there): the icon theme spec has them as the last
+    // fallback, but Qt only searches theme folders and /usr/share/pixmaps. They join
+    // the bar's freshIcons (name -> file), .png before .svg before .xpm; an icon told by the app installer wins.
+    readonly property string looseIconDir: (Quickshell.env("XDG_DATA_HOME") || (Quickshell.env("HOME") || "") + "/.local/share") + "/icons"
+    property var looseIcons: ({})
+    FolderListModel {
+        id: looseIconModel
+        folder: FileUrl.fromPath(looseIconDir)
+        nameFilters: ["*.png", "*.svg", "*.xpm"]
+        showDirs: false
+        onStatusChanged: if (status === FolderListModel.Ready) readLooseIcons()
+        onCountChanged: if (status === FolderListModel.Ready) readLooseIcons()
+    }
+    function readLooseIcons() {
+        var m = {};
+        for (var i = 0; i < looseIconModel.count; i++) {
+            var f = String(looseIconModel.get(i, "filePath")), n = f.substring(looseIconDir.length + 1);
+            // without the folder the model lists the working directory instead
+            if (f !== looseIconDir + "/" + n) continue;
+            var base = n.slice(0, -4);
+            if (!m[base] || n.slice(-4) < m[base].slice(-4)) m[base] = f;
+        }
+        var all = Object.assign({}, barCtx.freshIcons);
+        for (var k in looseIcons) if (all[k] === looseIcons[k]) delete all[k];
+        barCtx.freshIcons = Object.assign({}, m, all);
+        looseIcons = m;
+    }
     // recent files / folders for the Files button (assets/recent-files.sh)
     Process {
         id: recentProc

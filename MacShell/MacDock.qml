@@ -682,8 +682,7 @@ Scope {
             var low = icon.toLowerCase();
             if (low !== icon) p = Quickshell.iconPath(low, true);
         }
-        if (p === "" && root.bar) p = root.bar.iconFileUrl(icon);
-        return p !== "" ? p : Quickshell.iconPath("application-x-executable", true);
+        return p || (root.bar && FileUrl.fromPath(root.bar.freshIcons[icon] || "")) || Quickshell.iconPath("application-x-executable", true);
     }
     // icon of a dock cell; the Trash switches to the "full" icon while there is something in it
     function cellIconSrc(it) {

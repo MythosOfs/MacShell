@@ -67,7 +67,6 @@
 // Needs grim (and wl-clipboard for the clipboard copy).
 
 import QtQuick
-import Qt.labs.folderlistmodel
 import Quickshell
 import Quickshell.Hyprland
 import Quickshell.Io
@@ -2947,31 +2946,6 @@ Scope {
     // ── applications for Spotlight ──
     property var _iconSrcCache: new Map()
     property var freshIcons: ({})       // name -> file, told by the app installer: Qt reads the icon caches only at start
-    // Icons lying directly in ~/.local/share/icons (AppImages put them there): the icon theme spec has them as the last
-    // fallback, but Qt only searches theme folders and /usr/share/pixmaps. name -> file, .png before .svg before .xpm.
-    readonly property string looseIconDir: (Quickshell.env("XDG_DATA_HOME") || (Quickshell.env("HOME") || "") + "/.local/share") + "/icons"
-    property var looseIcons: ({})
-    FolderListModel {
-        id: looseIconModel
-        folder: FileUrl.fromPath(root.looseIconDir)
-        nameFilters: ["*.png", "*.svg", "*.xpm"]
-        showDirs: false
-        onStatusChanged: if (status === FolderListModel.Ready) root.readLooseIcons()
-        onCountChanged: if (status === FolderListModel.Ready) root.readLooseIcons()
-    }
-    function readLooseIcons() {
-        var m = {};
-        for (var i = 0; i < looseIconModel.count; i++) {
-            var f = String(looseIconModel.get(i, "filePath")), n = f.substring(looseIconDir.length + 1);
-            // without the folder the model lists the working directory instead
-            if (f !== looseIconDir + "/" + n) continue;
-            var base = n.slice(0, -4);
-            if (!m[base] || n.slice(-4) < m[base].slice(-4)) m[base] = f;
-        }
-        looseIcons = m;
-    }
-    // icon file for a name the icon theme does not know, "" when there is none
-    function iconFileUrl(name) { return FileUrl.fromPath(freshIcons[name] || looseIcons[name] || ""); }
     function iconSrc(name) {
         var fb = Quickshell.iconPath("application-x-executable", true);
         if (!name) return fb;
@@ -2979,8 +2953,7 @@ Scope {
         var hit = _iconSrcCache.get(name);
         if (hit !== undefined) return hit;
         var p = Quickshell.iconPath(name, true);
-        var file = p === "" ? iconFileUrl(name) : "";
-        if (file !== "") return file;
+        if (p === "" && freshIcons[name]) return FileUrl.fromPath(freshIcons[name]);
         if (p === "") return fb;
         if (_iconSrcCache.size < 512) _iconSrcCache.set(name, p);
         return p;
