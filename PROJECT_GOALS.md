@@ -20,5 +20,5 @@ Ist-Werte: Runde 10 des Desktop-Ledgers (`c703c7ee`, 23.12.2026; Gate dort wegen
 | Bedienung | bekannte sichtbare E2E- und Dogfood-Fehler | 5 | 0 | BAUEN: Fehlerliste mit Screenshot und Schritten je Fehler | ein Fehler gilt erst nach Nachstellen als behoben |
 | Bedienung | E2E-Szenarien | 20/20, zweimal | 100 % in 10 Läufen am Stück, 0 Flakes | `python3 -I tests/e2e_interactive_hyprland.py`, 10-mal | kein Szenario gestrichen, nur privates Headless-Hyprland |
 | Zeitbudgets | S12 (150 ms) und S17 (CPU in Pause) | unbekannt | 100 %, S12-Budget auf 50 ms gesenkt | `MACSHELL_STRICT_TIMING=1 python3 -I tests/e2e_interactive_hyprland.py --only S12,S17` | Budget wird nie erhöht |
-| Live-Sitzung | Störungen der laufenden Sitzung durch Tests | unbekannt | 0 | `python3 -I -m pytest tests/test_check_isolation.py`; BAUEN: Zähler über einen ganzen E2E-Lauf | Maus, Tastatur, Live-`qs` unberührt |
-| Sicherheitsnetz | rote Prüfungen | unbekannt | 0 | `bash scripts/check.sh` | keine Prüfung entfernt |
+| Live-Sitzung | Störungen der laufenden Sitzung durch Tests | 0 in einem ganzen E2E-Lauf (12 Stacks, 11 086 Prozesse; Item 1828, 29.12.2026) | halten: 0 | `python3 -I tests/measure_live_isolation.py`; Negativ-Test: `tests/test_live_isolation_e2e.py` | Maus, Tastatur, Live-`qs` unberührt |
+| Sicherheitsnetz | rote Prüfungen | 0 (Laptop-Container, dort ohne gerenderte Scroll-Prüfung; Item 1828, 29.12.2026) | halten: 0 | `bash scripts/check.sh` | keine Prüfung entfernt |
