@@ -338,7 +338,7 @@ class AppMenuPureHelperTests(unittest.TestCase):
             shim = pathlib.Path(bin_dir) / "xprop"
             shim.write_text(
                 "#!/bin/sh\n"
-                'printf "start %s\\n" "$(date +%s.%N)" >> "$FAKE_XPROP_LOG"\n'
+                'echo start >> "$FAKE_XPROP_LOG"\n'
                 "sleep 0.25\n"
                 'echo "_NET_WM_PID(CARDINAL) = 1"\n',
                 encoding="utf-8",
@@ -367,9 +367,14 @@ class AppMenuPureHelperTests(unittest.TestCase):
                         ))
                     deadline = time.monotonic() + budget(30.0)
                     peak = 0
+                    before = set()
                     while time.monotonic() < deadline:
-                        peak = max(peak, _shim_processes(bin_dir))
-                        if _starts(log) >= 12 and _shim_processes(bin_dir) == 0:
+                        now = _shim_processes(bridge.pid, bin_dir)
+                        # ps reads one process after the other, so one list can hold an xprop that has just ended and its
+                        # successor. Processes that are in two lists in a row did run at the same time.
+                        peak = max(peak, len(now & before))
+                        before = now
+                        if _starts(log) >= 12 and not now:
                             break
                         time.sleep(0.02)
                     for p in procs:
@@ -392,10 +397,14 @@ def _starts(log_path):
     return sum(1 for line in lines if line.startswith("start"))
 
 
-def _shim_processes(bin_dir):
-    """How many fake-xprop processes are alive right now."""
-    out = subprocess.run(["ps", "-eo", "args="], capture_output=True, text=True).stdout
-    return sum(1 for line in out.splitlines() if bin_dir in line and line.rstrip().endswith("_NET_WM_PID"))
+def _shim_processes(bridge_pid, bin_dir):
+    """The fake xprops the bridge has started and that are alive right now, as PIDs.
+
+    Only its own children: a shim that forks `sleep` is there twice with the same command line until the exec.
+    """
+    out = subprocess.run(["ps", "-o", "pid=,args=", "--ppid", str(bridge_pid)], capture_output=True, text=True).stdout
+    return {int(line.split()[0]) for line in out.splitlines()
+            if bin_dir in line and line.rstrip().endswith("_NET_WM_PID")}
 
 
 @contextlib.contextmanager

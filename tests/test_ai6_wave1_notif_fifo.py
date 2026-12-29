@@ -187,18 +187,19 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
     def test_20_rounds_eight_burst_with_accept_seq_strict_order(self):
         cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}
         with unittest.mock.patch.object(notif, "TRIAGE_BATCH_WINDOW", 0.03), \
+                unittest.mock.patch.object(notif, "TRIAGE_FIFO_BARRIER_MAX", 10.0), \
                 unittest.mock.patch.object(notif, "config", return_value=cfg):
             violations = []
             for rnd in range(20):
                 levels = {f"app-{i}": LEVELS[("urgent", "low", "normal")[i % 3]] for i in range(1, 9)}
                 d = new_daemon(levels)
-                worker = start_batcher(d)
                 results: dict[int, dict] = {}
                 threads = []
+                late = threading.Event()
 
                 def ask(i):
                     if i == 7:
-                        time.sleep(self.JITTER)
+                        late.wait(10)
                     try:
                         results[i] = d.handle({"op": "triage", "app": f"app-{i}",
                                                "summary": f"t-{i}", "body": "b"}, accept_seq=i)
@@ -211,6 +212,14 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
                         t = threading.Thread(target=ask, args=(i,), daemon=True)
                         threads.append(t)
                         t.start()
+                    # One model call is only owed to requests that reached the queue: the batcher starts when all but
+                    # number 7 are there, however long their threads took. Number 7 follows after the batch window.
+                    end = time.monotonic() + 10
+                    while time.monotonic() < end and len(d._triage_pending) < 7:
+                        time.sleep(0.001)
+                    worker = start_batcher(d)
+                    time.sleep(0.05)
+                    late.set()
                     for t in threads:
                         t.join(10)
                     stop_batcher(d, worker)

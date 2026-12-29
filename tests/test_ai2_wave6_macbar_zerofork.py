@@ -68,7 +68,11 @@ class SpotlightSearchClientTests(unittest.TestCase):
                     def call(obj: dict) -> dict:
                         proc.stdin.write(json.dumps(obj) + "\n")
                         proc.stdin.flush()
-                        return json.loads(proc.stdout.readline())
+                        while True:
+                            answer = json.loads(proc.stdout.readline())
+                            # Until the index of a new root is built, a search answers early and incomplete, then again.
+                            if not answer.get("partial"):
+                                return answer
 
                     # Generation / sequential request IDs + same PID (0 forks!)
                     r1 = call({"id": 10, "op": "search", "query": "alpha-wave6", "root": td})
