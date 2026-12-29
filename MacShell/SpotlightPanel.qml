@@ -777,17 +777,12 @@ Item {
                                 readonly property int selIdx: Math.max(0, Math.min(uiCtx.spSel, items.length - 1))
                                 opacity: (!uiCtx.spFull && items.length > 0) ? 1 : 0
                                 visible: opacity > 0 && uiCtx.spMode !== "ask"        // its rows are gone at once: no empty list under the growing conversation
-                                Behavior on opacity { NumberAnimation { duration: barCtx.reduceMotion ? 0 : 90 } }
+                                // the hits stand in the frame they arrive in; only leaving fades
+                                Behavior on opacity { enabled: resPanel.items.length === 0; NumberAnimation { duration: barCtx.reduceMotion ? 0 : 90 } }
                                 // file search shows 5 rows at a time, the other scopes 8 (Apps / Settings list up to 12); more results scroll
                                 readonly property int maxRows: uiCtx.spScopeEff === "files" ? 5 : 8
-                                // expands / contracts downward only: the pill above never moves. Spring 0.22 (macOS 27), Reduce Motion jumps.
-                                height: resHS.value
-                                Spring {
-                                    id: resHS
-                                    target: resPanel.listTop + Math.max(resPanel.splitShown ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
-                                    response: 0.16; epsilon: 0.4
-                                    animated: !barCtx.reduceMotion
-                                }
+                                // expands / contracts downward only: the pill above never moves. No spring: it kept the hits moving for 150+ ms per key
+                                height: resPanel.listTop + Math.max(resPanel.splitShown ? 230 : 0, Math.min(resPanel.items.length > 0 ? resPanel.items.length : resPanel.keep, resPanel.maxRows) * 46) + resPanel.pad
                                 GGlass { anchors.fill: parent; gx: spg; cornerR: 28; thickness: 30; strengthMul: 1.0; shadowAmt: 0.14 }
                                 MenuBorder { amount: 0.3; anchors.fill: parent; cornerR: 28; dark: barCtx.panelDarkMode; tint: barCtx.menuBorderColor }
                                 SpChipRow { barCtx: spotRoot.barCtx; panelPalCtx: spotRoot.panelPalCtx;

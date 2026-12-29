@@ -322,7 +322,7 @@ Scope {
     readonly property var lazyIds: ({ store: store, stackListProc: stackListProc, trashAfterEmpty: trashAfterEmpty })
     Loader { id: dockBackendL; active: false; Component.onCompleted: dockBackendL.setSource(Qt.resolvedUrl("MacDockBackend.qml"), { dockCtx: root }) }
     function dockBackend() { return root.lazyBackend(dockBackendL); }
-    // Create Settings on its first open via URL so QML does not compile SettingsWindow.qml at shell startup.
+    // Create Settings via URL so QML does not compile SettingsWindow.qml at shell startup.
     LazyLoader {
         id: prefsLoader
     }
@@ -332,7 +332,17 @@ Scope {
     readonly property bool prefsShown: !!prefsWindow && prefsWindow.visible
     onPrefsShownChanged: if (prefsShown) prefsUnloadT.stop(); else prefsUnloadT.restart()
     Timer { id: prefsUnloadT; interval: 45000; onTriggered: if (!root.prefsShown) prefsLoader.active = false }
-    Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) Qt.callLater(function () { gc(); }) } }
+    Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) { prefsPrewarmT.restart(); Qt.callLater(function () { gc(); }); } } }
+    // The next open only has to map a window: a fresh one is built hidden (no surface, no GL context, no page) in small
+    // asynchronous slices, once start-up is over and again after each unload.
+    Timer { id: prefsPrewarmT; interval: 5000; running: root.settingsEnabled; onTriggered: root.prewarmPrefs() }
+    function prewarmPrefs() {
+        if (!settingsEnabled || prefsWindow) return;
+        if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
+        if (prefsLoader.item) prefsLoader.item.prewarm(root);
+        else prefsLoader.loading = true;
+    }
+    Connections { target: prefsLoader; function onItemChanged() { if (prefsLoader.item) prefsLoader.item.prewarm(root); } }
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)

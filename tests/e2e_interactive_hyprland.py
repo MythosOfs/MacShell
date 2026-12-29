@@ -4354,6 +4354,9 @@ def bench_ui(ctx: Ctx, runs: int) -> dict:
         add("spotlight_open_layer_ms", lat)
         if ok:
             time.sleep(0.5)
+            # what the settle measurement itself costs on a picture that stands still (two grabs + 30 ms): no settle can be below it
+            floor, _ = ctx.wait_settle(SPOT_BOX, 5.0, 0.03)
+            add("spotlight_settle_floor_ms", floor)
             before = ctx.grab(SPOT_BOX)
             ctx.inp.type("kit", 12)
             ch, clat = ctx.wait_change(SPOT_BOX, before, 3.0, 300)

@@ -262,6 +262,31 @@ Window {
         target: root
         function onUiSChanged() { prefsWindow.applyScaledSize(); if (prefsWindow.visible) { prefsWindow.userMoved = false; prefsWindow.floatTries = 0; floatTimer.restart(); } }
     }
+    function floatNow() {
+        // Apply float/props/size/center once after map (event below, or the timer after 2 ticks), never fighting a user drag.
+        var sel = 'window = "title:^(' + prefsWindow.title + ')$"';
+        Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
+        Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
+        Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
+        Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
+        Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
+        Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
+        // opened from the apple menu or the Dock over another app: focus it here, after it is mapped (once per open)
+        if (prefsWindow.focusPending) {
+            prefsWindow.focusPending = false;
+            Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
+        }
+    }
+    // Hyprland says the window is mapped: place and focus it right then; floatTimer only covers a missed event
+    Connections {
+        target: floatTimer.running ? root.hub : null
+        ignoreUnknownSignals: true
+        function onHyprWindowEvent(name, data) {
+            if (name !== "openwindow" || !data.endsWith("," + prefsWindow.title)) return;
+            floatTimer.stop();
+            if (!prefsWindow.userMoved) prefsWindow.floatNow();
+        }
+    }
     Timer {
         id: floatTimer
         interval: 60
@@ -274,19 +299,7 @@ Window {
             }
             var tries = ++prefsWindow.floatTries;
             if (!mapped && tries < 2) return;
-            // Apply float/props/size/center once after map (or fallback after 2 ticks), never fighting a user drag.
-            var sel = 'window = "title:^(' + prefsWindow.title + ')$"';
-            Hyprland.dispatch('hl.dsp.window.float({ action = "enable", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "maximized", action = "unset", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "border_size", value = "0", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.set_prop({ prop = "rounding", value = "' + Math.round(windowFrame.radius * root.uiS) + '", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.resize({ x = ' + prefsWindow.preferredWidth + ', y = ' + prefsWindow.preferredHeight + ', "exact", ' + sel + ' })');
-            Hyprland.dispatch('hl.dsp.window.center({ ' + sel + ' })');
-            // opened from the apple menu or the Dock over another app: focus it here, after it is mapped (once per open)
-            if (prefsWindow.focusPending) {
-                prefsWindow.focusPending = false;
-                Hyprland.dispatch('hl.dsp.focus({ ' + sel + ' })');
-            }
+            prefsWindow.floatNow();
             stop();
         }
     }

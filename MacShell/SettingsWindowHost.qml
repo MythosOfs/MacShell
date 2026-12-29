@@ -11,10 +11,27 @@ Scope {
     property var window: null
     function ensure(d) {
         dock = d;
+        if (!window && incubator) { incubator.forceCompletion(); take(); }
         if (!window && d) window = winComp.createObject(host, { dock: d });
         return window;
     }
+    // builds the hidden window in slices between frames; ensure() finishes it at once when it is needed earlier
+    property var incubator: null
+    function prewarm(d) {
+        if (window || incubator || !d) return;
+        dock = d;
+        incubator = winComp.incubateObject(host, { dock: d }, Qt.Asynchronous);
+        if (!incubator) return;
+        if (incubator.status === Component.Loading) incubator.onStatusChanged = function () { host.take(); };
+        else take();
+    }
+    function take() {
+        if (!incubator || incubator.status === Component.Loading) return;
+        if (incubator.status === Component.Ready && !window) window = incubator.object;
+        incubator = null;
+    }
     Component.onDestruction: {
+        if (incubator) { incubator.forceCompletion(); take(); }
         if (window) {
             window.destroy();
             window = null;

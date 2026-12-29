@@ -497,6 +497,7 @@ function extractBlock(src, header) {
         host: null,
         dock: null,
         window: null,
+        incubator: null,
         winComp: {
             createObject: (parent, props) => {
                 createdCount++;
@@ -547,6 +548,31 @@ function extractBlock(src, header) {
     assert.equal(fakeWin.visible, true);
     assert.equal(wentTo, 0);
     assert.equal(createdCount, 1, "existing SettingsWindow instance is reused");
+
+    // the idle prewarm builds the window hidden; an open in the middle of it finishes that one instead of building a second
+    for (const openEarly of [false, true]) {
+        const built = { visible: false };
+        let shown = 0;
+        const inc = {
+            status: 2, object: null, onStatusChanged: null,
+            finish() { if (this.status !== 2) return; this.status = 1; this.object = built; if (this.onStatusChanged) this.onStatusChanged(1); },
+            forceCompletion() { this.finish(); },
+        };
+        const ctx = vm.createContext({
+            host: null, dock: null, window: null, incubator: null,
+            Component: { Ready: 1, Loading: 2 }, Qt: { Asynchronous: 0 },
+            winComp: { incubateObject: () => inc, createObject: () => { shown++; return { visible: false }; } },
+        });
+        ctx.host = ctx;
+        vm.runInContext(["ensure", "prewarm", "take"].map((n) => extractFn(hostQml, n)).join("\n"), ctx);
+        ctx.prewarm({});
+        assert.equal(ctx.window, null, "prewarm does not block");
+        if (!openEarly) inc.finish();
+        assert.equal(ctx.ensure({}), built);
+        assert.equal(shown, 0, "no second window");
+        assert.equal(built.visible, false, "prewarm never shows the window");
+        assert.equal(ctx.incubator, null);
+    }
 }
 
 // ── 5. R2-PERF-009: scheduleRebuild() Qt.callLater coalescing ──
