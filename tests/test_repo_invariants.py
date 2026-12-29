@@ -3006,6 +3006,25 @@ def _qml_commands(src: str, tool_re: str) -> list[tuple[int, str]]:
     ]
 
 
+PROCESS_PATTERN_CALL_RE = re.compile(
+    r"\b(?:pgrep|pkill)\b[^;|&\n]*?\s-(?:[A-Za-z]*f[A-Za-z]*|-full)(?:\s+-[\w-]+)*\s+(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&)]+))"
+)
+
+
+def _process_pattern_matches(text: str) -> bool:
+    """Whether a literal `pgrep -f` / `pkill -f` pattern in `text` matches `text`, or is no valid pattern at all."""
+    for m in PROCESS_PATTERN_CALL_RE.finditer(text):
+        pattern = next(g for g in m.groups() if g is not None)
+        if re.search(r"\$[\w{(@*]", pattern):
+            continue
+        try:
+            if re.search(pattern, text):
+                return True
+        except re.error:
+            return True
+    return False
+
+
 def self_matching_process_pattern_violations(src: str) -> list[int]:
     """Lines whose `pgrep -f` / `pkill -f` pattern matches the command it stands in.
 
@@ -3013,22 +3032,25 @@ def self_matching_process_pattern_violations(src: str) -> list[int]:
     pattern always finds (or kills) that shell, and any other process that merely mentions the name. Patterns that come
     from a variable are not checked.
     """
-    call = re.compile(
-        r"\b(?:pgrep|pkill)\b[^;|&\n]*?\s-(?:[A-Za-z]*f[A-Za-z]*|-full)(?:\s+-[\w-]+)*\s+(?:\"([^\"]*)\"|'([^']*)'|([^\s;|&)]+))"
-    )
-    lines = set()
-    for line, text in _qml_commands(src, r"\b(?:pgrep|pkill)\b[^;|&]*\s-(?:\w*f|-full)|^.(?:pgrep|pkill).$"):
-        for m in call.finditer(text):
-            pattern = next(g for g in m.groups() if g is not None)
-            if re.search(r"\$[\w{(@*]", pattern):
-                continue
-            try:
-                matches = re.search(pattern, text) is not None
-            except re.error:
-                matches = True
-            if matches:
-                lines.add(line)
-    return sorted(lines)
+    return sorted({
+        line
+        for line, text in _qml_commands(src, r"\b(?:pgrep|pkill)\b[^;|&]*\s-(?:\w*f|-full)|^.(?:pgrep|pkill).$")
+        if _process_pattern_matches(text)
+    })
+
+
+def self_matching_shell_pattern_violations(src: str) -> list[int]:
+    """The same for a shell script: the line of each `sh -c '…'` whose text holds a pattern that matches this text.
+
+    A `pgrep -f` directly in the script is fine: the command line of its shell is `bash script.sh`, not the script text.
+    """
+    return sorted({
+        src.count("\n", 0, m.start()) + 1
+        for m in re.finditer(r"\b(?:ba|da|z|k)?sh\s+(?:-\w+\s+)*-\w*c\s+(?:'([^']*)'|\"((?:\\.|[^\"\\])*)\")", src)
+        if not re.search(r"(?:^|\s)#", src[src.rfind("\n", 0, m.start()) + 1:m.start()])
+        for text in [m.group(1) if m.group(1) is not None else re.sub(r"\\(.)", r"\1", m.group(2))]
+        if _process_pattern_matches(text)
+    })
 
 
 def _call_name(func: ast.AST) -> str:
@@ -5518,6 +5540,7 @@ class RepoInvariantsTest(unittest.TestCase):
     def test_process_patterns_do_not_match_their_own_command(self):
         """MISTAKES.md M1."""
         self.assertEqual(self._recurring_mistake_offenders(self_matching_process_pattern_violations), [])
+        self.assertEqual(self._recurring_mistake_offenders(self_matching_shell_pattern_violations, (".sh",)), [])
 
     def test_only_own_mpvpaper_is_signalled(self):
         """MISTAKES.md M2."""
@@ -5545,6 +5568,12 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(own('x(["sh", "-c", "pkill --full warpinator"])'), [1])
         self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '[unclosed'\"])"), [1])
         self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '*warpinator'\"])"), [1])
+        shell = self_matching_shell_pattern_violations
+        self.assertEqual(shell("true\nsh -c 'pgrep -f \"qs .*-c MacLock\" || qs -c MacLock'"), [2])
+        self.assertEqual(shell('setsid bash -euc "\n  pkill -f \\"macshell-start\\"; true"'), [1])
+        self.assertEqual(shell("pgrep -f 'qs .*-c MacShell' | head -n1\npkill -f macshell-start"), [])
+        self.assertEqual(shell("# sh -c 'pkill -f macshell-start; true'\nsh -c 'pkill -f \"[m]acshell-start\"; true'"), [])
+        self.assertEqual(shell("sh -c 'pgrep -f \"$1\"; true' sh macshell-start"), [])
         self.assertEqual(foreign_player_kill_violations("pkill -TERM -x mpvpaper"), [1])
         self.assertEqual(foreign_player_kill_violations('pkill -g "$g" -x mpvpaper\npgrep -x mpvpaper; pkill -P 1'), [])
         play = unbounded_pw_play_violations

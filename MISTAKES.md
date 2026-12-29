@@ -11,4 +11,4 @@ Alle Tests stehen in `tests/test_repo_invariants.py`, laufen in `scripts/check.s
 | M3 | `pw-play` ohne Zeitlimit hängt für immer, wenn PipeWire oder das Audiogerät klemmt | `cd98a65c`, `fe1c9ccc` | `test_sounds_are_time_limited` | `timeout -k 2 10 pw-play …` |
 | M4 | Ein `Process`, den mehrere Funktionen starten, verliert den neuen Befehl, solange der alte läuft | `b8071d66`, `0b3020ec` | `test_shared_process_does_not_drop_commands` | eine Startfunktion mit Warteplatz wie `wpRun`, sonst vorher `running` abfragen |
 
-Grenzen: M1 prüft keine Muster aus Variablen. M4 prüft keinen `Process` mit nur einer Startstelle, weil dort oft ein Busy-Flag oder ein gesperrter Knopf schützt.
+Grenzen: M1 prüft keine Muster aus Variablen und in `.sh`-Dateien nur den Text von `sh -c`, weil ein direktes `pgrep -f` im Skript die eigene Shell nicht trifft. M4 prüft keinen `Process` mit nur einer Startstelle, weil dort oft ein Busy-Flag oder ein gesperrter Knopf schützt.
