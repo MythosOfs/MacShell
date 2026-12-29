@@ -2836,6 +2836,7 @@ Scope {
         function toggle(): void { root.search(); }
         function clipboard(): void { root.spotOpen("clip"); }
         function emoji(): void { root.spotOpen("emoji"); }
+        function icon(name: string, path: string): void { var m = Object.assign({}, root.freshIcons); m[name] = path; root.freshIcons = m; }
         function apps(): void { root.spotOpen("apps"); }
         function ask(): void { root.spotOpen("ask"); }
         function voice(): void { root.spotVoice("toggle"); }
@@ -2944,6 +2945,7 @@ Scope {
     readonly property string logoPath: decodeURIComponent(String(Qt.resolvedUrl("shared/assets/macshell-logo.png")).replace(/^file:\/\//, ""))
     // ── applications for Spotlight ──
     property var _iconSrcCache: new Map()
+    property var freshIcons: ({})       // name -> file, told by the app installer: Qt reads the icon caches only at start
     function iconSrc(name) {
         var fb = Quickshell.iconPath("application-x-executable", true);
         if (!name) return fb;
@@ -2951,6 +2953,7 @@ Scope {
         var hit = _iconSrcCache.get(name);
         if (hit !== undefined) return hit;
         var p = Quickshell.iconPath(name, true);
+        if (p === "" && freshIcons[name]) return FileUrl.fromPath(freshIcons[name]);
         if (p === "") return fb;
         if (_iconSrcCache.size < 512) _iconSrcCache.set(name, p);
         return p;

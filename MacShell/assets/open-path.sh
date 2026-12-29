@@ -2,7 +2,8 @@
 # open-path.sh <path>: opens a file or folder from Spotlight.
 #   http(s)://  -> the default browser
 #   folder      -> the file manager
-#   *.AppImage  -> made executable if needed, then started (extract-and-run when FUSE is missing)
+#   *.AppImage  -> made executable if needed, then started (extract-and-run when FUSE is missing); outside the
+#                  application folders the app installer shows it first ("Install" or "Just Open")
 #   *.desktop   -> launched as an application
 #   anything else -> the default app (xdg-open), then gio / the containing folder as fallbacks
 p="$1"
@@ -89,6 +90,10 @@ fi
 
 case "$lower" in
     *.appimage)
+        if ! trusted_path "$p" && command -v mac-app-installer >/dev/null 2>&1; then
+            setsid -f mac-app-installer "$p" >/dev/null 2>&1 < /dev/null
+            exit 0
+        fi
         if ! trusted_path "$p" && ! confirm_run "$p"; then
             note "AppImage blocked" "$p is outside the trusted application folders"; exit 1
         fi

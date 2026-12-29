@@ -1,0 +1,13 @@
+[Desktop Entry]
+Type=Application
+Name=App Installer
+Name[de]=App-Installer
+Comment=Install Flatpak and AppImage files with MacShell
+Comment[de]=Flatpak- und AppImage-Dateien mit MacShell installieren
+Exec=mac-app-installer %F
+Icon=system-software-install
+Terminal=false
+StartupNotify=false
+NoDisplay=true
+Categories=System;
+MimeType=application/vnd.flatpak.ref;application/vnd.flatpak;application/vnd.appimage;application/x-iso9660-appimage;

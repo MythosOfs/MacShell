@@ -13,7 +13,7 @@ RUN echo "Server=https://archive.archlinux.org/repos/$SNAPSHOT/\$repo/os/\$arch"
     qt6-5compat qt6-base qt6-declarative qt6-imageformats qt6-multimedia qt6-shadertools qt6-svg qt6-tools qt6-wayland kimageformats libavif poppler-qt6 \
     libqalculate pam ffmpeg tesseract tesseract-data-eng tesseract-data-deu glib2 gtk3 gtk4 libadwaita \
     qt6-positioning ttf-liberation libpulse vulkan-icd-loader xcb-util-wm \
-    ttf-dejavu inter-font noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
+    flatpak squashfs-tools ttf-dejavu inter-font noto-fonts noto-fonts-emoji papirus-icon-theme adwaita-icon-theme \
  && rm -rf /var/cache/pacman/pkg/* /var/lib/pacman/sync/*
 # Ladybird is not in the Arch repos: the .deb that the AUR package ladybird-bin on the PC installs. Raise both lines
 # together with SNAPSHOT (values from its PKGBUILD).

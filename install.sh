@@ -556,6 +556,7 @@ do_uninstall() {
     rm -rf "$STATE_DIR/MacPreview" "$STATE_DIR/MacText" "$STATE_DIR/mac-apps.stamp"
     rm -f "$LINK_DIR/mac-preview" "$LINK_DIR/mac-text" "$BIN_DIR/mac-preview" "$BIN_DIR/mac-text" "$APPS_DIR/macshell-preview.desktop" "$APPS_DIR/macshell-text.desktop" "$ICONS_DIR/macshell-preview.svg" "$ICONS_DIR/macshell-text.svg"
     rm -rf "$GUI_DEST"; rm -f "$LINK_DIR/macshell-installer" "$BIN_DIR/macshell-installer" "$APPS_DIR/macshell-installer.desktop"
+    rm -f "$LINK_DIR/mac-app-installer" "$APPS_DIR/macshell-app-installer.desktop"
     rm -f "$LINK_DIR/macshell-update" "$LINK_DIR/macshell-start" "$BIN_DIR/macshell-update" "$BIN_DIR/macshell-start" "$STATE_DIR/state.env"
     ok "removed the update and start tools"
     say "Your settings were kept (~/.config/macbar, macdock, macshell, macwidgets). The helper tree stays in $HYPR_MAC_DIR (remove it by hand if you like)."
@@ -2847,6 +2848,9 @@ Exec=sh $LINK_DIR/macshell-installer
 Terminal=false
 Categories=System;Settings;
 DESK
+    # the window for .flatpakref, .flatpak and .AppImage files lives in the same folder
+    chmod +x "$GUI_DEST/mac-app-installer.sh"; ln -sf "$GUI_DEST/mac-app-installer.sh" "$LINK_DIR/mac-app-installer"
+    [ -f "$SRC_ROOT/applications/macshell-app-installer.desktop" ] && cp -f "$SRC_ROOT/applications/macshell-app-installer.desktop" "$APPS_DIR/"
     have update-desktop-database && update-desktop-database "$APPS_DIR" >/dev/null 2>&1 || true
     ok "graphical installer -> $GUI_DEST  (open it any time with: macshell-installer)"
     return 0
@@ -2886,18 +2890,18 @@ install_mac_apps() { # install_mac_apps <source root>
     return 0
 }
 
-# opt-in (--set-default-apps): the MIME types listed in the desktop entries open in mac-preview / mac-text.
+# opt-in (--set-default-apps): the MIME types listed in the desktop entries open in mac-preview / mac-text / mac-app-installer.
 # The default is never touched otherwise: it replaces the browser / editor that handles these types today.
 set_default_apps() {
     have xdg-mime || { warn "xdg-mime is missing: default apps not set"; return 0; }
     local d m n=0
-    for d in macshell-preview macshell-text; do
+    for d in macshell-preview macshell-text macshell-app-installer; do
         [ -f "$APPS_DIR/$d.desktop" ] || continue
         for m in $(sed -n 's/^MimeType=//p' "$APPS_DIR/$d.desktop" | tr ';' ' '); do
             xdg-mime default "$d.desktop" "$m" && n=$((n+1))
         done
     done
-    ok "$n file type(s) now open in mac-preview / mac-text (undo: xdg-mime default <app>.desktop <type>)"
+    ok "$n file type(s) now open in mac-preview / mac-text / mac-app-installer (undo: xdg-mime default <app>.desktop <type>)"
     say "  WebP, AVIF, HEIC and JPEG XL images need the optional packages: qt6-imageformats kimageformats"
     return 0
 }

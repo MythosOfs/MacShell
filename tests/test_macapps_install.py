@@ -126,6 +126,10 @@ class MacAppsInstallTests(unittest.TestCase):
         self.assertIn("image/webp=macshell-preview.desktop", mime)
         self.assertIn("text/plain=macshell-text.desktop", mime)
         self.assertIn("application/json=macshell-text.desktop", mime)
+        self.assertIn("application/vnd.flatpak.ref=macshell-app-installer.desktop", mime)
+        starter = home / ".local/bin/mac-app-installer"
+        self.assertTrue(os.access(starter, os.X_OK), "the app installer's starter leads nowhere")
+        self.assertTrue((starter.resolve().parent / "shared" / "I18n.js").is_file())
         self.assertIn("qt6-imageformats", r.stdout)
 
     def test_window_rules_in_generated_lua(self):
@@ -176,6 +180,7 @@ class MacAppsInstallTests(unittest.TestCase):
         self.assertEqual(r.returncode, 0, r.stdout + r.stderr)
         for rel in (".local/bin/mac-preview", ".local/bin/mac-text", ".local/share/macshell/bin/mac-preview",
                     ".local/share/macshell/bin/mac-text", ".local/share/macshell/mac-apps.stamp", ".local/share/applications/macshell-text.desktop",
+                    ".local/bin/mac-app-installer", ".local/share/applications/macshell-app-installer.desktop",
                     ".local/share/icons/hicolor/scalable/apps/macshell-preview.svg"):
             self.assertFalse((home / rel).exists() or (home / rel).is_symlink(), rel)
 
