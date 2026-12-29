@@ -41,7 +41,8 @@ class MacLockClockContrast(unittest.TestCase):
         src = LOCK.read_text(encoding="utf-8")
         digits = src[:src.index("id: timeGlassLoader")]
         digits = digits[digits.rindex("visible: !ls.isPrimary"):]
-        self.assertRegex(digits, r"layer\.enabled:\s*ls\.shown")
+        self.assertRegex(digits, r"layer\.enabled:\s*ls\.shown\s*&&\s*visible\b")
+        self.assertRegex(digits, r"visible:\s*!ls\.isPrimary\s*\|\|\s*!timeGlassLoader\.active\b")
         self.assertIn("shadowEnabled: true", digits)
 
 
