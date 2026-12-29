@@ -315,7 +315,8 @@ def block(src: str, start: str, file: str) -> str:
 
 # Loaders are stand-ins that log when they turn active (ms after both settings are ready, -1 before). The driver
 # ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock.
-# The second module blocks the event loop for `stall_ms`, as a busy host does.
+# The second module blocks the event loop for `stall_ms`, as a busy host does. "+" marks a module that turned active in
+# the same step (event loop turn) as the one before; that holds however late the step runs.
 STAGE_HARNESS = """import QtQml
 QtObject {
     id: %(root)s
@@ -324,12 +325,15 @@ QtObject {
     property QtObject dock: QtObject { id: macDock; property bool settingsReady: false }
     property real t0: 0
     property var log: []
+    property bool sameStep: false
+    function endStep() { sameStep = false; }
     function mod(l) { l.active = true; return l; }
     component Fake: QtObject {
         property bool active: false
         onActiveChanged: {
             if (!active) return;
-            %(root)s.log.push(objectName + "@" + (%(root)s.t0 ? Date.now() - %(root)s.t0 : -1));
+            %(root)s.log.push((%(root)s.sameStep ? "+" : "") + objectName + "@" + (%(root)s.t0 ? Date.now() - %(root)s.t0 : -1));
+            %(root)s.sameStep = true; Qt.callLater(%(root)s.endStep);
             if (%(root)s.log.length === 2) for (const end = Date.now() + %(stall_ms)d; Date.now() < end;) {}
         }
     }
@@ -390,8 +394,10 @@ class PostFirstFrameStagingTests(unittest.TestCase):
         onTriggered: [[desktopL, widgetsL], [wmL, decorL]][shellRoot.stage++].forEach(function (l) { l.active = true; })
     }
 """
-        with self.assertRaisesRegex(AssertionError, "module 1 before its step"):
-            self.assert_staged(stage_log(double, "shellRoot", SHELL_MODULES), ("desktopL", "widgetsL", "wmL", "decorL"))
+        for stall_ms in (0, 300):      # 300: the second step is late enough to meet the time bounds
+            with self.subTest(stall_ms=stall_ms), self.assertRaisesRegex(AssertionError, r"\+widgetsL.*\+decorL"):
+                self.assert_staged(stage_log(double, "shellRoot", SHELL_MODULES, stall_ms=stall_ms),
+                                   ("desktopL", "widgetsL", "wmL", "decorL"))
 
     def test_early_call_loads_its_module_at_once_and_the_stage_skips_it(self):
         log = self.shell_stage("wmL.active = true;")
