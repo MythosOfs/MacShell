@@ -28,7 +28,7 @@ Scope {
     readonly property string stateDir: (Quickshell.env("XDG_STATE_HOME") || (home + "/.local/state")) + "/macshell"
     readonly property string projectUrl: "https://github.com/0-ss/MacShell"
     readonly property string bindHelpUrl: projectUrl + "#hyprland-configuration-lua"
-    property string windowTitle: "MacShell Installer"
+    property string windowTitle: I18n.tr("MacShell Installer")
 
     // ───────────── look (follows the shell's settings) ─────────────
     property bool darkMode: true
@@ -258,13 +258,14 @@ Scope {
     function openTerminal(cmd) {
         // the script deletes itself when the terminal window closes, so nothing is left behind in the temp folder
         var body = "trap 'rm -f \"$0\"' EXIT\n" + cmd + "; echo; printf 'Done. Press Enter to close '; read -r _";
+        var shq = function (s) { return "'" + String(s).replace(/'/g, "'\\''") + "'"; };
         Quickshell.execDetached(["sh", "-c",
             "f=$(mktemp) || exit 1; printf '%s\\n' \"$1\" > \"$f\" && chmod 700 \"$f\" || exit 1; " +
             "for t in kitty foot alacritty wezterm konsole xterm; do " +
             "if command -v $t >/dev/null 2>&1; then exec $t -e sh \"$f\"; fi; done; " +
             "command -v gnome-terminal >/dev/null 2>&1 && exec gnome-terminal -- sh \"$f\"; " +
             "rm -f \"$f\"; " +
-            "notify-send 'MacShell Installer' 'No terminal emulator found: run the command yourself' 2>/dev/null",
+            "notify-send " + shq(I18n.tr("MacShell Installer")) + " " + shq(I18n.tr("No terminal emulator found: run the command yourself")) + " 2>/dev/null",
             "sh", body]);
     }
     function openPath(p) { Quickshell.execDetached(["xdg-open", p]); }
@@ -1323,27 +1324,27 @@ Scope {
                 spacing: 10
                 SLabel { header: true; text: "MacShell" }
                 SCard {
-                    SRow { title: "Start"; subtitle: "Runs the shell in your Hyprland session"; SButton { main: true; text: "Start"; onClicked: root.startShell() } }
-                    SRow { title: "Restart"; subtitle: "Stops the shell and starts it again"; SButton { text: "Restart"; onClicked: root.restartShell() } }
-                    SRow { title: "Stop"; subtitle: "Quits the running shell"; SButton { text: "Stop"; destructive: true; onClicked: root.stopShell() } }
-                    SRow { title: "Lock Screen"; subtitle: "Try MacLock"; SButton { text: "Lock Now"; onClicked: root.shellDetached("sh " + root.q(root.lockDir + "/lock-via-ipc.sh")) } }
+                    SRow { title: I18n.tr("Start"); subtitle: I18n.tr("Runs the shell in your Hyprland session"); SButton { main: true; text: I18n.tr("Start"); onClicked: root.startShell() } }
+                    SRow { title: I18n.tr("Restart"); subtitle: I18n.tr("Stops the shell and starts it again"); SButton { text: I18n.tr("Restart"); onClicked: root.restartShell() } }
+                    SRow { title: I18n.tr("Stop"); subtitle: I18n.tr("Quits the running shell"); SButton { text: I18n.tr("Stop"); destructive: true; onClicked: root.stopShell() } }
+                    SRow { title: I18n.tr("Lock Screen"); subtitle: I18n.tr("Try MacLock"); SButton { text: I18n.tr("Lock Now"); onClicked: root.shellDetached("sh " + root.q(root.lockDir + "/lock-via-ipc.sh")) } }
                 }
-                SLabel { header: true; text: "Inside the shell" }
+                SLabel { header: true; text: I18n.tr("Inside the shell") }
                 SCard {
-                    SRow { title: "System Settings"; SButton { text: "Open"; onClicked: root.shellDetached("qs -c MacShell ipc call settings toggle") } }
-                    SRow { title: "About This Linux"; SButton { text: "Open"; onClicked: root.shellDetached("qs -c MacShell ipc call about open") } }
-                    SRow { title: "Install Dependencies"; subtitle: "The shell's own Installer window"; SButton { text: "Open"; onClicked: root.shellDetached("qs -c MacShell ipc call deps open") } }
+                    SRow { title: I18n.tr("System Settings"); SButton { text: I18n.tr("Open"); onClicked: root.shellDetached("qs -c MacShell ipc call settings toggle") } }
+                    SRow { title: I18n.tr("About This Linux"); SButton { text: I18n.tr("Open"); onClicked: root.shellDetached("qs -c MacShell ipc call about open") } }
+                    SRow { title: I18n.tr("Install Dependencies"); subtitle: I18n.tr("The shell's own Installer window"); SButton { text: I18n.tr("Open"); onClicked: root.shellDetached("qs -c MacShell ipc call deps open") } }
                 }
-                SLabel { header: true; text: "Configuration" }
+                SLabel { header: true; text: I18n.tr("Configuration") }
                 SCard {
-                    SRow { title: "Bind Help"; subtitle: "How the keybinds are written in the Hyprland config"; SButton { text: "Open"; onClicked: root.openPath(root.bindHelpUrl) } }
-                    SRow { title: "Environment File"; subtitle: "~/.config/macshell/env"; SButton { text: "Edit"; onClicked: root.shellDetached("mkdir -p ~/.config/macshell; touch ~/.config/macshell/env; xdg-open ~/.config/macshell/env") } }
-                    SRow { title: "Hyprland Config Folder"; SButton { text: "Open"; onClicked: root.openPath(root.home + "/.config/hypr") } }
-                    SRow { title: "Backups"; subtitle: "Where updates and uninstall keep older versions"; SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.dataDir + "/backups") } }
+                    SRow { title: I18n.tr("Bind Help"); subtitle: I18n.tr("How the keybinds are written in the Hyprland config"); SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.bindHelpUrl) } }
+                    SRow { title: I18n.tr("Environment File"); subtitle: "~/.config/macshell/env"; SButton { text: I18n.tr("Edit"); onClicked: root.shellDetached("mkdir -p ~/.config/macshell; touch ~/.config/macshell/env; xdg-open ~/.config/macshell/env") } }
+                    SRow { title: I18n.tr("Hyprland Config Folder"); SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.home + "/.config/hypr") } }
+                    SRow { title: I18n.tr("Backups"); subtitle: I18n.tr("Where updates and uninstall keep older versions"); SButton { text: I18n.tr("Open"); onClicked: root.openPath(root.dataDir + "/backups") } }
                     SRow {
-                        title: "Low-Power Settings"
-                        subtitle: "Reinstalls this copy with the settings for older computers"
-                        SButton { text: "Apply"; enabled: !root.busy; onClicked: root.runMain("install", root.sh(["-y", "--no-deps", "--no-start", "--no-services", "--low-power", "--local"])) }
+                        title: I18n.tr("Low-Power Settings")
+                        subtitle: I18n.tr("Reinstalls this copy with the settings for older computers")
+                        SButton { text: I18n.tr("Apply"); enabled: !root.busy; onClicked: root.runMain("install", root.sh(["-y", "--no-deps", "--no-start", "--no-services", "--low-power", "--local"])) }
                     }
                 }
                 ProgressBar { running: root.busy && root.runKind === "install" }
@@ -1358,12 +1359,12 @@ Scope {
                 spacing: 10
                 SCard {
                     SRow {
-                        title: "Uninstall MacShell"
-                        subtitle: "Moves MacShell and MacLock to the backups folder and removes the update and start tools, the autostart block and the update timer."
-                        SButton { text: "Uninstall…"; destructive: true; enabled: !root.busy; onClicked: root.confirmUninstall = true }
+                        title: I18n.tr("Uninstall MacShell")
+                        subtitle: I18n.tr("Moves MacShell and MacLock to the backups folder and removes the update and start tools, the autostart block and the update timer.")
+                        SButton { text: I18n.tr("Uninstall…"); destructive: true; enabled: !root.busy; onClicked: root.confirmUninstall = true }
                     }
                 }
-                SLabel { text: "Your settings (~/.config/macbar, macdock, macshell, macwidgets) are kept, so installing again brings everything back." }
+                SLabel { text: I18n.tr("Your settings (~/.config/macbar, macdock, macshell, macwidgets) are kept, so installing again brings everything back.") }
                 ProgressBar { running: root.busy && root.runKind === "uninstall" }
                 T { visible: root.notice !== "" && root.runKind === "uninstall"; leftPadding: 4; text: root.notice; color: root.pal.text2; font.pixelSize: 12 }
                 LogCard { viewHeight: 240 }
@@ -1387,7 +1388,7 @@ Scope {
                             asynchronous: true
                             smooth: true; mipmap: true
                         }
-                        T { y: 106; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: "MacShell Installer"; semi: true; font.pixelSize: 18 }
+                        T { y: 106; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: I18n.tr("MacShell Installer"); semi: true; font.pixelSize: 18 }
                         T { y: 130; width: parent.width; horizontalAlignment: Text.AlignHCenter; text: root.shortInst !== "" ? I18n.tr("Installed") + " · " + root.shortInst : I18n.tr("Not installed"); color: root.pal.text2; font.pixelSize: 12 }
                     }
                 }

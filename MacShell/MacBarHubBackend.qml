@@ -920,7 +920,7 @@ Scope {
     }
     function toggleAirDrop() {
         if (barCtx.airdropTool === "") {
-            Quickshell.execDetached(["notify-send", "AirDrop", I18n.tr("Install LocalSend, KDE Connect, or Warpinator for nearby file sharing")]);
+            Quickshell.execDetached(["notify-send", I18n.tr("AirDrop"), I18n.tr("Install LocalSend, KDE Connect, or Warpinator for nearby file sharing")]);
             return;
         }
         // stop only the app itself by its process name, not every process whose command line mentions it (BUG-023)

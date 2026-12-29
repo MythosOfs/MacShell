@@ -120,6 +120,120 @@ for (const [k, v] of Object.entries(de)) {
     assert.equal(/\s$/.test(v), /\s$/.test(k), `trailing space differs in ${JSON.stringify(k)}`);
 }
 
+// ── literal notify-send texts ──
+// User-visible notify-send titles/messages must come from I18n.tr or shell argv vars, not literal strings.
+// Only pre-existing lines in files frozen for active Chief branches are allowlisted, and the allowlist is exact.
+const notifyBaseline = {
+    "MacShell/EcosystemApps.qml": [
+        "\"notify-send 'AirDrop / Continuity' \\\"$2\\\"\", \"sh\", p, I18n.tr(\"Install LocalSend or pair a device in KDE Connect\")]);",
+        "if (id === \"localsend\") Quickshell.execDetached([\"sh\", \"-c\", \"command -v localsend >/dev/null 2>&1 && exec localsend || command -v localsend_app >/dev/null 2>&1 && exec localsend_app || notify-send 'AirDrop' 'Install LocalSend for nearby file drops'\"]);",
+        "else if (id === \"scrcpy\") Quickshell.execDetached([\"sh\", \"-c\", \"command -v scrcpy >/dev/null 2>&1 && exec scrcpy --turn-screen-off || notify-send 'Phone Mirroring' 'Install scrcpy to mirror your phone'\"]);",
+        "Quickshell.execDetached([\"notify-send\", \"-a\", \"macbar\", \"Time Machine\", I18n.tr(\"Restored to \") + shown]);"
+    ],
+    "MacShell/MacDock.qml": [
+        "\"notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true\","
+    ],
+    "MacShell/MacBar.qml": [
+        "Quickshell.execDetached([\"sh\", \"-c\", \"run=\\\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\\\"; rm -f \\\"$run/macbar-recorder.pid\\\"; if [ -s \\\"$1\\\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \\\"$run/macbar-recorder.log\\\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \\\"$1${w:+ ($w)}\\\"; \"",
+        "+ \"elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; \"",
+        "+ \"else notify-send -a macbar 'Screen Recording Failed' \\\"$(grep -v '^\\\\s*$' \\\"$run/macbar-recorder.log\\\" 2>/dev/null | tail -n 2)\\\"; fi\", \"sh\", finishedFile]);"
+    ],
+    "MacShell/MacBarScreenshotBackend.qml": [
+        "\"  [ \\\"$nt\\\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'\",",
+        "\"  if [ \\\"$f\\\" = \\\"$tmp\\\" ]; then notify-send -a macbar 'Screenshot failed' \\\"$f (only temporary, no folder is writable)\\\"\",",
+        "\"  elif [ \\\"$cl\\\" = 1 ] && [ \\\"$copied\\\" = 0 ]; then notify-send -a macbar 'Screenshot saved' \\\"$f (could not copy it to the clipboard)\\\"\",",
+        "\"  elif [ \\\"$nt\\\" = 1 ]; then notify-send -a macbar 'Screenshot saved' \\\"$f\\\"; fi\","
+    ]
+};
+const notifyProperNouns = new Set(["AirDrop"]);
+function notifySplitArgs(text) {
+    const out = [];
+    let start = 0, depth = 0, quote = "";
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; continue; }
+        if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+        if (c === "(" || c === "[" || c === "{") depth++;
+        else if (c === ")" || c === "]" || c === "}") depth--;
+        else if (c === "," && depth === 0) { out.push(text.slice(start, i)); start = i + 1; }
+    }
+    out.push(text.slice(start));
+    return out;
+}
+function notifyArrayAt(src, start) {
+    let depth = 0, quote = "";
+    for (let i = start; i < src.length; i++) {
+        const c = src[i];
+        if (quote) { if (c === "\\") i++; else if (c === quote) quote = ""; continue; }
+        if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+        if (c === "[") depth++;
+        else if (c === "]" && --depth === 0) return src.slice(start, i + 1);
+    }
+    throw new Error("unclosed notify-send array");
+}
+const notifyMatched = new Map(Object.keys(notifyBaseline).map((f) => [f, new Set()]));
+const notifyFiles = readdirSync(new URL("MacShell", repo)).filter((f) => f.endsWith(".qml")).map((f) => `MacShell/${f}`)
+    .concat("MacInstaller/shell.qml");
+for (const file of notifyFiles) {
+    const src = read(file), lines = src.split("\n");
+    const isBaseline = (line) => {
+        const t = line.trim();
+        if (!(notifyBaseline[file] || []).includes(t)) return false;
+        const seen = notifyMatched.get(file);
+        assert.ok(!seen.has(t), `${file}: duplicate allowlisted notify-send line: ${t}`);
+        seen.add(t);
+        return true;
+    };
+    const covered = new Set();
+    for (let at = src.indexOf('["notify-send"'); at >= 0; at = src.indexOf('["notify-send"', at + 1)) {
+        const arr = notifyArrayAt(src, at);
+        const startLine = src.slice(0, at).split("\n").length;
+        const endLine = startLine + arr.split("\n").length - 1;
+        for (let n = startLine; n <= endLine; n++) covered.add(n);
+        if (isBaseline(lines[startLine - 1])) continue;
+        const args = notifySplitArgs(arr.slice('["notify-send"'.length, -1));
+        let flagValue = false;
+        for (const raw of args) {
+            const arg = raw.trim();
+            if (!arg) continue;
+            if (flagValue) {
+                flagValue = false;
+                if (/^I18n\.tr\(/.test(arg) || /^"(?:macbar|macshell|MacShell|critical|low|normal|edit-copy)"$/i.test(arg)) continue;
+                assert.fail(`${file}:${startLine}: untranslated notify-send flag value: ${arg}`);
+            }
+            if (/^"-[A-Za-z]"$/.test(arg)) { flagValue = true; continue; }
+            if (/^I18n\.tr\(/.test(arg) || /^t\(/.test(arg)) continue;
+            if (arg.startsWith('"')) {
+                let lit = arg;
+                try { lit = literal(arg); } catch (e) { }
+                if (notifyProperNouns.has(lit)) continue;
+                assert.fail(`${file}:${startLine}: untranslated notify-send literal: ${arg}`);
+            }
+        }
+    }
+    for (let n = 0; n < lines.length; n++) {
+        const line = lines[n];
+        if (covered.has(n + 1) || line.trim().startsWith("//") || !/\bnotify-send\b/.test(line)) continue;
+        if (line.includes("systemNotifApps")) continue;
+        if (isBaseline(line)) continue;
+        if (line.includes("I18n.tr(") || /\bt\(/.test(line)) continue;
+        const at = line.indexOf("notify-send");
+        let tail = line.slice(at + "notify-send".length);
+        tail = tail.replace(/-(?:a|u|i|t|c|p)\s+(?:"[^"]*"|'[^']*'|\S+)/g, " ");
+        tail = tail.replace(/"(?:\$[0-9@*#?]|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*)"/g, " ");
+        tail = tail.replace(/\$(?:\{[^}]*\}|\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)/g, " ");
+        for (const m of tail.matchAll(/'([^']*)'|"([^"]*)"/g)) {
+            const lit = m[1] !== undefined ? m[1] : m[2];
+            if (!/[A-Za-zÄÖÜäöüß]/.test(lit) || notifyProperNouns.has(lit)) continue;
+            assert.fail(`${file}:${n + 1}: untranslated notify-send literal: ${JSON.stringify(lit)}`);
+        }
+    }
+}
+for (const [file, expected] of Object.entries(notifyBaseline)) {
+    const seen = notifyMatched.get(file);
+    assert.deepEqual([...seen].sort(), [...new Set(expected)].sort(), `${file}: notify-send allowlist is stale`);
+}
+
 // ── Spotlight ──
 const barQml = qmlSource("MacBar.qml", "root."), homeQml = qmlSource("MacBar.qml");
 const body = (src, head) => bracketed(src, head, "{", "}").slice(1, -1);

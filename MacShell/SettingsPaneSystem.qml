@@ -899,9 +899,13 @@ Loader {
             // the user at the required config instead of starting an unauthenticated server.
             function wayvncStartCmd() {
                 return "cfg=\"${XDG_CONFIG_HOME:-$HOME/.config}/wayvnc/config\"; "
+                    + "title=\"$1\"; missing=\"$2\"; auth=\"$3\"; "
+                    + "[ -n \"$title\" ] || title='Sharing'; "
+                    + "[ -n \"$missing\" ] || missing='Install wayvnc for screen sharing'; "
+                    + "[ -n \"$auth\" ] || auth='Screen sharing needs authentication: set enable_auth=true, username and password in ~/.config/wayvnc/config'; "
                     + "if [ -f \"$cfg\" ] && grep -Eiq '^[[:space:]]*enable_auth[[:space:]]*=[[:space:]]*true[[:space:]]*$' \"$cfg\"; then "
-                    + "command -v wayvnc >/dev/null 2>&1 && exec wayvnc 0.0.0.0 || notify-send 'Sharing' 'Install wayvnc for screen sharing'; "
-                    + "else notify-send 'Sharing' 'Screen sharing needs authentication: set enable_auth=true, username and password in ~/.config/wayvnc/config'; fi";
+                    + "command -v wayvnc >/dev/null 2>&1 && exec wayvnc 0.0.0.0 || notify-send \"$title\" \"$missing\"; "
+                    + "else notify-send \"$title\" \"$auth\"; fi";
             }
             Timer {
                 id: vncResync
@@ -938,7 +942,7 @@ Loader {
                         t: pal; checked: shPaneCol.vncOn
                         onToggled: v => {
                             if (v) {
-                                Quickshell.execDetached(["sh", "-c", shPaneCol.wayvncStartCmd()]);
+                                Quickshell.execDetached(["sh", "-c", shPaneCol.wayvncStartCmd(), "sh", I18n.tr("Sharing"), I18n.tr("Install wayvnc for screen sharing"), I18n.tr("Screen sharing needs authentication: set enable_auth=true, username and password in ~/.config/wayvnc/config")]);
                                 shPaneCol.vncOn = false;
                                 vncResync.restart();
                             } else {
