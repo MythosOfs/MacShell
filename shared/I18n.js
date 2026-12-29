@@ -11,10 +11,16 @@
 
 var dicts = { ru: Ru.strings, es: Es.strings, de: De.strings };
 
+var codeTag = null, codeValue = "en";     // the last tag and its language: code() runs for every tr()
+
 function code() {
     // Qt.uiLanguage can carry a region ("es_ES") or upper-case tag; the dictionaries are keyed by language only.
     var l = Qt.uiLanguage !== "" ? Qt.uiLanguage : String(Qt.locale().name || "en");
-    return String(l || "en").split(/[_-]/)[0].toLowerCase();
+    if (l !== codeTag) {
+        codeTag = l;
+        codeValue = String(l || "en").split(/[_-]/)[0].toLowerCase();
+    }
+    return codeValue;
 }
 
 function tr(text) {

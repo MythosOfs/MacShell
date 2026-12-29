@@ -6,7 +6,7 @@ layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 itemSize;
+    float itemSize;     // the item is square
     float power;
     float box;
     float soft;
@@ -34,7 +34,7 @@ float shapeSd(vec2 p, vec2 hs)
 void main()
 {
     // the shape mask first: pixels fully outside the icon never fetch the texture
-    vec2 halfSize = itemSize * 0.5;
+    vec2 halfSize = vec2(itemSize * 0.5);
     float d = shapeSd(qt_TexCoord0 * itemSize - halfSize, halfSize * box);
     float px = max(fwidth(d), 1e-4);
     float w = 1.2 * max(soft, 0.1);

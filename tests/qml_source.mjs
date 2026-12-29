@@ -54,3 +54,14 @@ export function hostFunction(params, body) {
         return fn(...args);
     };
 }
+
+// Body of Spotlight's settingsItems() / actionItems() with the list it reads (a binding in the shell) built in front of it.
+// `src` is qmlSource("MacBar.qml", "root."); the code sees `hub`, `root` and `I18n` of the test.
+export function spotlightBody(src, name) {
+    const inner = (text, decl) => text.slice(text.indexOf("{", text.indexOf(")", text.indexOf(decl))) + 1, fnEnd(text, text.indexOf(decl)) - 1);
+    const search = read("SearchCore.js");
+    const list = name === "settingsItems"
+        ? `const paneIndex = (function (panes, tr) {${inner(search, "function buildPaneIndex(")}})(hub.dock.settingsPanes, I18n.tr);`
+        : `const actionList = (function () {${inner(src, "function buildActions(")}})();`;
+    return list + inner(src, `function ${name}(`);
+}

@@ -799,9 +799,9 @@ Scope {
                     }
                     // bounding box of all glass that is on screen right now (popovers, notification popups) + a refraction margin
                     readonly property rect glassRect: {
-                        var items = [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, mediaPopL, kbPopL, hubPopL, sysPopL].map(function (l) { return l.item; }).concat([toastArea]), x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
-                        for (var i = 0; i < items.length; i++) {
-                            var it = items[i];
+                        var pops = [menuPopL, ccL, calL, wifiPopL, btPopL, trayPopL, overflowPopL, notifPopL, volPopL, batPopL, wxPopL, mediaPopL, kbPopL, hubPopL, sysPopL], x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9, any = false;
+                        for (var i = 0; i <= pops.length; i++) {
+                            var it = i < pops.length ? pops[i].item : toastArea;
                             if (!it || (!it.visible && !(it === hubPopL.item && ui.pop === "hub") && !(it === ccL.item && ui.pop === "cc"))) continue;
                             any = true;
                             x0 = Math.min(x0, it.x); y0 = Math.min(y0, it.y); x1 = Math.max(x1, it.x + it.width); y1 = Math.max(y1, it.y + it.height);

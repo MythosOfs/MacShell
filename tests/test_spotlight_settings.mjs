@@ -1,7 +1,7 @@
 // Tests Spotlight's settingsItems() and homeItems() against the real settingsPanes catalog in MacDock.qml.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { qmlSource } from "./qml_source.mjs";
+import { qmlSource, spotlightBody } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const dockQml = qmlSource("MacDock.qml");
@@ -22,8 +22,8 @@ const panesLit = extractBracketed(dockQml, "readonly property var settingsPanes:
 const settingsPanes = new Function(`return (${panesLit});`)();
 assert.ok(settingsPanes.length >= 20, "settingsPanes catalog must contain Settings panes");
 
-const settingsBody = extractBracketed(barQml, "function settingsItems(q, limit)", "{", "}").slice(1, -1);
-const actionBody = extractBracketed(barQml, "function actionItems(q, prefixOnly)", "{", "}").slice(1, -1);
+const settingsBody = spotlightBody(barQml, "settingsItems");
+const actionBody = spotlightBody(barQml, "actionItems");
 const homeBody = extractBracketed(qmlSource("MacBar.qml"), "function homeItems(q)", "{", "}").slice(1, -1);
 
 const settingsItemsFn = new Function("q", "limit", "hub", "root", "I18n", settingsBody);

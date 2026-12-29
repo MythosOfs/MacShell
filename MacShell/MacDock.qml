@@ -347,6 +347,8 @@ Scope {
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
+    readonly property bool dockLeft: dockPosition === "left"       // for bindings that run per frame: comparing the
+    readonly property bool dockRight: dockPosition === "right"     // string there allocates a copy of it every time
     property bool showBadges: true
     property bool showRecentApps: true
     property int maxRecentApps: 3
@@ -2081,13 +2083,12 @@ Scope {
                     onPointChanged: {
                         ui.lastHoverMs = Date.now();
                         if (!hovered) return;
-                        ui.edgeDist = root.dockPosition === "left" ? point.position.x
-                                    : (root.dockPosition === "right" ? ui.width - point.position.x : ui.height - point.position.y);
+                        var at = point.position;
+                        ui.edgeDist = root.dockLeft ? at.x : (root.dockRight ? ui.width - at.x : ui.height - at.y);
                         if (ui.dragging) return;
                         ui.pokeGlass();
                         if (!ui.revealed) { hideTimer.stop(); ui.revealed = true; }     // the pointer is really inside: keep the Dock open
-                        ui.rawMx = point.position.x;
-                        ui.rawMy = point.position.y;
+                        ui.rawMx = at.x; ui.rawMy = at.y;
                         if (ui.strength < 0.02) { ui.mx = ui.rawMx; ui.my = ui.rawMy; }     // coming in from outside: start under the pointer
                     }
                     onHoveredChanged: {
@@ -2169,12 +2170,12 @@ Scope {
                     readonly property real maskW: hh.hovered ? Math.min(ui.width, Math.ceil((dock.width + 8) / 64) * 64) : dock.width
                     readonly property real maskH: hh.hovered ? Math.min(ui.height, Math.ceil((dock.height + 8) / 64) * 64) : dock.height
                     x: (ui.menuOpen || ui.stackOpen) ? 0
-                       : (root.dockPosition === "left" ? 0
-                       : (root.dockPosition === "right" ? (ui.tucked ? ui.width - 3 : Math.max(0, dock.x - (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
+                       : (root.dockLeft ? 0
+                       : (root.dockRight ? (ui.tucked ? ui.width - 3 : Math.max(0, dock.x - (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
                        : (ui.width - maskW) / 2))
                     width: (ui.menuOpen || ui.stackOpen) ? ui.width
-                           : (root.dockPosition === "left" ? (ui.tucked ? 3 : Math.min(ui.width, dock.x + dock.width + (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
-                           : (root.dockPosition === "right" ? ui.width - x : maskW))
+                           : (root.dockLeft ? (ui.tucked ? 3 : Math.min(ui.width, dock.x + dock.width + (hh.hovered ? root.iconSize * (root.effMag - 1) + 16 : 0)))
+                           : (root.dockRight ? ui.width - x : maskW))
                     y: (ui.menuOpen || ui.stackOpen) ? 0
                        : (root.isVertical ? (ui.height - maskH) / 2
                        : (ui.tucked ? ui.height - 3 : (hh.hovered ? ui.activeTop : dock.y)))
@@ -2190,13 +2191,13 @@ Scope {
                            ? (height > (ui.height - 24) ? Math.max(0.55, (ui.height - 24) / height) : 1.0)
                            : (width > (ui.width - 24) ? Math.max(0.55, (ui.width - 24) / width) : 1.0)
                     transformOrigin: root.dockPosition === "left" ? Item.Left : (root.dockPosition === "right" ? Item.Right : Item.Bottom)
-                    property real tuckOffX: (root.dockPosition === "left" ? -1 : 1) * (ui.tucked ? width + root.margin + 6 : 0)
+                    property real tuckOffX: (root.dockLeft ? -1 : 1) * (ui.tucked ? width + root.margin + 6 : 0)
                     property real tuckOffY: ui.tucked ? height + root.margin + 6 : 0
                     Behavior on tuckOffX { enabled: root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
                     Behavior on tuckOffY { enabled: !root.isVertical; NumberAnimation { duration: 240; easing.type: Easing.OutCubic } }
-                    x: root.dockPosition === "left"
+                    x: root.dockLeft
                        ? (root.margin + tuckOffX)
-                       : (root.dockPosition === "right"
+                       : (root.dockRight
                           ? (ui.width - root.margin - width + tuckOffX)
                           : (ui.width - width) / 2)
                     y: root.isVertical
@@ -2333,9 +2334,8 @@ Scope {
                         id: row
                         columns: root.isVertical ? 1 : 999
                         spacing: root.spacing
-                        x: root.dockPosition === "left"
-                           ? root.bottomPad
-                           : (root.dockPosition === "right"
+                        x: root.dockLeft ? root.bottomPad
+                           : (root.dockRight
                               ? (dock.width - implicitWidth - root.bottomPad)
                               : (dock.width - implicitWidth) / 2)
                         y: root.isVertical
@@ -2448,9 +2448,9 @@ Scope {
                                     width: cell.useThumb ? full : Math.max(1, Math.round(full * root.iconScale))
                                     height: width
                                     readonly property real tile: width - 2 * Math.round(width * 0.0975) + 2
-                                    x: root.dockPosition === "left"
+                                    x: root.dockLeft
                                        ? (Math.round(lift + armLift) + Math.round((full - width) / 2))
-                                       : (root.dockPosition === "right"
+                                       : (root.dockRight
                                           ? (parent.width - width - Math.round(lift + armLift) - Math.round((full - width) / 2))
                                           : Math.round((parent.width - width) / 2))
                                     y: root.isVertical
@@ -2558,7 +2558,7 @@ Scope {
                                     height: width
                                     z: 0
                                     property variant source: fillTex
-                                    property vector2d itemSize: Qt.vector2d(width, height)
+                                    property real itemSize: width
                                     property real power: root.iconPower
                                     property real box: 1.0
                                     property real fillCorner: 0
@@ -2572,7 +2572,7 @@ Scope {
                                     width: img.tile
                                     height: width
                                     z: 2
-                                    property vector2d itemSize: Qt.vector2d(width, height)
+                                    property real itemSize: width
                                     property real power: root.iconPower
                                     property vector4d radii: root.iconRadii
                                     property real strength: root.iconRim
@@ -2597,7 +2597,7 @@ Scope {
                                     z: 1
                                     scale: ((domCanvas.proper || domCanvas.square) ? img.tile / img.width : 0.66 * domCanvas.fit) / norm
                                     property variant source: iconTex
-                                    property vector2d itemSize: Qt.vector2d(width, height)
+                                    property real itemSize: width
                                     property real power: root.iconPower
                                     property real norm: domCanvas.art >= 0.8 ? domCanvas.art : (domCanvas.proper ? 0.88 : 1.0)
                                     property real box: (domCanvas.proper || domCanvas.square) ? norm : 2.0
@@ -2719,9 +2719,9 @@ Scope {
                                     opacity: cell.tipOn ? 1 : 0
                                     Behavior on opacity { NumberAnimation { duration: 120 } }
                                     active: cell.tipOn || opacity > 0
-                                    x: root.dockPosition === "left"
+                                    x: root.dockLeft
                                        ? (img.x + img.width + Math.round(10 * root.labelK))
-                                       : (root.dockPosition === "right"
+                                       : (root.dockRight
                                           ? (img.x - width - Math.round(10 * root.labelK))
                                           : (parent.width - width) / 2)
                                     y: root.isVertical

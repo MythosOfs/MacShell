@@ -316,8 +316,10 @@ import Quickshell
                                 // Hyprland announced this window's close: its capture stops requesting frames at once (the source is kept a moment, see SafeCapture)
                                 readonly property bool closing: !!barRef.hub && barRef.hub.closingWins[String(addr || "").replace(/^0x/i, "").trim().toLowerCase()] === true
                                 // behind the glass that is on screen right now (popover / panel + refraction margin)?
-                                readonly property bool onGlass: bd.region.width > 0 && x < bd.region.x + bd.region.width && x + width > bd.region.x
-                                                                && y < bd.region.y + bd.region.height && y + height > bd.region.y
+                                readonly property bool onGlass: {
+                                    var r = bd.region;      // read once: every `bd.region` in a binding is a new rect object
+                                    return r.width > 0 && x < r.x + r.width && x + width > r.x && y < r.y + r.height && y + height > r.y;
+                                }
                                 readonly property bool overBar: barRef.barGlass && gw.y < barRef.barH
                                 // seen through the bar's glass (it reads a little below the bar)
                                 readonly property bool onStrip: barRef.barGlass && !gone && gw.y < barRef.barH + 40

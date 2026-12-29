@@ -378,28 +378,31 @@ Scope {
             run: (function (p) { return function () { barCtx.openPath(p); }; })(path)
         };
     }
+    // System Settings panes and Spotlight actions with their search text, rebuilt when the language or a state they show
+    // changes instead of for every key
+    readonly property var paneIndex: barCtx.hub && barCtx.hub.dock ? SearchCore.buildPaneIndex(barCtx.hub.dock.settingsPanes, I18n.tr) : []
+    readonly property var actionList: buildActions()
     function settingsItems(q, limit) {
         var s = (q || "").trim().toLowerCase();
         if (s.length < 2) return [];
         var dock = barCtx.hub && barCtx.hub.dock;
         if (!dock || dock.settingsEnabled === false || !dock.settingsPanes) return [];
-        var panes = dock.settingsPanes, hits = [], i;
+        var hits = [], i;
         var norm = s.replace(/-/g, "");
         if (norm.length < 2) return [];
-        for (i = 0; i < panes.length; i++) {
-            var p = panes[i], name = String(p.name || ""), trName = I18n.tr(name);
-            var nl = name.toLowerCase(), tl = trName.toLowerCase(), kl = String(p.keys || "").toLowerCase();
-            var de = p.de || [], sc = 0;
-            if (nl === s || tl === s || nl.replace(/-/g, "") === norm || tl.replace(/-/g, "") === norm) sc = 100;
-            else if (nl.indexOf(s) === 0 || tl.indexOf(s) === 0 || nl.replace(/-/g, "").indexOf(norm) === 0 || tl.replace(/-/g, "").indexOf(norm) === 0) sc = 80;
-            else if ((" " + nl).indexOf(" " + s) >= 0 || (" " + tl).indexOf(" " + s) >= 0) sc = 65;
+        var word = " " + s, startsS = function (w) { return w.indexOf(s) === 0; };
+        for (i = 0; i < paneIndex.length; i++) {
+            var it = paneIndex[i], de = it.de, sc = 0;
+            if (it.n === s || it.t === s || it.nh === norm || it.th === norm) sc = 100;
+            else if (it.n.indexOf(s) === 0 || it.t.indexOf(s) === 0 || it.nh.indexOf(norm) === 0 || it.th.indexOf(norm) === 0) sc = 80;
+            else if (it.nw.indexOf(word) >= 0 || it.tw.indexOf(word) >= 0) sc = 65;
             else if (de.indexOf(s) >= 0) sc = 60;
             else if (s.length >= 4 && de.length > 0 && de[0].indexOf(s) === 0) sc = 55; // the first word names the pane itself
-            else if (nl.indexOf(s) >= 0 || tl.indexOf(s) >= 0) sc = 50;
-            else if ((" " + kl).indexOf(" " + s) >= 0) sc = 40;
-            else if (s.length >= 4 && de.some(function (w) { return w.indexOf(s) === 0; })) sc = 40;
-            else if (s.length >= 3 && kl.indexOf(s) >= 0) sc = 25;
-            if (sc > 0) hits.push({ p: p, label: trName, s: sc });
+            else if (it.n.indexOf(s) >= 0 || it.t.indexOf(s) >= 0) sc = 50;
+            else if (it.kw.indexOf(word) >= 0) sc = 40;
+            else if (s.length >= 4 && de.some(startsS)) sc = 40;
+            else if (s.length >= 3 && it.kw.indexOf(s) >= 0) sc = 25;
+            if (sc > 0) hits.push({ p: it.p, label: it.label, s: sc });
         }
         hits.sort(function (a, b) { return b.s - a.s; });
         var out = [], cap = limit || 3;
@@ -415,7 +418,7 @@ Scope {
         }
         return out;
     }
-    function actionItems(q, prefixOnly) {
+    function buildActions() {
         var all = [
             { title: I18n.tr("Toggle Dark Mode"), en: "Toggle Dark Mode", de: ["dunkel", "dunkelmodus", "dunkler modus", "hell", "erscheinungsbild"], aliases: ["dark", "light", "theme", "appearance"], glyph: "contrast",
               run: function () { barCtx.setAppearance(barCtx.darkMode ? "light" : "dark"); } },
@@ -497,19 +500,24 @@ Scope {
                 run: (function (c) { return function () { barCtx.sh(c); }; })(String(ca.cmd))
             });
         }
-        var s = (q || "").trim().toLowerCase(), out = [];
-        for (var i = 0; i < all.length; i++) {
-            var action = all[i];
-            var german = action.de || [];
+        for (var i = 0; i < all.length; i++) all[i].names = [all[i].title.toLowerCase(), (all[i].en || "").toLowerCase()];
+        return all;
+    }
+    function actionItems(q, prefixOnly) {
+        var s = (q || "").trim().toLowerCase(), out = [], none = [];
+        var named = function (title) {
+            var match = title.indexOf(s);
+            // several words name an action without its verb: "dark mode" finds "Toggle Dark Mode"
+            return match >= 0 && (!prefixOnly || match === 0 || (s.indexOf(" ") > 0 && title.charAt(match - 1) === " "));
+        };
+        var germanStart = s.length >= 4 && "bildschirm".indexOf(s) !== 0 ? function (w) { return w.indexOf(s) === 0; } : null;
+        for (var i = 0; i < actionList.length; i++) {
+            var action = actionList[i];
+            var german = action.de || none;
             var preferred = (!!action.aliases && action.aliases.indexOf(s) >= 0) || german.indexOf(s) >= 0;
             // the English title and the start of a German word (from 4 letters on) match in every interface language;
             // "bildschirm" alone means the display, not every action whose name starts with it
-            var found = [action.title, action.en || ""].some(function (title) {
-                var match = title.toLowerCase().indexOf(s);
-                // several words name an action without its verb: "dark mode" finds "Toggle Dark Mode"
-                var named = match === 0 || (s.indexOf(" ") > 0 && title.charAt(match - 1) === " ");
-                return match >= 0 && (!prefixOnly || named);
-            }) || (s.length >= 4 && "bildschirm".indexOf(s) !== 0 && german.some(function (w) { return w.indexOf(s) === 0; }));
+            var found = action.names.some(named) || (germanStart !== null && german.some(germanStart));
             if (!preferred && !found) continue;
             var item = { title: action.title, sub: action.sub || I18n.tr("Action"), icon: "", glyph: action.glyph,
                          confirm: action.confirm === true, run: action.run, preferred: preferred };

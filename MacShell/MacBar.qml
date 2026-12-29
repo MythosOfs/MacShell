@@ -616,7 +616,7 @@ Scope {
             function* median(c, M, x0, y0, w, h) {
                 var sum = 0, crop = M.length > 0;
                 for (var py = 0; py < h; py++) {
-                    var r0 = (y0 + Math.max(0, py - 1)) * gw + x0, r1 = (y0 + py) * gw + x0, r2 = (y0 + Math.min(h - 1, py + 1)) * gw + x0;
+                    var r1 = (y0 + py) * gw + x0, r0 = py > 0 ? r1 - gw : r1, r2 = py < h - 1 ? r1 + gw : r1;
                     for (var px = 0; px < w; px++) {
                         if (crop && px > 0 && px < w - 1 && py > 0 && py < h - 1) { sum += M[r1 + px]; continue; }
                         var a = px > 0 ? px - 1 : 0, b = px < w - 1 ? px + 1 : w - 1;
@@ -642,8 +642,8 @@ Scope {
             var mo = yield* luma(0, 0, gw, gh);
             if (inner && inner.width > 0 && inner.height > 0) {
                 var rx = gw / rect.width, ry = gh / rect.height;
-                var cx = Math.trunc((inner.x - rect.x) * rx), cy = Math.trunc((inner.y - rect.y) * ry);
-                var cw = Math.trunc(inner.width * rx), ch = Math.trunc(inner.height * ry);
+                var cx = ((inner.x - rect.x) * rx) | 0, cy = ((inner.y - rect.y) * ry) | 0;
+                var cw = (inner.width * rx) | 0, ch = (inner.height * ry) | 0;     // | 0, not Math.trunc: V4 allocates per array access with a double index
                 if (cx < 0) { cw += cx; cx = 0; }
                 if (cy < 0) { ch += cy; cy = 0; }
                 if (cx + cw > gw) cw = gw - cx;

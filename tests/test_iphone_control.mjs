@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { readFileSync, existsSync, statSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
-import { qmlSource } from "./qml_source.mjs";
+import { qmlSource, spotlightBody } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(rel, import.meta.url), "utf8");
 const bar = qmlSource("MacBar.qml", "root.");
@@ -124,7 +124,7 @@ function onResult(text, state) {
 }
 
 // Spotlight: a toggle that does not shadow iPhone Mirroring, and "Take Control" while the bridge runs.
-const actionBody = block(bar, "function actionItems(q, prefixOnly)").slice(1, -1);
+const actionBody = spotlightBody(bar, "actionItems");
 function spot(q, state) {
     const calls = [];
     const openSettings = (id) => calls.push(`settings:${id}`);

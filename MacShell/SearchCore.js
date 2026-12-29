@@ -32,6 +32,17 @@ function buildAppIndex(list) {
     return out;
 }
 
+// System Settings panes: name and translated name (plain, without "-" and with a leading space for the word search), keywords
+function buildPaneIndex(panes, tr) {
+    var out = [];
+    for (var i = 0; panes && i < panes.length; i++) {
+        var p = panes[i], name = String(p.name || ""), label = tr(name), n = name.toLowerCase(), t = label.toLowerCase();
+        out.push({ p: p, label: label, n: n, t: t, nh: n.replace(/-/g, ""), th: t.replace(/-/g, ""), nw: " " + n, tw: " " + t,
+                   kw: " " + String(p.keys || "").toLowerCase(), de: p.de || [] });
+    }
+    return out;
+}
+
 function searchApps(index, q, usage) {
     q = foldAppText(q);
     usage = usage || {};

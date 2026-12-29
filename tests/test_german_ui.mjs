@@ -4,7 +4,7 @@
 //   node tests/test_german_ui.mjs --missing  only list the missing keys (one JSON string per line)
 import assert from "node:assert/strict";
 import { readFileSync, readdirSync } from "node:fs";
-import { qmlSource } from "./qml_source.mjs";
+import { qmlSource, spotlightBody } from "./qml_source.mjs";
 
 const repo = new URL("../", import.meta.url);
 const read = (p) => readFileSync(new URL(p, repo), "utf8");
@@ -376,8 +376,8 @@ for (const [name, src] of Object.entries(notifyBypasses)) {
 // ── Spotlight ──
 const barQml = qmlSource("MacBar.qml", "root."), homeQml = qmlSource("MacBar.qml");
 const body = (src, head) => bracketed(src, head, "{", "}").slice(1, -1);
-const settingsFn = new Function("q", "limit", "hub", "root", "I18n", body(barQml, "function settingsItems(q, limit)"));
-const actionFn = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", body(barQml, "function actionItems(q, prefixOnly)"));
+const settingsFn = new Function("q", "limit", "hub", "root", "I18n", spotlightBody(barQml, "settingsItems"));
+const actionFn = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", spotlightBody(barQml, "actionItems"));
 const homeFn = new Function("q", "isScreenshotQuery", "screenshotItems", "recentItems", "recentLoading", "fileQuery", "updateFileSearch",
     "fileItems", "fileSearchPending", "appItems", "conversion", "calcValue", "windowItems", "actionItems", "settingsItems", "Quickshell", "I18n",
     body(homeQml, "function homeItems(q)"));

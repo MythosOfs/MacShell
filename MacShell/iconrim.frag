@@ -6,7 +6,7 @@ layout(location = 0) out vec4 fragColor;
 layout(std140, binding = 0) uniform buf {
     mat4 qt_Matrix;
     float qt_Opacity;
-    vec2 itemSize;
+    float itemSize;     // the item is square
     float power;
     float strength;
     float soft;
@@ -31,7 +31,7 @@ float shapeSd(vec2 p, vec2 hs)
 void main()
 {
     vec2 p = qt_TexCoord0 * itemSize;
-    vec2 c = itemSize * 0.5;
+    vec2 c = vec2(itemSize * 0.5);
     vec2 rel = p - c;
     float d0 = shapeSd(rel, c);
     float px = max(fwidth(d0), 1e-4);
