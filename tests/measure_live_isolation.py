@@ -354,13 +354,17 @@ def main() -> int:
     invalid = []
     if not pre["session"]["live_hyprland"]:
         invalid.append("no live session: there was nothing the run could have disturbed")
+    # Hyprland alone still counts: every other target is there. But nothing could have hit the shell, so say so.
+    warnings = [] if pre["session"]["live_qs"] else [
+        "no live qs: this count says nothing about disturbances of the running shell"]
     if want - got:
         invalid.append(f"scenarios without a result: {sorted(want - got)}")
     if res["private_stacks"] != len(shards):
         invalid.append(f"trace saw {res['private_stacks']} of {len(shards)} private stacks")
     if res["unparsed"]:
         invalid.append("trace has calls this script cannot read")
-    res |= {"valid": not invalid, "invalid_because": invalid, "live_session_present": bool(pre["session"]["live_hyprland"]),
+    res |= {"valid": not invalid, "invalid_because": invalid, "warnings": warnings,
+            "live_session_present": bool(pre["session"]["live_hyprland"]), "live_qs_present": bool(pre["session"]["live_qs"]),
             "e2e_exit": rc, "e2e_summary": ran.get("summary"), "e2e_results": str(results),
             "git_head": (ran.get("meta") or {}).get("git_head")}
     Path(a.report).write_text(json.dumps(res, indent=1, ensure_ascii=False) + "\n")
@@ -369,6 +373,8 @@ def main() -> int:
     print(f"live session disturbances: {res['disturbances']}  ({res['traced_processes']} processes, {res['traced_calls']} calls, "
           f"{res['private_stacks']} private stacks, e2e {ran.get('summary')})")
     print("report:", a.report)
+    for w in warnings:
+        print("WARNING:", w)
     if invalid:
         print("COUNT NOT VALID:", "; ".join(invalid))
         return 2

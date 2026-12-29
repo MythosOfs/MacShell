@@ -266,6 +266,11 @@ def track_process(procs: list, proc, lock=None) -> None:
     _inotify_core().track_process(procs, proc, lock)
 
 
+def await_daemon(proc, attempt, grace: float = 0.0, hang: float = 30.0):
+    """Wait for a daemon this process started, as long as it lives (canonical helper in inotify_core.py)."""
+    return _inotify_core().await_daemon(proc, attempt, grace, hang)
+
+
 def spawn_detached(args, procs: list, lock=None, *, popen=None):
     """Reap finished handles and spawn a detached process with close_fds=True (inotify_core.py)."""
     return _inotify_core().spawn_detached(args, procs, lock, popen=popen)
@@ -613,7 +618,10 @@ def with_daemon(call, spawn, wait: float = 3.0, hang: float = 30.0):
         return call()
     except (ConnectionRefusedError, FileNotFoundError):
         pass
-    poll = getattr(spawn(), "poll", None)      # live_transcribe's spawn() waits itself and returns a bool
+    started = spawn()
+    if started is False:      # live_transcribe's spawn() waits itself and returns a bool
+        return call()
+    poll = getattr(started, "poll", None)
     now = time.monotonic()
     end, limit = now + wait, now + hang
     delay = 0.002

@@ -1,5 +1,6 @@
 """Item 523 regressions for the AI helpers: dead tool paths, the idle-timeout race, and cancel / "newest request
 wins" through the persistent clients (a blocking client loop used to queue both behind the running generation)."""
+import concurrent.futures
 import importlib.util
 import json
 import os
@@ -209,6 +210,59 @@ class DaemonStart(unittest.TestCase):
                                    ("hanging", "import time; time.sleep(600)", {"wait": 0.2, "hang": 1})):
             with self.subTest(name), self.assertRaises(ConnectionRefusedError):
                 self.ask(code, **limits)
+
+
+class DaemonStartWindow(unittest.TestCase):
+    """The clients that start their own daemon wait as long as it lives: a busy host needs more than the 4 s (dictation)
+    and 5 s (search) they used to give it, and one that dies at once is given up at once."""
+    # The clients run `sys.executable SCRIPT serve`; this stands in for the interpreter and starts the real daemon late.
+    LATE = "#!/bin/sh\nsleep {delay}\nexec {python} \"$@\"\n"
+    DEAD = "#!/bin/sh\nexit 1\n"
+    CLIENTS = {
+        "spotlight": ("spotlight_providers_core", "import json; s = m._daemon_connect(); s.sendall(b'{\"op\": \"ping\"}\\n'); "
+                                                  "print(json.loads(s.makefile().readline())['ok'])"),
+        "screenshot": ("screenshot_search_core", "import json; s = m._daemon_connect(); s.sendall(b'{\"op\": \"ping\"}\\n'); "
+                                                 "print(json.loads(s.makefile().readline())['ok'])"),
+        "semantic": ("semantic_search_core", "print(m._ensure_daemon() is not None)"),
+        "dictation": ("live_transcribe_core", "print(m._spawn_daemon())"),
+    }
+
+    def start(self, client, interpreter):
+        """(what the client printed, its seconds from the spawn to the answer)"""
+        module, code = self.CLIENTS[client]
+        with tempfile.TemporaryDirectory(prefix="start.") as td:
+            t = pathlib.Path(td)
+            (t / "run").mkdir(mode=0o700)
+            stand_in = t / "python"
+            stand_in.write_text(interpreter, encoding="utf-8")
+            stand_in.chmod(0o755)
+            env = {"HOME": td, "XDG_RUNTIME_DIR": str(t / "run"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
+            r = subprocess.run([sys.executable, "-B", "-c",
+                                f"import sys, time; sys.path.insert(0, {str(ASSETS)!r}); import {module} as m\n"
+                                f"sys.executable = {str(stand_in)!r}; t0 = time.monotonic()\n"
+                                f"try:\n    {code}\nexcept OSError as e:\n    print('OSError', e)\n"
+                                "print(time.monotonic() - t0)\n"
+                                "for p in m._SPAWNED_DAEMONS: p.kill(); p.wait()"],
+                               env=env, capture_output=True, text=True, timeout=120)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            answer, seconds = r.stdout.splitlines()[-2:]
+            return answer, float(seconds)
+
+    def test_a_start_slower_than_the_old_windows_is_waited_for(self):
+        def late(client):
+            return self.start(client, self.LATE.format(delay=6, python=sys.executable))
+        with concurrent.futures.ThreadPoolExecutor() as pool:
+            for client, (answer, seconds) in zip(self.CLIENTS, pool.map(late, self.CLIENTS)):
+                with self.subTest(client):
+                    self.assertEqual(answer, "True")
+                    self.assertGreaterEqual(seconds, 6)
+
+    def test_a_daemon_that_dies_at_once_is_given_up_at_once(self):
+        for client in self.CLIENTS:
+            with self.subTest(client):
+                answer, seconds = self.start(client, self.DEAD)
+                self.assertRegex(answer, "^(OSError .*|False)$")
+                self.assertLess(seconds, 3)      # the old windows ran to their end; also far below the 30 s cap
 
 
 class ShellAiDeadPaths(unittest.TestCase):

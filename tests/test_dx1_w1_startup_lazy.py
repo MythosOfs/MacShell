@@ -314,7 +314,8 @@ def block(src: str, start: str, file: str) -> str:
 
 
 # Loaders are stand-ins that log when they turn active (ms after both settings are ready, -1 before). The driver
-# ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock.
+# ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock,
+# tick 10 blocks the event loop for `stall_ms`, as a busy host does.
 STAGE_HARNESS = """import QtQml
 QtObject {
     id: %(root)s
@@ -337,7 +338,8 @@ QtObject {
             n++;
             if (n === 1) { %(early)s }
             if (n === 4) macBar.settingsReady = true;
-            if (n === 6) { macDock.settingsReady = true; %(root)s.settingsReady = true; %(root)s.t0 = Date.now(); }
+            if (n === 6) { %(root)s.t0 = Date.now(); macDock.settingsReady = true; %(root)s.settingsReady = true; }
+            if (n === 10) { for (const end = Date.now() + %(stall_ms)d; Date.now() < end;) {} }
             if (n === 30) { console.log("STAGE " + %(root)s.log.join(" ")); Qt.quit(); }
         }
     }
@@ -345,9 +347,9 @@ QtObject {
 """
 
 
-def stage_log(code: str, root: str, loaders: tuple[str, ...], early: str = "") -> list[tuple[str, int]]:
+def stage_log(code: str, root: str, loaders: tuple[str, ...], early: str = "", stall_ms: int = 0) -> list[tuple[str, int]]:
     fakes = "\n".join('    property Fake f_%s: Fake { id: %s; objectName: "%s" }' % (l, l, l) for l in loaders)
-    out = run_qml(STAGE_HARNESS % {"root": root, "fakes": fakes, "code": code, "early": early}, "STAGE")
+    out = run_qml(STAGE_HARNESS % {"root": root, "fakes": fakes, "code": code, "early": early, "stall_ms": stall_ms}, "STAGE")
     return [(name, int(ms)) for name, ms in (e.split("@") for e in out.split())]
 
 
@@ -358,18 +360,35 @@ BAR_SERVICES = ("spotContentL", "screenshotSearchL", "notifAiL")
 class PostFirstFrameStagingTests(unittest.TestCase):
     def assert_staged(self, log, order):
         self.assertEqual([n for n, _ in log], list(order), log)
-        times = [ms for _, ms in log]
-        self.assertGreaterEqual(times[0], 140, f"first module before the first frame: {log}")
-        for a, b in zip(times, times[1:]):
-            self.assertGreaterEqual(b - a, 70, f"two modules in one step: {log}")
+        # Module n is due 150 + 80 n ms after the settings. Not the gap to the one before: after a late tick a repeating
+        # Timer is on schedule again with the next one, so that gap shrinks without anything loading early.
+        for n, (_, ms) in enumerate(log):
+            self.assertGreaterEqual(ms, 140 + 80 * n, f"module {n} before its step: {log}")
 
-    def shell_stage(self, early=""):
+    def shell_stage(self, early="", stall_ms=0):
         shell = read("ShellMain")
         code = block(shell, "property int moduleStage:", "shell.qml") + block(shell, "property bool clockWanted:", "shell.qml")
-        return stage_log(code, "shellRoot", SHELL_MODULES, early)
+        return stage_log(code, "shellRoot", SHELL_MODULES, early, stall_ms)
 
     def test_shell_modules_load_one_per_step_after_the_first_frame(self):
         self.assert_staged(self.shell_stage(), ("desktopL", "widgetsL", "wmL", "decorL"))
+
+    def test_a_late_step_is_not_taken_for_two_modules_in_one(self):
+        log = self.shell_stage(stall_ms=100)
+        self.assertLess(log[2][1] - log[1][1], 70, f"the stall did not delay a step: {log}")
+        self.assert_staged(log, ("desktopL", "widgetsL", "wmL", "decorL"))
+
+    def test_harness_catches_two_modules_in_one_step(self):
+        double = """    property int stage: 0
+    property Timer stageT: Timer {
+        interval: shellRoot.stage === 0 ? 150 : 80
+        repeat: true
+        running: macBar.settingsReady && macDock.settingsReady && shellRoot.stage < 2
+        onTriggered: [[desktopL, widgetsL], [wmL, decorL]][shellRoot.stage++].forEach(function (l) { l.active = true; })
+    }
+"""
+        with self.assertRaisesRegex(AssertionError, "module 1 before its step"):
+            self.assert_staged(stage_log(double, "shellRoot", SHELL_MODULES), ("desktopL", "widgetsL", "wmL", "decorL"))
 
     def test_early_call_loads_its_module_at_once_and_the_stage_skips_it(self):
         log = self.shell_stage("wmL.active = true;")

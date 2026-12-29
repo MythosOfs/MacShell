@@ -1,17 +1,22 @@
 """Item 1104: install.sh ships Qt bytecode (.qmlc/.jsc) next to MacShell's QML/JS, stamped with the source's mtime.
 
-qmlcachegen is replaced by a stand-in that writes the real header layout, so the tests need no Qt. Everything runs in a
+qmlcachegen is replaced by a stand-in that writes the real header layout, so these tests need no Qt; one runs the real tool. Everything runs in a
 throwaway HOME with stubs for the programs that could reach the session.
 """
 
 import os
 import struct
 import subprocess
+import sys
 import tempfile
 import unittest
+import unittest.mock
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tests"))
+import e2e_interactive_hyprland as e2e  # noqa: E402
+
 INSTALL = ROOT / "install.sh"
 
 # usage as install.sh calls it: --only-bytecode -o OUT SRC; "BROKEN" in the source = compile error after a partial write
@@ -27,6 +32,9 @@ with open(out, "wb") as h:
 """
 SESSION_TOOLS = ("systemctl", "hyprctl", "qs", "quickshell", "notify-send", "pkill", "sudo", "curl", "gsettings",
                  "xdg-mime", "xdg-settings", "dbus-update-activation-environment", "fc-cache")
+
+
+REAL = object()      # install(tool=REAL): the qmlcachegen that the installer finds by itself
 
 
 def write(path, text, mode=0o644):
@@ -69,6 +77,8 @@ class PrecompileTest(unittest.TestCase):
                "MACSHELL_QMLCACHEGEN": str(self.tool if tool is None else tool)}
         cmd = ["bash", str(script), "--from-dir", str(self.src), "--yes", "--no-deps", "--no-gui", "--no-start",
                "--no-services", "--no-autostart", "--no-rules", "--no-lock"]
+        if tool is REAL:
+            del env["MACSHELL_QMLCACHEGEN"]
         if no_rsync:
             # the same script on a computer without rsync
             patched = self.sb / "install-no-rsync.sh"
@@ -144,6 +154,38 @@ class PrecompileTest(unittest.TestCase):
         write(self.tool, FAKE_TOOL.replace("0x060b00, 0)", "0x060b00, 7)"), 0o755)
         self.assertIn("0 of 4 QML/JS files precompiled", self.install())
         self.assertEqual(self.caches(), [])
+
+    def test_the_real_tool_compiles_and_gets_stamped(self):
+        tool = e2e.find_qmlcachegen(INSTALL)
+        if not tool:
+            self.skipTest("no qmlcachegen (qt6-declarative) on this computer")
+        write(self.src / "MacShell/My Bar.qml", "import QtQuick\nItem { function answer() { return 'forty-two'; } }\n")
+        write(self.src / "MacShell/Broken.qml", "import QtQuick\nItem { function ( }\n")
+        self.assertIn("4 of 5 QML/JS files precompiled", self.install(tool=REAL))
+        self.assertEqual(self.caches(), ["Logic.jsc", "My Bar.qmlc", "shared/Theme.qmlc", "sub/Deep.qmlc"])
+        for name in self.caches():
+            cache = self.dest / name
+            self.assertEqual(cache.read_bytes()[:8], b"qv4cdata", name)
+            self.assertEqual(stamp(cache), cache.with_name(cache.name[:-1]).stat().st_mtime_ns // 1_000_000, name)
+        self.assertIn("forty-two".encode("utf-16-le"), (self.dest / "My Bar.qmlc").read_bytes())
+        print(f"compiled with {tool}", file=sys.stderr)
+
+    def test_the_e2e_harness_uses_the_installers_search(self):
+        tree = self.sb / "tree"
+        write(tree / "MacShell/A.qml", "import QtQuick\nItem {}\n")
+        known = "for q in /usr/lib/qt6/qmlcachegen "
+        text = INSTALL.read_text(encoding="utf-8")
+        self.assertIn(known, text)
+        # a distribution folder that only this installer knows
+        installer = self.sb / "install.sh"
+        write(installer, text.replace(known, f"for q in '{str(self.tool).replace(chr(39), chr(39) + chr(92) + chr(39) * 2)}' "))
+        with unittest.mock.patch.dict(os.environ):
+            os.environ.pop("MACSHELL_QMLCACHEGEN", None)
+            self.assertEqual(e2e.find_qmlcachegen(installer), str(self.tool))
+            e2e.precompile_like_installer(installer, tree)
+            self.assertTrue((tree / "MacShell/A.qmlc").read_bytes().endswith(b"Item {}\n"), "not built by the installer's tool")
+            os.environ["MACSHELL_QMLCACHEGEN"] = ""      # the installer's off switch
+            self.assertEqual(e2e.find_qmlcachegen(installer), "")
 
 
 if __name__ == "__main__":

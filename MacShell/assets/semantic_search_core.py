@@ -3978,9 +3978,9 @@ def _daemon_idle() -> float:
     return 60.0
 
 
-def _daemon_connect(path: str, timeout: float = 10.0, wait: float = 0.0):
+def _daemon_connect(path: str, timeout: float = 10.0):
     """Connect to the daemon socket. A starting daemon publishes its socket only after listen(), so a refused
-    connect (socket exists, no listener yet) is retried; a missing socket only during the auto-start grace."""
+    connect (socket exists, no listener yet) is retried; a missing socket is not."""
     errno = _lazy("errno")
     socket = _lazy("socket")
     start = time.monotonic()
@@ -3998,7 +3998,7 @@ def _daemon_connect(path: str, timeout: float = 10.0, wait: float = 0.0):
                 pass
             waited = time.monotonic() - start
             missing = error.errno in (errno.ENOENT, errno.ENOTDIR)
-            if waited >= wait + (0.0 if missing else 1.5):
+            if missing or waited >= 1.5:
                 raise
             time.sleep(min(0.02, delay))
             delay = min(0.05, delay * 1.5)
@@ -4076,7 +4076,7 @@ def _ensure_daemon(timeout: float = 30.0):
             stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
             start_new_session=True, close_fds=True)
         _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _spawned_daemons_lock())
-        return _daemon_connect(path, timeout, wait=5.0)
+        return _inotify_core().await_daemon(proc, lambda: _daemon_connect(path, timeout))
 
 
 def _daemon_call(req: dict, timeout: float = 30.0):

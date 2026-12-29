@@ -2750,15 +2750,10 @@ def _daemon_connect(timeout: float = 30.0):
                                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                                 start_new_session=True, close_fds=True)
         _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _SPAWNED_DAEMONS_LOCK)
-        deadline = time.monotonic() + 5.0
-        last_error = None
-        while time.monotonic() < deadline:
-            try:
-                return connect_once()
-            except OSError as error:
-                last_error = error
-                time.sleep(0.01)
-        raise OSError(f"spotlight daemon did not start: {last_error}")
+        try:
+            return _inotify_core().await_daemon(proc, connect_once)
+        except OSError as error:
+            raise OSError(f"spotlight daemon did not start: {error}") from error
 
 
 def _sock_roundtrip(sock, req: dict, timeout: float = 30.0):

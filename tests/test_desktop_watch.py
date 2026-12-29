@@ -30,8 +30,9 @@ def _find_qs() -> str | None:
     return shutil.which("qs")
 
 
-def _child_inotifywait_cmds(parent_pid: int) -> list[list[str]]:
-    cmds: list[list[str]] = []
+def _child_inotifywait(parent_pid: int) -> dict[int, list[str]]:
+    """pid -> argv of the inotifywait children."""
+    cmds: dict[int, list[str]] = {}
     proc_root = pathlib.Path("/proc")
     for entry in proc_root.iterdir():
         if not entry.name.isdigit():
@@ -49,10 +50,33 @@ def _child_inotifywait_cmds(parent_pid: int) -> list[list[str]]:
                 continue
             decoded = [a.decode("utf-8", errors="replace") for a in argv]
             if pathlib.Path(decoded[0]).name == "inotifywait":
-                cmds.append(decoded)
+                cmds[int(entry.name)] = decoded
         except OSError:
             continue
     return cmds
+
+
+def _child_inotifywait_cmds(parent_pid: int) -> list[list[str]]:
+    return list(_child_inotifywait(parent_pid).values())
+
+
+def _watching(parent_pid: int, folder: pathlib.Path) -> bool:
+    """The only inotifywait child names `folder` and holds its watch. The process exists some time before that, and
+    a file created in between is never reported."""
+    children = _child_inotifywait(parent_pid)
+    if len(children) != 1:
+        return False
+    [(pid, argv)] = children.items()
+    try:
+        held = any("inotify wd:" in info.read_text() for info in pathlib.Path(f"/proc/{pid}/fdinfo").iterdir())
+    except OSError:
+        return False
+    return held and argv[-1] == str(folder)
+
+
+# Ends a wait for something that never comes. No test measures speed with it: how long a start or an event takes is up to
+# the host's load. A shell that ends closes its pipe, which ends _read_lines_until at once.
+HANG = 60.0
 
 
 # Lines already read from a process's pipe but not yet handed to a predicate. One os.read can return several
@@ -180,7 +204,7 @@ class DesktopWatchTests(unittest.TestCase):
                 return True
             return False
 
-        _wait_until(_find_sock, timeout=5.0, interval=0.02)
+        _wait_until(lambda: _find_sock() or sway.poll() is not None, timeout=HANG)
         self.assertIsNotNone(sock, "headless sway did not create a Wayland socket")
 
         qml = td / "shell.qml"
@@ -202,6 +226,16 @@ class DesktopWatchTests(unittest.TestCase):
         )
         self.addCleanup(_stop_proc, qs)
         return qs
+
+    @staticmethod
+    def _on_file(path: pathlib.Path, action: str) -> str:
+        """QML that runs `action` once the test has created `path`: the harness goes on when the test has looked, not
+        after a time in which a busy host may not have run the test at all."""
+        return f"""Process {{
+        running: true
+        command: ["sh", "-c", "until [ -e \\"$1\\" ]; do sleep 0.02; done", "sh", {json.dumps(str(path))}]
+        onExited: {{ {action} }}
+    }}"""
 
     def test_watches_xdg_desktop_dir_and_detects_new_file(self) -> None:
         td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskhome-"))
@@ -234,7 +268,7 @@ ShellRoot {{
         saw_ready = _read_lines_until(
             qs,
             lambda line: "WATCH_READY:true" in line,
-            timeout=8.0,
+            timeout=HANG,
             collected=lines,
         )
         self.assertTrue(saw_ready, "Desktop never became watch-ready:\n" + "\n".join(lines))
@@ -245,7 +279,7 @@ ShellRoot {{
             nonlocal cmds
             cmds = _child_inotifywait_cmds(qs.pid)
             return bool(cmds)
-        _wait_until(_got_inotify, timeout=3.0, interval=0.02)
+        _wait_until(_got_inotify, timeout=HANG, interval=0.02)
 
         self.assertEqual(
             len(cmds),
@@ -278,7 +312,7 @@ ShellRoot {{
             _read_lines_until(
                 qs,
                 lambda ln: "ITEMS:" in ln and "initial.txt" in ln,
-                timeout=4.0,
+                timeout=HANG,
                 collected=lines,
             )
         self.assertTrue(
@@ -287,11 +321,12 @@ ShellRoot {{
         )
 
         # Now create a brand-new file in ~/Schreibtisch and verify the watcher updates rawItems.
+        self.assertTrue(_wait_until(lambda: _watching(qs.pid, xdg_desk), HANG), "inotifywait set no watch")
         (xdg_desk / "new-item.txt").write_text("hello\n", encoding="utf-8")
         saw_new = _read_lines_until(
             qs,
             lambda ln: "ITEMS:" in ln and "new-item.txt" in ln,
-            timeout=5.0,
+            timeout=HANG,
             collected=lines,
         )
         self.assertTrue(
@@ -341,7 +376,7 @@ ShellRoot {{
         saw_switch = _read_lines_until(
             qs,
             lambda ln: "SWITCHED_DIR:" in ln,
-            timeout=8.0,
+            timeout=HANG,
             collected=lines,
         )
         self.assertTrue(saw_switch, "did not reach SWITCHED_DIR:\n" + "\n".join(lines))
@@ -351,7 +386,7 @@ ShellRoot {{
             nonlocal cmds
             cmds = _child_inotifywait_cmds(qs.pid)
             return len(cmds) == 1 and cmds[0][-1] == str(dir_b)
-        _wait_until(_switched_inotify, timeout=3.0, interval=0.02)
+        _wait_until(_switched_inotify, timeout=HANG, interval=0.02)
 
         self.assertEqual(len(cmds), 1, f"expected 1 inotifywait after dir change, got {cmds}")
         self.assertEqual(
@@ -360,11 +395,12 @@ ShellRoot {{
             f"inotifywait did not restart onto new dir {dir_b}: {cmds[0]}",
         )
 
+        self.assertTrue(_wait_until(lambda: _watching(qs.pid, dir_b), HANG), "inotifywait set no watch")
         (dir_b / "added-in-b.txt").write_text("b2\n", encoding="utf-8")
         saw_b2 = _read_lines_until(
             qs,
             lambda ln: "ITEMS:" in ln and "added-in-b.txt" in ln,
-            timeout=5.0,
+            timeout=HANG,
             collected=lines,
         )
         self.assertTrue(
@@ -387,6 +423,7 @@ ShellRoot {{
         qml = f"""
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import "{MACSHELL_DIR.as_uri()}" as MS
 
 ShellRoot {{
@@ -409,8 +446,8 @@ ShellRoot {{
         fakeDock.desktopIcons = false;
         desk.seqOff = desk.scanSeq;
         console.log("OFF:" + desk.items.length + " bind=" + desk.emptyBindWanted);
-        still.start();
     }} }}
+    {self._on_file(td / "looked", "still.start();")}
     Timer {{ id: still; interval: 1500; onTriggered: {{
         console.log("STILL:" + desk.items.length + " scans=" + (desk.scanSeq - desk.seqOff));
         fakeDock.desktopIcons = true;
@@ -420,14 +457,15 @@ ShellRoot {{
 """
         qs = self._run_harness(qml, home, cfg)
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, 10.0, lines), "\n".join(lines))
+        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, HANG, lines), "\n".join(lines))
         self.assertIn("OFF:0 bind=true", lines[-1])
-        self.assertTrue(_wait_until(lambda: not _child_inotifywait_cmds(qs.pid), 1.0), "the watcher outlived the switch")
+        self.assertTrue(_wait_until(lambda: not _child_inotifywait_cmds(qs.pid), HANG), "the watcher outlived the switch")
         (xdg_desk / "two.txt").write_text("2\n", encoding="utf-8")
-        self.assertTrue(_read_lines_until(qs, lambda ln: "STILL:" in ln, 5.0, lines), "\n".join(lines))
+        (td / "looked").touch()
+        self.assertTrue(_read_lines_until(qs, lambda ln: "STILL:" in ln, HANG, lines), "\n".join(lines))
         self.assertIn("STILL:0 scans=0", lines[-1])
         self.assertTrue(
-            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "one.txt" in ln and "two.txt" in ln, 5.0, lines),
+            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "one.txt" in ln and "two.txt" in ln, HANG, lines),
             "the icons did not come back:\n" + "\n".join(lines),
         )
 
@@ -445,6 +483,7 @@ ShellRoot {{
         qml = f"""
 import QtQuick
 import Quickshell
+import Quickshell.Io
 import "{MACSHELL_DIR.as_uri()}" as MS
 
 ShellRoot {{
@@ -456,7 +495,7 @@ ShellRoot {{
         onXdgDesktopChanged: console.log("XDG:" + xdgDesktop)
         onFolderIconsReadyChanged: console.log("FOLDER:" + folderIconsReady)
     }}
-    Timer {{ interval: 500; running: true; onTriggered: {{ console.log("TOGGLE"); fakeDock.desktopIcons = true }} }}
+    {self._on_file(td / "looked", 'console.log("TOGGLE"); fakeDock.desktopIcons = true')}
     Timer {{ interval: 400; running: true; onTriggered: console.log("EARLY:xdg=[" + desk.xdgDesktop + "] folder=" + desk.folderIconsReady) }}
 }}
 """
@@ -464,21 +503,22 @@ ShellRoot {{
         lines: list[str] = []
         svg_dir = home / ".cache" / "macshell" / "desktop-folders"
 
-        saw_early = _read_lines_until(qs, lambda ln: "EARLY:" in ln, timeout=8.0, collected=lines)
+        saw_early = _read_lines_until(qs, lambda ln: "EARLY:" in ln, timeout=HANG, collected=lines)
         self.assertTrue(saw_early, "no EARLY line:\n" + "\n".join(lines))
         early = next(ln for ln in lines if "EARLY:" in ln)
         self.assertIn("xdg=[]", early, f"xdg-user-dir ran while desktopIcons was false: {early}")
         self.assertIn("folder=false", early, f"folder SVGs ran while desktopIcons was false: {early}")
         self.assertFalse(svg_dir.exists() and any(svg_dir.iterdir()), "folder SVGs exist before desktopIcons was enabled")
+        (td / "looked").touch()
 
-        saw_toggle = _read_lines_until(qs, lambda ln: "TOGGLE" in ln, timeout=8.0, collected=lines)
+        saw_toggle = _read_lines_until(qs, lambda ln: "TOGGLE" in ln, timeout=HANG, collected=lines)
         self.assertTrue(saw_toggle, "no TOGGLE line:\n" + "\n".join(lines))
-        saw_folder = _read_lines_until(qs, lambda ln: "FOLDER:true" in ln, timeout=8.0, collected=lines)
+        saw_folder = _read_lines_until(qs, lambda ln: "FOLDER:true" in ln, timeout=HANG, collected=lines)
         self.assertTrue(saw_folder, "folder SVGs did not run after desktopIcons was enabled:\n" + "\n".join(lines))
         def is_xdg(ln):
             return "XDG:" + str(xdg_desk) in ln
         # either of the two may finish first
-        saw_xdg = any(map(is_xdg, lines)) or _read_lines_until(qs, is_xdg, timeout=8.0, collected=lines)
+        saw_xdg = any(map(is_xdg, lines)) or _read_lines_until(qs, is_xdg, timeout=HANG, collected=lines)
         self.assertTrue(saw_xdg, "xdg-user-dir did not run after desktopIcons was enabled:\n" + "\n".join(lines))
 
         svgs = sorted(p.name for p in svg_dir.iterdir()) if svg_dir.is_dir() else []
@@ -510,33 +550,22 @@ ShellRoot {{
 """
         qs = self._run_harness(qml, home, cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": "250"})
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, timeout=8.0, collected=lines),
+        self.assertTrue(_read_lines_until(qs, lambda ln: "WATCH_READY:true" in ln, timeout=HANG, collected=lines),
                         "Desktop never became watch-ready:\n" + "\n".join(lines))
-        first: list[list[str]] = []
-        def _got_first() -> bool:
-            nonlocal first
-            first = _child_inotifywait_cmds(qs.pid)
-            return bool(first)
-        _wait_until(_got_first, timeout=3.0, interval=0.02)
-        self.assertEqual(len(first), 1, f"no initial inotifywait: {first}")
+        self.assertTrue(_wait_until(lambda: _watching(qs.pid, xdg_desk), HANG), "no initial inotifywait")
+        first = set(_child_inotifywait(qs.pid))
 
         shutil.rmtree(xdg_desk)
-        _wait_until(lambda: not _child_inotifywait_cmds(qs.pid), timeout=3.0, interval=0.02)
-        self.assertEqual(_child_inotifywait_cmds(qs.pid), [], "inotifywait should end with its folder")
-
-        cmds: list[list[str]] = []
-        deadline = time.monotonic() + 5.0
-        while time.monotonic() < deadline and not cmds:
-            cmds = _child_inotifywait_cmds(qs.pid)
-            if not cmds:
-                time.sleep(0.02)
-        self.assertEqual(len(cmds), 1, "watcher did not come back after the backoff:\n" + "\n".join(lines))
-        self.assertEqual(cmds[0][-1], str(xdg_desk))
+        # by pid, because the 250 ms without a watcher can pass while this process gets no CPU
+        self.assertTrue(_wait_until(lambda: not first & set(_child_inotifywait(qs.pid)), HANG),
+                        "inotifywait should end with its folder")
+        self.assertTrue(_wait_until(lambda: _watching(qs.pid, xdg_desk), HANG),
+                        "watcher did not come back after the backoff:\n" + "\n".join(lines))
         self.assertTrue(xdg_desk.is_dir(), "Desktop folder was not recreated")
 
         (xdg_desk / "after-restart.txt").write_text("x\n", encoding="utf-8")
         self.assertTrue(
-            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "after-restart.txt" in ln, timeout=5.0, collected=lines),
+            _read_lines_until(qs, lambda ln: "ITEMS:" in ln and "after-restart.txt" in ln, timeout=HANG, collected=lines),
             "new file after the restart did not show up:\n" + "\n".join(lines),
         )
 
@@ -564,27 +593,30 @@ ShellRoot {{
         onStarted: console.log("START:" + Date.now())
         onExited: {{
             retry.exited();
+            console.log("DELAY:" + retry.interval);
             exits++;
-            if (exits === 3) turnOff.restart();
+            if (exits === 3) Qt.callLater(turnOff);
         }}
     }}
     MS.WatcherRetry {{ id: retry; active: on }}
-    Timer {{ id: turnOff; interval: 150; onTriggered: {{ on = false; console.log("OFF:running=" + retry.running + ":wanted=" + retry.wanted) }} }}
+    function turnOff() {{ on = false; console.log("OFF:running=" + retry.running + ":wanted=" + retry.wanted) }}
 }}
 """
         qs = self._run_harness(qml, home, cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": "250"})
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, timeout=10.0, collected=lines),
+        self.assertTrue(_read_lines_until(qs, lambda ln: "OFF:" in ln, timeout=HANG, collected=lines),
                         "no OFF line:\n" + "\n".join(lines))
         off = next(ln for ln in lines if "OFF:" in ln)
-        # switching off must drop the pending 2000 ms restart instead of letting it fire
+        # switching off must drop the pending 1000 ms restart instead of letting it fire
         self.assertIn("OFF:running=false:wanted=true", off, "\n".join(lines))
-        _read_lines_until(qs, lambda ln: False, timeout=0.4, collected=lines)
+        _read_lines_until(qs, lambda ln: False, timeout=1.2, collected=lines)
         starts = [int(ln.split("START:")[1]) for ln in lines if "START:" in ln]
         # t=0, +250 ms (the un-timed first exit resets), +500 ms (doubled after a quick exit); then OFF stops the next 1000 ms
         self.assertEqual(len(starts), 3, "\n".join(lines))
+        self.assertEqual([int(ln.split("DELAY:")[1]) for ln in lines if "DELAY:" in ln], [250, 500, 1000])
+        # and it does wait that long; how much longer is up to the host
         gaps = [b - a for a, b in zip(starts, starts[1:])]
-        self.assertTrue(200 <= gaps[0] <= 400 and 400 <= gaps[1] <= 750, f"gaps {gaps}")
+        self.assertTrue(gaps[0] >= 200 and gaps[1] >= 400, f"gaps {gaps}")
 
     def test_invalid_saved_maps_fall_back_to_empty(self) -> None:
         td = pathlib.Path(tempfile.mkdtemp(prefix="macshell-deskinvalid-"))
@@ -619,7 +651,7 @@ ShellRoot {{
 """
         qs = self._run_harness(qml, home, cfg)
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "ICON:" in ln, timeout=8.0, collected=lines),
+        self.assertTrue(_read_lines_until(qs, lambda ln: "ICON:" in ln, timeout=HANG, collected=lines),
                         "desktop did not report saved maps:\n" + "\n".join(lines))
         self.assertIn("MAPS:true,true,true,true", "\n".join(lines))
         self.assertNotIn("TypeError", "\n".join(lines))
@@ -658,21 +690,23 @@ ShellRoot {{
         item: ({{ name: "folder", path: "/folder", isDir: true, isApp: false, kind: "Folder" }})
     }}
     Timer {{
-        interval: 700; running: true
-        onTriggered: console.log("ICONS:" + JSON.stringify({{
+        property int n: 0
+        interval: 50; repeat: true; running: true
+        // images load in a thread: report once the missing one has failed, not before 700 ms and after 10 s in any case
+        onTriggered: if (++n >= 14 && (bad.iconFailed || n >= 200)) {{ stop(); console.log("ICONS:" + JSON.stringify({{
             failed: bad.iconFailed,
             bad: fallback(bad),
             good: fallback(good),
             badGlyph: bad.fallbackGlyph,
             empty: fallback(empty),
             emptyGlyph: empty.fallbackGlyph
-        }}))
+        }})); }}
     }}
 }}
 """
         qs = self._run_harness(qml, home, cfg)
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "ICONS:" in ln, timeout=8.0, collected=lines),
+        self.assertTrue(_read_lines_until(qs, lambda ln: "ICONS:" in ln, timeout=HANG, collected=lines),
                         "icons did not report:\n" + "\n".join(lines))
         raw = next(ln for ln in lines if "ICONS:" in ln).split("ICONS:", 1)[1]
         out = json.loads(raw)
@@ -724,7 +758,7 @@ ShellRoot {{
 """
         qs = self._run_harness(qml, home, cfg)
         lines: list[str] = []
-        self.assertTrue(_read_lines_until(qs, lambda ln: "RESET:" in ln, timeout=8.0, collected=lines),
+        self.assertTrue(_read_lines_until(qs, lambda ln: "RESET:" in ln, timeout=HANG, collected=lines),
                         "retry ladder never ran:\n" + "\n".join(lines))
         self.assertIn("CFG:5000:30000:300000", "\n".join(lines))
         self.assertIn("LADDER:10000,20000,40000,80000,160000,300000,300000,300000", "\n".join(lines))
@@ -750,7 +784,7 @@ ShellRoot {{
                 cfg.mkdir(parents=True)
                 qs = self._run_harness(qml, td / "home", cfg, extra_env={"MACSHELL_WATCHER_RETRY_MS": value})
                 lines: list[str] = []
-                self.assertTrue(_read_lines_until(qs, lambda ln: "BASE:" in ln, timeout=8.0, collected=lines),
+                self.assertTrue(_read_lines_until(qs, lambda ln: "BASE:" in ln, timeout=HANG, collected=lines),
                                 "no output:\n" + "\n".join(lines))
                 self.assertRegex("\n".join(lines), r"BASE:5000\b")
 

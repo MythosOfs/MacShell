@@ -3806,14 +3806,17 @@ def _spawn_daemon() -> bool:
     except OSError:
         return False
     _load("ai_core").track_process(_SPAWNED_DAEMONS, proc, _SPAWNED_DAEMONS_LOCK)
-    deadline = time.monotonic() + 4.0
-    delay = 0.005
-    while time.monotonic() < deadline:
-        if request({"cmd": "status"}, timeout=0.3) is not None:
-            return True
-        time.sleep(delay)
-        delay = min(0.02, delay * 2)      # 0.005 -> 0.01 -> 0.02: warm socket is usually up on the 2nd poll
-    return False
+
+    def answers() -> bool:
+        if request({"cmd": "status"}, timeout=0.3) is None:
+            raise ConnectionRefusedError("no answer yet")
+        return True
+
+    try:
+        # exit 0: another client's daemon holds the lock and may itself still be starting
+        return _load("ai_core").await_daemon(proc, answers, grace=7.0)
+    except OSError:
+        return False
 
 
 def ensure_daemon() -> bool:

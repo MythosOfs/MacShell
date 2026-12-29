@@ -52,6 +52,8 @@ import QtTest
 Item {
     id: win
     width: 1280; height: 900
+    property int frames: 0
+    Connections { target: win.Window.window; function onFrameSwapped() { win.frames++; } }
 
     QtObject {
         id: bar
@@ -136,6 +138,14 @@ Item {
         name: "Spotlight"
         when: windowShown
 
+        // wait(), then until the window has drawn: only a frame lays the panel out and tells it that it opened under a
+        // resting pointer. On a busy host wait() alone can end before the first one.
+        function settle(ms) {
+            wait(ms);
+            var goal = win.frames + 3;
+            for (var end = Date.now() + 30000; win.frames < goal && Date.now() < end;) { win.Window.window.update(); wait(5); }
+            verify(win.frames >= goal, "the window draws");
+        }
         function walk(it, pred, out) {
             for (var i = 0; i < it.children.length; i++) {
                 var c = it.children[i];
@@ -185,7 +195,7 @@ Item {
             return out;
         }
         function type(s) { for (var i = 0; i < s.length; i++) keyClick(s[i]); }
-        function moveTo(it, dx) { var p = it.mapToItem(win, it.width / 2 + (dx || 0), it.height / 2); mouseMove(win, p.x, p.y); wait(40); }
+        function moveTo(it, dx) { var p = it.mapToItem(win, it.width / 2 + (dx || 0), it.height / 2); mouseMove(win, p.x, p.y); settle(40); }
 
         function init() {
             mouseMove(win, 2, 2);
@@ -194,10 +204,10 @@ Item {
             for (var i = 0; i < 40; i++) a.push({ id: "app" + i, name: (i % 2 ? "Beta" : "Alpha") + i, icon: "" });
             bar.apps = a;
             ui.pop = "spot"; ui.spSetMode("home");
-            wait(120);
+            settle(120);
         }
-        function cleanup() { ui.pop = ""; wait(30); }
-        function openApps() { type("apps "); wait(150); compare(ui.spMode, "apps"); }
+        function cleanup() { ui.pop = ""; settle(30); }
+        function openApps() { type("apps "); settle(150); compare(ui.spMode, "apps"); }
 
 @@TESTS@@
     }
@@ -209,127 +219,127 @@ const cases = {
     // wheel down, then type on: the new top hit (which Return would open) has to be on screen
     new_query_shows_the_top_hit: `
             bar.rows = mkRows("old", 24);
-            type("t"); wait(60);
+            type("t"); settle(60);
             var first = text("old0");
             verify(shownPart(first) > 0.9);
             for (var p = first; p && p.contentY === undefined; p = p.parent) {}
-            p.contentY = 500; wait(40);
+            p.contentY = 500; settle(40);
             verify(shownPart(first) < 0.1, "scrolled away");
             bar.rows = mkRows("new", 24);
-            type("e"); wait(60);
+            type("e"); settle(60);
             verify(shownPart(text("new0")) > 0.9, "the selected top hit is scrolled out of view");`,
     arrows_keep_the_selection_visible: `
             bar.rows = mkRows("row", 24);
-            type("t"); wait(60);
+            type("t"); settle(60);
             for (var i = 0; i < 23; i++) keyClick(Qt.Key_Down);
-            wait(40); compare(ui.spSel, 23); verify(shownPart(text("row23")) > 0.9);
-            keyClick(Qt.Key_Down); wait(40);
+            settle(40); compare(ui.spSel, 23); verify(shownPart(text("row23")) > 0.9);
+            keyClick(Qt.Key_Down); settle(40);
             compare(ui.spSel, 0); verify(shownPart(text("row0")) > 0.9, "wraps to the top");`,
     // the action list opens under a resting pointer: Return must still run the first action, not whatever lies below
     resting_pointer_keeps_the_first_action: `
             bar.rows = [{ title: "note.txt", sub: "/tmp/note.txt", path: "/tmp/note.txt", filePath: "/tmp/note.txt", glyph: "doc", run: function () {} }];
-            type("n"); wait(60);
-            ui.spOpenActions(); wait(60);
+            type("n"); settle(60);
+            ui.spOpenActions(); settle(60);
             var p = text("Move to Trash").mapToItem(win, 20, 6);
-            ui.spCloseActions(); wait(60);
-            mouseMove(win, p.x, p.y); wait(60);
-            ui.spOpenActions(); wait(120);
+            ui.spCloseActions(); settle(60);
+            mouseMove(win, p.x, p.y); settle(60);
+            ui.spOpenActions(); settle(120);
             compare(ui.spActionSel, 0, "the pointer never moved");
-            mouseMove(win, p.x + 9, p.y); wait(60);
+            mouseMove(win, p.x + 9, p.y); settle(60);
             compare(ui.spActionSel, 4, "a real move selects the action under the pointer");`,
     hovered_action_stays_readable: `
             bar.rows = [{ title: "note.txt", sub: "/tmp/note.txt", path: "/tmp/note.txt", filePath: "/tmp/note.txt", glyph: "doc", run: function () {} }];
-            type("n"); wait(60);
-            ui.spOpenActions(); wait(60);
+            type("n"); settle(60);
+            ui.spOpenActions(); settle(60);
             var t = text("Copy Path");
             moveTo(t); moveTo(t, 9);
-            keyClick(Qt.Key_Down); wait(60);
+            keyClick(Qt.Key_Down); settle(60);
             verify(ui.spActionSel !== 2, "arrows moved the selection off the hovered row");
             for (var d = 0; d < 2; d++) {
                 bar.panelDarkMode = d === 1;
                 readable("Copy Path", actionPane()); readable("Move to Trash", actionPane());
             }`,
     apps_return_target_is_marked: `
-            openApps(); type("beta"); wait(80);
+            openApps(); type("beta"); settle(80);
             var cell = text("Beta1").parent, other = text("Beta3").parent;
             function fill(c) { return walk(c, function (x) { return x.radius === 16; }, [])[0].color; }
             verify(fill(cell).a > 0.05, "the app that Return launches is not marked");
             verify(fill(other).a < 0.01);
-            keyClick(Qt.Key_Return); wait(30);
+            keyClick(Qt.Key_Return); settle(30);
             compare(bar.launched[0], "Beta1");`,
     arrows_walk_the_app_grid: `
             openApps();
-            keyClick(Qt.Key_Right); keyClick(Qt.Key_Down); wait(40);       // Suggestions (5 apps) -> second app of Utilities
-            keyClick(Qt.Key_Left); keyClick(Qt.Key_Left); wait(40);        // back over the section edge: last suggestion
-            keyClick(Qt.Key_Return); wait(30);
+            keyClick(Qt.Key_Right); keyClick(Qt.Key_Down); settle(40);       // Suggestions (5 apps) -> second app of Utilities
+            keyClick(Qt.Key_Left); keyClick(Qt.Key_Left); settle(40);        // back over the section edge: last suggestion
+            keyClick(Qt.Key_Return); settle(30);
             compare(bar.launched[0], "Alpha4");
-            ui.pop = "spot"; ui.spSetMode("home"); wait(80); openApps(); type("a"); wait(80);
+            ui.pop = "spot"; ui.spSetMode("home"); settle(80); openApps(); type("a"); settle(80);
             for (var i = 0; i < 7; i++) keyClick(Qt.Key_Down);
-            wait(40);
+            settle(40);
             var last = text("Beta35");
             verify(last.color.r === 1 && last.color.g === 1, "the arrows moved the mark");
             verify(shownPart(last) > 0.9, "the marked app is scrolled into view");
-            keyClick(Qt.Key_Down); wait(40);
+            keyClick(Qt.Key_Down); settle(40);
             verify(shownPart(text("Alpha0")) > 0.9, "wraps to the top");
-            keyClick(Qt.Key_Return); wait(30);
+            keyClick(Qt.Key_Return); settle(30);
             compare(bar.launched[1], "Alpha0");`,
     // a typo in the query can still be reached with Left; the hits are walked from the end of the text
     left_right_still_edit_the_app_query: `
-            openApps(); type("beta"); wait(80);
-            keyClick(Qt.Key_Left); keyClick(Qt.Key_Left); type("x"); wait(60);
+            openApps(); type("beta"); settle(80);
+            keyClick(Qt.Key_Left); keyClick(Qt.Key_Left); type("x"); settle(60);
             compare(ui.spQuery, "bexta", "Left moves the text cursor");
-            keyClick(Qt.Key_Backspace); keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); wait(60);
+            keyClick(Qt.Key_Backspace); keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); settle(60);
             compare(ui.spQuery, "beta");
-            keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); keyClick(Qt.Key_Left); wait(40);
-            keyClick(Qt.Key_Return, Qt.ShiftModifier); wait(30);
+            keyClick(Qt.Key_Right); keyClick(Qt.Key_Right); keyClick(Qt.Key_Left); settle(40);
+            keyClick(Qt.Key_Return, Qt.ShiftModifier); settle(30);
             compare(bar.launched[0], "Beta3", "Return with Shift launches the marked app too");
-            ui.pop = "spot"; ui.spSetMode("home"); wait(80); openApps(); type("zz"); keyClick(Qt.Key_Left); type("y"); wait(40);
+            ui.pop = "spot"; ui.spSetMode("home"); settle(80); openApps(); type("zz"); keyClick(Qt.Key_Left); type("y"); settle(40);
             compare(ui.spQuery, "zyz", "without hits the arrows stay with the field");`,
     apps_list_returns_to_the_top: `
             openApps();
-            ui.spToggleSection("Utilities"); wait(40);
+            ui.spToggleSection("Utilities"); settle(40);
             for (var f = text("Suggestions"); f && f.contentY === undefined; f = f.parent) {}
-            f.contentY = 400; wait(40);
-            keyClick(Qt.Key_Right, Qt.ControlModifier); wait(80);
+            f.contentY = 400; settle(40);
+            keyClick(Qt.Key_Right, Qt.ControlModifier); settle(80);
             compare(ui.spAppCat, "Utilities");
             verify(shownPart(text("Alpha0")) > 0.9, "Ctrl+Right leaves the new category scrolled");
-            f.contentY = 400; wait(40);
-            type("alpha"); wait(80);
+            f.contentY = 400; settle(40);
+            type("alpha"); settle(80);
             verify(shownPart(text("Alpha0")) > 0.9, "typing leaves the top hit scrolled out of view");`,
     click_on_the_glass_keeps_spotlight_open: `
-            ui.spSetMode("clip"); wait(120);
+            ui.spSetMode("clip"); settle(120);
             var h = text("Clipboard"), p = h.mapToItem(win, h.width / 2, h.height / 2);
-            mouseClick(win, p.x, p.y); wait(30);
+            mouseClick(win, p.x, p.y); settle(30);
             compare(ui.pop, "spot", "a click on the panel title closed Spotlight");
             type("b"); compare(ui.spQuery, "b", "the field keeps the keyboard");
-            mouseClick(win, 5, 5); wait(30);
+            mouseClick(win, 5, 5); settle(30);
             compare(ui.pop, "", "a click outside still closes it");`,
     long_card_stays_inside_the_pane: `
             var body = "";
             for (var i = 0; i < 120; i++) body += "word" + i + " and more ";
             bar.rows = [{ title: "Answer", sub: "", glyph: "search", card: { kind: "dict", title: "Answer card", subtitle: "Dictionary", body: body }, run: function () {} }];
-            type("d"); wait(80);
+            type("d"); settle(80);
             var t = text(body), pane = t.parent.parent;
             verify(t.mapToItem(pane, 0, t.height).y <= pane.height + 1 || shownPart(t) < 0.999, "the card text runs out of the panel");`,
     placeholders_and_hints_are_readable: `
             for (var d = 0; d < 2; d++) {
                 bar.panelDarkMode = d === 1; bar.rows = [];
-                ui.spSetMode("home"); wait(60);
+                ui.spSetMode("home"); settle(60);
                 readable("Search or Ask");
-                bar.rows = mkRows("terminal", 1); type("te"); wait(60);
+                bar.rows = mkRows("terminal", 1); type("te"); settle(60);
                 readable("\\u2014 terminal0");
-                ui.spSetMode("apps"); wait(60); readable("Applications"); readable("Show More");
-                type("zzqq"); wait(60); readable("No Results");
-                ui.spSetMode("emoji"); wait(60); readable("Return to copy");
+                ui.spSetMode("apps"); settle(60); readable("Applications"); readable("Show More");
+                type("zzqq"); settle(60); readable("No Results");
+                ui.spSetMode("emoji"); settle(60); readable("Return to copy");
             }`,
     preview_card_is_readable: `
             bar.rows = [{ title: "Answer", sub: "", glyph: "search", card: { kind: "dict", title: "Answer card", subtitle: "Dictionary", body: "short body" }, run: function () {} }];
-            type("d"); wait(80);
+            type("d"); settle(80);
             for (var d = 0; d < 2; d++) { bar.panelDarkMode = d === 1; readable("Dictionary"); readable("short body"); }`,
     clipboard_and_emoji_fields_say_search: `
-            ui.spSetMode("clip"); wait(60); readable("Search");
-            type("x"); wait(30); compare(texts("Search").length, 0);
-            ui.spSetMode("emoji"); wait(60); readable("Search");`,
+            ui.spSetMode("clip"); settle(60); readable("Search");
+            type("x"); settle(30); compare(texts("Search").length, 0);
+            ui.spSetMode("emoji"); settle(60); readable("Search");`,
 };
 
 const dir = mkdtempSync(join(tmpdir(), "spotlight-ui-polish-"));

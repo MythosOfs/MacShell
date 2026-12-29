@@ -151,9 +151,9 @@ class LiveIsolation(unittest.TestCase):
                 res = self.audit(f'subprocess.run([T + "/{name}/ydotool"], check=True)')
                 self.assertEqual([f["kind"] for f in res["findings"]], ["input"])
 
-    def run_main(self, live_hyprland: list) -> tuple[int, dict]:
+    def run_main(self, live_hyprland: list, live_qs: list = ()) -> tuple[int, dict]:
         """main() around a complete, undisturbed run."""
-        session = {"live_qs": [], "live_hyprland": live_hyprland, "systemd_user_env": [], "x11_unix": {}, "tmp_entries_ours": [],
+        session = {"live_qs": live_qs, "live_hyprland": live_hyprland, "systemd_user_env": [], "x11_unix": {}, "tmp_entries_ours": [],
                    "cache_entries_ours": []}
         report = self.t / "report.json"
         clean = {"disturbances": 0, "findings": [], "allowed_reads": [], "traced_processes": 9, "traced_calls": 9,
@@ -173,6 +173,10 @@ class LiveIsolation(unittest.TestCase):
     def test_run_without_a_live_session_is_not_valid(self):
         rc, res = self.run_main([{"pid": 7, "starttime": "1"}])
         self.assertEqual((rc, res["valid"], res["invalid_because"]), (0, True, []))
+        self.assertFalse(res["live_qs_present"])
+        self.assertIn("no live qs", res["warnings"][0])
+        rc, res = self.run_main([{"pid": 7, "starttime": "1"}], [{"pid": 8, "starttime": "1"}])
+        self.assertEqual((rc, res["valid"], res["live_qs_present"], res["warnings"]), (0, True, True, []))
         rc, res = self.run_main([])
         self.assertEqual((rc, res["valid"], res["live_session_present"]), (2, False, False))
         self.assertIn("no live session", res["invalid_because"][0])

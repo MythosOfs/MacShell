@@ -2291,15 +2291,10 @@ def _daemon_connect(timeout: float = 30.0):
                          stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
                          start_new_session=True, close_fds=True)
         _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _spawned_daemons_lock())
-        deadline = time.monotonic() + 5.0
-        last_error = None
-        while time.monotonic() < deadline:
-            try:
-                return connect_once()
-            except OSError as error:
-                last_error = error
-                time.sleep(0.01)
-        raise OSError(f"screenshot daemon did not start: {last_error}")
+        try:
+            return _inotify_core().await_daemon(proc, connect_once)
+        except OSError as error:
+            raise OSError(f"screenshot daemon did not start: {error}") from error
 
 
 def _daemon_socket_alive() -> bool:

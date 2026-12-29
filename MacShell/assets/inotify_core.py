@@ -12,6 +12,7 @@ import os
 import stat
 import struct
 import threading
+import time
 
 IN_MODIFY = 0x00000002
 IN_ATTRIB = 0x00000004
@@ -308,6 +309,31 @@ def track_process(procs: list, proc, lock=None) -> None:
             procs.append(proc)
     else:
         procs.append(proc)
+
+
+def await_daemon(proc, attempt, grace: float = 0.0, hang: float = 30.0):
+    """Return attempt() as soon as the daemon `proc` accepts; until then attempt() raises OSError.
+
+    A busy host needs seconds for a daemon's imports, so it may take as long as it lives; `hang` bounds one that never
+    listens. After its exit only a daemon that beat it to the lock can answer. Exit 0 says there is one, which gets
+    `grace` more seconds to listen; any other exit fails at once.
+    """
+    limit = time.monotonic() + hang
+    delay = 0.005
+    exited = False
+    while True:
+        rc = proc.poll()      # before the attempt, so the last one still sees what an exited daemon left behind
+        try:
+            return attempt()
+        except OSError:
+            now = time.monotonic()
+            if rc is not None and not exited:
+                exited = True
+                limit = min(limit, now + (grace if rc == 0 else 0.0))
+            if now >= limit:
+                raise
+        time.sleep(delay)
+        delay = min(0.02, delay * 2)
 
 
 def spawn_detached(args, procs: list, lock=None, *, popen=None):

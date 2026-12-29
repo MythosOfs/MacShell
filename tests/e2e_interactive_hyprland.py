@@ -388,6 +388,16 @@ hl.bind("XF86MonBrightnessUp", hl.dsp.exec_cmd(qs .. "hardware brightnessUp"), {
 """
 
 
+def find_qmlcachegen(installer: Path) -> str:
+    """The qmlcachegen this install.sh would use, "" for none: runs its own search, so the paths exist only there."""
+    text = installer.read_text()
+    parts = [re.search(pat, text, re.M | re.S) for pat in (r"^have\(\).*?\}$", r"^find_qmlcachegen\(\) \{.*?^\}$")]
+    if not all(parts):
+        raise RuntimeError(f"qmlcachegen search not found in {installer}")
+    return subprocess.run(["bash", "-c", "\n".join([*(m[0] for m in parts), "find_qmlcachegen"])],
+                          stdin=subprocess.DEVNULL, capture_output=True, text=True).stdout
+
+
 def precompile_like_installer(installer: Path, root: Path) -> None:
     """The bytecode the tree's own install.sh puts next to the QML, so a start here loads what users have. Trees whose
     installer ships plain sources (or that come without one) stay plain."""
@@ -395,12 +405,14 @@ def precompile_like_installer(installer: Path, root: Path) -> None:
     step = re.search(r"^precompile_qml\(\) \{.*?<<'PY'\n(.*?)^PY$", text, re.M | re.S)
     if "precompile_qml()" in text and not step:
         raise RuntimeError(f"precompile step not found in {installer}: this run would measure plain sources")
-    tool = Path("/usr/lib/qt6/qmlcachegen")
-    if step and not tool.exists():
-        print(f"{tool} is missing: QML starts from plain sources", file=sys.stderr)
-    elif step:
-        subprocess.run([sys.executable, "-I", "-", str(tool), str(root)], input=step[1], text=True, check=True,
-                       stdout=subprocess.DEVNULL)
+    if not step:
+        return
+    tool = find_qmlcachegen(installer)
+    if not tool:
+        print("qmlcachegen is missing: QML starts from plain sources", file=sys.stderr)
+        return
+    subprocess.run([sys.executable, "-I", "-", tool, str(root)], input=step[1], text=True, check=True,
+                   stdout=subprocess.DEVNULL)
 
 
 def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient: Path) -> dict:

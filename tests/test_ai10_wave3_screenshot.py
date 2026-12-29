@@ -171,7 +171,7 @@ class SpawnedDaemonReapingTest(Base):
         self.addCleanup(self.core._SPAWNED_DAEMONS.clear)
         with unittest.mock.patch.dict(os.environ, {"MACSHELL_SCREENSHOT_DAEMON_SOCKET": str(sock)}), \
                 unittest.mock.patch.object(self.core._mod("subprocess"), "Popen", FakeProc), \
-                unittest.mock.patch.object(self.core.time, "monotonic", side_effect=[0.0, 6.0, 6.0]), \
+                unittest.mock.patch.object(self.core.time, "monotonic", side_effect=[0.0, 31.0]), \
                 unittest.mock.patch.object(self.core, "_reap_spawned_daemons",
                                            wraps=self.core._reap_spawned_daemons) as reap:
             with self.assertRaises(OSError):

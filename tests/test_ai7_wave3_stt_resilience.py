@@ -273,9 +273,14 @@ class IdleShutdownHandshakeTests(unittest.TestCase):
                     pass
 
     def test_spawn_daemon_uses_small_adaptive_backoff(self):
-        self.assertIn("delay = 0.005", CORE_SRC)
-        self.assertIn("delay = min(0.02, delay * 2)", CORE_SRC)
-        self.assertNotIn("time.sleep(0.05)\n    return False", CORE_SRC)
+        naps: list = []
+        replies = iter([None, None, None, None, {"ok": True}])
+        with mock.patch.object(lt, "_subprocess", return_value=mock.Mock(**{"Popen.return_value.poll.return_value": None})), \
+                mock.patch.object(lt, "_SPAWNED_DAEMONS", []), \
+                mock.patch.object(lt, "request", side_effect=lambda *_a, **_k: next(replies)), \
+                mock.patch.object(lt.time, "sleep", side_effect=naps.append):
+            self.assertTrue(lt._spawn_daemon())
+        self.assertEqual(naps, [0.005, 0.01, 0.02, 0.02])
 
 
 class ZeroCopyAudioTests(unittest.TestCase):
