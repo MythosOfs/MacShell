@@ -2572,9 +2572,9 @@ class Daemon(LlamaSlot):
         workers: list = []
         stale_fd = _core.inotify_watch_dir(str(rd))
 
-        def conn_worker(conn, overloaded: bool = False) -> None:
+        def conn_worker(conn, overloaded: bool, arrived: int) -> None:
             try:
-                self._serve_conn(conn, overloaded)
+                self._serve_conn(conn, overloaded, arrived)
             finally:
                 if overloaded:
                     ctrl_sem.release()
@@ -2622,6 +2622,7 @@ class Daemon(LlamaSlot):
                     conn, _ = srv.accept()
                 except OSError:
                     continue
+                arrived = self._gate.arrive()
                 acquired = sem.acquire(blocking=False)
                 overloaded = not acquired
                 if overloaded:
@@ -2638,7 +2639,7 @@ class Daemon(LlamaSlot):
                         continue
                 with self._conns_guard():
                     self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn, overloaded), daemon=True)
+                t = threading.Thread(target=conn_worker, args=(conn, overloaded, arrived), daemon=True)
                 workers.append(t)
                 try:
                     t.start()
@@ -2803,17 +2804,17 @@ class Daemon(LlamaSlot):
                 reply = self.answer(q, cancel=self._cancel, context=req.get("context"))
         self._send(conn, reply)
 
-    def _serve_conn(self, conn: _socket().socket, overloaded: bool = False) -> None:
+    def _serve_conn(self, conn: _socket().socket, overloaded: bool = False, arrived: int | None = None) -> None:
         close_conn = True               # False: the generation worker owns the connection and closes it
         try:
-            close_conn = self.handle(conn, overloaded)
+            close_conn = self.handle(conn, overloaded, arrived)
         except OSError:
             pass
         finally:
             if close_conn:
                 self._close(conn)
 
-    def handle(self, conn: _socket().socket, overloaded: bool = False) -> bool:
+    def handle(self, conn: _socket().socket, overloaded: bool = False, arrived: int | None = None) -> bool:
         deadline = time.monotonic() + _core.request_read_deadline(5.0)
         try:
             uid = _struct().unpack("3i", conn.getsockopt(_socket().SOL_SOCKET, _socket().SO_PEERCRED, 12))[1]
@@ -2867,7 +2868,7 @@ class Daemon(LlamaSlot):
                            "model": model, "draft": draft, "warmed": warmed, "slots": slots}, True
         elif op == "cancel":
             # The client dropped its question (Escape, or a newer one): stop generating and skip what is queued.
-            self._gate.supersede()
+            self._gate.supersede(arrived)
             reply, keep = {"ok": True}, True
         elif op == "prewarm":
             if not self._enqueue_job((conn, req, None, 0)):
@@ -2900,7 +2901,7 @@ class Daemon(LlamaSlot):
                 reply = {"type": "done", **res} if req.get("stream") else res
                 keep = True
             else:
-                ticket = self._gate.supersede() if req.get("supersede") else self._gate.ticket()
+                ticket = self._gate.supersede(arrived) if req.get("supersede") else self._gate.ticket()
                 if not self._enqueue_job((conn, req, q, ticket)):
                     if req.get("stream"):
                         self._send(conn, {"type": "done", "ok": False, "error": "busy", "answer": ""})
@@ -2992,17 +2993,21 @@ def _content_search_socket(query: str, timeout: float = 1.0) -> list[dict] | Non
     return content or None
 
 
-def _content_search_subprocess(query: str, timeout: float = 2.0) -> list[dict]:
-    """Bounded one-shot fallback when no providers daemon socket is reachable: no permanent index copy in this proc."""
+def _content_search_subprocess(query: str, timeout: float = 12.0) -> list[dict]:
+    """Bounded one-shot fallback when no providers daemon socket is reachable: no permanent index copy in this proc.
+
+    Through `client`, which takes a budget: `search` drops whatever a cold ripgrep has not found after the 150 ms meant
+    for typing in Spotlight, and the assistant would then claim that no document contains the words."""
     script = os.path.join(HERE, "spotlight-providers.py")
     try:
         proc = _subprocess().run(
-            [sys.executable, "-S", "-I", "-B", script, "search", str(query)[:200]],
+            [sys.executable, "-S", "-I", "-B", script, "client"],
+            input=_json().dumps({"op": "search", "query": str(query)[:200], "providers": ["content"], "budget": 5.0}) + "\n",
             capture_output=True, text=True, timeout=timeout, check=False,
         )
         if proc.returncode != 0 or not proc.stdout:
             return []
-        hits = _json().loads(proc.stdout)
+        hits = _json().loads(proc.stdout.splitlines()[-1]).get("result")
     except (OSError, ValueError, _subprocess().SubprocessError, RecursionError):
         return []
     if not isinstance(hits, list):
@@ -3062,8 +3067,8 @@ def _sock_path() -> str:
     return os.path.join(_core.ensure_runtime_dir(), "macshell-shell-ai.sock")
 
 
-def _spawn_daemon() -> None:
-    _core.spawn_daemon([sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"])
+def _spawn_daemon():
+    return _core.spawn_daemon([sys.executable, "-S", "-I", "-B", os.path.join(HERE, "shell-ai.py"), "serve"])
 
 
 def request(req: dict, timeout: float) -> dict | None:

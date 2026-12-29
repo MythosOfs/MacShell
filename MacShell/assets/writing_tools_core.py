@@ -996,9 +996,9 @@ class Daemon:
         workers: list = []
         stale_fd = _core.inotify_watch_dir(str(rd))
 
-        def conn_worker(conn, overloaded: bool = False) -> None:
+        def conn_worker(conn, overloaded: bool, arrived: int) -> None:
             try:
-                self._serve_conn(conn, overloaded)
+                self._serve_conn(conn, overloaded, arrived)
             finally:
                 if overloaded:
                     ctrl_sem.release()
@@ -1038,6 +1038,7 @@ class Daemon:
                     conn, _ = srv.accept()
                 except OSError:
                     continue
+                arrived = self._gate.arrive()
                 acquired = sem.acquire(blocking=False)
                 overloaded = not acquired
                 if overloaded:
@@ -1054,7 +1055,7 @@ class Daemon:
                         continue
                 with self._conns_guard():
                     self._conns.add(conn)
-                t = threading.Thread(target=conn_worker, args=(conn, overloaded), daemon=True)
+                t = threading.Thread(target=conn_worker, args=(conn, overloaded, arrived), daemon=True)
                 workers.append(t)
                 try:
                     t.start()
@@ -1226,17 +1227,17 @@ class Daemon:
                 reply = self.rewrite(mode, text, instruction, cancel=self._cancel)
         self._send(conn, reply)
 
-    def _serve_conn(self, conn: _lazy("socket").socket, overloaded: bool = False) -> None:
+    def _serve_conn(self, conn: _lazy("socket").socket, overloaded: bool = False, arrived: int | None = None) -> None:
         close_conn = True               # False: the generation worker owns the connection and closes it
         try:
-            close_conn = self.handle(conn, overloaded)
+            close_conn = self.handle(conn, overloaded, arrived)
         except OSError:
             pass
         finally:
             if close_conn:
                 self._close(conn)
 
-    def handle(self, conn: _lazy("socket").socket, overloaded: bool = False) -> bool:
+    def handle(self, conn: _lazy("socket").socket, overloaded: bool = False, arrived: int | None = None) -> bool:
         deadline = time.monotonic() + _core.request_read_deadline(5.0)
         try:
             uid = _lazy("struct").unpack("3i", conn.getsockopt(_lazy("socket").SOL_SOCKET, _lazy("socket").SO_PEERCRED, 12))[1]
@@ -1279,7 +1280,7 @@ class Daemon:
             self._wake()
             return True
         elif op == "cancel":
-            self._gate.supersede()
+            self._gate.supersede(arrived)
             reply, keep = {"ok": True}, True
         elif op == "prewarm":
             self.prewarm_if_idle()
@@ -1287,7 +1288,7 @@ class Daemon:
         elif op == "status":
             reply, keep = {"ok": True, "llama": self._proc_alive(), "model": self.model}, True
         elif op == "rewrite" and isinstance(req.get("text"), str) and req["text"].strip():
-            if not self._enqueue_job((conn, req, self._gate.supersede())):
+            if not self._enqueue_job((conn, req, self._gate.supersede(arrived))):
                 if req.get("stream"):
                     self._send(conn, {"type": "done", "ok": False, "error": "busy", "text": ""})
                 else:
@@ -1302,8 +1303,8 @@ class Daemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-def _spawn_daemon() -> None:
-    _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"])
+def _spawn_daemon():
+    return _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"])
 
 
 def request(req: dict, timeout: float) -> dict | None:

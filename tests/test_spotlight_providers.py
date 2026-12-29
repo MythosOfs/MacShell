@@ -57,19 +57,32 @@ class ProviderCli(unittest.TestCase):
         p.chmod(0o755)
 
     def run_cli(self, query, **env):
-        rg = os.path.dirname(shutil.which("rg") or "/usr/bin/rg")
-        e = {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.cfg), "PATH": f"{self.bin}:{rg}:/usr/bin:/bin",
-             "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(self.home / "Notes"), **env}
         t0 = time.monotonic()
-        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "search", query], env=e, capture_output=True,
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "search", query], env=self.env(**env), capture_output=True,
                              text=True, timeout=10, check=True).stdout
         return json.loads(out), time.monotonic() - t0
+
+    def env(self, **env):
+        rg = os.path.dirname(shutil.which("rg") or "/usr/bin/rg")
+        return {"HOME": str(self.home), "XDG_CONFIG_HOME": str(self.cfg), "PATH": f"{self.bin}:{rg}:/usr/bin:/bin",
+                "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(self.home / "Notes"), **env}
+
+    def ask(self, query):
+        """What the providers find when each may finish. `search` gives them 150 ms and drops the slower ones by design,
+        so on a busy host its answer says how fast they were, not what they know."""
+        req = json.dumps({"id": 1, "op": "search", "query": query, "budget": 5.0}) + "\n"
+        t0 = time.monotonic()
+        out = subprocess.run([sys.executable, "-I", str(SCRIPT), "client"], env=self.env(), input=req, capture_output=True,
+                             text=True, timeout=30, check=True).stdout
+        reply = json.loads(out.splitlines()[-1])
+        self.assertTrue(reply["ok"], reply)
+        return reply["result"], time.monotonic() - t0
 
     def kinds(self, hits):
         return {h["kind"] for h in hits}
 
     def test_all_kinds_answer_with_safe_actions(self):
-        hits, _ = self.run_cli("orchid")
+        hits, _ = self.ask("orchid")
         expected = {"window", "media", "bookmark", "history"} | ({"content"} if shutil.which("rg") else set())
         self.assertEqual(self.kinds(hits) & expected, expected)
         for h in hits:
@@ -91,7 +104,7 @@ class ProviderCli(unittest.TestCase):
         lock.execute("BEGIN EXCLUSIVE")
         lock.execute("UPDATE urls SET visit_count = visit_count + 1")
         try:
-            hits, took = self.run_cli("orchid docs")
+            hits, took = self.ask("orchid docs")
         finally:
             lock.rollback()
             lock.close()
@@ -101,6 +114,7 @@ class ProviderCli(unittest.TestCase):
         self.assertEqual(sorted(p.name for p in self.history.parent.iterdir()), ["Bookmarks", "History"])  # no journal/WAL
 
     def test_a_hanging_provider_does_not_block_the_search(self):
+        self.ask("orchid")      # the daemon has read the bookmarks: they need no time of their own in the short budget
         self.fake("hyprctl", "exec sleep 30")
         hits, took = self.run_cli("orchid")
         if STRICT_TIMING:

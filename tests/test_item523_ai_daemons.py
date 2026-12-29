@@ -15,6 +15,7 @@ import time
 import unittest
 import unittest.mock
 
+from daemon_ready import wait_ready
 from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -137,6 +138,26 @@ class Sandbox(unittest.TestCase):
             time.sleep(0.05)
         return False
 
+    def older_request_read_late_does_not_replace_the_newest(self, sock_name, req):
+        """The threads that read the requests run in any order on a busy host; what counts is which one arrived last."""
+        self.env["FAKE_LOAD_SEC"] = "1.0"
+        daemon = subprocess.Popen([sys.executable, "-I", str(self.script), "serve"], env=self.env)
+        try:
+            wait_ready(daemon, self.t / "run" / sock_name, op="status")
+            line = json.dumps({**req, "supersede": True}).encode() + b"\n"
+            with socket.socket(socket.AF_UNIX) as older, socket.socket(socket.AF_UNIX) as newest:
+                for s in (older, newest):
+                    s.settimeout(30)
+                    s.connect(str(self.t / "run" / sock_name))
+                newest.sendall(line)
+                time.sleep(0.3)                           # its generation has begun and loads the model
+                older.sendall(line)
+                replies = [json.loads(s.makefile("rb").readline()) for s in (newest, older)]
+        finally:
+            daemon.terminate()
+            daemon.wait(timeout=30)
+        self.assertEqual([(r["ok"], r.get("error")) for r in replies], [(True, None), (False, "cancelled")])
+
     def held_open_request_survives_idle(self, sock_name):
         """A connection accepted before the idle timeout must still be answered after it."""
         self.env[self.idle_var] = "1.0"
@@ -157,6 +178,39 @@ class Sandbox(unittest.TestCase):
             daemon.wait()
 
 
+class DaemonStart(unittest.TestCase):
+    """with_daemon waits for the daemon it started, not for a fixed time."""
+
+    def ask(self, code, **limits):
+        with tempfile.TemporaryDirectory() as td:
+            sock = os.path.join(td, "s")
+
+            def call():
+                with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as s:
+                    s.connect(sock)
+                    return s.recv(16)
+            daemon = []
+
+            def spawn():
+                daemon.append(ai_core.spawn_daemon([sys.executable, "-I", "-c", code, sock]))
+                return daemon[0]
+            try:
+                return ai_core.with_daemon(call, spawn, **limits)
+            finally:
+                daemon[0].kill()
+                daemon[0].wait()
+
+    def test_slow_start_is_waited_for(self):
+        self.assertEqual(self.ask("import socket, sys, time\ntime.sleep(1)\ns = socket.socket(socket.AF_UNIX)\n"
+                                  "s.bind(sys.argv[1]); s.listen(); s.accept()[0].sendall(b'up')", wait=0.2), b"up")
+
+    def test_dead_or_hanging_daemon_is_given_up(self):
+        for name, code, limits in (("dead", "raise SystemExit(1)", {"wait": 0.2, "hang": 600}),
+                                   ("hanging", "import time; time.sleep(600)", {"wait": 0.2, "hang": 1})):
+            with self.subTest(name), self.assertRaises(ConnectionRefusedError):
+                self.ask(code, **limits)
+
+
 class ShellAiDeadPaths(unittest.TestCase):
     @unittest.skipUnless(shutil.which("rg"), "ripgrep not installed")
     def test_search_files_tool_finds_a_note(self):
@@ -173,6 +227,27 @@ class ShellAiDeadPaths(unittest.TestCase):
                 out = d.finish({"answer": "", "actions": [{"tool": "search_files", "args": {"query": "Quokkazebra"}}]})
         self.assertEqual(out["files"], [str(t / "notes" / "garden.md")])
         self.assertIn("garden.md", out["answer"])
+
+    @unittest.skipUnless(shutil.which("rg"), "ripgrep not installed")
+    def test_search_files_tool_waits_for_a_slow_ripgrep(self):
+        """Folders with more than 4000 documents have no index, and ripgrep may need longer than Spotlight's 150 ms: the
+        assistant then said that no document has the words."""
+        with tempfile.TemporaryDirectory() as td:
+            t = pathlib.Path(td)
+            (t / "notes").mkdir()
+            (t / "notes" / "garden.md").write_text("Die Quokkazebra-Liste liegt im Schuppen.\n", encoding="utf-8")
+            for i in range(4000):
+                (t / "notes" / f"{i}.md").touch()
+            (t / "bin").mkdir()
+            (t / "bin" / "rg").write_text(f'#!/bin/sh\nsleep 0.6\nexec {shutil.which("rg")} "$@"\n', encoding="utf-8")
+            (t / "bin" / "rg").chmod(0o755)
+            env = {"HOME": td, "XDG_CONFIG_HOME": str(t / "cfg"), "XDG_CACHE_HOME": str(t / "cache"),
+                   "PATH": f"{t / 'bin'}:/usr/bin:/bin", "MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(t / "notes"),
+                   "MACSHELL_SPOTLIGHT_DAEMON_IDLE": "5"}
+            with unittest.mock.patch.dict(os.environ, env):
+                d = shell_ai.Daemon.__new__(shell_ai.Daemon)
+                out = d.finish({"answer": "", "actions": [{"tool": "search_files", "args": {"query": "Quokkazebra"}}]})
+        self.assertEqual(out["files"], [str(t / "notes" / "garden.md")])
 
     def test_llama_prefix_without_gpu_job_on_path(self):
         with tempfile.TemporaryDirectory() as td:
@@ -264,6 +339,9 @@ class ShellAiClient(Sandbox):
     def test_request_accepted_before_the_idle_timeout_is_answered(self):
         self.held_open_request_survives_idle("macshell-shell-ai.sock")
 
+    def test_older_question_read_late_does_not_replace_the_newest(self):
+        self.older_request_read_late_does_not_replace_the_newest("macshell-shell-ai.sock", {"op": "ask", "q": "quick one"})
+
     def test_stop_is_not_queued_behind_a_waiting_question(self):
         d = shell_ai.Daemon.__new__(shell_ai.Daemon)
         d._gen_lock, d._gate, d._stopping = threading.Lock(), ai_core.CancelGate(), True
@@ -348,6 +426,10 @@ class WritingToolsClient(Sandbox):
 
     def test_request_accepted_before_the_idle_timeout_is_answered(self):
         self.held_open_request_survives_idle("macshell-writing-tools.sock")
+
+    def test_older_rewrite_read_late_does_not_replace_the_newest(self):
+        self.older_request_read_late_does_not_replace_the_newest("macshell-writing-tools.sock",
+                                                                 {"op": "rewrite", "mode": "concise", "text": "quick one"})
 
 
 class ClientIdleExit(Sandbox):

@@ -23,6 +23,7 @@ import time
 import unittest
 import unittest.mock
 
+from daemon_ready import wait_ready
 from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
@@ -204,8 +205,13 @@ class ZeroForkClientLatencyTest(IsolatedBase):
         ready = json.loads(proc.stdout.readline())
         self.assertEqual(ready, {"type": "ready"})
 
+        # Compares answers, so every provider gets the time it needs: the default 150 ms budget drops slow ones by design.
+        def search(rid):
+            return json.dumps({"id": rid, "op": "search", "query": "orchid", "budget": 5.0}) + "\n"
+
         # First query auto-starts daemon and populates bookmarks/history/TTL caches.
-        proc.stdin.write(json.dumps({"id": 1, "op": "search", "query": "orchid"}) + "\n")
+        t_first = time.monotonic()
+        proc.stdin.write(search(1))
         proc.stdin.flush()
         first = json.loads(proc.stdout.readline())
         self.assertTrue(first["ok"])
@@ -217,7 +223,7 @@ class ZeroForkClientLatencyTest(IsolatedBase):
         latencies_ms = []
         for idx in range(2, 42):
             t0 = time.perf_counter()
-            proc.stdin.write(json.dumps({"id": idx, "op": "search", "query": "orchid"}) + "\n")
+            proc.stdin.write(search(idx))
             proc.stdin.flush()
             resp = json.loads(proc.stdout.readline())
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
@@ -228,10 +234,11 @@ class ZeroForkClientLatencyTest(IsolatedBase):
         med_client = statistics.median(latencies_ms)
         if STRICT_TIMING:
             self.assertLess(med_client, 1.0, f"expected <1 ms client median, got {med_client:.3f} ms")
+        allowed = 2 + int((time.monotonic() - t_first) / 0.5)      # one fork per expired 500 ms TTL, however long this took
         hypr_calls = len(self.hypr_log.read_text(encoding="utf-8").splitlines())
         player_calls = len(self.player_log.read_text(encoding="utf-8").splitlines())
-        self.assertLessEqual(hypr_calls, 2, f"500 ms TTL cache should avoid reforking hyprctl (got {hypr_calls})")
-        self.assertLessEqual(player_calls, 2, f"500 ms TTL cache should avoid reforking playerctl (got {player_calls})")
+        self.assertLessEqual(hypr_calls, allowed, f"500 ms TTL cache should avoid reforking hyprctl (got {hypr_calls})")
+        self.assertLessEqual(player_calls, allowed, f"500 ms TTL cache should avoid reforking playerctl (got {player_calls})")
 
         # Compare against CLI fork median to verify massive speedup.
         cli_ms = []
@@ -248,7 +255,7 @@ class ZeroForkClientLatencyTest(IsolatedBase):
         # Stop daemon externally: persistent client transparently reconnects / restarts daemon on next query!
         self.assertTrue(_sock_call(sock, {"op": "stop"})["ok"])
         self.assertTrue(_wait_gone(sock, daemon_pid))
-        proc.stdin.write(json.dumps({"id": 99, "op": "search", "query": "orchid"}) + "\n")
+        proc.stdin.write(search(99))
         proc.stdin.flush()
         reconnected = json.loads(proc.stdout.readline())
         self.assertEqual(reconnected["id"], 99)
@@ -480,17 +487,7 @@ class DaemonRaceAndPeerCredTest(IsolatedBase):
                         [sys.executable, "-B", str(script), "serve"],
                         env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
                     ))
-                    # Wait until socket accepts
-                    deadline = time.monotonic() + 3.0
-                    while time.monotonic() < deadline:
-                        if os.path.exists(sock):
-                            try:
-                                res = _sock_call(sock, {"op": "ping"}, timeout=2.0)
-                                if res.get("ok"):
-                                    break
-                            except OSError:
-                                pass
-                        time.sleep(0.005)
+                    wait_ready(proc, sock)
                     # Stop must ALWAYS return valid JSON {"ok": true} without EOF / JSONDecodeError
                     stop_resp = _sock_call(sock, {"op": "stop"}, timeout=3.0)
                     self.assertTrue(stop_resp.get("ok"), f"iter {i}: {stop_resp}")
@@ -680,21 +677,22 @@ class HeadlessQsZeroForkAndStreamingTest(unittest.TestCase):
             "  SpotlightContent { id: sc }\n"
             "  property var seq: ['or', 'orc', 'orch', 'orchi', 'orchid']\n"
             "  property int step: 0\n"
+            "  property int waited: 0\n"
             "  Timer {\n"
             "    interval: 80; running: true; repeat: true\n"
             "    onTriggered: {\n"
             "      if (step < seq.length) { sc.request(seq[step]); step++; }\n"
             "      else if (step === seq.length) { sc.requestSemantic('vulkan shader cache'); step++; }\n"
-            "      else if (step >= seq.length + 5) {\n"
+            "      else if (sc.semRows.length > 0 && sc.rows.length > 0 || ++waited * interval > 30000) {\n"
             "        console.log('DONE:' + JSON.stringify({rf: sc.resultsFor, rows: sc.rows.length, semUseClient: sc.semUseClient, semRf: sc.semResultsFor, semRows: sc.semRows.length}));\n"
             "        sc.onPanelClosed();\n"
             "        Qt.quit();\n"
-            "      } else { step++; }\n"
+            "      }\n"
             "    }\n"
             "  }\n"
             "}\n"
         )
-        out = self._run_qs(setup, shell_body)
+        out = self._run_qs(setup, shell_body, timeout_s=60.0)
         m = re.search(r"DONE:(\{.*\})", out)
         self.assertIsNotNone(m, out)
         data = json.loads(m.group(1))

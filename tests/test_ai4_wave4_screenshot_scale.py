@@ -31,6 +31,7 @@ import time
 import unittest
 import unittest.mock
 
+from daemon_ready import wait_ready
 from strict_timing import STRICT_TIMING
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -558,9 +559,7 @@ class BoundedBufferAndZeroHzIdleTest(IsolatedBase):
             [sys.executable, "-S", "-I", "-B", str(SHOT), "serve"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ))
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not os.path.exists(sock):
-            time.sleep(0.01)
+        wait_ready(proc, sock)
         self.assertTrue(_sock_call(sock, {"op": "ping"})["ok"])
 
         # Send > 4 MiB without '\n' on one connection: daemon must reject & close it without crashing.
@@ -600,9 +599,7 @@ class BoundedBufferAndZeroHzIdleTest(IsolatedBase):
             [sys.executable, "-S", "-I", "-B", str(SHOT), "serve"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ))
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not os.path.exists(sock):
-            time.sleep(0.01)
+        wait_ready(proc, sock)
 
         # Keep a persistent connection open while idle to prove worker threads are also 0-Hz idle.
         s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
@@ -645,16 +642,13 @@ class BoundedBufferAndZeroHzIdleTest(IsolatedBase):
 
         # Idle timeout exit also works cleanly when idle expires.
         idle_sock = self.track_sock(self.t / "zero-hz-expire.sock")
-        env_short = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": idle_sock, "MACSHELL_SCREENSHOT_DAEMON_IDLE": "0.35"}
+        env_short = {**self.env, "MACSHELL_SCREENSHOT_DAEMON_SOCKET": idle_sock, "MACSHELL_SCREENSHOT_DAEMON_IDLE": "2"}
         p2 = self.track_proc(subprocess.Popen(
             [sys.executable, "-S", "-I", "-B", str(SHOT), "serve"],
             env=env_short, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
         ))
-        deadline = time.monotonic() + 3.0
-        while time.monotonic() < deadline and not os.path.exists(idle_sock):
-            time.sleep(0.01)
-        self.assertTrue(_sock_call(idle_sock, {"op": "ping"})["ok"])
-        self.assertEqual(p2.wait(timeout=3.0), 0)
+        wait_ready(p2, idle_sock)
+        self.assertEqual(p2.wait(timeout=20), 0)
         self.assertFalse(os.path.exists(idle_sock))
 
 

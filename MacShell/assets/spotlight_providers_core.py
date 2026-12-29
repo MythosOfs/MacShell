@@ -1072,7 +1072,7 @@ def provide_windows(query: str, deadline: float) -> list[dict]:
                 rows = cached[2]
     if rows is None:
         raw, timed_out = _run_child_status([hyprctl, "-j", "clients"],
-                                           max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+                                           max(0.01, deadline - time.monotonic() - 0.02))
         rows = _parse_hypr_clients(raw)
         if not timed_out and ttl > 0:
             with _CACHE_LOCK:
@@ -1162,7 +1162,7 @@ def provide_media(query: str, deadline: float) -> list[dict]:
         out, timed_out = _run_child_status(
             [playerctl, "-a", "metadata", "--format",
              "{{playerName}}\t{{status}}\t{{xesam:title}}\t{{xesam:artist}}\t{{playerInstance}}"],
-            max(0.01, min(CHILD_TIMEOUT, deadline - time.monotonic() - 0.02)))
+            max(0.01, deadline - time.monotonic() - 0.02))
         rows = _parse_media_output(out)
         if not timed_out and ttl > 0:
             with _CACHE_LOCK:

@@ -594,30 +594,39 @@ def open_unix(sock_path: str, req: dict, timeout: float):
 _DAEMONS: list = []
 
 
-def spawn_daemon(argv: list[str], preexec=None) -> None:
+def spawn_daemon(argv: list[str], preexec=None):
     """Start a detached helper daemon. A persistent client keeps the handles and reaps daemons that idled out."""
     _DAEMONS[:] = [p for p in _DAEMONS if p.poll() is None]
     subprocess = lazy("subprocess")
-    _DAEMONS.append(subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-                                     stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=preexec))
+    proc = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                            stderr=subprocess.DEVNULL, start_new_session=True, preexec_fn=preexec)
+    _DAEMONS.append(proc)
+    return proc
 
 
-def with_daemon(call, spawn, wait: float = 3.0):
-    """Run call(); when no daemon listens yet, spawn() one and retry until it accepts."""
+def with_daemon(call, spawn, wait: float = 3.0, hang: float = 30.0):
+    """Run call(); when no daemon listens yet, spawn() one and retry until it accepts.
+
+    A spawned process that is still alive is still starting (a busy host needs seconds for its imports): `wait` counts
+    from its exit, when only a daemon that beat it to the lock can answer. `hang` bounds one that never listens."""
     try:
         return call()
     except (ConnectionRefusedError, FileNotFoundError):
         pass
-    spawn()
-    end = time.monotonic() + wait
+    poll = getattr(spawn(), "poll", None)      # live_transcribe's spawn() waits itself and returns a bool
+    now = time.monotonic()
+    end, limit = now + wait, now + hang
     delay = 0.002
-    while time.monotonic() < end:
+    while now < end:
         try:
             return call()
         except (ConnectionRefusedError, FileNotFoundError):
             time.sleep(delay)
             if delay < 0.02:
                 delay *= 2
+        now = time.monotonic()
+        if poll is not None and poll() is None:
+            end = min(now + wait, limit)
     raise ConnectionRefusedError("daemon did not start")
 
 
@@ -684,22 +693,33 @@ class CancelGate:
     A cancel, or a request that supersedes the ones before it, outdates every ticket handed out earlier and stops
     the running generation through `event`. Clearing the event and checking the ticket happen under one lock, so
     a cancel that arrives while a job is being picked up is never lost.
+
+    "Earlier" is the order of accept(): the accept loop numbers every connection with arrive(), because the threads that
+    read the requests run in any order on a busy host, and a dropped question would outdate the newest one.
     """
 
     def __init__(self) -> None:
         threading = lazy("threading")
         self._lock = threading.Lock()
-        self._seq = 0
+        self._arrived = self._seq = 0
         self.event = _WatchEvent()
+
+    def arrive(self) -> int:
+        with self._lock:
+            self._arrived += 1
+            return self._arrived
 
     def ticket(self) -> int:
         return self._seq
 
-    def supersede(self) -> int:
+    def supersede(self, arrived: int | None = None) -> int:
+        if arrived is None:
+            arrived = self.arrive()
         with self._lock:
-            self._seq += 1
-            self.event.set()
-            return self._seq
+            if arrived > self._seq:
+                self._seq = arrived
+                self.event.set()
+            return arrived
 
     def begin(self, ticket: int) -> bool:
         with self._lock:

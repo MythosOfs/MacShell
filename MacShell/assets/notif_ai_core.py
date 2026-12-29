@@ -1148,8 +1148,8 @@ class NotifDaemon:
 
 # ── client ───────────────────────────────────────────────────────────────────
 
-def _spawn_daemon() -> None:
-    _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"], _core.set_pdeathsig)
+def _spawn_daemon():
+    return _core.spawn_daemon([sys.executable, "-S", "-B", "-I", os.path.abspath(__file__), "serve"], _core.set_pdeathsig)
 
 
 def _sock_path() -> str:

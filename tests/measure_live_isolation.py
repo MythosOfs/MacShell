@@ -8,13 +8,13 @@ Runs tests/e2e_interactive_hyprland.py under strace, follows every process it st
   signal      to a process that the run did not start itself
   env         value of the live session handed to a process inside a private stack
   untraceable io_uring, which would bypass this count
-  snapshot    live qs / Hyprland / systemd environment / socket that differs after the run
+  snapshot    live qs / Hyprland / systemd environment / socket that differs after the run, or a socket added by it
 The live session is only read: /proc, socket inodes and `systemctl --user show-environment`, the harness' own safety
 proof. That one command is the only live connection a run may make; it is listed as allowed_reads, not counted.
 
   python3 -I tests/measure_live_isolation.py [--report FILE] [options of e2e_interactive_hyprland.py, e.g. --only S2]
 Queues itself in worker-job and gpu-job like the harness. Exit: 0 no disturbance, 1 disturbances, 2 the count is not
-valid (run incomplete, trace unreadable), 77 prerequisites missing. Failed UI scenarios are reported, not counted.
+valid (run incomplete, trace unreadable, no live session that could have been disturbed), 77 prerequisites missing. Failed UI scenarios are reported, not counted.
 """
 from __future__ import annotations
 
@@ -52,6 +52,7 @@ LINE_RE = re.compile(r"^(\d+)\s+(?:<\.\.\. (\w+) resumed>|(\w+)\()(.*)$", re.S)
 EXEC_RE = re.compile(rf'^(?:[^"]*, )?({STR}), \[((?:{STR}(?:, )?)*)\], \[((?:{STR}(?:, )?)*)\]')
 PATH_RE = re.compile(rf"(?:(?:AT_FDCWD|\d+)<([^>]*)>, )?({STR})")
 RET_RE = re.compile(r"\)\s+= (-?\d+)(?:<(.*)>)?(?: .*)?$")
+MKDTEMP = "[a-z0-9_]{8}"      # what tempfile.mkdtemp appends to its prefix
 SUN_RE = re.compile(rf"sun_path=(@?)({STR})")
 SIG_RE = re.compile(r"\b(SIG\w+|0)\b[^,]*(?:, NULL, [^,]*)?(?:\)| <unfinished)")
 
@@ -90,8 +91,17 @@ class Live:
         found = [*rt.glob("wayland-*"), *rt.glob("hypr/*/.socket*.sock")]
         return {str(p): p.lstat().st_ino for p in sorted(found) if p.is_socket()}
 
+    def private_root(self, env: dict) -> str | None:
+        """The private stack's runtime dir (a mkdtemp name) that XDG_RUNTIME_DIR is or lies in."""
+        m = re.match(re.escape(self.private_prefix) + MKDTEMP + "(?=/|$)", os.path.normpath(env.get("XDG_RUNTIME_DIR") or "/"))
+        return m[0] if m else None
+
     def is_private(self, env: dict) -> bool:
-        return env.get("XDG_RUNTIME_DIR", "").startswith(self.private_prefix)
+        return self.private_root(env) is not None
+
+    def is_stub(self, path: str) -> bool:
+        """An injector stub the harness wrote: <its work dir in ~/.cache>/stubs/<name>, and nothing that only looks like it."""
+        return re.fullmatch(re.escape(f"{self.home}/.cache/{e2e.PREFIX}") + MKDTEMP + "/stubs/[^/]+", path) is not None
 
     def env_leaks(self, env: dict) -> list[str]:
         rt = env.get("XDG_RUNTIME_DIR", "")
@@ -223,8 +233,8 @@ class Audit:
         if self.live.is_private(env):
             self.private.add(pid)
             if name == "Hyprland":
-                self.private_stacks.add(env["XDG_RUNTIME_DIR"])
-        if name in INJECTORS and os.path.basename(os.path.dirname(path)) != "stubs":
+                self.private_stacks.add(self.live.private_root(env))
+        if name in INJECTORS and not self.live.is_stub(path):
             self.add("input", pid, f"exec {path}")
         for leak in self.live.env_leaks(env):
             self.add("env", pid, leak)
@@ -304,7 +314,8 @@ def snapshot_diff(pre: dict, post: dict) -> list[dict]:
     changed = [k.removesuffix("_unchanged") for k in ("live_qs_unchanged", "live_hyprland_unchanged", "systemd_env_unchanged",
                                                        "x11_live_socket_unchanged") if not same[k]]
     changed += [p for p, inode in pre["sockets"].items() if post["sockets"].get(p) != inode]
-    return [{"kind": "snapshot", "detail": f"{c} changed", "process": "?", "count": 1} for c in changed]
+    details = [f"{c} changed" for c in changed] + [f"{p} appeared" for p in post["sockets"] if p not in pre["sockets"]]
+    return [{"kind": "snapshot", "detail": d, "process": "?", "count": 1} for d in details]
 
 
 def main() -> int:
@@ -341,6 +352,8 @@ def main() -> int:
     want = {sid for sid, _, _ in e2e.SCENARIOS if not e2e.picked(run) or sid in e2e.picked(run)}
     got = {s["id"] for s in ran.get("scenarios", []) if s["status"] != "ERROR"}
     invalid = []
+    if not pre["session"]["live_hyprland"]:
+        invalid.append("no live session: there was nothing the run could have disturbed")
     if want - got:
         invalid.append(f"scenarios without a result: {sorted(want - got)}")
     if res["private_stacks"] != len(shards):

@@ -2,6 +2,9 @@
 
 Each case runs a small script under the real strace audit against a made-up live session in a temporary directory.
 """
+import contextlib
+import io
+import json
 import os
 import socket
 import subprocess
@@ -9,6 +12,7 @@ import sys
 import tempfile
 import textwrap
 import unittest
+import unittest.mock
 from pathlib import Path
 
 import measure_live_isolation as iso
@@ -18,8 +22,10 @@ PRELUDE = "import os, signal, socket, subprocess, sys\nT, PID = sys.argv[1], int
         with socket.socket(socket.AF_UNIX) as s:
             s.connect(path)
     def private(code, **env):
-        subprocess.run([sys.executable, "-c", code], check=True, env={"XDG_RUNTIME_DIR": T + "/private.1", **env})
+        subprocess.run([sys.executable, "-c", code], check=True, env={"XDG_RUNTIME_DIR": T + "/private.abcd1234", **env})
 """)
+
+STUBS = "home/.cache/msh-e2e.abcd1234/stubs"      # where the harness writes its injector stubs
 
 
 class LiveIsolation(unittest.TestCase):
@@ -27,17 +33,17 @@ class LiveIsolation(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory(prefix="iso.", dir="/tmp")      # short: socket paths end at 108 bytes
         self.addCleanup(tmp.cleanup)
         self.t = t = Path(tmp.name)
-        for d in ("run/hypr/livesig", "home/.config/hypr-macshell", "home/.config/macbar", "private.1", "x11", "bin", "stubs", "dev"):
+        for d in ("run/hypr/livesig", "home/.config/hypr-macshell", "home/.config/macbar", "private.abcd1234", "x11", "bin", STUBS, "dev"):
             (t / d).mkdir(parents=True)
         (t / "home/.config/hypr-macshell/user.lua").write_text("live\n")
         (t / "link").symlink_to(t / "home/.config/hypr-macshell")
         (t / "dev/uinput").touch()
-        for name in ("run/wayland-1", "run/bus", "run/hypr/livesig/.socket.sock", "x11/X0", "private.1/wayland-1"):
+        for name in ("run/wayland-1", "run/bus", "run/hypr/livesig/.socket.sock", "x11/X0", "private.abcd1234/wayland-1"):
             s = socket.socket(socket.AF_UNIX)
             self.addCleanup(s.close)
             s.bind(str(t / name))
             s.listen()
-        for name in ("bin/ydotool", "stubs/ydotool"):
+        for name in ("bin/ydotool", f"{STUBS}/ydotool"):
             (t / name).write_text("#!/bin/sh\nexit 0\n")
             (t / name).chmod(0o755)
         (t / "bin/systemctl").write_text(f"#!{sys.executable}\nimport socket\nsocket.socket(socket.AF_UNIX).connect({str(t / 'run/bus')!r})\n")
@@ -60,9 +66,9 @@ class LiveIsolation(unittest.TestCase):
         res = self.audit("""
             private('import os, socket; socket.socket(socket.AF_UNIX).connect(os.environ["XDG_RUNTIME_DIR"] + "/wayland-1")',
                     WAYLAND_DISPLAY="wayland-1", HYPRLAND_INSTANCE_SIGNATURE="privatesig")
-            open(T + "/private.1/settings.json", "w").close()
+            open(T + "/private.abcd1234/settings.json", "w").close()
             open(T + "/home/.config/hypr-macshell/user.lua").read()
-            subprocess.run([T + "/stubs/ydotool"], check=True)
+            subprocess.run([T + "/home/.cache/msh-e2e.abcd1234/stubs/ydotool"], check=True)
             child = subprocess.Popen(["sleep", "60"], start_new_session=True)
             os.killpg(child.pid, signal.SIGKILL)
             child.wait()
@@ -117,6 +123,59 @@ class LiveIsolation(unittest.TestCase):
         self.assertEqual(iso.snapshot_diff(pre, pre), [])
         restarted = {"session": {**session, "live_qs": [{"pid": 8, "starttime": "2"}]}, "sockets": {}}
         self.assertEqual(len(iso.snapshot_diff(pre, restarted)), 3)
+
+    def test_added_live_socket_is_counted(self):
+        session = {"live_qs": [], "live_hyprland": [], "systemd_user_env": [], "x11_unix": {}, "tmp_entries_ours": [],
+                   "cache_entries_ours": []}
+        pre = {"session": session, "sockets": self.live.sockets()}
+        with socket.socket(socket.AF_UNIX) as s:
+            s.bind(str(self.t / "run/wayland-2"))
+            found = iso.snapshot_diff(pre, {"session": session, "sockets": self.live.sockets()})
+        self.assertEqual([(f["kind"], f["detail"]) for f in found], [("snapshot", f"{self.t}/run/wayland-2 appeared")])
+
+    def test_only_the_exact_runtime_dir_is_private(self):
+        live = iso.Live(str(self.t / "home"), str(self.t / "run"), private_prefix="/tmp/msh-e2e.")
+        for path in ("/tmp/msh-e2e.abcd1234", "/tmp/msh-e2e.abcd1234/", "/tmp/msh-e2e.abcd1234/sub"):
+            with self.subTest(path):
+                self.assertEqual(live.private_root({"XDG_RUNTIME_DIR": path}), "/tmp/msh-e2e.abcd1234")
+        for path in ("", "/tmp/msh-e2e.", "/tmp/msh-e2e.abcd12342", "/tmp/msh-e2e.abcd1234-live", "/tmp/msh-e2e.abcd1234/../live",
+                     "/tmp/msh-e2e.x/../../run/user/1000", "/x/tmp/msh-e2e.abcd1234"):
+            with self.subTest(path):
+                self.assertFalse(live.is_private({"XDG_RUNTIME_DIR": path}))
+
+    def test_injector_in_a_foreign_stubs_dir_is_counted(self):
+        for name in ("stubs", "home/.cache/msh-e2e.abcd1234/other/stubs", "home/.cache/msh-e2e.abcd12342/stubs"):
+            with self.subTest(name):
+                (self.t / name).mkdir(parents=True)
+                (self.t / name / "ydotool").symlink_to(self.t / "bin/ydotool")
+                res = self.audit(f'subprocess.run([T + "/{name}/ydotool"], check=True)')
+                self.assertEqual([f["kind"] for f in res["findings"]], ["input"])
+
+    def run_main(self, live_hyprland: list) -> tuple[int, dict]:
+        """main() around a complete, undisturbed run."""
+        session = {"live_qs": [], "live_hyprland": live_hyprland, "systemd_user_env": [], "x11_unix": {}, "tmp_entries_ours": [],
+                   "cache_entries_ours": []}
+        report = self.t / "report.json"
+        clean = {"disturbances": 0, "findings": [], "allowed_reads": [], "traced_processes": 9, "traced_calls": 9,
+                 "private_stacks": 1, "unparsed": []}
+
+        def run_traced(argv, _live, _cwd):
+            Path(argv[-1]).write_text(json.dumps({"scenarios": [{"id": "S1", "status": "PASS"}]}))
+            return 0, unittest.mock.Mock(result=lambda: clean)
+        with unittest.mock.patch.multiple(iso, run_traced=run_traced, snapshot=lambda _live: {"session": session, "sockets": {}}), \
+                unittest.mock.patch.object(iso.shutil, "which", lambda name: "/usr/bin/" + name), \
+                unittest.mock.patch.object(iso.signal, "signal"), \
+                unittest.mock.patch.dict(os.environ, {"GPU_JOB_SUPERVISOR": "1", "MACSHELL_NO_WORKER_JOB": "1"}), \
+                unittest.mock.patch.object(sys, "argv", ["measure", "--report", str(report), "--only", "S1"]), \
+                contextlib.redirect_stdout(io.StringIO()):
+            return iso.main(), json.loads(report.read_text())
+
+    def test_run_without_a_live_session_is_not_valid(self):
+        rc, res = self.run_main([{"pid": 7, "starttime": "1"}])
+        self.assertEqual((rc, res["valid"], res["invalid_because"]), (0, True, []))
+        rc, res = self.run_main([])
+        self.assertEqual((rc, res["valid"], res["live_session_present"]), (2, False, False))
+        self.assertIn("no live session", res["invalid_because"][0])
 
 
 if __name__ == "__main__":
