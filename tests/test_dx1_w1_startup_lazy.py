@@ -314,8 +314,8 @@ def block(src: str, start: str, file: str) -> str:
 
 
 # Loaders are stand-ins that log when they turn active (ms after both settings are ready, -1 before). The driver
-# ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock,
-# tick 10 blocks the event loop for `stall_ms`, as a busy host does.
+# ticks every 50 ms: tick 1 runs `early` (a call before the first frame), tick 4 readies the bar, tick 6 the Dock.
+# The second module blocks the event loop for `stall_ms`, as a busy host does.
 STAGE_HARNESS = """import QtQml
 QtObject {
     id: %(root)s
@@ -327,7 +327,11 @@ QtObject {
     function mod(l) { l.active = true; return l; }
     component Fake: QtObject {
         property bool active: false
-        onActiveChanged: if (active) %(root)s.log.push(objectName + "@" + (%(root)s.t0 ? Date.now() - %(root)s.t0 : -1))
+        onActiveChanged: {
+            if (!active) return;
+            %(root)s.log.push(objectName + "@" + (%(root)s.t0 ? Date.now() - %(root)s.t0 : -1));
+            if (%(root)s.log.length === 2) for (const end = Date.now() + %(stall_ms)d; Date.now() < end;) {}
+        }
     }
 %(fakes)s
 %(code)s
@@ -339,7 +343,6 @@ QtObject {
             if (n === 1) { %(early)s }
             if (n === 4) macBar.settingsReady = true;
             if (n === 6) { %(root)s.t0 = Date.now(); macDock.settingsReady = true; %(root)s.settingsReady = true; }
-            if (n === 10) { for (const end = Date.now() + %(stall_ms)d; Date.now() < end;) {} }
             if (n === 30) { console.log("STAGE " + %(root)s.log.join(" ")); Qt.quit(); }
         }
     }
@@ -374,8 +377,8 @@ class PostFirstFrameStagingTests(unittest.TestCase):
         self.assert_staged(self.shell_stage(), ("desktopL", "widgetsL", "wmL", "decorL"))
 
     def test_a_late_step_is_not_taken_for_two_modules_in_one(self):
-        log = self.shell_stage(stall_ms=100)
-        self.assertLess(log[2][1] - log[1][1], 70, f"the stall did not delay a step: {log}")
+        log = self.shell_stage(stall_ms=140)
+        self.assertGreaterEqual(log[2][1], 360, f"the stall did not delay the third step: {log}")
         self.assert_staged(log, ("desktopL", "widgetsL", "wmL", "decorL"))
 
     def test_harness_catches_two_modules_in_one_step(self):

@@ -315,8 +315,8 @@ def await_daemon(proc, attempt, grace: float = 0.0, hang: float = 30.0):
     """Return attempt() as soon as the daemon `proc` accepts; until then attempt() raises OSError.
 
     A busy host needs seconds for a daemon's imports, so it may take as long as it lives; `hang` bounds one that never
-    listens. After its exit only a daemon that beat it to the lock can answer. Exit 0 says there is one, which gets
-    `grace` more seconds to listen; any other exit fails at once.
+    listens. After its exit only a daemon that beat it to the lock can answer. The search daemons exit 0 only once that one
+    answers; dictation's exits 0 before, so its winner gets `grace` more seconds. Any other exit fails at once.
     """
     limit = time.monotonic() + hang
     delay = 0.005

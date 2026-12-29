@@ -4195,7 +4195,7 @@ def serve() -> int:
             fcntl.flock(bind_lock.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
         except OSError:
             # another serve() owns the bind lock: answer 0 once its socket is live, never start a duplicate
-            for _ in range(100):
+            for _ in range(250):      # 5 s: a busy host may stop the owner between lock and listen()
                 if _socket_alive(path, socket):
                     return 0
                 time.sleep(0.02)

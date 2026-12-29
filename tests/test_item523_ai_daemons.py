@@ -227,7 +227,7 @@ class DaemonStartWindow(unittest.TestCase):
         "dictation": ("live_transcribe_core", "print(m._spawn_daemon())"),
     }
 
-    def start(self, client, interpreter):
+    def start(self, client, interpreter, before="pass"):
         """(what the client printed, its seconds from the spawn to the answer)"""
         module, code = self.CLIENTS[client]
         with tempfile.TemporaryDirectory(prefix="start.") as td:
@@ -239,6 +239,7 @@ class DaemonStartWindow(unittest.TestCase):
             env = {"HOME": td, "XDG_RUNTIME_DIR": str(t / "run"), "PATH": "/usr/bin:/bin", "LANG": "C.UTF-8"}
             r = subprocess.run([sys.executable, "-B", "-c",
                                 f"import sys, time; sys.path.insert(0, {str(ASSETS)!r}); import {module} as m\n"
+                                f"{before}\n"
                                 f"sys.executable = {str(stand_in)!r}; t0 = time.monotonic()\n"
                                 f"try:\n    {code}\nexcept OSError as e:\n    print('OSError', e)\n"
                                 "print(time.monotonic() - t0)\n"
@@ -256,6 +257,32 @@ class DaemonStartWindow(unittest.TestCase):
                 with self.subTest(client):
                     self.assertEqual(answer, "True")
                     self.assertGreaterEqual(seconds, 6)
+
+    # another client's daemon that holds the lock and listens 3.5 s later
+    WINNER = """
+import fcntl, os, socket, threading
+path = m._daemon_socket_path()
+os.makedirs(os.path.dirname(path), mode=0o700, exist_ok=True)
+lock = open(path + ".bind.lock", "w")
+os.chmod(path + ".bind.lock", 0o600)
+fcntl.flock(lock, fcntl.LOCK_EX)
+srv = socket.socket(socket.AF_UNIX)
+def listen():
+    srv.bind(path); srv.listen()
+    if "semantic" not in m.__name__: fcntl.flock(lock, fcntl.LOCK_UN)
+threading.Timer(3.5, listen).start()
+"""
+
+    def test_a_slow_daemon_of_another_client_is_waited_for(self):
+        searches = [c for c in self.CLIENTS if c != "dictation"]
+        with unittest.mock.patch.dict(self.CLIENTS, {
+                c: (self.CLIENTS[c][0], "m._daemon_connect() if '%s' != 'semantic' else m._ensure_daemon(); print(True)" % c)
+                for c in searches}), concurrent.futures.ThreadPoolExecutor() as pool:
+            results = pool.map(lambda c: self.start(c, self.LATE.format(delay=0, python=sys.executable), self.WINNER), searches)
+            for client, (answer, seconds) in zip(searches, results):
+                with self.subTest(client):
+                    self.assertEqual(answer, "True")
+                    self.assertGreaterEqual(seconds, 3)
 
     def test_a_daemon_that_dies_at_once_is_given_up_at_once(self):
         for client in self.CLIENTS:
