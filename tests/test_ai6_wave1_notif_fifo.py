@@ -281,18 +281,31 @@ class DeterministicFIFOBarrierTests(unittest.TestCase):
 
     def test_empty_pending_wakeup_does_not_kill_batcher(self):
         cfg = {"notifAiEnabled": True, "notifAiIdleSec": 60}
-        with unittest.mock.patch.object(notif, "TRIAGE_BATCH_WINDOW", 0.1), \
+        # The first window is far longer than the timeout, so the request always leaves before its batch goes out.
+        with unittest.mock.patch.object(notif, "TRIAGE_BATCH_WINDOW", 60), \
                 unittest.mock.patch.object(notif, "config", return_value=cfg):
             d = new_daemon({"app-1": "urgent"})
             d.wait_timeout = 0.02
+            idle = threading.Event()
+            real_wait = d._triage_cv.wait
+
+            def wait(timeout=None):
+                if timeout is None:                          # only the batcher without any pending request
+                    idle.set()
+                return real_wait(timeout)
+
+            d._triage_cv.wait = wait
             worker = start_batcher(d)
             try:
+                self.assertTrue(idle.wait(10))
+                idle.clear()
                 out = d.handle({"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=1)
                 self.assertEqual(out, {"ok": False, "error": "timeout"})
-                time.sleep(0.12)
+                self.assertTrue(idle.wait(10), "empty-pending wakeup crashed the triage batcher")
                 self.assertTrue(worker.is_alive(), "empty-pending wakeup crashed the triage batcher")
                 self.assertEqual(d._triage_pending, [])
-                d.wait_timeout = 2.0
+                notif.TRIAGE_BATCH_WINDOW = 0.1
+                d.wait_timeout = 10.0
                 out2 = d.handle({"op": "triage", "app": "app-1", "summary": "s", "body": "b"}, accept_seq=2)
                 self.assertEqual(out2, {"ok": True, "level": "urgent"})
             finally:
