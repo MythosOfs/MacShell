@@ -334,9 +334,9 @@ Scope {
     onPrefsWindowChanged: if (prefsWindow && prefsPending) Qt.callLater(function () { if (root.prefsPending) root.openPrefs(root.prefsPending); })
     onPrefsShownChanged: if (prefsShown) prefsUnloadT.stop(); else prefsUnloadT.restart()
     Timer { id: prefsUnloadT; interval: 45000; onTriggered: if (!root.prefsShown) prefsLoader.active = false }
-    Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) { prefsPrewarmT.restart(); Qt.callLater(function () { gc(); }); } } }
-    // The next open only has to map a window: a fresh one is built hidden (no surface, no GL context, no page) in small
-    // asynchronous slices, once start-up is over and again after each unload.
+    Connections { target: prefsUnloadT; function onTriggered() { if (!root.prefsShown) Qt.callLater(function () { gc(); }) } }
+    // The first open only has to map a window: it is built hidden (no surface, no GL context, no page) in small
+    // asynchronous slices once start-up is over. Not again after an unload: measured, that open gains nothing.
     Timer { id: prefsPrewarmT; interval: 5000; running: root.settingsEnabled; onTriggered: root.prewarmPrefs() }
     function prewarmPrefs() {
         if (!settingsEnabled || prefsWindow) return;
