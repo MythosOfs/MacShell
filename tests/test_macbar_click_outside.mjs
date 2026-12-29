@@ -74,7 +74,7 @@ for (const screenH of [1080, 1440]) {
 assert.doesNotMatch(bar, /popExpanded|popCollapseT/, "no delayed tall-layer state may keep the surface expanded after close");
 assert.match(bar, /readonly property int wantH: MenuBar\.dismissSurfaceHeight\(screenH, barRef\.barH, barRef\.popRoom, ui\.modalOpen, ui\.toastsShown,/,
     "macbar layer height must use the testable dismiss geometry");
-assert.match(bar, /readonly property int screenH: Math\.max\(barRef\.barH, Math\.round\(win\.modelData && win\.modelData\.height > 0/,
+assert.match(bar, /readonly property int screenH: Math\.max\(barRef\.barH, Math\.round\(scrH > 0/,
     "macbar layer height must follow the per-screen monitor height");
 assert.match(bar, /height: MenuBar\.dismissMaskHeight\(ui\.modalOpen, win\.screenH, barRef\.barH, win\.barShown, win\.barAutoHidden\)/,
     "input mask must reset exactly to the bar height when no menu is open");

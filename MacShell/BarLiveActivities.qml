@@ -44,7 +44,7 @@ Item {
     // behind a fullscreen window, not in Game Mode).
     readonly property int beatMs: 175
     property int beat: 0
-    readonly property bool beating: visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && !barRef.reduceMotion && !barRef.gaming && !(win.modelData ? barRef.screenFullscreen[win.modelData.name] : false) && activities.some(a => a.pulse)
+    readonly property bool beating: visible && win.visible && win.barShown && (!rightRow.over.liveActivity || ui.pop === "overflow") && !barRef.reduceMotion && !barRef.gaming && !barRef.screenFullscreen[win.scrName] && activities.some(a => a.pulse)
     Timer { interval: liveActBtn.beatMs; repeat: true; running: liveActBtn.beating; onTriggered: liveActBtn.beat++ }
     // 0 → 1 → 0 over periodMs
     function swing(periodMs, phase) {

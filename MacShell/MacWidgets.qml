@@ -219,6 +219,7 @@ Scope {
             }
         return slots;
     }
+    readonly property int parkedPos: -100000   // where normalizePositions() keeps widgets while it looks for their slots
     function normalizePositions() {
         var scs = Quickshell.screens;
         if (scs.length === 0) return;
@@ -231,8 +232,8 @@ Scope {
             // skip widgets assigned to an absent monitor so their saved layout survives until reconnect.
             if (scr !== "" && !present[scr]) continue;
             old.push({ id: m.wid, x: m.wx, y: m.wy, size: m.wsize, screen: m.wscreen });
-            wmodel.setProperty(i, "wx", -100000);
-            wmodel.setProperty(i, "wy", -100000);
+            wmodel.setProperty(i, "wx", parkedPos);
+            wmodel.setProperty(i, "wy", parkedPos);
         }
         for (var j = 0; j < old.length; j++) {
             var item = old[j], ss = screenSize(item.screen), p = nearestFreeSlot(item.id, item.x, item.y, item.size, item.screen);
@@ -495,7 +496,8 @@ Scope {
                 Quickshell.execDetached(["cp", "-f", "--", store.path, store.path + ".bak"]);
             }
             root.ready = true;
-            if (root.legacyScreenMigrated) { root.legacyScreenMigrated = false; root.saveSettings(); }
+            // later: Quickshell drops an operation that starts inside this handler (its `saved` never arrives)
+            if (root.legacyScreenMigrated) { root.legacyScreenMigrated = false; Qt.callLater(root.saveSettings); }
         }
         onLoadFailed: root.ready = true
     }
@@ -560,6 +562,7 @@ Scope {
         for (var i = 0; i < wmodel.count; i++) {
             var m = wmodel.get(i);
             if (!root.isInteractive(m.wtype) || !DesktopWidgets.widgetMatchesScreen(m.wscreen, screenName, primaryScreenName)) continue;
+            if (m.wx === parkedPos) continue;       // normalizePositions() is about to place it: no area to click yet
             var d = dims(m.wsize);
             out.push({ x: m.wx, y: m.wy, width: d[0], height: d[1] });
         }
@@ -1004,8 +1007,7 @@ Scope {
         }
         return false;
     }
-    function windowsOn(screen) {
-        var m = screen ? Hyprland.monitorFor(screen) : null;
+    function windowsOn(m) {
         var ws = m ? m.activeWorkspace : null;
         return (ws && ws.toplevels) ? ws.toplevels.values : [];
     }
@@ -1018,7 +1020,7 @@ Scope {
             var shows = false;
             for (var j = 0; j < wmodel.count && !shows; j++)
                 shows = DesktopWidgets.widgetMatchesScreen(wmodel.get(j).wscreen, scs[i].name, primaryScreenName);
-            if (shows && !shouldDim(windowsOn(scs[i]), widgetDim, false, false)) return false;
+            if (shows && !shouldDim(windowsOn(Hyprland.monitorFor(scs[i])), widgetDim, false, false)) return false;
         }
         return true;
     }
@@ -1057,12 +1059,17 @@ Scope {
             id: win
             required property var modelData
             screen: modelData
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
+            readonly property real scrW: modelData ? modelData.width : 0
+            readonly property real scrH: modelData ? modelData.height : 0
             anchors { left: true; right: true; top: true; bottom: true }
             color: "transparent"
             exclusionMode: ExclusionMode.Ignore
 
             // this monitor's open windows (see shouldDim)
-            readonly property var deskWindows: root.windowsOn(modelData)
+            readonly property var hyprMon: modelData ? Hyprland.monitorFor(modelData) : null
+            readonly property var deskWindows: root.windowsOn(hyprMon)
 
             WlrLayershell.namespace: "macwidgets"
             WlrLayershell.layer: WlrLayer.Bottom
@@ -1075,7 +1082,7 @@ Scope {
             }
             Variants {
                 id: hitRegions
-                model: { var revision = root.rev; return root.interactiveRects(win.modelData.name); }
+                model: { var revision = root.rev; return root.interactiveRects(win.scrName); }
                 Region {
                     required property var modelData
                     x: modelData.x; y: modelData.y; width: modelData.width; height: modelData.height
@@ -1092,24 +1099,24 @@ Scope {
                 LiveWall {
                     id: deskWall
                     visible: users > 0
-                    width: win.modelData.width
-                    height: win.modelData.height
+                    width: win.scrW
+                    height: win.scrH
                     role: "widgets"
                     video: root.liveWallVideo
                     live: root.liveWallVideo !== "" && users > 0
                     priority: 20
-                    preferred: win.modelData.name === root.primaryScreenName
-                    paused: root.coveredOn(win.modelData.name)
+                    preferred: win.scrName === root.primaryScreenName
+                    paused: root.coveredOn(win.scrName)
                 }
 
                 // One wallpaper capture + blur for every glass widget on this screen.
                 Loader {
                     id: widgetGlassSource
-                    active: root.glassUsersOn(win.modelData.name) > 0
+                    active: root.glassUsersOn(win.scrName) > 0
                     sourceComponent: WidgetGlassSource {
-                        screenW: win.modelData.width
-                        screenH: win.modelData.height
-                        wallUrl: FileUrl.fromPath(GlassWall.file(root.hub, root.wallpaperFor(win.modelData.name), screenW * 0.5))
+                        screenW: win.scrW
+                        screenH: win.scrH
+                        wallUrl: FileUrl.fromPath(GlassWall.file(root.hub, root.wallpaperFor(win.scrName), screenW * 0.5))
                         wallVideo: root.liveWallVideo
                         sharedWall: deskWall
                         glassBlur: root.glassBlur
@@ -1126,7 +1133,7 @@ Scope {
                 Repeater {   // free Small-sized grid cells; Medium and Large snap across 2-cell footprints
                     model: {
                         var revision = root.rev;
-                        return root.editing ? root.gridSlots(win.modelData.width, win.modelData.height, win.modelData.name) : [];
+                        return root.editing ? root.gridSlots(win.scrW, win.scrH, win.scrName) : [];
                     }
                     delegate: Rectangle {
                         required property var modelData
@@ -1154,7 +1161,7 @@ Scope {
                         required property string wscreen
                         required property real wx
                         required property real wy
-                        readonly property bool onThisScreen: DesktopWidgets.widgetMatchesScreen(wscreen, win.modelData.name, root.primaryScreenName)
+                        readonly property bool onThisScreen: DesktopWidgets.widgetMatchesScreen(wscreen, win.scrName, root.primaryScreenName)
                         visible: onThisScreen
                         enabled: onThisScreen
 
@@ -1171,14 +1178,14 @@ Scope {
                             Text {
                                 id: monMoveTxt; anchors.centerIn: parent
                                 textFormat: Text.PlainText
-                                text: "\u21c4 " + win.modelData.name
+                                text: "\u21c4 " + win.scrName
                                 color: "#FFFFFF"; font.pixelSize: 10
                             }
                             MouseArea {
                                 anchors.fill: parent; cursorShape: Qt.PointingHandCursor
                                 onClicked: {
                                     var scs = Quickshell.screens, idx = 0;
-                                    for (var si = 0; si < scs.length; si++) if (scs[si].name === win.modelData.name) { idx = si; break; }
+                                    for (var si = 0; si < scs.length; si++) if (scs[si].name === win.scrName) { idx = si; break; }
                                     root.setScreen(ww.wid, scs[(idx + 1) % scs.length].name);
                                 }
                             }
@@ -1214,7 +1221,7 @@ Scope {
                                 host: root
                                 wtype: ww.wtype; wstyle: root.effectiveStyle(ww.wtype, ww.wstyle, root.reduceTransparency); wsize: ww.wsize; wmode: ww.wmode; wsrc: ww.wsrc
                                 sx: ww.x; sy: ww.y
-                                sname: win.modelData.name; sw: win.modelData.width; sh: win.modelData.height
+                                sname: win.scrName; sw: win.scrW; sh: win.scrH
                                 sharedWall: deskWall
                                 glassSource: widgetGlassSource.item
                             }

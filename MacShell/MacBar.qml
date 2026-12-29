@@ -4054,7 +4054,8 @@ Scope {
     property string wpPairDark: ""
     readonly property bool wpHasPair: wpPairLight !== "" && wpPairDark !== ""
     // "<name>-Light.ext" ↔ "<name>-Dark.ext" in the same folder (from the folder scan)
-    readonly property string stopVideoScript: '"$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh" --stop'
+    // without the installed helper no video wallpaper can be running
+    readonly property string stopVideoScript: 'sw="$HOME/.config/hypr-macshell/scripts/macshell-setwall.sh"; [ ! -x "$sw" ] || "$sw" --stop'
     readonly property string awwwScript: [
         'p="$1"',
         root.stopVideoScript,

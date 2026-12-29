@@ -860,6 +860,8 @@ Scope {
             id: stageWin
             required property var modelData
             screen: modelData
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
             anchors { top: true; bottom: true; left: true }
             width: 168
             exclusionMode: ExclusionMode.Ignore
@@ -868,7 +870,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Top
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-            readonly property var stageData: root.stageByScreen[modelData.name] || ({ active: null, inactive: [] })
+            readonly property var stageData: root.stageByScreen[scrName] || ({ active: null, inactive: [] })
             readonly property var stages: stageData.inactive || []
             readonly property bool stripOpen: !root.stageAutoHide || edgeHover.hovered || stripHover.hovered
             readonly property bool hasItems: stages.length > 0

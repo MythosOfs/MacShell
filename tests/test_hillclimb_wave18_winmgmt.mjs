@@ -308,8 +308,8 @@ function extractBlockContaining(src, anchor) {
     assert.equal(nid, 3);
     assert.deepEqual(root.extraSpaces, [3]);
     assert.equal(root.extraSpaceMon[3], "DP-2");
-    assert.match(mcQml, /createWorkspace\(mcWin\.spaces,\s*mcWin\.modelData\.name\)/);
-    assert.match(mcQml, /moveWindowToWorkspace\(addr,\s*newId,\s*mcWin\.modelData\.name\)/);
+    assert.match(mcQml, /createWorkspace\(mcWin\.spaces,\s*mcWin\.scrName\)/);
+    assert.match(mcQml, /moveWindowToWorkspace\(addr,\s*newId,\s*mcWin\.scrName\)/);
     assert.match(mcQml, /hl\.dsp\.workspace\.move\(\{\s*workspace = "' \+ wsId \+ '",\s*monitor = '/);
 }
 
@@ -349,7 +349,7 @@ function extractBlockContaining(src, anchor) {
         selectedIdx: 3,
         pickWs: (name, ws) => picked.push([name, ws]),
     };
-    const mcWin = { modelData: { name: "DP-2" }, spaces: [{ id: 2 }, { id: 4 }] };
+    const mcWin = { modelData: { name: "DP-2" }, scrName: "DP-2", spaces: [{ id: 2 }, { id: 4 }] };
     const runKey = new Function("Qt", "root", "mcWin", "event", digitBranchMatch[1]);
 
     const ev1 = { key: 49, accepted: false }; // '1' not on DP-2

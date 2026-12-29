@@ -9,7 +9,11 @@ import Quickshell
     property var winRef: null
     // the screen's shared state (window list, desktop-icon layout, wallpaper decode key): see BackdropPool.qml.
     // This view only draws it into its own window (textures cannot cross windows).
-    property var pool: barRef && winRef && winRef.modelData ? barRef.backdropPool(winRef.modelData.name) : null
+    // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+    readonly property string scrName: winRef ? winRef.scrName : ""
+    readonly property real scrW: winRef ? winRef.scrW : 0
+    readonly property real scrH: winRef ? winRef.scrH : 0
+    property var pool: barRef && scrName !== "" ? barRef.backdropPool(scrName) : null
     property bool primary: false       // the bar's own view: publishes its flattened copy as pool.texture
     readonly property Item texture: flatSrc
     property var attachedPool: null
@@ -121,8 +125,8 @@ import Quickshell
                         // the glass only reads this copy through a blur of >= 4 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
                         readonly property real ts: barRef.glassBlur >= 4 ? 0.5 * winRef.devicePixelRatio : 0
                         x: 0; y: 0
-                        width: winRef && winRef.modelData ? winRef.modelData.width : 0
-                        height: winRef && winRef.modelData ? winRef.modelData.height : 0
+                        width: flatRoot.scrW
+                        height: flatRoot.scrH
                         // opaque base: captures of translucent windows carry alpha < 1, and the glass shader passes that alpha on (the pane would show the real screen)
                         Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
                         ShaderEffectSource {
@@ -169,8 +173,8 @@ import Quickshell
                         property bool regionOnly: false    // overlay backdrops (Spotlight, switcher, OSD, wallpaper picker) only capture windows overlapping `region` while visible
                         property bool captureDemand: true  // false while idle with glassRealtime off: only windows directly behind the bar stay captured until hover/popover
                         x: 0; y: 0
-                        width: winRef && winRef.modelData ? winRef.modelData.width : 0
-                        height: winRef && winRef.modelData ? winRef.modelData.height : 0
+                        width: flatRoot.scrW
+                        height: flatRoot.scrH
 
                         Rectangle {
                             z: -3
@@ -186,7 +190,7 @@ import Quickshell
                             z: -2
                             anchors.fill: parent
                             visible: status === Image.Ready
-                            source: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""), sourceSize.width))
+                            source: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(flatRoot.scrName), sourceSize.width))
                             fillMode: Image.PreserveAspectCrop
                             asynchronous: true
                             sourceSize.width: flatRoot.ts > 0 ? bd.width * flatRoot.ts : bd.width
@@ -203,8 +207,8 @@ import Quickshell
                             live: true
                             keepVisible: true
                             priority: 10
-                            preferred: Quickshell.screens.length > 0 && winRef && winRef.modelData && winRef.modelData.name === Quickshell.screens[0].name
-                            paused: !bd.hostShown || barRef.gaming || (winRef && winRef.modelData ? barRef.screenCovered[winRef.modelData.name] === true : false)
+                            preferred: Quickshell.screens.length > 0 && flatRoot.scrName === Quickshell.screens[0].name
+                            paused: !bd.hostShown || barRef.gaming || barRef.screenCovered[flatRoot.scrName] === true
                         }
 
                         // One wallpaper capture + blur for the mirrored desktop widgets on this screen.
@@ -212,12 +216,12 @@ import Quickshell
                             id: widgetGlassSource
                             active: !!(barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0
                                        && winRef && winRef.modelData
-                                       && winRef.modelData.name === Quickshell.screens[0].name
-                                       && barRef.hub.widgets.glassUsersOn(winRef.modelData.name) > 0)
+                                       && flatRoot.scrName === Quickshell.screens[0].name
+                                       && barRef.hub.widgets.glassUsersOn(flatRoot.scrName) > 0)
                             sourceComponent: WidgetGlassSource {
-                                screenW: winRef && winRef.modelData ? winRef.modelData.width : 0
-                                screenH: winRef && winRef.modelData ? winRef.modelData.height : 0
-                                wallUrl: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(winRef && winRef.modelData ? winRef.modelData.name : ""), screenW * 0.5))
+                                screenW: flatRoot.scrW
+                                screenH: flatRoot.scrH
+                                wallUrl: FileUrl.fromPath(GlassWall.file(barRef.hub, barRef.wallpaperFor(flatRoot.scrName), screenW * 0.5))
                                 wallVideo: barRef.glassVideo
                                 sharedWall: barLiveWall
                                 glassBlur: barRef.hub.widgets.glassBlur
@@ -228,7 +232,7 @@ import Quickshell
                         // the desktop widgets (they sit on the desktop layer, below every window), drawn from the same
                         // content as the real ones, so the glass shows them under the live windows
                         Repeater {
-                            model: (barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0 && winRef && winRef.modelData && winRef.modelData.name === Quickshell.screens[0].name)
+                            model: (barRef.hub && barRef.hub.widgets && Quickshell.screens.length > 0 && flatRoot.scrName === Quickshell.screens[0].name)
                                    ? barRef.hub.widgets.model : null
                             delegate: Item {
                                 id: mw
@@ -256,8 +260,8 @@ import Quickshell
                                         wsize: Qt.binding(function () { return mw.wsize; }), wmode: Qt.binding(function () { return mw.wmode; }),
                                         wsrc: Qt.binding(function () { return mw.wsrc; }),
                                         sx: Qt.binding(function () { return mw.x; }), sy: Qt.binding(function () { return mw.y; }),
-                                        sname: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.name : ""; }),
-                                        sw: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.width : 0; }), sh: Qt.binding(function () { return winRef && winRef.modelData ? winRef.modelData.height : 0; })
+                                        sname: Qt.binding(function () { return flatRoot.scrName; }),
+                                        sw: Qt.binding(function () { return flatRoot.scrW; }), sh: Qt.binding(function () { return flatRoot.scrH; })
                                     })
                                 }
                             }
@@ -318,7 +322,7 @@ import Quickshell
                                 // seen through the bar's glass (it reads a little below the bar)
                                 readonly property bool onStrip: barRef.barGlass && !gone && gw.y < barRef.barH + 40
                                 readonly property bool paced: !gone && (flatRoot.stripOnly ? onStrip : onGlass)     // read by the glass that bd.stripPaced watches
-                                onPacedChanged: { if (paced) bd.flowStrip(); stripCount.restart(); }
+                                onPacedChanged: { if (paced && !bd.regionOnly) bd.flowStrip(); stripCount.restart(); }     // a new capture brings its own first frame
                                 Component.onDestruction: if (stripCount) stripCount.restart()
                                 onXChanged: if (paced) bd.flowStrip()
                                 onYChanged: if (paced) bd.flowStrip()
@@ -360,12 +364,18 @@ import Quickshell
                             onTriggered: {
                                 var n = 0;
                                 for (var q = 0; q < wrep.count; q++) { var it = bd.repItem(wrep, q); if (it && it.paced) n++; }
-                                if (n > bd.stripWindows) bd.flowStrip();
+                                if (n > bd.stripWindows && !bd.regionOnly) bd.flowStrip();
                                 bd.stripWindows = n;
                             }
                         }
                         function flowStrip() { stripTicks = 0; stripTone = ""; stripFlow = true; }
-                        onStripPacedChanged: if (stripPaced) flowStrip()
+                        // A view that only shows the glass behind its own panel (Spotlight, switcher, ...) opens at rest: its windows were captured
+                        // just before, and a stream there kept the window's render loop busy, so every typed letter waited a frame longer.
+                        onStripPacedChanged: if (stripPaced) { flowStrip(); if (regionOnly) stripFlow = false; }
+                        // another area is another picture, not a change behind the glass
+                        property int regionN: 0
+                        property int stripMoved: 0          // differences in a row
+                        onRegionChanged: { regionN++; if (regionOnly) stripTone = ""; }
                         property var stripProbe: null
                         Loader {
                             active: bd.stripPaced
@@ -388,9 +398,13 @@ import Quickshell
                         }
                         function measureStrip() {
                             if (!stripProbe) return;
+                            var measured = regionN;
                             stripProbe.measure(flatRoot.stripOnly ? Qt.rect(0, 0, width, barRef.barH + 40) : paneRect(), null, function (res) {
+                                if (bd.regionOnly && bd.regionN !== measured) return;
                                 var t = res ? res.v.toFixed(4) + " " + res.sd.toFixed(4) : "";
-                                if (t !== bd.stripTone) { bd.flowStrip(); bd.stripTone = t; }
+                                // at rest one difference is a window's first picture landing late; only a second one in a row is movement
+                                bd.stripMoved = t !== bd.stripTone && bd.stripTone !== "" ? bd.stripMoved + 1 : 0;
+                                if (t !== bd.stripTone) { if (!bd.regionOnly || bd.stripFlow || bd.stripMoved > 1) bd.flowStrip(); bd.stripTone = t; }
                                 else if (bd.stripFlow && ++bd.stripTicks >= 4) { bd.stripTicks = 0; bd.stripFlow = false; }
                             });
                         }

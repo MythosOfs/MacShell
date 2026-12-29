@@ -11,10 +11,10 @@ Item {
     property var ui: null
     property var win: null
     property var dock: null
-    x: root.dockPosition === "right" ? -(win.modelData.width - ui.width) : 0
-    y: root.isVertical ? 0 : -(win.modelData.height - ui.height)
-    width: win.modelData.width
-    height: win.modelData.height
+    x: root.dockPosition === "right" ? -(win.scrW - ui.width) : 0
+    y: root.isVertical ? 0 : -(win.scrH - ui.height)
+    width: win.scrW
+    height: win.scrH
     // the glass only reads this copy through a blur of >= 8 px: half the physical resolution (0.5 × window DPR) needs a quarter of the VRAM; 0 = Qt default (logical size × DPR)
     readonly property real ts: root.glassBlur + root.dockBlurBoost >= 8 ? 0.5 * win.devicePixelRatio : 0
     Rectangle { x: -160; y: -160; width: parent.width + 320; height: parent.height + 320; color: "#000000" }
@@ -32,10 +32,10 @@ Item {
     Item {
         id: bd
         x: 0; y: 0
-        width: win.modelData.width
-        height: win.modelData.height
+        width: win.scrW
+        height: win.scrH
 
-        readonly property string wallPath: root.wallpaperFor(win.modelData.name)
+        readonly property string wallPath: root.wallpaperFor(win.scrName)
         readonly property string targetPath: root.fileUrl(GlassWall.file(root.hub, wallPath, wpNext.sourceSize.width))
         property string shownPath: ""
         onWallPathChanged: if (wallPath === "") shownPath = ""
@@ -83,8 +83,8 @@ Item {
             video: root.bar ? root.bar.glassVideo : ""
             live: root.glassLive
             priority: 30
-            preferred: Quickshell.screens.length > 0 && win.modelData.name === Quickshell.screens[0].name
-            paused: ui.tucked || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[win.modelData.name] === true))
+            preferred: Quickshell.screens.length > 0 && win.scrName === Quickshell.screens[0].name
+            paused: ui.tucked || (!!root.bar && (root.bar.gaming || root.bar.screenCovered[win.scrName] === true))
         }
 
         ListModel { id: wm }
@@ -213,7 +213,7 @@ Item {
         function sync() {
             var mon = null;
             for (var i = 0; i < root.monData.length; i++)
-                if (root.monData[i].name === win.modelData.name) mon = root.monData[i];
+                if (root.monData[i].name === win.scrName) mon = root.monData[i];
             if (!mon) return;
             var ws = [mon.activeWorkspace ? mon.activeWorkspace.id : -999];
             if (mon.specialWorkspace && mon.specialWorkspace.id !== 0) ws.push(mon.specialWorkspace.id);

@@ -670,6 +670,8 @@ Scope {
                 id: mcWin
                 required property var modelData
                 screen: modelData
+                // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+                readonly property string scrName: modelData ? modelData.name : ""
                 // during the drain the surface is unmapped, not just drawn see-through: an invisible layer surface still
                 // covers its output's input region, so every click in the 400 ms after a close would land on it and go
                 // nowhere. Unmapping hands the clicks back to the desktop at once; the delegates it drains stay loaded.
@@ -679,17 +681,17 @@ Scope {
                 color: "transparent"
                 WlrLayershell.namespace: "macmc"
                 WlrLayershell.layer: WlrLayer.Overlay
-                WlrLayershell.keyboardFocus: root.open && (root.targetScreen === "" || modelData.name === root.targetScreen)
+                WlrLayershell.keyboardFocus: root.open && (root.targetScreen === "" || mcWin.scrName === root.targetScreen)
                                               ? WlrKeyboardFocus.Exclusive : WlrKeyboardFocus.None
 
-                readonly property var mon: root.resolveMonitor(modelData.name)
+                readonly property var mon: root.resolveMonitor(mcWin.scrName)
                 readonly property int activeWsId: (mon && mon.activeWorkspace && mon.activeWorkspace.id > 0) ? mon.activeWorkspace.id : 1
-                readonly property int viewWsId: WM.missionWorkspace(root.pickedWs, modelData.name, activeWsId)
-                readonly property string wpUrl: root.wallpaperUrlFor(modelData.name, wpImg.sourceSize.width)
+                readonly property int viewWsId: WM.missionWorkspace(root.pickedWs, mcWin.scrName, activeWsId)
+                readonly property string wpUrl: root.wallpaperUrlFor(mcWin.scrName, wpImg.sourceSize.width)
 
                 readonly property var spaces: {
                     var _t = root.snapshotTick, _e = root.extraSpaces, _em = root.extraSpaceMon, _c = root.hub ? root.hub.glassClients : null;
-                    var myExtra = _e.filter(function (id) { return !_em[id] || _em[id] === modelData.name; });
+                    var myExtra = _e.filter(function (id) { return !_em[id] || _em[id] === mcWin.scrName; });
                     return WM.buildSpaces(root.allClients(), mcWin.mon, mcWin.activeWsId, myExtra);
                 }
 
@@ -697,7 +699,7 @@ Scope {
                 readonly property var spreadRaw: {
                     var cs = root.allClients(), out = [], m = mcWin.mon;
                     // the real place is only trusted from the fresh read, on this very output, inside its logical size
-                    var monOk = !!root.geo && root.geo.mons.indexOf(m) >= 0 && m.name === modelData.name && m.scale > 0;
+                    var monOk = !!root.geo && root.geo.mons.indexOf(m) >= 0 && m.name === mcWin.scrName && m.scale > 0;
                     var lw = monOk ? (m.transform % 2 ? m.height : m.width) / m.scale : 0, lh = monOk ? (m.transform % 2 ? m.width : m.height) / m.scale : 0;
                     var fs = {};     // workspace -> its fullscreen / maximized window: the others are hidden behind it and fade
                     for (var k = 0; k < cs.length; k++) if (cs[k] && cs[k].fullscreen > 0 && cs[k].workspace) fs[cs[k].workspace.id] = cs[k].address;
@@ -757,7 +759,7 @@ Scope {
                 readonly property real topBandH: root.mode === "mission" ? 132 : 76
                 // the menu bar's strip stays open while the overlay flies: MacBar slides the real bar out (open) and back in (close) by
                 // the same progress, so the bar never pops when the overlay goes
-                readonly property real barHole: (root.bar && root.bar.barShownOn(modelData.name) ? root.bar.barH : 0) * (1 - Math.max(0, Math.min(1, root.progress)))
+                readonly property real barHole: (root.bar && root.bar.barShownOn(mcWin.scrName) ? root.bar.barH : 0) * (1 - Math.max(0, Math.min(1, root.progress)))
                 readonly property real bottomBandH: (root.mode === "expose" && exposeMinimized.length > 0) ? 116 : 36
                 property var cards: []
                 readonly property int selIdx: Math.max(0, Math.min(root.selectedIdx, cards.length - 1))     // the selected card may have closed
@@ -817,7 +819,7 @@ Scope {
                     }
                     return cardRep.count === cards.length;
                 }
-                onReadyChanged: root.screenReady(modelData.name, ready)
+                onReadyChanged: root.screenReady(mcWin.scrName, ready)
                 readonly property bool pics: {
                     var _t = snapTick;
                     if (!root.capLog || !root.geo || (cards.length === 0 && spreadRaw.length > 0) || cardRep.count !== cards.length) return false;
@@ -826,8 +828,8 @@ Scope {
                     }
                     return true;
                 }
-                onPicsChanged: root.screenPics(modelData.name, pics)
-                Component.onCompleted: root.screenReady(modelData.name, ready)
+                onPicsChanged: root.screenPics(mcWin.scrName, pics)
+                Component.onCompleted: root.screenReady(mcWin.scrName, ready)
 
                 // Drag-and-drop window -> workspace state
                 Connections {
@@ -872,7 +874,7 @@ Scope {
                     focus: true
                     // until armed the overlay is see-through: the real desktop stays on screen. A screen whose snapshots
                     // missed the arm deadline crossfades instead: covering its windows with empty cards would flash
-                    opacity: !root.armed || root.captureDrain ? 0 : root.readyScreens[mcWin.modelData.name] ? 1 : root.progress
+                    opacity: !root.armed || root.captureDrain ? 0 : root.readyScreens[mcWin.scrName] ? 1 : root.progress
 
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Escape) { root.close(); event.accepted = true; return; }
@@ -911,7 +913,7 @@ Scope {
                                 if (mcWin.spaces[si].id === num) { hasSpace = true; break; }
                             }
                             if (hasSpace) {
-                                root.pickWs(mcWin.modelData.name, num);
+                                root.pickWs(mcWin.scrName, num);
                                 root.showAllSpaces = false;
                                 root.selectedIdx = 0;
                             }
@@ -1072,13 +1074,13 @@ Scope {
                                                 onClicked: {
                                                     root.showAllSpaces = false;
                                                     if (mcWin.viewWsId === spCard.modelData.id) {
-                                                        root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.modelData.name);
+                                                        root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.scrName);
                                                     } else {
-                                                        root.pickWs(mcWin.modelData.name, spCard.modelData.id);
+                                                        root.pickWs(mcWin.scrName, spCard.modelData.id);
                                                         root.selectedIdx = 0;
                                                     }
                                                 }
-                                                onDoubleClicked: root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.modelData.name)
+                                                onDoubleClicked: root.switchWorkspaceAndClose(spCard.modelData.id, mcWin.scrName)
                                             }
 
                                             // Close workspace button (hover, when >1 space exists)
@@ -1093,7 +1095,7 @@ Scope {
                                                     id: rmSpMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
                                                     onClicked: {
                                                         var gone = spCard.modelData.id, fb = root.removeWorkspace(gone, mcWin.spaces);
-                                                        if (fb > 0 && mcWin.viewWsId === gone) root.pickWs(mcWin.modelData.name, fb);
+                                                        if (fb > 0 && mcWin.viewWsId === gone) root.pickWs(mcWin.scrName, fb);
                                                     }
                                                 }
                                             }
@@ -1139,8 +1141,8 @@ Scope {
                                             hoverEnabled: true
                                             cursorShape: Qt.PointingHandCursor
                                             onClicked: {
-                                                var nid = root.createWorkspace(mcWin.spaces, mcWin.modelData.name);
-                                                root.pickWs(mcWin.modelData.name, nid);
+                                                var nid = root.createWorkspace(mcWin.spaces, mcWin.scrName);
+                                                root.pickWs(mcWin.scrName, nid);
                                                 root.showAllSpaces = false;
                                                 root.selectedIdx = 0;
                                             }
@@ -1447,10 +1449,10 @@ Scope {
                                                 mcWin.draggingCard = null;
                                                 mcWin.hoverDropWs = -1;
                                                 if (target === -2) {
-                                                    var newId = root.createWorkspace(mcWin.spaces, mcWin.modelData.name);
-                                                    root.moveWindowToWorkspace(addr, newId, mcWin.modelData.name);
+                                                    var newId = root.createWorkspace(mcWin.spaces, mcWin.scrName);
+                                                    root.moveWindowToWorkspace(addr, newId, mcWin.scrName);
                                                 } else if (target > 0) {
-                                                    root.moveWindowToWorkspace(addr, target, mcWin.modelData.name);
+                                                    root.moveWindowToWorkspace(addr, target, mcWin.scrName);
                                                 }
                                                 dragged = false;
                                                 return;

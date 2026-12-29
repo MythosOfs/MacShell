@@ -50,7 +50,7 @@ try {
     const desktop = (items) => {
         const c = vm.createContext({
             DesktopWidgets, items, dragDX: 5, dragDY: 5, dropPath: "", dragActive: true, opened: [], stackOpened: null, places: null, flown: [],
-            layoutMap: Object.fromEntries([...items].map((it, i) => [it.name, { x: 100 * i, y: 0 }])), modelData: { name: "DP-1" }, width: 2560, height: 1440,
+            layoutMap: Object.fromEntries([...items].map((it, i) => [it.name, { x: 100 * i, y: 0 }])), modelData: { name: "DP-1" }, scrName: "DP-1", width: 2560, height: 1440,
             Quickshell: { execDetached: exec }, rescan: { restart() {} }, trashHiddenClear: { restart() {} }, encodeURIComponent, String,
             trashHidden: {}, selection: {}, overTrash: false, appKey: "", dropped: null, updateTrashArmOff() {},
         });

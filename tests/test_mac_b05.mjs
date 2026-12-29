@@ -62,6 +62,7 @@ function widgets(screens) {
         DesktopWidgets,
         wmodel: listModel(),
         widgetScale: 1,
+        parkedPos: -100000,
         rev: 0,
         saves: 0,
         typeNames: {},
@@ -146,9 +147,9 @@ const byId = (ctx, id) => ctx.wmodel.rows.find((r) => r.wid === id);
     assert.doesNotMatch(widgetsQml, /\bhit[0-9]\b|function pr\(|playerRects/);
     assert.doesNotMatch(desktopQml, /\bpr[0-9]\b|playerRect|\.pr\(/);
     assert.match(widgetsQml, /regions: hitRegions\.instances/);
-    assert.match(widgetsQml, /id: hitRegions[\s\S]{0,200}root\.interactiveRects\(win\.modelData\.name\)/);
+    assert.match(widgetsQml, /id: hitRegions[\s\S]{0,200}root\.interactiveRects\(win\.scrName\)/);
     assert.match(desktopQml, /regions: widgetHoles\.instances/);
-    assert.match(desktopQml, /id: widgetHoles[\s\S]{0,300}interactiveRects\(w\.modelData\.name\)[\s\S]{0,300}intersection: Intersection\.Subtract/);
+    assert.match(desktopQml, /id: widgetHoles[\s\S]{0,300}interactiveRects\(w\.scrName\)[\s\S]{0,300}intersection: Intersection\.Subtract/);
 }
 
 // ── MAC-021: a settings.json that does not parse is kept (plus a .bak), never overwritten by the defaults ──

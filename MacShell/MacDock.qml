@@ -1454,7 +1454,11 @@ Scope {
             id: win
             required property var modelData
             screen: modelData
-            visible: root.effectiveMonitor === "" || modelData.name === root.effectiveMonitor
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
+            readonly property real scrW: modelData ? modelData.width : 0
+            readonly property real scrH: modelData ? modelData.height : 0
+            visible: root.effectiveMonitor === "" || scrName === root.effectiveMonitor
 
             anchors {
                 left: root.dockPosition === "bottom" || root.dockPosition === "left"
@@ -1488,8 +1492,8 @@ Scope {
             Timer { id: popupLeave; interval: 350; onTriggered: if (!win.popupOpen && !hh.hovered) win.popupRoom = false }
             readonly property int effDepth: (popupOpen || popupRoom) ? root.windowHeight : (tuckedSmall ? 4 : root.dockHeight)
             onEffDepthChanged: if (popupOpen) ui.grownMs = Date.now()
-            implicitWidth: root.isVertical ? effDepth : modelData.width
-            implicitHeight: root.isVertical ? Math.max(100, modelData.height - root.marginTopOf(win)) : effDepth
+            implicitWidth: root.isVertical ? effDepth : scrW
+            implicitHeight: root.isVertical ? Math.max(100, scrH - root.marginTopOf(win)) : effDepth
             color: "transparent"
 
             exclusionMode: ExclusionMode.Normal
@@ -1564,7 +1568,7 @@ Scope {
                 // null while this screen shows no Dock
                 function dockZone() {
                     if (!win.visible || !win.modelData) return null;     // the screen is gone (hotplug): no zone
-                    var sw = win.modelData.width, sh = win.modelData.height, w = dock.width * dock.scale, h = dock.height * dock.scale;
+                    var sw = win.scrW, sh = win.scrH, w = dock.width * dock.scale, h = dock.height * dock.scale;
                     if (root.dockPosition === "left") return { x: 0, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
                     if (root.dockPosition === "right") return { x: sw - root.margin - w, y: root.marginTopOf(win) + (sh - root.marginTopOf(win) - h) / 2, w: root.margin + w, h: h };
                     return { x: (sw - w) / 2, y: sh - root.margin - h, w: w, h: root.margin + h };
@@ -1787,7 +1791,7 @@ Scope {
                 function closeMenu() { menuItem = null; }
                 readonly property bool menuOpen: menuItem !== null
                 readonly property bool wantsHide: root.hideMode === "always"
-                    || (root.hideMode === "smart" && root.busyMonitors[win.modelData.name] === true)
+                    || (root.hideMode === "smart" && root.busyMonitors[win.scrName] === true)
                 property bool dragging: false
                 property int dragIndex: -1
                 property int dragTarget: -1
@@ -1892,7 +1896,7 @@ Scope {
                     if (item.kind === "win") {
                         var h = hyprOf(item.tl), o = h ? h.lastIpcObject : null;
                         tearAddr = h ? ("0x" + h.address.replace(/^0x/, "")) : "";
-                        var sw = win.modelData.width, sh = win.modelData.height;
+                        var sw = win.scrW, sh = win.scrH;
                         var w = (o && o.size) ? o.size[0] : (gsv.implicitWidth || 900);
                         var hh = (o && o.size) ? o.size[1] : (gsv.implicitHeight || 600);
                         // a fullscreen / huge window comes off as a comfortable floating size, like macOS restoring it
@@ -2036,7 +2040,7 @@ Scope {
                     onFinished: { ui.tearItem = null; ui.tearAddr = ""; }
                 }
 
-                readonly property bool stackOpen: root.stackFolder !== null && (root.stackScreen === "" || root.stackScreen === win.modelData.name)
+                readonly property bool stackOpen: root.stackFolder !== null && (root.stackScreen === "" || root.stackScreen === win.scrName)
                 readonly property bool tucked: wantsHide && !revealed && !menuOpen && !stackOpen && !dragging && !tearing
                 readonly property real refLeft: (width - root.totalW0) / 2
                 readonly property real refTop: (height - root.totalW0) / 2

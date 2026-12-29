@@ -243,6 +243,7 @@ Window {
     onFrameSwapped: frames++
     property bool barShown: true
     property var modelData: ({ name: "DP-1" })
+    property string scrName: "DP-1"
     Item { id: uiItem; property string pop: "" }
     Item { id: right; property var over: ({}) }
     QtObject {

@@ -2972,6 +2972,8 @@ def s15_empty_desktop_rightclick(ctx: Ctx, sc: Scenario):
         faults = [ln for ln in ctx.log_since(m0) if FAULT_RE.search(ln)]
         sc.info["hotplug_faults"] = faults[:5]
         sc.check("adding and removing monitors logs no runtime errors", not faults, faults[:3])
+        warns = classify_log_warnings(ctx.log_since(m0))["qml_warnings"]
+        sc.check("adding and removing monitors logs no QML warnings", not warns, f"{len(warns)}: {warns[:3]}")
         sc.check("shell alive after monitor hotplug", ctx.qs_alive())
     finally:
         if old_widgets is None:
@@ -4745,6 +4747,12 @@ def inner(work: Path) -> int:
         results["log"]["type_error_samples"] = type_errors[:20]
         if type_errors:
             results["errors"].append(f"TypeError in qs.log ({len(type_errors)}): {type_errors[0][:240]}")
+            rc = 1
+        # the whole log, shell stop included: a monitor hotplug (S15) used to leave hundreds of warnings and still pass
+        warns = classify_log_warnings(lines)["qml_warnings"]
+        results["log"]["qml_warning_samples"] = warns[:20]
+        if warns:
+            results["errors"].append(f"QML warnings in qs.log ({len(warns)}): {warns[0][:240]}")
             rc = 1
         results["stub_calls"] = (ctx.L / "stubs.log").read_text().splitlines()[-200:] if (ctx.L / "stubs.log").exists() else []
         results["zombies_end"] = ctx.zombies()

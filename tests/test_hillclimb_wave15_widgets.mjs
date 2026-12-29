@@ -65,6 +65,7 @@ function makeWidgetsScope(screens) {
         DesktopWidgets,
         wmodel: listModel(),
         widgetScale: 1,
+        parkedPos: -100000,
         tempUnit: "C",
         locMode: "auto",
         cityName: "",

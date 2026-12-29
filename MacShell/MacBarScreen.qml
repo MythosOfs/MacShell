@@ -203,8 +203,12 @@ Scope {
                 id: win
                 property var modelData: perScreen.modelData
                 screen: perScreen.modelData
+                // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+                readonly property string scrName: modelData ? modelData.name : ""
+                readonly property real scrW: modelData ? modelData.width : 0
+                readonly property real scrH: modelData ? modelData.height : 0
 
-                readonly property bool barAutoHidden: barRef.barEnabled && MenuBar.shouldAutoHideBar(barRef.barAutoHide, barRef.screenFullscreen[perScreen.modelData ? perScreen.modelData.name : ""] === true)
+                readonly property bool barAutoHidden: barRef.barEnabled && MenuBar.shouldAutoHideBar(barRef.barAutoHide, barRef.screenFullscreen[win.scrName] === true)
                 property bool barEdgeHover: false
                 readonly property bool barShown: barRef.barEnabled && (!barAutoHidden || barEdgeHover || ui.pop !== "" || ui.anyVisible)
                 Timer {
@@ -213,7 +217,7 @@ Scope {
                     onTriggered: if (!barRevealEdge.hovered && !barHover.hovered && ui.pop === "") win.barEdgeHover = false
                 }
 
-                readonly property int screenH: Math.max(barRef.barH, Math.round(win.modelData && win.modelData.height > 0 ? win.modelData.height : (barRef.barH + barRef.popRoom)))
+                readonly property int screenH: Math.max(barRef.barH, Math.round(scrH > 0 ? scrH : (barRef.barH + barRef.popRoom)))
 
                 anchors { left: true; right: true; top: true }
                 // While a menu/popover is open the layer spans the whole monitor so a click below the popup (down to the bottom
@@ -330,11 +334,11 @@ Scope {
                 // Exclusive for every popover locked typing out of all apps until Esc (Review 276-P1).
                 WlrLayershell.keyboardFocus: (((ui.pop === "wifi" || (ui.pop === "cc" && ui.ccPage === "wifi")) && ui.wifiPrompt !== "")
                                               || ui.pop === "help"
-                                              || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === (perScreen.modelData ? perScreen.modelData.name : "") && ui.pop === "notif")
+                                              || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === win.scrName && ui.pop === "notif")
                                               || (ui.kbGrab && ui.pop !== ""))
                                              ? WlrKeyboardFocus.Exclusive
                                              : ((ui.pop !== "" && ui.pop !== "spot")
-                                                || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === (perScreen.modelData ? perScreen.modelData.name : "") && ui.toastScreen && ui.toastsShown && !barRef.notifOpen))
+                                                || (barRef.notifReplyNid >= 0 && barRef.notifReplyScreen === win.scrName && ui.toastScreen && ui.toastsShown && !barRef.notifOpen))
                                                 ? WlrKeyboardFocus.OnDemand : WlrKeyboardFocus.None
 
                 mask: Region { item: maskItem; Region { item: toastMask } }
@@ -421,8 +425,8 @@ Scope {
                     // Hyprland.focusedMonitor is null for a moment on hotplug / startup: fall back to the primary screen
                     // instead of leaving every screen false (which would kill IPC toasts and popovers).
                     readonly property bool toastScreen: Quickshell.screens.length === 1
-                        || (Hyprland.focusedMonitor !== null ? Hyprland.focusedMonitor.name === (win.modelData ? win.modelData.name : "")
-                            : (Quickshell.screens.length > 0 && Quickshell.screens[0].name === (win.modelData ? win.modelData.name : "")))
+                        || (Hyprland.focusedMonitor !== null ? Hyprland.focusedMonitor.name === win.scrName
+                            : (Quickshell.screens.length > 0 && Quickshell.screens[0].name === win.scrName))
                     // the Control Center IPC: the focused screen opens it
                     Connections {
                         target: barRef
@@ -858,7 +862,7 @@ Scope {
                         target: barRef
                         function onSpotRequestChanged() {
                             var fm = Hyprland.focusedMonitor;
-                            if (!(!fm || fm.name === (win.modelData ? win.modelData.name : "") || Quickshell.screens.length === 1)) return;
+                            if (!(!fm || fm.name === win.scrName || Quickshell.screens.length === 1)) return;
                             var want = barRef.spotWant;
                             if (ui.pop === "spot") {
                                 if (want === "ask" || want === "voice") ui.spAsk(want);
@@ -882,7 +886,7 @@ Scope {
                         }
                         function onMenuFocusRequest() {
                             var fm = Hyprland.focusedMonitor;
-                            if (fm && fm.name !== (win.modelData ? win.modelData.name : "") && Quickshell.screens.length > 1) return;
+                            if (fm && fm.name !== win.scrName && Quickshell.screens.length > 1) return;
                             if (ui.isMenu) { ui.pop = ""; return; }
                             for (var i = 0; i < menuTitleRep.count; i++) {
                                 var t = barRef.repItem(menuTitleRep, i);
@@ -1034,7 +1038,7 @@ Scope {
                             it.region = Qt.binding(function () { return ui.glassRect; });
                             it.needed = Qt.binding(function () { return ui.anyVisible || barRef.barGlass || ui.pop !== ""; });
                             it.stripOnly = Qt.binding(function () { return barRef.barGlass && !ui.anyVisible && ui.pop === "" && !ui.barCaptureWarm; });
-                            it.hostShown = Qt.binding(function () { return !(barRef.screenFullscreen[win.modelData ? win.modelData.name : ""] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
+                            it.hostShown = Qt.binding(function () { return !(barRef.screenFullscreen[win.scrName] === true) || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown; });
                             it.captureDemand = Qt.binding(function () { return barRef.glassRealtime || ui.anyVisible || (ui.pop !== "" && ui.pop !== "spot") || ui.toastsShown || ui.barCaptureWarm; });
                         }
                     }
@@ -1056,7 +1060,7 @@ Scope {
                     SafeCapture {
                         id: screenSnap
                         x: 0; y: 0
-                        width: win.modelData ? win.modelData.width : 0; height: win.modelData ? win.modelData.height : 0
+                        width: win.scrW; height: win.scrH
                         opacity: 0                      // only ever captured by the glass, never drawn itself
                         want: screenStandsT.done && barRef.liquidActive && !barRef.backdropDraining && !barRef.captureQuiet && !barRef.captureHeld && !glassBackdrop.item ? win.modelData : null     // fallback only
                         wantLive: false

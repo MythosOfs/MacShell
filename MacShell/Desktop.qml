@@ -905,13 +905,15 @@ Scope {
             id: w
             property var modelData: winL.modelData
             screen: modelData
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
             property int widgetRevision: root.hub && root.hub.widgets ? root.hub.widgets.rev : 0
             property real widgetScale: root.hub && root.hub.widgets ? root.hub.widgets.widgetScale : 1
             property var layoutMap: {
                 var _revision = widgetRevision, _scale = widgetScale, _items = root.items.length, _places = root.places;
                 // a removed monitor tears the delegate down; the binding re-evaluates with modelData already null
                 if (!modelData) return ({});
-                return root.computeLayout(modelData.name, width, height);
+                return root.computeLayout(scrName, width, height);
             }
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
@@ -950,7 +952,7 @@ Scope {
                 model: {
                     var revision = w.widgetRevision, wd = root.hub ? root.hub.widgets : null;
                     if (!w.modelData) return [];     // a removed monitor is tearing this window down
-                    return wd ? wd.interactiveRects(w.modelData.name) : [];
+                    return wd ? wd.interactiveRects(w.scrName) : [];
                 }
                 Region {
                     required property var modelData
@@ -964,15 +966,15 @@ Scope {
             readonly property var ctxOverlay: ctxL.item
             readonly property bool ctxSheetOpen: !!ctxOverlay && ctxOverlay.sheetOpen
             readonly property bool sheetOpen: ctxSheetOpen || previewSheetL.open || picSheetL.open || glyphSheetL.open || emojiSheetL.open
-            readonly property bool stackOpen: root.activeStack !== null && !!modelData && root.activeStackScreen === modelData.name
+            readonly property bool stackOpen: root.activeStack !== null && !!modelData && root.activeStackScreen === scrName
             onSheetOpenChanged: root.anySheetOpen = sheetOpen
             onDragActiveChanged: root.dragActive = dragActive
             function closeSheets() { if (ctxOverlay) ctxOverlay.closeSheets(); previewSheetL.open = false; picSheetL.open = false; glyphSheetL.open = false; emojiSheetL.open = false; }
             // puts a sheet in the middle of the band between the top bar and the Dock, off the widgets
             function placeSheet(sh) {
                 var top = root.barBottom() + 8;
-                var bottom = root.freeBottom(modelData.name, width, height, (width - sh.width) / 2, (width + sh.width) / 2) - 8;
-                var p = root.placeNear(sh.width, sh.height, (width - sh.width) / 2, top + Math.max(0, (bottom - top - sh.height) / 2) - 16, modelData.name, width, height);
+                var bottom = root.freeBottom(scrName, width, height, (width - sh.width) / 2, (width + sh.width) / 2) - 8;
+                var p = root.placeNear(sh.width, sh.height, (width - sh.width) / 2, top + Math.max(0, (bottom - top - sh.height) / 2) - 16, scrName, width, height);
                 sh.x = p.x; sh.y = p.y;
             }
             // the centre of an icon, where a sheet grows out of
@@ -1019,32 +1021,32 @@ Scope {
             function setDockReveal(on) {
                 if (dockRevealed === on) return;
                 dockRevealed = on;
-                if (root.dock && root.dock.trashReveal) root.dock.trashReveal(modelData.name, on);
+                if (root.dock && root.dock.trashReveal) root.dock.trashReveal(scrName, on);
             }
             function updateTrashArmOff() {
                 setDockReveal(false);
-                if (trashArmed) { trashArmed = false; if (root.dock && root.dock.trashArm) root.dock.trashArm(modelData.name, false); }
-                if (dockAppArmedKey !== "") { dockAppArmedKey = ""; if (root.dock && root.dock.appDropArm) root.dock.appDropArm(modelData.name, ""); }
+                if (trashArmed) { trashArmed = false; if (root.dock && root.dock.trashArm) root.dock.trashArm(scrName, false); }
+                if (dockAppArmedKey !== "") { dockAppArmedKey = ""; if (root.dock && root.dock.appDropArm) root.dock.appDropArm(scrName, ""); }
             }
             function updateTrashArm(x, y) {
                 var pos = (root.dock && root.dock.dockPosition) ? root.dock.dockPosition : "bottom";
                 var nearEdge = (pos === "left" && x <= 28) || (pos === "right" && x >= width - 28) || (pos === "bottom" && y >= height - 28);
                 if (nearEdge) setDockReveal(true);
                 else if (!trashArmed && dockAppArmedKey === "") setDockReveal(false);
-                var on = !!(root.dock && root.dock.trashHit && root.dock.trashHit(modelData.name, x, y));
+                var on = !!(root.dock && root.dock.trashHit && root.dock.trashHit(scrName, x, y));
                 if (on !== trashArmed) {
                     trashArmed = on;
-                    if (root.dock && root.dock.trashArm) root.dock.trashArm(modelData.name, on);
+                    if (root.dock && root.dock.trashArm) root.dock.trashArm(scrName, on);
                 }
-                var appKey = (!on && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, x, y) : "";
+                var appKey = (!on && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(scrName, x, y) : "";
                 if (appKey !== dockAppArmedKey) {
                     dockAppArmedKey = appKey;
-                    if (root.dock && root.dock.appDropArm) root.dock.appDropArm(modelData.name, appKey);
+                    if (root.dock && root.dock.appDropArm) root.dock.appDropArm(scrName, appKey);
                 }
             }
             function flyToTrash(list, dx, dy, px, py) {
                 if (root.dock && root.dock.trashExpect) root.dock.trashExpect();     // this one already animates: the Dock must not hop a second time
-                var tc = root.dock && root.dock.trashCenter ? root.dock.trashCenter(modelData.name) : null;
+                var tc = root.dock && root.dock.trashCenter ? root.dock.trashCenter(scrName) : null;
                 var tx = tc ? tc.x : px, ty = tc ? tc.y : py;
                 for (var i = 0; i < list.length; i++) {
                     var p = layoutMap[list[i].name];
@@ -1056,14 +1058,14 @@ Scope {
                 pulseT.interval = 380 + Math.min(list.length - 1, 8) * 55;
                 pulseT.restart();
             }
-            Timer { id: pulseT; onTriggered: if (w.modelData && root.dock && root.dock.trashPulse) root.dock.trashPulse(w.modelData.name) }
+            Timer { id: pulseT; onTriggered: if (w.modelData && root.dock && root.dock.trashPulse) root.dock.trashPulse(w.scrName) }
             // drop the dragged icons: onto a folder / another icon, or snap each to the nearest free cell
             function finishDrag(px, py) {
                 var moved = root.selectedItems().filter(function (it) { return !!layoutMap[it.name]; });
                 var dx = dragDX, dy = dragDY;
                 // decided at the moment of release, before the Dock is allowed to slide away again
-                var overTrash = !!(root.dock && root.dock.trashHit && root.dock.trashHit(modelData.name, px, py));
-                var overAppKey = (!overTrash && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(modelData.name, px, py) : "";
+                var overTrash = !!(root.dock && root.dock.trashHit && root.dock.trashHit(scrName, px, py));
+                var overAppKey = (!overTrash && root.dock && root.dock.appDropHit) ? root.dock.appDropHit(scrName, px, py) : "";
                 updateTrashArmOff();
                 dragActive = false; dragDX = 0; dragDY = 0; dropPath = "";
                 if (moved.length === 0) return;
@@ -1091,11 +1093,11 @@ Scope {
                 var result = {}, any = false;
                 for (var j = 0; j < moved.length; j++) {
                     var n = moved[j].name, o = start[n];
-                    var f = root.nearestFreePlace(n, modelData.name, o.x + dx, o.y + dy, width, height, layout);
+                    var f = root.nearestFreePlace(n, scrName, o.x + dx, o.y + dy, width, height, layout);
                     if (f) { layout[n] = f; result[n] = { x: f.x, y: f.y }; any = true; }
                     else layout[n] = o;
                 }
-                if (any) root.setPlaces(modelData.name, result);
+                if (any) root.setPlaces(scrName, result);
             }
 
             Item {
@@ -1123,7 +1125,7 @@ Scope {
                         fillMode: Image.PreserveAspectCrop
                         sourceSize.width: Math.max(1, Math.round(width * 0.5 * Math.max(1, w.devicePixelRatio || 1)))
                         source: w.glassNeeded && w.modelData && root.dock && root.dock.wallpaperFor && root.dock.fileUrl
-                            ? FileUrl.fromPath(GlassWall.file(root.hub, root.dock.wallpaperFor(w.modelData.name), sourceSize.width)) : ""
+                            ? FileUrl.fromPath(GlassWall.file(root.hub, root.dock.wallpaperFor(w.scrName), sourceSize.width)) : ""
                     }
                 }
 
@@ -1144,7 +1146,7 @@ Scope {
 
                     onPressed: mouse => {
                         root.activeStack = null;
-                        ignoring = !!w.modelData && root.pointOverWidget(mouse.x, mouse.y, w.modelData.name);
+                        ignoring = !!w.modelData && root.pointOverWidget(mouse.x, mouse.y, w.scrName);
                         if (ignoring) {
                             // on a widget the desktop does nothing, except offering its settings
                             if (mouse.button === Qt.RightButton) dctx.show({ widget: true }, mouse.x, mouse.y);
@@ -1197,7 +1199,7 @@ Scope {
                         else if (!moved && collapseTo !== "") root.selectOnly(collapseTo);
                         else if (!moved && !pressedItem && mouse.button === Qt.LeftButton && !hadSelectionAtPress
                                  && !addMode && !w.sheetOpen && !dctx.open && root.hub && root.hub.wm && root.hub.wm.handleWallpaperClick && w.modelData)
-                            root.hub.wm.handleWallpaperClick(w.modelData.name);
+                            root.hub.wm.handleWallpaperClick(w.scrName);
                         w.marqueeActive = false;
                         pressedItem = null;
                     }
@@ -1205,7 +1207,7 @@ Scope {
                     onDoubleClicked: mouse => {
                         if (ignoring || mouse.button !== Qt.LeftButton || addMode) return;
                         var it = w.iconAt(mouse.x, mouse.y);
-                        if (it && it.isStack) { root.openStack(it, w.modelData.name); return; }
+                        if (it && it.isStack) { root.openStack(it, w.scrName); return; }
                         if (it) root.openItem(it);
                     }
                 }
@@ -1438,7 +1440,7 @@ Scope {
                         var a = dctx.app, it = dctx.item, sel = a.selectedItems();
                         if (k === "open" && it) {
                             for (var i = 0; i < sel.length; i++) {
-                                if (sel[i].isStack) a.openStack(sel[i], w.modelData.name);
+                                if (sel[i].isStack) a.openStack(sel[i], w.scrName);
                                 else a.openItem(sel[i]);
                             }
                         }

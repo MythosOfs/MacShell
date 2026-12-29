@@ -144,7 +144,7 @@ Item {
             Backdrop {
                 id: bdv
                 barRef: bar; uiRef: ui
-                winRef: ({ modelData: modelData.s, devicePixelRatio: 1 })
+                winRef: ({ modelData: modelData.s, scrName: modelData.s.name, scrW: modelData.s.width, scrH: modelData.s.height, devicePixelRatio: 1 })
                 primary: modelData.primary
             }
         }

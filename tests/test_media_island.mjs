@@ -86,11 +86,11 @@ for (const none of ["", "{}", "null", '{"data":[]}', "Call failed: No such inter
 const timers = (f) => [...read(f).matchAll(/Timer \{[\s\S]*?running:\s*([\s\S]*?)(?:;|\n\s*onTriggered)/g)].map((m) => new Function("c", `with (c) { return !!(${m[1]}); }`));
 const [eq, ...eqRest] = timers("MacShell/BarMediaIsland.qml"), [pos, ...posRest] = timers("MacShell/MediaIslandPopover.qml");
 assert.equal(eqRest.length + posRest.length, 0, "one timer each");
-const bar = (o) => ({ isl: { playing: true, shown: true }, win: { visible: true, barShown: true, modelData: { name: "DP-1" } }, barRef: { reduceMotion: false, gaming: false, screenFullscreen: {} }, ...o });
+const bar = (o) => ({ isl: { playing: true, shown: true }, win: { visible: true, barShown: true, scrName: "DP-1" }, barRef: { reduceMotion: false, gaming: false, screenFullscreen: {} }, ...o });
 assert.equal(eq(bar()), true);
 assert.equal(eq(bar({ isl: { playing: false, shown: true } })), false, "paused");
 assert.equal(eq(bar({ isl: { playing: true, shown: false } })), false, "hidden");
-assert.equal(eq(bar({ win: { visible: true, barShown: false, modelData: { name: "DP-1" } } })), false, "auto-hidden bar");
+assert.equal(eq(bar({ win: { visible: true, barShown: false, scrName: "DP-1" } })), false, "auto-hidden bar");
 for (const o of [{ reduceMotion: true }, { gaming: true }, { screenFullscreen: { "DP-1": true } }]) assert.equal(eq(bar({ barRef: { ...bar().barRef, ...o } })), false, JSON.stringify(o));
 assert.equal(pos({ med: { latchOn: true, playing: true, len: 243 } }), true);
 for (const o of [{ latchOn: false }, { playing: false }, { len: 0 }]) assert.equal(pos({ med: { latchOn: true, playing: true, len: 243, ...o } }), false, JSON.stringify(o));

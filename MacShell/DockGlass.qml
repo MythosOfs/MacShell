@@ -30,17 +30,17 @@ Item {
     // their size and only the shader's offset moves.
     readonly property real magExtra: root.iconSize * (root.effMag - 1) * (root.magRadius / (root.iconSize + root.spacing) + 1)
     readonly property real capInner: Math.min(Math.ceil(Math.max(root.isVertical ? dock.height : dock.width, root.totalW0 + 2 * root.hPad + magExtra) / 128) * 128,
-                                              (root.isVertical ? win.modelData.height : win.modelData.width) + 320 - 2 * (padPx + margin))
+                                              (root.isVertical ? win.scrH : win.scrW) + 320 - 2 * (padPx + margin))
     readonly property real capW: (root.isVertical ? dock.width : capInner) + 2 * (padPx + margin)
     readonly property real capH: (root.isVertical ? capInner : dock.height) + 2 * (padPx + margin)
     readonly property real capX: root.dockPosition === "left"
                                  ? (root.margin - padPx - margin)
                                  : (root.dockPosition === "right"
-                                    ? (win.modelData.width - root.margin - dock.width - padPx - margin)
+                                    ? (win.scrW - root.margin - dock.width - padPx - margin)
                                     : (ui.width - capW) / 2)
     readonly property real capY: root.isVertical
                                  ? (ui.height - capH) / 2
-                                 : (ui.height - root.margin - dock.height + (win.modelData.height - ui.height) - padPx - margin)
+                                 : (ui.height - root.margin - dock.height + (win.scrH - ui.height) - padPx - margin)
     // The FBO chain below re-renders only while something on or behind the Dock can change: hover / magnification,
     // a window reaching the glass, a playing live wallpaper, or the 1.5 s after any Dock / compositor event.
     // At static idle it holds its last frame; a scheduleUpdate() takes the final one when it goes idle.
@@ -133,8 +133,8 @@ Item {
         property vector2d srcSize: Qt.vector2d(dg.capW, dg.capH)
         // where this item's top-left sits inside the (fixed) capture; follows the Dock as it widens / tucks
         property vector2d srcOffset: Qt.vector2d(
-            LiquidGlass.srcOffsetX(dock.x + (root.dockPosition === "right" ? (win.modelData.width - ui.width) : 0), dg.capX, padPx),
-            LiquidGlass.srcOffsetY(dock.y + (root.isVertical ? 0 : (win.modelData.height - ui.height)), dg.capY, padPx))
+            LiquidGlass.srcOffsetX(dock.x + (root.dockPosition === "right" ? (win.scrW - ui.width) : 0), dg.capX, padPx),
+            LiquidGlass.srcOffsetY(dock.y + (root.isVertical ? 0 : (win.scrH - ui.height)), dg.capY, padPx))
         property real pad: padPx
         property real radius: root.cornerRadius
         property real bezel: Math.min(dock.height * 0.36, 26)

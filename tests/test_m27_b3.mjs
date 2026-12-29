@@ -38,7 +38,8 @@ assert.match(dimBlock, /Spring \{[\s\S]*animated: !root\.reduceMotion/);
 assert.match(dimBlock, /opacity: dimS\.value/);
 assert.doesNotMatch(dimBlock, /MultiEffect|ShaderEffect|Timer/);
 assert.match(qml, /readonly property real dimOpacity: 0\.45/);
-assert.match(qml, /Hyprland\.monitorFor\(screen\)[\s\S]{0,120}activeWorkspace[\s\S]{0,120}toplevels\.values/);
+assert.match(qml, /hyprMon: modelData \? Hyprland\.monitorFor\(modelData\) : null\s+readonly property var deskWindows: root\.windowsOn\(hyprMon\)/);
+assert.match(qml, /function windowsOn\(m\) \{[\s\S]{0,60}activeWorkspace[\s\S]{0,120}toplevels\.values/);
 
 // reduceTransparency: Liquid -> plain fallback; undefined (no such bar setting yet) keeps Liquid
 assert.equal(effectiveStyle("weather", "liquid", true), "normal");

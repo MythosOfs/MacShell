@@ -75,7 +75,7 @@ class DesktopRobustnessTest(unittest.TestCase):
 
     def test_monitor_removal_does_not_dereference_a_null_screen(self):
         src = read(SHELL / "Desktop.qml")
-        at = src.index("return root.computeLayout(modelData.name, width, height)")
+        at = src.index("return root.computeLayout(scrName, width, height)")
         near = src[max(0, at - 300):at]
         self.assertIn("if (!modelData) return ({})", near,
                       "the layout map binding has to survive a delegate teardown with modelData == null")

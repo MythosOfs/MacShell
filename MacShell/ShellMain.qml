@@ -637,8 +637,16 @@ ShellRoot {
             if (wait <= 0) geoFlush();
             else { geoReqT.interval = wait; geoReqT.restart(); }
         }
+        // Quickshell reads the monitors itself on every plug and unplug, but skips the read for a new monitor while another one is under
+        // way. That older answer may not list the monitor yet, so Quickshell throws it out again and the next unplug warns. Its own reads
+        // can still collide like that; ours stay out of the way until monSettleMs after the last event of a flapping monitor.
+        readonly property int monSettleMs: 700
+        property double monEventAt: 0
+        Timer { id: monSettleT; onTriggered: sharedHub.refreshGeo(true) }
         function geoFlush() {
-            var mon = geoReqMon;
+            var left = geoReqMon ? Math.min(monSettleMs, monEventAt + monSettleMs - Date.now()) : 0, mon = geoReqMon && left <= 0;
+            if (mon) monSettleT.stop();
+            else if (geoReqMon) { monSettleT.interval = left; monSettleT.restart(); }
             geoReqAt = Date.now(); geoReqMon = false;
             try { if (mon) Hyprland.refreshMonitors(); Hyprland.refreshToplevels(); } catch (err) { ipcBroken = true; ipcOk = false; }
         }
@@ -711,6 +719,7 @@ ShellRoot {
                     || en === "moveworkspace" || en === "moveworkspacev2" || en === "movewindow" || en === "movewindowv2" || en === "fullscreen"
                     || en === "changefloatingmode" || en === "openwindow" || en === "closewindow"
                     || en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") {
+                    if (en.indexOf("monitor") === 0) sharedHub.monEventAt = Date.now();
                     sharedHub.refreshGeo(true);
                     if (en.indexOf("workspace") >= 0 || en.indexOf("focusedmon") === 0 || en.indexOf("monitor") === 0) wpKick.restart();   // per-workspace / per-monitor wallpapers
                     if (en === "monitoradded" || en === "monitoraddedv2" || en === "monitorremoved" || en === "monitorremovedv2") sharedHub.kickGeo();

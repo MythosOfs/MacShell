@@ -133,7 +133,9 @@ Scope {
             id: ow
             required property var modelData
             screen: modelData
-            readonly property bool mine: fx.job !== null && fx.job.screen === modelData.name
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
+            readonly property bool mine: fx.job !== null && fx.job.screen === scrName
             visible: mine
             contentItem.opacity: fx.handover
             anchors { top: true; bottom: true; left: true; right: true }

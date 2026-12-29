@@ -163,7 +163,7 @@ function mkGeoHub(opts = {}) {
     };
     const s = {
         Hyprland, geoWanted: true, geoHot: false, geoWarm: false, geoLast: "", decorLast: "", decorWantsGeo: false,
-        geoSettleUntil: 0, settlePass: 0, geoReqAt: 0, geoReqMon: false, ipcOk: false, ipcBroken: false, ipcMiss: 0, monTick: 0,
+        geoSettleUntil: 0, settlePass: 0, geoReqAt: 0, geoReqMon: false, monSettleMs: 700, monEventAt: 0, ipcOk: false, ipcBroken: false, ipcMiss: 0, monTick: 0,
         monData: ["keep"], glassClients: ["keep"], tlSeed() {},
         requestGeo() { calls.requestGeo++; },
     };
@@ -174,6 +174,7 @@ function mkGeoHub(opts = {}) {
     s.geoCool = mkTimer(function () { s.geoHot = false; s.geoWarm = true; s.geoWarmT.restart(); }, 1500);
     s.geoWarmT = mkTimer(function () { s.geoWarm = false; }, 5000);
     s.geoReqT = mkTimer(function () { s.geoFlush(); });
+    s.monSettleT = mkTimer(function () { s.refreshGeo(true); }, 700);
     const settleBody = block(shell, shell.indexOf("onTriggered:", shell.indexOf("id: settleT")))
         .replace(/sharedHub\./g, "s.");
     s.settleT = mkTimer(function () { new Function("s", "self", `with (self) {${settleBody}}`)(s, this); });
@@ -211,6 +212,23 @@ test("PERF-008: refreshGeo burst throttles to one leading + one trailing refresh
     now += 100;
     s.refreshGeo(false);
     assert.equal(calls.refreshToplevels, 3, "an isolated request goes out at once");
+});
+
+test("monitor hotplug: our own monitor read waits until 700 ms after the last monitor event", () => {
+    timers.length = 0;
+    const { s, calls } = mkGeoHub({ start: false });
+    now += 1000;
+    // a flapping monitor, with the re-reads of kickGeo in between
+    for (let i = 0; i < 4; i++) {
+        s.monEventAt = now;
+        for (let k = 0; k < 4; k++) { s.refreshGeo(true); advance(120); }
+    }
+    assert.equal(calls.refreshMonitors, 0, "no read while monitors still come and go");
+    assert.ok(calls.refreshToplevels >= 8, "windows are read at once");
+    advance(250);
+    assert.equal(calls.refreshMonitors, 1, "one read once it has settled");
+    advance(2000);
+    assert.equal(calls.refreshMonitors, 1, "and no second one");
 });
 
 test("PERF-006: event-driven IPC rate (idle ~1 Hz, event settle <= 8, mouse drag >= 55 Hz)", () => {

@@ -264,6 +264,8 @@ Scope {
             id: w
             required property var modelData
             screen: modelData
+            // read once: a binding that runs again while an unplugged monitor's window is torn down must not touch the dead screen
+            readonly property string scrName: modelData ? modelData.name : ""
             anchors { top: true; bottom: true; left: true; right: true }
             exclusionMode: ExclusionMode.Ignore
             color: "transparent"
@@ -271,7 +273,7 @@ Scope {
             WlrLayershell.layer: WlrLayer.Top
             WlrLayershell.keyboardFocus: WlrKeyboardFocus.None
 
-            readonly property var addrs: root.barOrder[modelData.name] || []
+            readonly property var addrs: root.barOrder[scrName] || []
 
             // input mask: the union of the titlebars. 24 slots; windows past that still get a bar but cannot be clicked.
             readonly property var rects: {
@@ -437,7 +439,7 @@ Scope {
                             root.scheduleRecompute();
                             root.moveWin(dragAddrLocal, nx, ny);
                             if (root.hub && root.hub.wm && root.hub.wm.updateDragSnap)
-                                root.hub.wm.updateDragSnap(w.modelData.name, dragAddrLocal, deco.m.monX + p.x, deco.m.monY + p.y);
+                                root.hub.wm.updateDragSnap(w.scrName, dragAddrLocal, deco.m.monX + p.x, deco.m.monY + p.y);
                         }
                         onReleased: {
                             var wasMoving = moving;
@@ -506,7 +508,7 @@ Scope {
                                             onTriggered: {
                                                 if (!deco.m || light.index !== 2) return;
                                                 var pt = light.mapToItem(w.contentItem, 0, light.height);
-                                                root.openTileMenu(w.modelData.name, deco.m.addr, pt.x - 16, pt.y + 8);
+                                                root.openTileMenu(w.scrName, deco.m.addr, pt.x - 16, pt.y + 8);
                                             }
                                         }
                                         onEntered: {
@@ -556,7 +558,7 @@ Scope {
             // macOS Sequoia/Tahoe green traffic-light hover tile menu
             Rectangle {
                 id: tilePop
-                readonly property bool shown: root.tileMenuOpen && root.tileMenuScreen === w.modelData.name
+                readonly property bool shown: root.tileMenuOpen && root.tileMenuScreen === w.scrName
                 visible: shown
                 z: 200
                 x: Math.max(8, Math.min(w.width - width - 8, root.tileMenuX))
