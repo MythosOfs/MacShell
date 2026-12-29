@@ -65,17 +65,29 @@ def _headless_env(extra: dict[str, str] | None = None) -> dict[str, str]:
     return env
 
 
+def _run_fifo(script_args: list[str], fifo: pathlib.Path) -> tuple[subprocess.CompletedProcess, float]:
+    """Run the command on the FIFO; the seconds are what the FIFO costs on top of an empty regular file.
+
+    Starting Python and importing takes 0.05 s of CPU but 0.8 s and more on a loaded host, with or without a FIFO.
+    """
+    empty = fifo.with_name("empty.txt")
+    empty.touch()
+    took = []
+    for path in (empty, fifo):
+        t0 = time.monotonic()
+        # an open() that blocks on the FIFO never returns: the timeout only has to be longer than any start
+        proc = subprocess.run([sys.executable, "-I", *script_args, str(path)], capture_output=True, text=True,
+                              timeout=10 * TIME_FACTOR)
+        took.append(time.monotonic() - t0)
+    return proc, took[1] - took[0]
+
+
 class Bug109FifoPreviewTest(unittest.TestCase):
     def test_fifo_preview_returns_fast_with_rc_zero(self):
         with tempfile.TemporaryDirectory() as d:
             fifo = pathlib.Path(d) / "pipe.txt"
             os.mkfifo(fifo)
-            t0 = time.monotonic()
-            proc = subprocess.run(
-                [sys.executable, "-I", str(SEARCH_PY), "preview", str(fifo)],
-                capture_output=True, text=True, timeout=2 * TIME_FACTOR,
-            )
-            dt = time.monotonic() - t0
+            proc, dt = _run_fifo([str(SEARCH_PY), "preview"], fifo)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertLess(dt, 1.0 * TIME_FACTOR, f"FIFO preview took {dt:.2f}s")
             data = json.loads(proc.stdout)
@@ -87,12 +99,7 @@ class Bug109FifoPreviewTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             fifo = pathlib.Path(d) / "trap.pdf"
             os.mkfifo(fifo)
-            t0 = time.monotonic()
-            proc = subprocess.run(
-                [sys.executable, "-I", str(SEARCH_PY), "preview", str(fifo)],
-                capture_output=True, text=True, timeout=2 * TIME_FACTOR,
-            )
-            dt = time.monotonic() - t0
+            proc, dt = _run_fifo([str(SEARCH_PY), "preview"], fifo)
             self.assertEqual(proc.returncode, 0, proc.stderr)
             self.assertLess(dt, 1.0 * TIME_FACTOR, f"PDF FIFO preview took {dt:.2f}s")
             data = json.loads(proc.stdout)
@@ -183,12 +190,7 @@ class Bug134ImageDimsFifoTest(unittest.TestCase):
             sym = pathlib.Path(d) / "link.png"
             sym.symlink_to(fifo)
             for p in (fifo, sym):
-                t0 = time.monotonic()
-                proc = subprocess.run(
-                    [sys.executable, "-I", str(IMAGE_DIMS_PY), str(p)],
-                    capture_output=True, text=True, timeout=2 * TIME_FACTOR,
-                )
-                dt = time.monotonic() - t0
+                proc, dt = _run_fifo([str(IMAGE_DIMS_PY)], p)
                 self.assertEqual(proc.returncode, 0, f"{p.name}: {proc.stderr}")
                 self.assertEqual(proc.stdout, "", p.name)
                 self.assertLess(dt, 1.0 * TIME_FACTOR, f"{p.name} took {dt:.2f}s")

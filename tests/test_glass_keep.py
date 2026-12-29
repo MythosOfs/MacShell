@@ -41,9 +41,10 @@ Item {
     property bool ctx: false
     property bool pending: false
     property int contexts: 0
+    property int asked: 0                 // frames asked for so far
     property var frames: []               // [frame, ms] of every frame that landed
     signal stopped()
-    function captureFrame() { if (ctx && !pending) { pending = true; reqT.interval = frameDelay; reqT.restart(); } }
+    function captureFrame() { if (ctx && !pending) { pending = true; asked++; reqT.interval = frameDelay; reqT.restart(); } }
     function lose() { reqT.stop(); pending = false; ctx = false; hasContent = false; implicitWidth = 0; implicitHeight = 0; stopped(); }
     onCaptureSourceChanged: { reqT.stop(); pending = false; hasContent = false; implicitWidth = 0; implicitHeight = 0;
                               ctx = captureSource !== null; if (ctx) { contexts++; captureFrame(); } }
@@ -84,14 +85,14 @@ Window {
     function act(s) {
         var a = s[1], v = s[2];
         if (a === "want") g.want = v === "A" ? tlA : v === "B" ? tlB : null;
-        else if (a === "live") g.wantLive = v;
+        else if (a === "live") { log({ ev: "asked", tag: "live", n: view.asked }); g.wantLive = v; }
         else if (a === "glassOn") g.glassOn = v;
         else if (a === "visible") g.visible = v;
         else if (a === "snap") g.snap();
         else if (a === "delay") view.frameDelay = v;
         else if (a === "resize") { g.anchors.fill = undefined; g.width = v; g.height = 64; }
         else if (a === "pace") g.paceIdle = v;
-        else if (a === "retiling") g.retiling = v;
+        else if (a === "retiling") { log({ ev: "asked", tag: v ? "on" : "off", n: view.asked }); g.retiling = v; }
         else if (a === "fading") log({ ev: "fading", tag: v, on: g.fading });
         else if (a === "count") log({ ev: "count", tag: v, grabs: grabs });
         else if (a === "probe") {
@@ -101,7 +102,7 @@ Window {
             view.lose();
             g.grabToImage(function (r) { r.saveToFile(f); log({ ev: "probe", tag: v, file: f, last: last[0], lastAge: Date.now() - last[1] }); });
         }
-        else if (a === "end") { log({ ev: "frames", contexts: view.contexts, frames: view.frames.map(function (x) { return [x[0], x[1] - w.t0]; }) }); Qt.quit(); }
+        else if (a === "end") { log({ ev: "asked", tag: "end", n: view.asked }); log({ ev: "frames", contexts: view.contexts, frames: view.frames.map(function (x) { return [x[0], x[1] - w.t0]; }) }); Qt.quit(); }
     }
     Component.onCompleted: {
         for (var i = 0; i < g.children.length; i++) {
@@ -203,10 +204,12 @@ def run(steps):
     with tempfile.TemporaryDirectory() as d:
         out = run_qml(d, HARNESS % {"macshell": MACSHELL, "steps": json.dumps(steps), "out": d})
         evs = [json.loads(l.split("EV ", 1)[1]) for l in (out.stdout + out.stderr).splitlines() if "EV " in l]
-        res = {"count": {}, "probe": {}, "fading": {}, "contexts": None, "frames": None, "log": out.stderr[-3000:]}
+        res = {"count": {}, "asked": {}, "probe": {}, "fading": {}, "contexts": None, "frames": None, "log": out.stderr[-3000:]}
         for e in evs:
             if e["ev"] == "count":
                 res["count"][e["tag"]] = e["grabs"]
+            elif e["ev"] == "asked":
+                res["asked"][e["tag"]] = e["n"]
             elif e["ev"] == "probe":
                 e["kept"] = frame_of(Path(e["file"]))
                 res["probe"][e["tag"]] = e
@@ -280,9 +283,11 @@ class GlassKeep(unittest.TestCase):
     def test_no_frame_is_asked_for_while_windows_are_retiled(self):
         # Hyprland fails a frame whose window changes its size meanwhile, and with it the whole capture
         r = get_run(RETILE_STREAM_STEPS)
-        t = [ms for _, ms in r["frames"]]
-        self.assertEqual([ms for ms in t if 850 < ms < 1000], [], r["log"])
-        self.assertTrue([ms for ms in t if 700 < ms < 800] and [ms for ms in t if ms > 1010], f"the stream runs before and after: {t}")
+        # Counted when the steps really run, not by the clock: on a busy host the step at 800 ms, and the frame that was already
+        # in flight then, come late.
+        n = r["asked"]
+        self.assertEqual(n["off"], n["on"], f"asked for a frame while re-tiling: {n}\n{r['log']}")
+        self.assertTrue(n["live"] < n["on"] and n["off"] < n["end"], f"the stream runs before and after: {n}")
         r = get_run(RETILE_SNAP_STEPS)
         self.assertEqual([ms >= 700 for _, ms in r["frames"] if ms > 500], [True], f"a single shot waits, but is not lost: {r['frames']}")
 
