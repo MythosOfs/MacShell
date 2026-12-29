@@ -512,8 +512,9 @@ class ContentEvictionImmunityTests(unittest.TestCase):
             ) as proc:
                 try:
                     self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
-                    # Unfiltered search reproduces eviction (8 higher-scored non-content hits)
-                    proc.stdin.write(json.dumps({"id": 1, "op": "search", "query": "docker"}) + "\n")
+                    # Unfiltered search reproduces eviction (8 higher-scored non-content hits). Its budget is not the subject:
+                    # a provider that misses the default 0.15 s on a busy host would leave fewer hits.
+                    proc.stdin.write(json.dumps({"id": 1, "op": "search", "query": "docker", "budget": 1.0}) + "\n")
                     proc.stdin.flush()
                     all_resp = json.loads(proc.stdout.readline())
                     self.assertTrue(all_resp["ok"])
