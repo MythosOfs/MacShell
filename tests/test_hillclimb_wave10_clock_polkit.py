@@ -176,7 +176,9 @@ class RingLoopSandboxTest(unittest.TestCase):
 # the input-hash cache). A new root entry fails the coverage assertion below until it is added here.
 SCAN_TOP_LEVEL = (
     ".gitignore",
+    ".path-lint.json",
     "AGENTS.md",
+    "ARCHITECTURE.md",
     "BELEGE.md",
     "DESIGN_PRINCIPLES.md",
     "LICENSE",
