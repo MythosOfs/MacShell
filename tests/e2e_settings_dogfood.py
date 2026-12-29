@@ -207,7 +207,8 @@ def g7_shell_ai_off_target(ctx, sc):
     ctx.inp.key("Return")
     opened, _ = ctx.wait(lambda: e2e.settings_surface(ctx), 5.0, 0.05)
     gone, _ = ctx.wait(lambda: ctx.layer("macspot") is None, 3.0, 0.05)
-    same, _ = ctx.wait(lambda: ctx.diff(menubar, ctx.grab(page)) < 500, 4.0, 0.1)
+    # the pointer and the antialiasing of single text lines differ (up to 3000), another page differs by 90000
+    same, _ = ctx.wait(lambda: ctx.diff(menubar, ctx.grab(page)) < 5000, 4.0, 0.1)
     sc.shot("g7-after-return", (x, y, w, h))
     sc.check("Return opens Settings", bool(opened))
     sc.check("Spotlight does not stay in front of it", bool(gone))

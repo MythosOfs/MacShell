@@ -110,7 +110,7 @@ PAUSED_DIRS=()
 PAUSE_GUARDS=()
 # Wakes the shells when this script can no longer do it: it is gone, or neither it nor a child of it has used the CPU, read or
 # written anything for <idle> seconds. A slow copy goes on for as long as it moves; 10 minutes are the end in any case.
-# shellcheck disable=SC2016
+# shellcheck disable=SC2016 # the guard expands its own variables
 PAUSE_GUARD='
 owner=$1 idle=$2 quiet=0 last=; shift 2
 activity() { cat "/proc/$1/stat" "/proc/$1/io"; local c; for c in $(pgrep -P "$1"); do [ "$c" = $$ ] || activity "$c"; done; }
