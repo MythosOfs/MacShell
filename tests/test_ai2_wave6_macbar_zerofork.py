@@ -19,7 +19,7 @@ import threading
 import time
 import unittest
 
-from strict_timing import STRICT_TIMING
+from strict_timing import STRICT_TIMING, TIME_FACTOR
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 SEARCH_PY = ROOT / "MacShell" / "assets" / "spotlight-search.py"
@@ -131,7 +131,7 @@ class SpotlightSearchClientTests(unittest.TestCase):
                 t0 = time.perf_counter()
                 subprocess.run(
                     [sys.executable, "-S", "-I", "-B", str(SEARCH_PY), "preview", str(target)],
-                    capture_output=True, text=True, check=True, env=env, timeout=10,
+                    capture_output=True, text=True, check=True, env=env, timeout=10 * TIME_FACTOR,
                 )
                 cli_prev_ms.append((time.perf_counter() - t0) * 1000.0)
 
@@ -286,7 +286,7 @@ class QmlLintZeroNewWarningsTest(unittest.TestCase):
                 "--incompatible-type", "warning",
                 "--", str(MACBAR_QML), str(TXPOP_QML),
             ],
-            capture_output=True, text=True, env=_clean_env(), timeout=60,
+            capture_output=True, text=True, env=_clean_env(), timeout=60 * TIME_FACTOR,
         )
         out = r.stdout + r.stderr
         self.assertEqual(r.returncode, 0, out)
@@ -313,7 +313,7 @@ class QmlLintSiblingCacheTest(unittest.TestCase):
         env = cls._cache_env(cls.cache, None)
         r = subprocess.run(
             ["bash", str(ROOT / "scripts" / "build-deptrace.sh")],
-            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=30,
+            cwd=str(ROOT), env=env, capture_output=True, text=True, timeout=30 * TIME_FACTOR,
         )
         if r.returncode != 0 or not r.stdout.strip() or not os.path.isfile(r.stdout.strip()):
             cls._td.cleanup()
@@ -350,7 +350,7 @@ class QmlLintSiblingCacheTest(unittest.TestCase):
                 "--hit-marker", str(hit),
                 "--", "discover", "-s", "tests", "-p", "test_qml_consumer.py", "-v",
             ],
-            cwd=str(repo), env=env, capture_output=True, text=True, timeout=60,
+            cwd=str(repo), env=env, capture_output=True, text=True, timeout=60 * TIME_FACTOR,
         )
         return r, hit.exists()
 
