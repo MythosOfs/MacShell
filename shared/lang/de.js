@@ -1792,5 +1792,10 @@ var strings = {
     "Your settings (~/.config/macbar, macdock, macshell, macwidgets) are kept, so installing again brings everything back.": "Deine Einstellungen (~/.config/macbar, macdock, macshell, macwidgets) bleiben erhalten, sodass eine erneute Installation alles zurückbringt.",
     "Install wayvnc for screen sharing": "Installiere wayvnc für die Bildschirmfreigabe",
     "Screen sharing needs authentication: set enable_auth=true, username and password in ~/.config/wayvnc/config": "Bildschirmfreigabe braucht eine Anmeldung: Setze enable_auth=true sowie Benutzername und Passwort in ~/.config/wayvnc/config",
-    "No terminal emulator found: run the command yourself": "Kein Terminal-Emulator gefunden: Führe den Befehl selbst aus"
+    "No terminal emulator found: run the command yourself": "Kein Terminal-Emulator gefunden: Führe den Befehl selbst aus",
+    "Screenshot copied": "Bildschirmfoto kopiert",
+    "Copied to the clipboard": "In die Zwischenablage kopiert",
+    "Screenshot saved": "Bildschirmfoto gespeichert",
+    " (only temporary, no folder is writable)": " (nur vorübergehend, kein Ordner beschreibbar)",
+    " (could not copy it to the clipboard)": " (konnte nicht in die Zwischenablage kopiert werden)"
 };

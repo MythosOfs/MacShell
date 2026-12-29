@@ -122,7 +122,8 @@ for (const [k, v] of Object.entries(de)) {
 
 // ── literal notify-send texts ──
 // User-visible notify-send titles/messages must come from I18n.tr or shell argv vars, not literal strings.
-// Only pre-existing lines in files frozen for active Chief branches are allowlisted, and the allowlist is exact.
+// Only pre-existing lines in files touched by active Chief branches (EcosystemApps, MacDock, MacBar) are allowlisted;
+// the allowlist is exact, and all other notify-send calls (including MacBarScreenshotBackend.qml) must be translated.
 const notifyBaseline = {
     "MacShell/EcosystemApps.qml": [
         "\"notify-send 'AirDrop / Continuity' \\\"$2\\\"\", \"sh\", p, I18n.tr(\"Install LocalSend or pair a device in KDE Connect\")]);",
@@ -131,18 +132,12 @@ const notifyBaseline = {
         "Quickshell.execDetached([\"notify-send\", \"-a\", \"macbar\", \"Time Machine\", I18n.tr(\"Restored to \") + shown]);"
     ],
     "MacShell/MacDock.qml": [
-        "\"notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true\","
+        "\"notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true\",",
     ],
     "MacShell/MacBar.qml": [
         "Quickshell.execDetached([\"sh\", \"-c\", \"run=\\\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\\\"; rm -f \\\"$run/macbar-recorder.pid\\\"; if [ -s \\\"$1\\\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \\\"$run/macbar-recorder.log\\\" 2>/dev/null); notify-send -a macbar 'Screen Recording Saved' \\\"$1${w:+ ($w)}\\\"; \"",
         "+ \"elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar 'Screen Recording Failed' 'wf-recorder is not installed'; \"",
         "+ \"else notify-send -a macbar 'Screen Recording Failed' \\\"$(grep -v '^\\\\s*$' \\\"$run/macbar-recorder.log\\\" 2>/dev/null | tail -n 2)\\\"; fi\", \"sh\", finishedFile]);"
-    ],
-    "MacShell/MacBarScreenshotBackend.qml": [
-        "\"  [ \\\"$nt\\\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'\",",
-        "\"  if [ \\\"$f\\\" = \\\"$tmp\\\" ]; then notify-send -a macbar 'Screenshot failed' \\\"$f (only temporary, no folder is writable)\\\"\",",
-        "\"  elif [ \\\"$cl\\\" = 1 ] && [ \\\"$copied\\\" = 0 ]; then notify-send -a macbar 'Screenshot saved' \\\"$f (could not copy it to the clipboard)\\\"\",",
-        "\"  elif [ \\\"$nt\\\" = 1 ]; then notify-send -a macbar 'Screenshot saved' \\\"$f\\\"; fi\","
     ]
 };
 const notifyProperNouns = new Set(["AirDrop"]);
@@ -171,67 +166,222 @@ function notifyArrayAt(src, start) {
     }
     throw new Error("unclosed notify-send array");
 }
-const notifyMatched = new Map(Object.keys(notifyBaseline).map((f) => [f, new Set()]));
-const notifyFiles = readdirSync(new URL("MacShell", repo)).filter((f) => f.endsWith(".qml")).map((f) => `MacShell/${f}`)
-    .concat("MacInstaller/shell.qml");
-for (const file of notifyFiles) {
-    const src = read(file), lines = src.split("\n");
-    const isBaseline = (line) => {
-        const t = line.trim();
-        if (!(notifyBaseline[file] || []).includes(t)) return false;
-        const seen = notifyMatched.get(file);
-        assert.ok(!seen.has(t), `${file}: duplicate allowlisted notify-send line: ${t}`);
-        seen.add(t);
-        return true;
-    };
-    const covered = new Set();
-    for (let at = src.indexOf('["notify-send"'); at >= 0; at = src.indexOf('["notify-send"', at + 1)) {
-        const arr = notifyArrayAt(src, at);
-        const startLine = src.slice(0, at).split("\n").length;
-        const endLine = startLine + arr.split("\n").length - 1;
-        for (let n = startLine; n <= endLine; n++) covered.add(n);
-        if (isBaseline(lines[startLine - 1])) continue;
-        const args = notifySplitArgs(arr.slice('["notify-send"'.length, -1));
-        let flagValue = false;
-        for (const raw of args) {
-            const arg = raw.trim();
-            if (!arg) continue;
-            if (flagValue) {
-                flagValue = false;
-                if (/^I18n\.tr\(/.test(arg) || /^"(?:macbar|macshell|MacShell|critical|low|normal|edit-copy)"$/i.test(arg)) continue;
-                assert.fail(`${file}:${startLine}: untranslated notify-send flag value: ${arg}`);
-            }
-            if (/^"-[A-Za-z]"$/.test(arg)) { flagValue = true; continue; }
-            if (/^I18n\.tr\(/.test(arg) || /^t\(/.test(arg)) continue;
-            if (arg.startsWith('"')) {
-                let lit = arg;
-                try { lit = literal(arg); } catch (e) { }
-                if (notifyProperNouns.has(lit)) continue;
-                assert.fail(`${file}:${startLine}: untranslated notify-send literal: ${arg}`);
-            }
+function notifyMaskCalls(text) {
+    let out = "", i = 0;
+    while (i < text.length) {
+        let marker = "";
+        if (text.startsWith("I18n.tr(", i)) marker = "I18n.tr(";
+        else if (text[i] === "t" && text[i + 1] === "(" && !/[A-Za-z0-9_$]/.test(text[i - 1] || "")) marker = "t(";
+        if (!marker) { out += text[i++]; continue; }
+        const open = i + marker.length - 1;
+        let depth = 0, quote = "", j = open;
+        for (; j < text.length; j++) {
+            const c = text[j];
+            if (quote) { if (c === "\\") j++; else if (c === quote) quote = ""; continue; }
+            if (c === '"' || c === "'" || c === "`") { quote = c; continue; }
+            if (c === "(") depth++;
+            else if (c === ")" && --depth === 0) { j++; break; }
         }
+        out += "@@@";
+        i = j;
     }
-    for (let n = 0; n < lines.length; n++) {
-        const line = lines[n];
-        if (covered.has(n + 1) || line.trim().startsWith("//") || !/\bnotify-send\b/.test(line)) continue;
-        if (line.includes("systemNotifApps")) continue;
-        if (isBaseline(line)) continue;
-        if (line.includes("I18n.tr(") || /\bt\(/.test(line)) continue;
-        const at = line.indexOf("notify-send");
-        let tail = line.slice(at + "notify-send".length);
-        tail = tail.replace(/-(?:a|u|i|t|c|p)\s+(?:"[^"]*"|'[^']*'|\S+)/g, " ");
-        tail = tail.replace(/"(?:\$[0-9@*#?]|\$\{[^}]*\}|\$\([^)]*\)|\$[A-Za-z_][A-Za-z0-9_]*)"/g, " ");
-        tail = tail.replace(/\$(?:\{[^}]*\}|\([^)]*\)|[A-Za-z_][A-Za-z0-9_]*)/g, " ");
-        for (const m of tail.matchAll(/'([^']*)'|"([^"]*)"/g)) {
-            const lit = m[1] !== undefined ? m[1] : m[2];
-            if (!/[A-Za-zÄÖÜäöüß]/.test(lit) || notifyProperNouns.has(lit)) continue;
-            assert.fail(`${file}:${n + 1}: untranslated notify-send literal: ${JSON.stringify(lit)}`);
-        }
-    }
+    return out;
 }
-for (const [file, expected] of Object.entries(notifyBaseline)) {
-    const seen = notifyMatched.get(file);
-    assert.deepEqual([...seen].sort(), [...new Set(expected)].sort(), `${file}: notify-send allowlist is stale`);
+function notifyJsStrings(text) {
+    const out = [];
+    for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (c === "/" && text[i + 1] === "/") { while (i < text.length && text[i] !== "\n") i++; continue; }
+        if (c !== '"' && c !== "'" && c !== "`") continue;
+        const start = i, quote = c;
+        i++;
+        for (; i < text.length; i++) {
+            if (text[i] === "\\") { i++; continue; }
+            if (text[i] === quote) break;
+        }
+        const raw = text.slice(start, i + 1);
+        let value = raw;
+        try { value = new Function(`return ${raw};`)(); } catch (e) { value = raw.slice(1, -1); }
+        out.push({ start, end: i + 1, raw, value: String(value) });
+    }
+    return out;
+}
+function notifyLiteralHasText(s) {
+    return /[A-Za-zÄÖÜäöüß]/.test(s) && !notifyProperNouns.has(s);
+}
+function notifyCheckExpression(expr, where) {
+    let text = notifyMaskCalls(expr);
+    text = text.replace(/(===?|!==?)\s*(?:"(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)/g, "$1 @@@");
+    text = text.replace(/["'](?:\$(?:\{[^}]*\}|\([^)]*\)|[0-9]+|[@*#?]|[A-Za-z_][A-Za-z0-9_]*))["']/g, "@@@");
+    text = text.replace(/\$(?:\{[^}]*\}|\([^)]*\)|[0-9]+|[@*#?]|[A-Za-z_][A-Za-z0-9_]*)/g, "@@@");
+    for (const tok of notifyJsStrings(text)) {
+        if (!notifyLiteralHasText(tok.value)) continue;
+        return `${where}: untranslated notify-send literal: ${tok.raw}`;
+    }
+    return null;
+}
+function notifyShellTokens(tail) {
+    const tokens = [];
+    let i = 0;
+    while (i < tail.length) {
+        while (i < tail.length && /\s/.test(tail[i])) i++;
+        if (i >= tail.length) break;
+        const c = tail[i];
+        if (c === ";" || c === "|" || c === "&" || c === ")" || c === "\n") break;
+        if (c === "(") { i++; continue; }
+        let raw = "", value = "", quote = "";
+        while (i < tail.length) {
+            const ch = tail[i];
+            if (quote) {
+                if (ch === "\\" && quote === '"' && i + 1 < tail.length) { raw += ch + tail[i + 1]; value += tail[i + 1]; i += 2; continue; }
+                if (ch === quote) { quote = ""; raw += ch; i++; continue; }
+                raw += ch; value += ch; i++; continue;
+            }
+            if (ch === "'" || ch === '"') { quote = ch; raw += ch; i++; continue; }
+            if (ch === "\\" && i + 1 < tail.length) { raw += ch + tail[i + 1]; value += tail[i + 1]; i += 2; continue; }
+            if (/\s/.test(ch)) break;
+            if (ch === ";" || ch === "|" || ch === "&" || ch === ")" || ch === "(") break;
+            raw += ch; value += ch; i++;
+        }
+        if (raw) tokens.push({ raw, value });
+        if (i < tail.length && (tail[i] === ";" || tail[i] === "|" || tail[i] === "&" || tail[i] === ")")) break;
+        if (i < tail.length && tail[i] === "(") i++;
+    }
+    return tokens;
+}
+function notifyShellSafe(value) {
+    if (!notifyLiteralHasText(value)) return true;
+    const rest = value.replace(/@@@/g, "").replace(/\$(?:\{[^}]*\}|\([^)]*\)|[0-9]+|[@*#?]|[A-Za-z_][A-Za-z0-9_]*)/g, "");
+    return !notifyLiteralHasText(rest);
+}
+function notifyCheckShellCall(shellText, where) {
+    let idx = 0;
+    while ((idx = shellText.indexOf("notify-send", idx)) >= 0) {
+        const tail = shellText.slice(idx + "notify-send".length);
+        const tokens = notifyShellTokens(tail);
+        let skipNext = false;
+        for (const tok of tokens) {
+            if (skipNext) { skipNext = false; continue; }
+            if (/^\d*[<>]/.test(tok.raw)) continue;
+            if (/^-[A-Za-z]$/.test(tok.value) || /^--[A-Za-z]/.test(tok.value)) {
+                if (/^(?:-a|-i|-u|-t|-c|-h|--app-name|--icon|--urgency|--expire-time|--category|--hint)$/.test(tok.value)) skipNext = true;
+                continue;
+            }
+            if (!notifyShellSafe(tok.value)) return `${where}: untranslated notify-send literal: ${tok.raw}`;
+        }
+        idx += "notify-send".length;
+    }
+    return null;
+}
+function notifyFindings(src, file) {
+    const findings = [], lines = src.split("\n"), arrayRanges = [];
+    for (const m of src.matchAll(/\[\s*(['"`])notify-send\1/g)) {
+        const start = m.index, arr = notifyArrayAt(src, start), end = start + arr.length;
+        arrayRanges.push([start, end]);
+        const line = src.slice(0, start).split("\n").length;
+        const arrEndLine = line + arr.split("\n").length - 1;
+        const args = notifySplitArgs(arr.slice(1, -1));
+        let flagValue = false;
+        for (let k = 1; k < args.length; k++) {
+            const raw = args[k].trim();
+            if (!raw) continue;
+            if (flagValue) { flagValue = false; continue; }
+            let litVal = null;
+            if (/^("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|`(?:[^`\\]|\\.)*`)$/.test(raw)) {
+                try { litVal = String(new Function(`return ${raw};`)()); } catch (e) { }
+            }
+            const flag = litVal !== null ? litVal : raw;
+            if (/^-[A-Za-z]$/.test(flag)) {
+                if (/^(?:-a|-i|-u|-t|-c|-h)$/.test(flag)) flagValue = true;
+                continue;
+            }
+            const err = notifyCheckExpression(raw, `${file}:${line}`);
+            if (err) findings.push({ line, lines: Array.from({ length: arrEndLine - line + 1 }, (_, i) => line + i), msg: err });
+        }
+    }
+    const inArray = (at) => arrayRanges.some(([a, b]) => at >= a && at < b);
+    for (const m of src.matchAll(/\bnotify-send\b/g)) {
+        if (inArray(m.index)) continue;
+        const line = src.slice(0, m.index).split("\n").length;
+        const lineText = lines[line - 1];
+        if (lineText.trim().startsWith("//") || lineText.includes("systemNotifApps")) continue;
+        let endLine = line;
+        while (endLine < lines.length) {
+            const last = lines[endLine - 1].trimEnd(), next = lines[endLine].trimStart();
+            if (last.endsWith("+") || next.startsWith("+")) endLine++;
+            else break;
+        }
+        const windowRaw = lines.slice(line - 1, endLine).join("\n");
+        const masked = notifyMaskCalls(windowRaw);
+        const toks = notifyJsStrings(masked);
+        const tok = toks.find((t) => t.value.includes("notify-send"));
+        const involved = Array.from({ length: endLine - line + 1 }, (_, i) => line + i);
+        if (!tok) {
+            const err = notifyCheckShellCall(masked.slice(masked.indexOf("notify-send")), `${file}:${line}`);
+            if (err) findings.push({ line, lines: involved, msg: err });
+            continue;
+        }
+        let shellText = tok.value, cur = tok;
+        for (let ti = toks.indexOf(tok) + 1; ti < toks.length; ti++) {
+            if (shellText.slice(shellText.indexOf("notify-send")).includes(";")) break;
+            const next = toks[ti], gap = masked.slice(cur.end, next.start);
+            if (!/^[\s+@]*$/.test(gap)) break;
+            if (gap.includes("@@@")) shellText += "@@@";
+            shellText += next.value;
+            cur = next;
+        }
+        const err = notifyCheckShellCall(shellText, `${file}:${line}`);
+        if (err) findings.push({ line, lines: involved, msg: err });
+    }
+    return findings;
+}
+const notifyDirs = ["MacShell", "MacLock", "MacGreeter", "shared"];
+const notifyFiles = [];
+for (const dir of notifyDirs) {
+    const walk = (rel) => {
+        for (const entry of readdirSync(new URL(rel, repo), { withFileTypes: true })) {
+            const p = `${rel}/${entry.name}`;
+            if (entry.isDirectory()) { if (!p.includes("/lang/")) walk(p); }
+            else if (entry.name.endsWith(".qml")) notifyFiles.push(p);
+        }
+    };
+    walk(dir);
+}
+notifyFiles.push("MacInstaller/shell.qml");
+for (const file of notifyFiles) {
+    const lines = read(file).split("\n");
+    const expected = notifyBaseline[file] || [];
+    const baseNums = new Set();
+    for (const t of expected) {
+        const nums = lines.map((l, i) => l.trim() === t ? i + 1 : 0).filter(Boolean);
+        assert.equal(nums.length, 1, `${file}: allowlisted notify-send line must appear exactly once: ${t}`);
+        baseNums.add(nums[0]);
+    }
+    const hitBase = new Set();
+    for (const f of notifyFindings(read(file), file)) {
+        const involved = f.lines && f.lines.length ? f.lines : [f.line];
+        if (involved.every((ln) => baseNums.has(ln))) {
+            for (const ln of involved) hitBase.add(ln);
+            continue;
+        }
+        assert.fail(f.msg);
+    }
+    for (const ln of baseNums) assert.ok(hitBase.has(ln), `${file}:${ln}: stale notify-send allowlist line`);
+}
+
+// Deterministic self-tests for the notify-send guard: every bypass pattern must be reported.
+const notifyBypasses = {
+    mixed_tr_shell: `Quickshell.execDetached(["sh", "-c", "notify-send 'Literal Title' \\"$1\\"", "sh", I18n.tr("Translated body")]);`,
+    single_quoted_array: `Quickshell.execDetached(['notify-send', 'Literal Title', 'Literal Body']);`,
+    multiline_array: `Quickshell.execDetached([\n  "notify-send",\n  "Literal Title",\n  "Literal Body"\n]);`,
+    ternary_array: `Quickshell.execDetached(["notify-send", ok ? "Untranslated A" : "Untranslated B", I18n.tr("Body")]);`,
+    concat_after_tr: `Quickshell.execDetached(["notify-send", I18n.tr("Title") + " untranslated suffix", I18n.tr("Body")]);`,
+    template_array: `Quickshell.execDetached(["notify-send", \`Untranslated Title\`, I18n.tr("Body")]);`,
+    multiline_shell: `Quickshell.execDetached(["sh", "-c", "notify-send -a macbar "\n    + "'Title' 'Body'"]);`,
+    unquoted_shell: `Quickshell.execDetached(["sh", "-c", "notify-send Error Failed"]);`,
+};
+for (const [name, src] of Object.entries(notifyBypasses)) {
+    assert.ok(notifyFindings(src, `selftest/${name}.qml`).length > 0, `notify-send guard missed bypass: ${name}`);
 }
 
 // ── Spotlight ──

@@ -53,14 +53,14 @@ Scope {
         "copied=0",
         "if [ \"$cl\" = 1 ] && timeout 10 wl-copy --type image/png < \"$f\"; then copied=1; fi",
         "if [ \"$sv\" != 1 ] && [ \"$copied\" = 1 ]; then",
-        "  [ \"$nt\" = 1 ] && notify-send -a macbar 'Screenshot copied' 'Copied to the clipboard'",
+        "  [ \"$nt\" = 1 ] && notify-send -a macbar \"${13}\" \"${14}\"",
         "  rm -f -- \"$tmp\"",
         "else",
         "  # tmp is gone after a logout: use the default folder instead, and never call a file in tmp saved",
         "  if [ \"$f\" = \"$tmp\" ]; then nt=1; store \"$HOME/Pictures/Screenshots\"; fi",
-        "  if [ \"$f\" = \"$tmp\" ]; then notify-send -a macbar 'Screenshot failed' \"$f (only temporary, no folder is writable)\"",
-        "  elif [ \"$cl\" = 1 ] && [ \"$copied\" = 0 ]; then notify-send -a macbar 'Screenshot saved' \"$f (could not copy it to the clipboard)\"",
-        "  elif [ \"$nt\" = 1 ]; then notify-send -a macbar 'Screenshot saved' \"$f\"; fi",
+        "  if [ \"$f\" = \"$tmp\" ]; then notify-send -a macbar \"${16}\" \"$f${17}\"",
+        "  elif [ \"$cl\" = 1 ] && [ \"$copied\" = 0 ]; then notify-send -a macbar \"${15}\" \"$f${18}\"",
+        "  elif [ \"$nt\" = 1 ]; then notify-send -a macbar \"${15}\" \"$f\"; fi",
         "  printf 'SAVED:%s\\n' \"$f\"",
         "fi",
         "true"
@@ -75,7 +75,9 @@ Scope {
         var wc = meta && meta.arg3 !== undefined ? String(meta.arg3) : "";
         barCtx.shotQueue = barCtx.shotQueue.concat([["sh", "-c", shotFinishScript, "sh", barCtx.screenshotDir, save ? "1" : "0", barCtx.screenshotClipboard ? "1" : "0",
                         barCtx.screenshotNotify ? "1" : "0", tmp, geom, barCtx.screenshotDesktop ? "1" : "0",
-                        barCtx.screenshotSearch.script, wm, wa, wb, wc]]);
+                        barCtx.screenshotSearch.script, wm, wa, wb, wc,
+                        I18n.tr("Screenshot copied"), I18n.tr("Copied to the clipboard"), I18n.tr("Screenshot saved"), I18n.tr("Screenshot failed"),
+                        I18n.tr(" (only temporary, no folder is writable)"), I18n.tr(" (could not copy it to the clipboard)")]]);
         barCtx.shotRunNext();
     }
     function shotFailed() { Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("Screenshot failed"), I18n.tr("The screen could not be captured")]); }
