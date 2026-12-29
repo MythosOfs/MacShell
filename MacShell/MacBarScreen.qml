@@ -353,11 +353,10 @@ Scope {
                     property var menuSubStack: []
                     property int menuKbIdx: -1          // highlighted row of the open menu (arrow keys and hover share it)
                     // an opened menu or popover takes the keyboard with a short Exclusive grab, then stays OnDemand (see keyboardFocus).
-                    // Without the grab Ctrl+F2 (no click) and the Control Center opened by click get no keys; a grab started at once
-                    // instead of after the opening click kept Esc away from the Control Center (nested focus check, Review 276-P1)
+                    // Without the grab Ctrl+F2 (no click) and the Control Center opened by click get no keys. It goes out with the first
+                    // commit of the opening: a later one leaves the first key to the app behind the popover (E2E S21)
                     property bool kbGrab: false
-                    Timer { id: kbGrabStartT; interval: 120; onTriggered: if (ui.pop !== "" && ui.pop !== "spot") { ui.kbGrab = true; kbGrabT.restart(); } }
-                    Timer { id: kbGrabT; interval: 150; onTriggered: ui.kbGrab = false }
+                    Timer { id: kbGrabT; interval: 270; onTriggered: ui.kbGrab = false }
                     onMenuModelChanged: menuKbIdx = -1
                     property string helpQuery: ""
                     // Built lazily while the Help menu is open and dropped as soon as it closes: changes of
@@ -826,7 +825,7 @@ Scope {
                         menuSubStack = [];
                         if (String(pop).indexOf("dbus:") === 0) { var dm = barRef.dbusMenus[parseInt(String(pop).substring(5), 10)]; if (dm) barRef.dbusAboutToShow(dm.id); }
                         if (pop !== "help") helpQuery = "";
-                        if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrabStartT.restart(); }
+                        if (pop !== "" && pop !== "spot" && pop !== "help") { forceActiveFocus(); kbGrab = true; kbGrabT.restart(); }
                         if (pop !== "cc") ccEdit = false;
                         if (pop !== "cc") ccPage = "";
                         ccKbId = "";

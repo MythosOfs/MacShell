@@ -35,6 +35,7 @@ import hashlib
 import http.server
 import io
 import json
+import math
 import os
 import random
 import re
@@ -903,6 +904,23 @@ class Ctx:
 
     def wait_change(self, region, base, timeout=3.0, min_px=1500):
         return self.wait(lambda: (lambda im: im is not None and self.diff(base, im) >= min_px)(self.grab(region)), timeout, 0)
+
+    def first_change(self, act, region, base, timeout=1.5, min_px=80):
+        """ms from the start of act() until the first finished picture of region that differs from base, None without one.
+        wait_change() compares between two pictures and so adds steps of its own; here the pictures follow each other directly and
+        are compared afterwards. One at a time: parallel grims slow each other down to 100 ms a picture. Still an upper bound:
+        a picture counts from when grim has delivered it (15 ms on a quiet host, 30 ms on a loaded one)."""
+        t0 = now()
+        act()
+        while now() - t0 < timeout:
+            shots = []
+            for _ in range(10):
+                img = self.grab(region)
+                shots.append((ms_since(t0), img))
+            for ms, img in shots:
+                if img is not None and self.diff(base, img) >= min_px:
+                    return ms
+        return None
 
     def wait_settle(self, region, timeout=4.0, interval=0.05):
         """ms until two consecutive grabs of region are identical (the UI stopped changing)."""
@@ -3624,7 +3642,7 @@ def s11_controlcenter_controls(ctx: Ctx, sc: Scenario):
 
 
 def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
-    """S12: Spotlight live char-by-char typing (< 150 ms with MACSHELL_STRICT_TIMING=1), Down preview change, Escape focus return, 0 PauseAnimation warns (§2.7)."""
+    """S12: Spotlight live char-by-char typing (< 50 ms with MACSHELL_STRICT_TIMING=1), Down preview change, Escape focus return, 0 PauseAnimation warns (§2.7)."""
     ctx.focus(WIN["A"][0])
     ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2.0, 0.01)
     ctx.move_neutral()
@@ -3642,9 +3660,8 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     char_lats = []
     for ch in "term":
         before = ctx.grab(SPOT_BOX)
-        ctx.inp.type(ch, 0)
-        changed, clat = ctx.wait_change(SPOT_BOX, before, 1.5, 80)
-        char_lats.append({"char": ch, "changed": bool(changed), "latency_ms": clat})
+        clat = ctx.first_change(lambda: ctx.inp.type(ch, 0), SPOT_BOX, before)
+        char_lats.append({"char": ch, "changed": clat is not None, "latency_ms": clat})
         time.sleep(0.04)
     sc.info["char_latencies"] = char_lats
     valid_lats = [c["latency_ms"] for c in char_lats if c["changed"] and c["latency_ms"] is not None]
@@ -3655,8 +3672,8 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     sc.check("character-by-character typing updates Spotlight pixels",
              len(valid_lats) == len("term"), f"median={med_lat}ms max={max_lat}ms details={char_lats}")
     if STRICT_TIMING:
-        sc.check("character-by-character typing updates Spotlight pixels within 150 ms",
-                 med_lat is not None and med_lat < 150.0, f"median={med_lat}ms max={max_lat}ms")
+        sc.check("character-by-character typing updates Spotlight pixels within 50 ms",
+                 med_lat is not None and med_lat < 50.0, f"median={med_lat}ms max={max_lat}ms")
     steady(ctx, SPOT_BOX)                # late results must not pass for the Down key below
     sc.shot("spotlight-live-term", SPOT_BOX)
 
@@ -4185,6 +4202,143 @@ def s20_spotlight_voice(ctx: Ctx, sc: Scenario):
         reload_shell_config(ctx)
 
 
+# Popups and panels of their own layer: (name, how to open it, layer namespace). The popovers of the bar
+# share the macbar layer and are found by clicking through its items.
+PANELS = [
+    ("spotlight", ("key", "super+space"), "macspot"),
+    ("missioncontrol", ("ipc", "missioncontrol", "open"), "macmc"),
+    ("wallpapers", ("ipc", "wallpapers", "open"), "macwall"),
+    ("writingtools", ("ipc", "writingtools", "open"), "macwriting"),
+    ("quicknote", ("ipc", "quicknote", "open"), "macquicknote"),
+    ("continuity", ("ipc", "continuity", "open"), "maccontinuity"),
+    ("timemachine", ("ipc", "timemachine", "open"), "mactimemachine"),
+    ("forcequit", ("ipc", "forcequit", "open"), "macforcequit"),
+    ("activity", ("ipc", "activity", "open"), "macactivity"),
+]
+BAR_PANELS = ["controlcenter", "notifications", "hub", "transcribe"]
+# What the clusters of the bar in this stack are, left to right; "" is the second half of the item before it. The clock comes
+# last and splits into one to four clusters, depending on its digits
+KEY_AFTER_OPEN = 0.02    # S21: one frame at 60 Hz; before that nobody can see the popup they type into
+BAR_NAMES = ["apple", "audiohub", "appmenu", "", "file", "edit", "view", "window", "help", "workspaces", "transcription", "", "bluetooth",
+             "volume", "bell", "wifi", "search", "ccbutton", "clock"]
+
+
+def percentile(values: list, q: float):
+    """Nearest rank: with fewer than 100 samples p99 is the slowest one."""
+    v = sorted(values)
+    return v[max(0, math.ceil(q * len(v)) - 1)] if v else None
+
+
+def s21_popups(ctx: Ctx, sc: Scenario):
+    """S21: one line per popup and panel. Time from the input (release of the button, press of the key, start of `qs ipc call`)
+    until the layer has its open size: first opening (builds the surface) and p50/p99 of the later ones. Hard rules: the first
+    picture that shows the surface already holds its content, and the first key right after the opening belongs to it."""
+    runs = int(ctx.args.get("popup_runs") or 3)
+    A = ctx.wins["A"]
+    full = (0, 0, SW, SH)
+
+    def changed(img, base):
+        """(changed pixels, sum of their change, edges among them): the surface, how far it has faded in, its text and icons."""
+        import numpy as np
+        a, b = (np.asarray(i.convert("L"), dtype=np.int16) for i in (img, base))
+        d = np.abs(a - b)[:, 1:]
+        m = d > 10
+        return int(m.sum()), int(d[m].sum()), int(((np.abs(np.diff(a, axis=1)) > 4) & m).sum())
+
+    items = bar_items(ctx)
+    clock = len(items) - len(BAR_NAMES)
+    sc.check("the bar shows its known items", 0 <= clock <= 3, f"{len(items)} clusters: {items}")
+    names = BAR_NAMES + [""] * clock if 0 <= clock <= 3 else [f"bar-x{(x0 + x1) // 2}" for x0, x1 in items]
+    surfaces = [(n, ("click", (x0 + x1) // 2, 14), "") for n, (x0, x1) in zip(names, items) if n and n != "workspaces"]
+    surfaces += [(f"{name}-ipc", ("ipc", name, "open"), "") for name in BAR_PANELS] + PANELS
+    ipc_ms = [ctx.ipc("dock", "unstick")[2] for _ in range(10)]
+    sc.info["ipc_call_without_popup_ms"] = {"p50": percentile(ipc_ms, .5), "p99": percentile(ipc_ms, .99)}
+    rows = {}
+    for name, how, ns in surfaces:
+        if name == "search":
+            ns = "macspot"
+        shown = (lambda ns=ns: ctx.layer(ns) is not None) if ns else ctx.menu_open
+        lats, lost, leaked, failed = [], 0, 0, 0
+        content = None
+        for i in range(runs + 1):              # the first one builds the surface
+            ctx.focus(WIN["A"][0])
+            ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 1.0)
+            if how[0] == "click":
+                ctx.inp.move(how[1], how[2])
+            else:
+                ctx.move_neutral()
+            if i:
+                time.sleep(0.15)
+            else:
+                steady(ctx, full, 0.3, 3.0)
+                base = ctx.grab(full)
+            if how[0] == "click":
+                ctx.inp.cmd("down l")
+                time.sleep(0.05)
+                t0 = now()
+                ctx.inp.proc.send("up l")
+            elif how[0] == "key":
+                t0 = now()
+                ctx.inp.proc.send(f"key {how[1]}")
+            else:
+                t0 = now()
+                ctx.spawn(["qs", "-c", "MacShell", "ipc", "call", *how[1:]], "popup-ipc.log")
+            ok, _ = ctx.wait(shown, 2.0, 0.001)
+            lat = ms_since(t0)
+            if not ok:
+                failed += 1
+                ctx.inp.key("Escape")
+                continue
+            lats.append(lat)
+            if i == 0:
+                pics = [ctx.grab(full) for _ in range(6)]
+                steady(ctx, full, 0.3, 4.0)
+                pics.append(ctx.grab(full))
+                area, strength, edges = changed(pics[-1], base)
+                for pic in pics:               # the first one with a good part of the surface, at least half faded in:
+                    a, st, e = changed(pic, base)      # before that even finished text is too pale to be counted
+                    if a >= 0.3 * area and st >= 0.5 * strength:
+                        content = round(e / max(1, edges), 2)
+                        break
+                for suffix, img in (("", pics[-1]), ("-first", pic)):
+                    img.save(ctx.S / f"S21-{name}{suffix}.png")
+                    sc.shots.append(f"S21-{name}{suffix}.png")
+                if not shown():
+                    failed += 1
+                    continue
+                ctx.inp.key("Escape")          # closes it when it is at rest, too
+                if not ctx.wait(lambda: not shown(), 1.0, 0.005)[0]:
+                    lost += 1
+                    ctx.inp.click(*NEUTRAL)
+                    ctx.wait(lambda: not shown(), 1.5, 0.005)
+                continue
+            time.sleep(KEY_AFTER_OPEN)
+            m = A.mark()
+            ctx.inp.key("Escape")
+            closed, _ = ctx.wait(lambda: not shown(), 1.0, 0.002)
+            leaked += any(ln.endswith(" 1") for ln in A.events(m, "key"))
+            if not closed:
+                lost += 1
+                ctx.inp.key("Escape")
+                if not ctx.wait(lambda: not shown(), 1.0, 0.005)[0]:
+                    ctx.inp.click(*NEUTRAL)
+                    ctx.wait(lambda: not shown(), 1.5, 0.005)
+        rows[name] = {"by": how[0], "n": len(lats) - 1, "first_ms": lats[0] if lats else None, "p50_ms": percentile(lats[1:], .5),
+                      "p99_ms": percentile(lats[1:], .99), "first_picture_content": content, "key_lost": lost, "key_leaked": leaked,
+                      "not_opened": failed, "all_ms": lats}
+        ctx.say(f"  popup {name}: {rows[name]}")
+    sc.info["popups"] = rows
+    # Writing Tools keeps its helper for 3 minutes on purpose (idleSec); S9 looks for helpers left by accident
+    subprocess.run(["python3", "-S", "-B", "-I", str(Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/assets/writing-tools.py"),
+                    "stop"], capture_output=True, timeout=10)
+    bad = lambda *keys: {n: {k: r[k] for k in keys} for n, r in rows.items() if any(r[k] for k in keys)}
+    sc.check("every popup and panel opens and stays open", not bad("not_opened"), bad("not_opened"))
+    sc.check("the first key right after the opening reaches the popup, not the window behind it", not bad("key_lost", "key_leaked"),
+             bad("key_lost", "key_leaked"))
+    empty = {n: r["first_picture_content"] for n, r in rows.items() if r["first_picture_content"] is None or r["first_picture_content"] < 0.1}
+    sc.check("the first picture of every popup already holds its content", not empty, empty)
+
+
 def s7_all(ctx: Ctx, sc: Scenario):
     s7_mission_control(ctx, sc)
     dock_close_capture_safety(ctx, sc)
@@ -4211,6 +4365,7 @@ SCENARIOS = [
     ("S18", "Seeded clipboard history, wallpaper picker & Network empty state", s18_live_content),
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
     ("S20", "Spotlight ask & voice over IPC, confirm before closing", s20_spotlight_voice),
+    ("S21", "Popups and panels: opening time, first picture, first key", s21_popups),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 # Stacks of a full run, balanced by measured duration. S9 stops the shell, so it is last in its stack; it follows every scenario
@@ -4229,6 +4384,7 @@ SHARDS = [
     ["S17a", "S9"],
     ["S17b", "S9"],
     ["S17c", "S9"],
+    ["S21", "S9"],
 ]
 FULL_RUN_VRAM_GIB = "5.5"                             # measured: 5.0 GiB for all stacks together
 STACK_VRAM_GIB = 0.5                                  # share of one stack, for --only runs on fewer stacks
@@ -4714,6 +4870,7 @@ def run_stack(a, src: Path, gradient: Path, ids: list[str], work: Path, rt: Path
             "measure_warm_start": a.measure_warm_start,
             "focus_diag": a.focus_diag,
             "reclaim_runs": a.reclaim_runs,
+            "popup_runs": a.popup_runs,
         }))
         env = clean_env(work, rt, a.lang)
         for k in ("WAYLAND_DISPLAY", "DISPLAY", "HYPRLAND_INSTANCE_SIGNATURE", "DBUS_SESSION_BUS_ADDRESS"):
@@ -5067,6 +5224,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--focus-diag", action="store_true",
                     help="always attach full focus diagnostics (layers/activewindow/fakewin events) to scenario results")
     ap.add_argument("--bench-ui", type=int, default=0, help="UI latency benchmark with N repetitions instead of scenarios")
+    ap.add_argument("--popup-runs", type=positive_int, default=3, metavar="N", help="openings per popup in S21 (default %(default)s)")
     ap.add_argument("--reclaim-runs", type=int, default=None, metavar="N",
                     help="idle windows in --bench-ui (default 1, all of them if the load is 4 or more; 0 skips them)")
     ap.add_argument("--compare-baseline", default="", metavar="REV",

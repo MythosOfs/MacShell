@@ -27,11 +27,11 @@ import "shared/Fonts.js" as Fonts
                     }
                     width: Math.max(uiRef.pop === "help" ? 292 : 260, Math.min(420, labelW + 12))
                     height: Math.min(menuCol.height + 14, Math.max(40, barRef.popRoom - 16))
-                    // the Help search box lives in this file, so the dropdown focuses it itself when Help opens
+                    // the Help search box lives in this file, so the dropdown focuses it itself when Help opens:
+                    // in the same turn, a later focus loses the first key (E2E S21)
                     function focusHelpSearch() {
                         if (uiRef && uiRef.pop === "help") helpSearchInput.forceActiveFocus();
                     }
-                    Timer { id: helpFocusT; interval: 40; onTriggered: menuPop.focusHelpSearch() }
                     Component.onCompleted: if (uiRef && uiRef.pop === "help") Qt.callLater(focusHelpSearch)
                     // Help search: the highlighted result; Up/Down and the pointer move it, Return runs it
                     property int hitIdx: 0
@@ -69,7 +69,7 @@ import "shared/Fonts.js" as Fonts
                     Connections {
                         target: uiRef
                         function onMenuKbIdxChanged() { menuPop.ensureKbVisible(); }
-                        function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; if (uiRef.pop === "help") helpFocusT.restart(); }
+                        function onPopChanged() { if (uiRef.isMenu) menuFlick.contentY = 0; if (uiRef.pop === "help") Qt.callLater(menuPop.focusHelpSearch); }
                         function onMenuSubStackChanged() { menuFlick.contentY = 0; }
                         function onHelpQueryChanged() { menuPop.hitIdx = 0; menuFlick.contentY = 0; }
                     }

@@ -172,7 +172,7 @@ cat > "$W/hypr.lua" << 'EOF'
 hl.monitor({ output = "WAYLAND-1", disabled = true })
 hl.monitor({ output = "DP-1", mode = "2560x1440@60", position = "0x0",    scale = 1 })
 hl.monitor({ output = "DP-2", mode = "2560x1440@60", position = "2560x0", scale = 1 })
-hl.config({ xwayland = { enabled = false }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true } })
+hl.config({ xwayland = { enabled = false }, misc = { disable_hyprland_logo = true, disable_splash_rendering = true, disable_watchdog_warning = true } })
 hl.window_rule({ name = "bf-float", match = { class = "^bfterm$" }, float = true })
 hl.animation({ leaf = "windows", enabled = false })
 EOF

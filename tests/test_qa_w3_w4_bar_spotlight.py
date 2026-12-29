@@ -83,14 +83,12 @@ class HelpSearchFocusTest(unittest.TestCase):
         self.assertIn('uiRef.pop === "help"', body)
         self.assertIn("helpSearchInput.forceActiveFocus()", body)
 
-    def test_timer_lives_in_dropdown_and_restarts_when_help_opens(self):
-        line = next(l for l in MENU.splitlines() if "id: helpFocusT" in l)
-        self.assertIn("onTriggered: menuPop.focusHelpSearch()", line)
-        self.assertRegex(MENU, r'function onPopChanged\(\) \{[^\n]*if \(uiRef\.pop === "help"\) helpFocusT\.restart\(\);')
+    def test_dropdown_focuses_in_the_same_turn_when_help_opens(self):
+        self.assertRegex(MENU, r'function onPopChanged\(\) \{[^\n]*if \(uiRef\.pop === "help"\) Qt\.callLater\(menuPop\.focusHelpSearch\);')
         self.assertNotIn("focusHelpSearch", BAR)
 
     def test_late_loaded_dropdown_focuses_itself(self):
-        # the loader builds the dropdown after the 40 ms timer may already have fired
+        # the loader may build the dropdown only after pop has changed
         self.assertRegex(MENU, r'Component\.onCompleted:\s*if \(uiRef && uiRef\.pop === "help"\) Qt\.callLater\(focusHelpSearch\)')
 
 
