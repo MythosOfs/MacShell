@@ -4254,6 +4254,7 @@ PANELS = [
 BAR_PANELS = ["controlcenter", "notifications", "hub", "transcribe"]
 # What the clusters of the bar in this stack are, left to right; "" is the second half of the item before it. The clock comes
 # last and splits into one to four clusters, depending on its digits
+QUICKLOOK_ROUNDS = 1     # S22: rounds of two pictures, three ways to copy each
 KEY_AFTER_OPEN = 0.02    # S21: one frame at 60 Hz; before that nobody can see the popup they type into
 BAR_NAMES = ["apple", "audiohub", "appmenu", "", "file", "edit", "view", "window", "help", "workspaces", "transcription", "", "bluetooth",
              "volume", "bell", "wifi", "search", "ccbutton", "clock"]
@@ -4375,6 +4376,86 @@ def s21_popups(ctx: Ctx, sc: Scenario):
     sc.check("the first picture of every popup already holds its content", not empty, empty)
 
 
+def s22_quicklook_clipboard(ctx: Ctx, sc: Scenario):
+    """Super+X (the bind the shell ships) previews the copied file, path or picture; pressed again it closes the preview."""
+    from PIL import Image
+    d = ctx.W / "home/Pictures/Quick Look ä #1%"
+    d.mkdir(parents=True)
+    colors = {"red": (230, 30, 60), "blue": (20, 90, 220)}
+    for name, rgb in colors.items():
+        Image.new("RGB", (800, 600), rgb).save(d / f"{name}.png")
+    lua = (Path(os.environ["XDG_CONFIG_HOME"]) / "quickshell/MacShell/macshell.lua").read_text()
+    bind = re.search(r'^hl\.bind\("SUPER \+ X".*$', lua, re.M)
+    if not sc.check("macshell.lua binds Super+X", bind is not None):
+        return
+    ctx.hl(bind[0])
+    body = (SW // 2 - 250, SH // 2 - 200, 500, 350)     # inside the picture of the preview card
+    up = lambda: ctx.layer("macquicklook") is not None
+    down = lambda: not up()
+    seen = lambda name: ctx.color_fraction(ctx.grab(body), [colors[name]], 12) > 0.95
+    text, uris, png = ["-t", "text/plain"], ["-t", "text/uri-list"], ["-t", "image/png"]
+    raw = {name: (d / f"{name}.png").read_bytes() for name in colors}
+
+    def copy(args, data: bytes):
+        subprocess.run(["wl-copy", *args], input=data, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=10)
+
+    def clip():
+        r = [subprocess.run(["wl-paste", *a], capture_output=True, timeout=10).stdout for a in (["-l"], ["-n"])]
+        return r
+
+    def opens(label: str, name: str):
+        before = clip()
+        t0 = now()
+        ctx.inp.key("super+x")
+        ok, _ = ctx.wait(up, 4)
+        ms = ms_since(t0)
+        right, _ = ctx.wait(lambda: seen(name), 4, 0.05)
+        sc.info.setdefault("key_to_window_ms", []).append(ms)
+        sc.check(f"{label}: Super+X shows the {name} picture", bool(ok and right), f"window after {ms} ms")
+        sc.check(f"{label}: clipboard unchanged", clip() == before)
+
+    def closed(label: str, key: str):
+        ctx.inp.key(key)
+        ok, _ = ctx.wait(down, 4)
+        time.sleep(0.6)
+        back, _ = ctx.wait(lambda: ctx.active_class() == WIN["A"][0], 2)
+        sc.check(f"{label}: {key} closes it, the window before has the focus", bool(ok and back) and down(), ctx.active_class())
+
+    ctx.focus(WIN["A"][0])
+    ctx.move_neutral()
+    for i in range(QUICKLOOK_ROUNDS):
+        for name, key in (("red", "Escape"), ("blue", "super+x")):
+            path = str(d / f"{name}.png")
+            for kind, args, data in (("copied file", uris, (Path(path).as_uri() + "\r\n").encode()), ("absolute path", text, path.encode()),
+                                     ("copied picture", png, raw[name])):
+                copy(args, data)
+                opens(f"{i} {kind}", name)
+                if i == 0 and name == "red":
+                    sc.shot("quicklook-" + kind.replace(" ", "-"), (SW // 2 - 480, SH // 2 - 370, 960, 740))
+                closed(f"{i} {kind}", key)
+    copy(png, raw["red"])
+    opens("clipboard changed while open", "red")
+    copy(png, raw["blue"])
+    closed("clipboard changed while open", "super+x")
+    opens("next press after the change", "blue")
+    subprocess.run(["wl-copy", "--clear"], timeout=10)
+    closed("clipboard cleared while open", "super+x")
+    for label, args, data in (("relative name", text, b"red.png"), ("web address", text, b"https://example.org/red.png"),
+                              ("web address as a link", uris, b"https://example.org/red.png\r\n"),
+                              ("missing file", text, str(d / "missing.png").encode()),
+                              ("missing file as a link", uris, (d / "missing.png").as_uri().encode()), ("empty clipboard", None, b"")):
+        if args is None:
+            subprocess.run(["wl-copy", "--clear"], timeout=10)
+        else:
+            copy(args, data)
+        before = clip()
+        ctx.inp.key("super+x")
+        opened, _ = ctx.wait(up, 1.5)
+        sc.check(f"{label}: opens nothing, clipboard unchanged", not opened and clip() == before)
+    left = list((Path(os.environ["XDG_RUNTIME_DIR"]) / "macshell-quicklook").glob("*.png"))
+    sc.check("no copied picture stays behind after the next press", not left, left)
+
+
 def s7_all(ctx: Ctx, sc: Scenario):
     s7_mission_control(ctx, sc)
     dock_close_capture_safety(ctx, sc)
@@ -4402,6 +4483,7 @@ SCENARIOS = [
     ("S19", "Clipboard HTML stays plain text and fetches nothing", s19_clipboard_html_plaintext),
     ("S20", "Spotlight ask & voice over IPC, confirm before closing", s20_spotlight_voice),
     ("S21", "Popups and panels: opening time, first picture, first key", s21_popups),
+    ("S22", "Quick Look of the clipboard (Super+X)", s22_quicklook_clipboard),
     ("S9", "Idle stability & clean shutdown", s9_idle),
 ]
 # Stacks of a full run, balanced by measured duration. S9 stops the shell, so it is last in its stack; it follows every scenario
@@ -4409,7 +4491,7 @@ SCENARIOS = [
 # Start-up plus the longest scenario part plus the 38 s idle window of S9 is the lower bound of the whole run.
 SHARDS = [
     ["S1", "S5", "S11", "S12", "S9"],
-    ["S2", "S18", "S19", "S9"],
+    ["S2", "S18", "S19", "S22", "S9"],
     ["S3", "S4", "S20"],
     ["S6", "S8"],
     ["S7a", "S8b"],
