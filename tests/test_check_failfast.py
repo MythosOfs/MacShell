@@ -16,7 +16,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 STUB_SH = ("MacShell/macshell-update", "MacGreeter/macshell-greeter", "MacGreeter/macshell-greeter-apply",
            "MacGreeter/macshell-greeter-sync", "contrib/quickshell-capture-fix/manage",
-           "contrib/hypr-terminal-glass/macshell-glass-plugin", "scripts/sync-shared.sh")
+           "contrib/hypr-terminal-glass/macshell-glass-plugin", "contrib/luciole/macshell-luciole",
+           "contrib/luciole/scripts/Duplicate", "scripts/sync-shared.sh")
 HEAD = "import os, subprocess, time, unittest\nBOX = os.environ['FAILFAST_BOX']\n" \
        "def note(x):\n    with open(BOX + '/ran', 'a') as fh:\n        fh.write(x + '\\n')\n"
 
