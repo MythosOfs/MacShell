@@ -126,6 +126,13 @@ class MacShellUpdateTest(unittest.TestCase):
         self.assertEqual((custom / "VERSION").read_text(), "old-lock\n")
         self.assertEqual((default_lock / "VERSION").read_text(), "new-lock\n")
 
+    def test_pause_code_is_the_same_as_in_the_installer(self):
+        # both scripts are installed alone, so neither can source the other
+        def block(path):
+            text = path.read_text()
+            return text[text.index("# ── pause a running shell"):text.index("# ── end of the shared text")]
+        self.assertEqual(block(SCRIPT), block(SCRIPT.parents[1] / "install.sh"))
+
     def test_installer_gui_rollback_passes_yes(self):
         qml = (SCRIPT.parents[1] / "MacInstaller" / "shell.qml").read_text()
         self.assertIn('"/macshell-update", "rollback", "--yes"]', qml)

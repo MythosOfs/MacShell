@@ -1957,14 +1957,27 @@ dir_path() {
     printf '%s' "$p"
 }
 
+# ── pause a running shell (the same text is in install.sh and MacShell/macshell-update; tests/test_macshell_update.py compares it) ──
 # Quickshell reloads as soon as ONE watched file changes. Halfway through a copy that is a mix of two versions: a QML type the
 # update adds "is not a type" yet, and the logged error rolls a good update back. So the shells running from <dest> are paused
 # while its files change; afterwards they see all changes at once and reload once, with everything in place.
 PAUSED_PIDS=()
 PAUSED_DIRS=()
 PAUSE_GUARDS=()
+# Wakes the shells when this script can no longer do it: it is gone, or neither it nor a child of it has used the CPU, read or
+# written anything for <idle> seconds. A slow copy goes on for as long as it moves; 10 minutes are the end in any case.
+# shellcheck disable=SC2016
+PAUSE_GUARD='
+owner=$1 idle=$2 quiet=0 last=; shift 2
+activity() { cat "/proc/$1/stat" "/proc/$1/io"; local c; for c in $(pgrep -P "$1"); do [ "$c" = $$ ] || activity "$c"; done; }
+while [ "$SECONDS" -lt 600 ] && [ "$quiet" -lt "$idle" ] && grep -q "^State:.[^ZX]" "/proc/$owner/status"; do
+    now=$(activity "$owner"); quiet=$((quiet + 1))
+    [ "$now" = "$last" ] || quiet=0
+    last=$now; sleep 1
+done 2>/dev/null
+kill -CONT "$@"'
 pause_shell() { # pause_shell <dest> <config name>
-    local p e conf new=()
+    local p e conf new=() unit guard
     for p in $(pgrep -u "$(id -u)" -f "(^|/)(qs|quickshell)( .*)? (-c|--config) $2( |\$)" 2>/dev/null || true); do
         # only shells that read this folder: another HOME or XDG_CONFIG_HOME is another installation
         e=$(tr '\0' '\n' 2>/dev/null < "/proc/$p/environ") || continue
@@ -1973,18 +1986,31 @@ pause_shell() { # pause_shell <dest> <config name>
         if [ "$conf/quickshell/$2" -ef "$1" ]; then new+=("$p"); fi
     done
     [ "${#new[@]}" -gt 0 ] || return 0
-    # wakes them when this script dies without its EXIT trap (SIGKILL), and after 60 s in any case;
-    # its own session, so that killing the installer's process group does not take it along
-    setsid bash -c 'timeout 60 tail --pid="$1" -f /dev/null; shift; kill -CONT "$@"' _ $$ "${new[@]}" >/dev/null 2>&1 </dev/null &
-    PAUSE_GUARDS+=("$!")
+    # The guard is a unit of its own: whatever kills the whole cgroup of this script (systemctl stop, a closed terminal, the OOM
+    # killer) must not take it along. Without a systemd user session (or before 254) a session of its own has to do: that
+    # survives the end of the process group, not that of the cgroup.
+    unit="macshell-pause-$$-$RANDOM.service"
+    guard=(bash -c "$PAUSE_GUARD" _ $$ "${MACSHELL_PAUSE_IDLE_S:-60}" "${new[@]}")
+    if timeout 5 systemd-run --user --quiet --collect --expand-environment=no --unit="$unit" "${guard[@]}" >/dev/null 2>&1 </dev/null; then
+        PAUSE_GUARDS+=("$unit")
+    else
+        setsid "${guard[@]}" >/dev/null 2>&1 </dev/null &
+        PAUSE_GUARDS+=("$!")
+    fi
     PAUSED_PIDS+=("${new[@]}")
     PAUSED_DIRS+=("$1")
     kill -STOP "${new[@]}" 2>/dev/null || true
 }
 resume_shell() { # resumes everything pause_shell stopped and makes it look at its files
-    local d _
+    local d g _
     [ "${#PAUSED_PIDS[@]}" -gt 0 ] || return 0
-    { kill "${PAUSE_GUARDS[@]}"; wait "${PAUSE_GUARDS[@]}"; kill -CONT "${PAUSED_PIDS[@]}"; } 2>/dev/null || true
+    for g in "${PAUSE_GUARDS[@]}"; do
+        case "$g" in
+            *.service) timeout 5 systemctl --user stop "$g" ;;
+            *) kill "$g"; wait "$g" ;;
+        esac 2>/dev/null || true
+    done
+    kill -CONT "${PAUSED_PIDS[@]}" 2>/dev/null || true
     # Quickshell only notes a replaced file as deleted and reloads on the next event of the folder. All folder events of the
     # copy arrive together with the files, so it needs one more, after it has read those. Once reloaded it ignores the rest.
     for _ in 1 2 3 4 5 6 7 8 9 10; do
@@ -1993,6 +2019,7 @@ resume_shell() { # resumes everything pause_shell stopped and makes it look at i
     done
     PAUSED_PIDS=(); PAUSED_DIRS=(); PAUSE_GUARDS=()
 }
+# ── end of the shared text ──
 
 # swap_tree <staged folder> <dest folder>: replace <dest> with <staged> in one rename. Both live in the same parent,
 # so the rename is atomic and a running Quickshell never reloads a missing or half-filled folder.
