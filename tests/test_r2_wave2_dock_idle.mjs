@@ -476,7 +476,7 @@ function extractBlock(src, header) {
 
     // SettingsWindowHost.qml contract
     assert.match(hostQml, /\bScope\s*\{/);
-    assert.match(hostQml, /winComp\.createObject\(host,\s*\{\s*dock:\s*d\s*\}\)/);
+    assert.match(hostQml, /LazyLoader \{\s*id: winLoader\s*SettingsWindow \{ dock: host\.dock \}/, "SettingsWindowHost passes the required dock into SettingsWindow");
     assert.match(hostQml, /Component\.onDestruction:[\s\S]*window\.destroy\(\)/);
 
     // Execute openPrefs + host.ensure behavior in VM
@@ -494,19 +494,17 @@ function extractBlock(src, header) {
         requestActivate: () => { activated++; },
     };
     const hostCtx = vm.createContext({
-        host: null,
         dock: null,
         window: null,
-        incubator: null,
-        winComp: {
-            createObject: (parent, props) => {
+        winLoader: {
+            set active(v) {
+                if (!v || hostCtx.window) return;
                 createdCount++;
-                assert.ok(props.dock, "SettingsWindow receives required dock property");
-                return fakeWin;
+                assert.ok(hostCtx.dock, "SettingsWindow receives required dock property");
+                hostCtx.window = fakeWin;
             },
         },
     });
-    hostCtx.host = hostCtx;
     vm.runInContext(ensureSrc, hostCtx);
 
     const prefsLoader = { source: "", active: false, item: null };
@@ -549,30 +547,16 @@ function extractBlock(src, header) {
     assert.equal(wentTo, 0);
     assert.equal(createdCount, 1, "existing SettingsWindow instance is reused");
 
-    // the idle prewarm builds the window hidden; an open in the middle of it finishes that one instead of building a second
-    for (const openEarly of [false, true]) {
-        const built = { visible: false };
-        let shown = 0;
-        const inc = {
-            status: 2, object: null, onStatusChanged: null,
-            finish() { if (this.status !== 2) return; this.status = 1; this.object = built; if (this.onStatusChanged) this.onStatusChanged(1); },
-            forceCompletion() { this.finish(); },
-        };
-        const ctx = vm.createContext({
-            host: null, dock: null, window: null, incubator: null,
-            Component: { Ready: 1, Loading: 2 }, Qt: { Asynchronous: 0 },
-            winComp: { incubateObject: () => inc, createObject: () => { shown++; return { visible: false }; } },
-        });
-        ctx.host = ctx;
-        vm.runInContext(["ensure", "prewarm", "take"].map((n) => extractFn(hostQml, n)).join("\n"), ctx);
-        ctx.prewarm({});
-        assert.equal(ctx.window, null, "prewarm does not block");
-        if (!openEarly) inc.finish();
-        assert.equal(ctx.ensure({}), built);
-        assert.equal(shown, 0, "no second window");
-        assert.equal(built.visible, false, "prewarm never shows the window");
-        assert.equal(ctx.incubator, null);
-    }
+    // the idle prewarm only starts a hidden background build; an open during or after it uses that same window
+    const calls = [];
+    const winLoader = { set loading(v) { calls.push(`loading=${v}`); }, set active(v) { calls.push(`active=${v}`); } };
+    const pre = vm.createContext({ dock: null, window: fakeWin, winLoader });
+    vm.runInContext(ensureSrc + "\n" + extractFn(hostQml, "prewarm"), pre);
+    fakeWin.visible = false;
+    pre.prewarm({});
+    assert.equal(pre.ensure({}), fakeWin);
+    assert.deepEqual(calls, ["loading=true", "active=true"]);
+    assert.equal(fakeWin.visible, false, "neither shows the window by itself");
 }
 
 // ── 5. R2-PERF-009: scheduleRebuild() Qt.callLater coalescing ──

@@ -339,10 +339,9 @@ Scope {
     function prewarmPrefs() {
         if (!settingsEnabled || prefsWindow) return;
         if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
-        if (prefsLoader.item) prefsLoader.item.prewarm(root);
-        else prefsLoader.loading = true;
+        prefsLoader.loading = true;
     }
-    Connections { target: prefsLoader; function onItemChanged() { if (prefsLoader.item) prefsLoader.item.prewarm(root); } }
+    Connections { target: prefsLoader; function onItemChanged() { var host = root.loaderItem(prefsLoader); if (host) host.prewarm(root); } }
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
     readonly property bool isVertical: DockLogic.isVerticalPosition(dockPosition)
