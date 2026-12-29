@@ -682,8 +682,11 @@ Scope {
         }
         return p !== "" ? p : Quickshell.iconPath("application-x-executable", true);
     }
+    // The icon theme is read after the first frame: cells have their final size and take clicks before that.
+    property bool iconsReady: false
     // icon of a dock cell; the Trash switches to the "full" icon while there is something in it
     function cellIconSrc(it) {
+        if (!iconsReady) return "";
         if (it && it.special === "trash" && trashFull) {
             var p = Quickshell.iconPath("user-trash-full", true);
             if (p !== "") return p;
@@ -1548,11 +1551,9 @@ Scope {
                 id: ui
                 anchors.fill: parent
 
-                // The icon theme is read after the first frame: cells have their final size and take clicks before that.
-                property bool iconsReady: false
                 Connections {
-                    target: ui.iconsReady ? null : ui.Window.window
-                    function onFrameSwapped() { ui.iconsReady = true; }
+                    target: root.iconsReady ? null : ui.Window.window
+                    function onFrameSwapped() { root.iconsReady = true; }
                 }
 
                 // the right-click menu ignored Escape because the Dock's layer had no keyboard focus and no key
@@ -2460,7 +2461,7 @@ Scope {
                                     y: root.isVertical
                                        ? Math.round((parent.height - height) / 2)
                                        : (parent.height - height - Math.round(lift + armLift) - Math.round((full - width) / 2))
-                                    source: cell.isSep || !ui.iconsReady ? "" : root.cellIconSrc(cell.modelData)
+                                    source: cell.isSep ? "" : root.cellIconSrc(cell.modelData)
                                     sourceSize: cell.fboTexBase
                                     fillMode: Image.PreserveAspectFit
                                     asynchronous: true

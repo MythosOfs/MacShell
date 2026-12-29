@@ -392,8 +392,12 @@ def precompile_like_installer(installer: Path, root: Path) -> None:
     installer ships plain sources (or that come without one) stay plain."""
     text = installer.read_text() if installer.is_file() else ""
     step = re.search(r"^precompile_qml\(\) \{.*?<<'PY'\n(.*?)^PY$", text, re.M | re.S)
+    if "precompile_qml()" in text and not step:
+        raise RuntimeError(f"precompile step not found in {installer}: this run would measure plain sources")
     tool = Path("/usr/lib/qt6/qmlcachegen")
-    if step and tool.exists():
+    if step and not tool.exists():
+        print(f"{tool} is missing: QML starts from plain sources", file=sys.stderr)
+    elif step:
         subprocess.run([sys.executable, "-I", "-", str(tool), str(root)], input=step[1], text=True, check=True,
                        stdout=subprocess.DEVNULL)
 
