@@ -410,14 +410,14 @@ def b4_dock_stack_and_vertical_dock(ctx, sc):
     ctx.inp.click(*FOLDER_BOTTOM)
     time.sleep(0.85)
     sc.shot("b4-bottom-fan-light", (1380, 880, 430, 550))
-    fan_lbl_crop = np.asarray(ctx.grab((1520, 1000, 205, 320)), dtype=np.int16)
+    fan_lbl_crop = np.asarray(ctx.grab((1520, 1000, 125, 320)), dtype=np.int16)
     light_pill_px = int((fan_lbl_crop.min(axis=2) > 210).sum())
     dark_pill_px = int((fan_lbl_crop.max(axis=2) < 60).sum())
     sc.info["light_fan_frosted_pill_px"] = light_pill_px
     sc.info["light_fan_dark_pill_px"] = dark_pill_px
     sc.check(
         "Light Mode Fan stack uses light frosted label pills instead of dark pills",
-        light_pill_px > 2500 and dark_pill_px < 500,
+        light_pill_px > 2500 and dark_pill_px < light_pill_px / 10,      # the dark pixels are the text
         {"frosted_px": light_pill_px, "dark_px": dark_pill_px},
     )
     ctx.inp.key("Escape")

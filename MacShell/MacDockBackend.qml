@@ -147,8 +147,7 @@ Scope {
         dockCtx.stackScreen = screenName || "";
         dockCtx.stackAnchorX = ax || 0;
         dockCtx.stackAnchorY = ay || 0;
-        dockCtx.stackItems = [];
-        dockCtx.stackTotal = 0;
+        if (dockCtx.stackRequestPath !== folder.path) { dockCtx.stackItems = []; dockCtx.stackTotal = 0; }     // same folder: a stack still closing keeps its files
         dockCtx.stackLoading = true;
         dockCtx.stackRequestPath = folder.path;
         dockCtx.lazyIds.stackListProc.running = false;

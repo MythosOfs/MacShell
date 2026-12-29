@@ -124,17 +124,6 @@ function formatBadgeText(count) {
     return n > 99 ? "99+" : String(n);
 }
 
-function fanItemTransform(index, total) {
-    var i = Math.max(0, index);
-    var n = Math.max(1, total);
-    var t = n > 1 ? i / (n - 1) : 0;
-    return {
-        offsetX: Math.round(-Math.pow(t, 1.35) * 26),
-        offsetY: Math.round(-(i + 1) * 56),
-        rotation: -(1.5 + t * 11.5)
-    };
-}
-
 function normalizeLocalPaths(paths) {
     var cleanPaths = [];
     if (Array.isArray(paths)) {

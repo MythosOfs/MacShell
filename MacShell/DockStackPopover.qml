@@ -8,9 +8,23 @@ Item {
     property var app: null
     property var hostUi: null
     property Item barItem: null
-    property var fanItemTransform: null
-                        readonly property var folder: app.stackFolder
-                        readonly property string viewMode: folder ? (folder.view || "fan") : "fan"
+    property var loader: null
+                        // The folder stays while the stack closes: app.stackFolder is already null then.
+                        property var folder: null
+                        Component.onCompleted: { folder = app.stackFolder; loader.closing = true; }
+                        Timer { interval: 300; running: !hostUi.stackOpen; onTriggered: loader.closing = false }     // folded in: unload
+                        Connections { target: app; function onStackFolderChanged() { if (app.stackFolder) stackPop.folder = app.stackFolder; } }
+                        // Opens once the listing is there. Every part has its own spring, so a click in mid-flight turns it around.
+                        readonly property bool opening: ready && hostUi.stackOpen && !app.stackLoading
+                        // a spring starts at rest on its first target: that has to be "closed", also when the listing is already there
+                        property bool ready: false
+                        Timer { interval: 0; running: true; onTriggered: stackPop.ready = true }
+                        readonly property bool motion: !(app.bar && app.bar.reduceMotion)
+                        enabled: hostUi.stackOpen
+                        signal snapShut()
+                        // another folder's listing starts empty: its stack comes out of the Dock from the beginning
+                        Connections { target: app; function onStackLoadingChanged() { if (app.stackLoading && app.stackItems.length === 0) stackPop.snapShut(); } }
+                        readonly property string viewMode: folder ? (folder.view || "fan") : ""
                         readonly property bool isFan: viewMode === "fan"
                         readonly property bool isGrid: viewMode === "grid"
                         readonly property bool isLeft: app.dockPosition === "left"
@@ -35,98 +49,135 @@ Item {
                         // entries of the folder that this view does not show
                         readonly property int moreCount: Math.max(0, app.stackTotal - Math.min(app.stackItems.length, isFan ? 8 : (isGrid ? 24 : app.stackItems.length)))
                         readonly property string moreText: I18n.tr("%1 more in Files \u2197").arg(moreCount)
+                        readonly property int fanCount: Math.min(8, app.stackItems.length)
+                        readonly property int fanPitch: 54
+                        readonly property int fanHeadH: 40
+                        // the names stand on the side with room; the icons stay in one line with the Dock icon
+                        readonly property bool labelsRight: isLeft || (!app.isVertical && app.stackAnchorX < 300)
+                        readonly property real fanCx: labelsRight ? 30 : width - 30
+                        // the Dock icon in this item's coordinates: everything comes out of it and goes back into it
+                        readonly property real originX: app.stackAnchorX - x
+                        // (the Dock's surface grows for the stack, so a height taken at the click only holds for a vertical Dock)
+                        readonly property real originY: (app.isVertical ? app.stackAnchorY : barItem.y + barItem.height / 2) - y
                         width: isFan ? 300 : (isGrid ? 356 : 272)
-                        height: isFan ? Math.max(120, Math.min(8, app.stackItems.length) * 56 + 62)
+                        height: isFan ? fanCount * fanPitch + fanHeadH
                                       : (isGrid ? Math.min(360, stackGridCol.implicitHeight + 24)
                                                 : Math.min(340, stackListCol.implicitHeight + 24))
-                        x: app.dockPosition === "left"
-                           ? (barItem.x + barItem.width + 12)
+                        // whole pixels: the Dock icon stands on a fraction while it is magnified, and the names would get blurred with it
+                        x: Math.round(app.dockPosition === "left"
+                           ? (barItem.x + barItem.width + 28)
                            : (app.dockPosition === "right"
-                              ? Math.max(8, barItem.x - width - 12)
-                              : Math.max(8, Math.min(hostUi.width - width - 8, app.stackAnchorX - (isFan ? width - 28 : width / 2))))   // the fan's icon column stands on the folder
-                        y: app.isVertical
+                              ? Math.max(8, barItem.x - width - 28)
+                              : Math.max(8, Math.min(hostUi.width - width - 8, app.stackAnchorX - (isFan ? fanCx : width / 2)))))
+                        y: Math.round(app.isVertical
                            ? Math.max(12, Math.min(hostUi.height - height - 12, app.stackAnchorY - height / 2))
-                           : Math.max(8, barItem.y - height - 12)
+                           : Math.max(8, barItem.y - height - 12))
 
-                        // Fan view: curved macOS arc of up to 8 files
+                        // Fan view: up to 8 files in a straight line above the Dock icon, then the way into the folder
                         Item {
                             visible: stackPop.isFan
                             anchors.fill: parent
                             Repeater {
-                                model: stackPop.isFan ? app.stackItems.slice(0, 8) : []
+                                // fixed slots: a new listing changes what a slot shows, not where its spring is
+                                model: stackPop.isFan ? 9 : 0
                                 delegate: Item {
                                     id: fanItem
-                                    required property var modelData
-                                    readonly property string iconName: stackPop.iconName(modelData)
                                     required property int index
-                                    readonly property var tf: fanItemTransform(index, Math.min(8, app.stackItems.length))
-                                    width: stackPop.width - 12
-                                    height: 46
-                                    x: stackPop.isLeft ? (6 - tf.offsetX) : (stackPop.width - 60 + tf.offsetX - (width - 54))
-                                    y: stackPop.height + tf.offsetY
-                                    rotation: stackPop.isLeft ? -tf.rotation : tf.rotation
-                                    transformOrigin: stackPop.isLeft ? Item.Left : Item.Right
+                                    readonly property bool isHead: index === 8
+                                    readonly property int row: isHead ? stackPop.fanCount : index
+                                    readonly property var entry: isHead ? null : (app.stackItems[index] || null)
+                                    readonly property string iconName: entry ? stackPop.iconName(entry) : ""
+                                    readonly property real p: fanS.value
+                                    readonly property real restY: isHead ? 0 : stackPop.height - (row + 1) * stackPop.fanPitch
+                                    visible: (isHead || entry !== null) && p > 0.004
+                                    z: -index
+                                    width: stackPop.width
+                                    height: isHead ? 34 : stackPop.fanPitch
+                                    x: (stackPop.originX - stackPop.fanCx) * (1 - p)
+                                    y: restY + (stackPop.originY - height / 2 - restY) * (1 - p)
+                                    opacity: Math.max(0, Math.min(1, p * 3 - 0.3))     // gone before it lies on the Dock icon
+                                    transform: Scale { origin.x: stackPop.fanCx; origin.y: fanItem.height / 2; xScale: 0.5 + 0.5 * fanItem.p; yScale: xScale }
+                                    // All rows start together; the farther ones take a little longer, which spreads the stack out.
+                                    Spring {
+                                        id: fanS
+                                        target: stackPop.opening ? 1 : 0
+                                        response: stackPop.opening ? 0.34 + 0.022 * fanItem.row : 0.24
+                                        damping: stackPop.opening ? 0.86 : 1
+                                        epsilon: stackPop.opening ? 0.001 : 0.01
+                                        animated: stackPop.motion
+                                    }
+                                    Connections { target: stackPop; function onSnapShut() { fanS.snap(); } }
 
                                     Rectangle {
-                                        x: stackPop.isLeft ? (fanIconBox.width + 10) : (fanIconBox.x - width - 10)
+                                        id: fanPill
+                                        x: stackPop.labelsRight ? stackPop.fanCx + 32 : stackPop.fanCx - 32 - width
                                         anchors.verticalCenter: parent.verticalCenter
-                                        height: 24; radius: 12
-                                        width: Math.min(200, fanLbl.implicitWidth + 18)
+                                        height: 26; radius: 13
+                                        width: Math.min(230, fanLbl.implicitWidth + 22)
+                                        opacity: Math.max(0, Math.min(1, fanItem.p * 2.5 - 1.5))     // the names follow the icons
                                         color: fanMa.containsMouse ? app.accent : (app.darkMode ? Qt.rgba(0.10, 0.10, 0.12, 0.84) : Qt.rgba(0.96, 0.96, 0.98, 0.94))
                                         border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
                                         Text {
                                             id: fanLbl
                                             anchors.centerIn: parent
-                                            width: Math.min(implicitWidth, parent.width - 14)
-                                            elide: Text.ElideRight
+                                            width: Math.min(implicitWidth, parent.width - 22)
+                                            elide: Text.ElideMiddle
                                             textFormat: Text.PlainText
-                                            text: fanItem.modelData.name
+                                            text: fanItem.entry ? fanItem.entry.name
+                                                : (stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.empty ? I18n.tr("This folder is empty") : (stackPop.folder ? stackPop.folder.name : ""))).replace(/\s*\u2197$/, "")
                                             color: (fanMa.containsMouse || app.darkMode) ? "#FFFFFF" : "#1D1D1F"
                                             font.family: app.fontForWeight(Font.Medium, app.fontFamily)
-                                            font.pixelSize: 12
+                                            font.pixelSize: 13
                                         }
                                     }
                                     Rectangle {
-                                        id: fanIconBox
-                                        x: stackPop.isLeft ? 0 : (parent.width - width); anchors.verticalCenter: parent.verticalCenter
-                                        width: 44; height: 44; radius: 10
-                                        color: app.darkMode ? Qt.rgba(0.18, 0.18, 0.22, 0.94) : Qt.rgba(0.96, 0.96, 0.98, 0.96)
-                                        border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.22) : Qt.rgba(0, 0, 0, 0.12)
-                                        Image {
-                                            anchors.centerIn: parent; width: 32; height: 32
-                                            source: fanItem.modelData.isImage ? FileUrl.fromPath(fanItem.modelData.path) : Quickshell.iconPath(String(fanItem.iconName).replace(/[^A-Za-z0-9_-]/g, "_"), "text-x-generic")
-                                            sourceSize: Qt.size(64, 64); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
-                                        }
+                                        visible: fanItem.isHead
+                                        x: stackPop.fanCx - width / 2; anchors.verticalCenter: parent.verticalCenter
+                                        width: 32; height: 32; radius: 16
+                                        color: fanPill.color
+                                        border.width: 1; border.color: fanPill.border.color
+                                        Text { anchors.centerIn: parent; text: "\u2197"; color: fanLbl.color; font.family: app.fontFamily; font.pixelSize: 16 }
+                                    }
+                                    Rectangle {
+                                        // a photo print: white edge around the thumbnail
+                                        visible: !!fanItem.entry && fanItem.entry.isImage && fanImg.status === Image.Ready
+                                        anchors.centerIn: fanImg
+                                        width: fanImg.paintedWidth + 4; height: fanImg.paintedHeight + 4; radius: 3
+                                        color: "#FFFFFF"; border.width: 1; border.color: Qt.rgba(0, 0, 0, 0.18)
+                                    }
+                                    Image {
+                                        id: fanImg
+                                        readonly property int size: fanItem.entry && fanItem.entry.isImage ? 42 : 48
+                                        visible: !fanItem.isHead
+                                        x: stackPop.fanCx - width / 2; anchors.verticalCenter: parent.verticalCenter
+                                        width: size; height: size
+                                        source: fanItem.entry && fanItem.entry.isImage ? FileUrl.fromPath(fanItem.entry.path)
+                                                : Quickshell.iconPath(String(fanItem.iconName).replace(/[^A-Za-z0-9_-]/g, "_"), "text-x-generic")
+                                        sourceSize: Qt.size(96, 96); fillMode: Image.PreserveAspectFit; asynchronous: true; smooth: true
                                     }
                                     MouseArea {
-                                        id: fanMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                        onClicked: stackPop.openPath(fanItem.modelData.path)
+                                        id: fanMa; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                                        enabled: fanItem.p > 0.9        // before that it lies on the Dock icon and would take a double click
+                                        x: stackPop.labelsRight ? stackPop.fanCx - 28 : fanPill.x
+                                        width: fanPill.width + 60; height: parent.height
+                                        onClicked: {
+                                            var f = fanItem.isHead ? stackPop.folder : fanItem.entry;
+                                            if (f) stackPop.openPath(f.path);
+                                        }
                                     }
-                                }
-                            }
-                            Rectangle {
-                                x: stackPop.isLeft ? 12 : (parent.width - width - 12)
-                                anchors.top: parent.top; anchors.topMargin: 4
-                                height: 24; radius: 12; width: fanOpenTxt.implicitWidth + 18
-                                color: fanOpenMa.containsMouse ? app.accent : (app.darkMode ? Qt.rgba(0.10, 0.10, 0.12, 0.84) : Qt.rgba(0.96, 0.96, 0.98, 0.94))
-                                border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.2) : Qt.rgba(0, 0, 0, 0.12)
-                                Text {
-                                    id: fanOpenTxt; anchors.centerIn: parent
-                                    textFormat: Text.PlainText
-                                    text: stackPop.moreCount > 0 ? stackPop.moreText : (stackPop.empty ? I18n.tr("This folder is empty") : (stackPop.folder ? stackPop.folder.name : "")) + " \u2197"
-                                    color: (fanOpenMa.containsMouse || app.darkMode) ? "#FFFFFF" : "#1D1D1F"; font.family: app.fontForWeight(Font.DemiBold, app.fontFamily); font.pixelSize: 12
-                                }
-                                MouseArea {
-                                    id: fanOpenMa; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
-                                    onClicked: { if (stackPop.folder) stackPop.openPath(stackPop.folder.path); }
                                 }
                             }
                         }
 
                         // Grid & List views inside Liquid Glass container
                         Rectangle {
-                            visible: !stackPop.isFan
+                            id: stackPanel
+                            visible: !stackPop.isFan && panelS.value > 0.004
                             anchors.fill: parent; radius: 18
+                            opacity: Math.min(1, panelS.value * 1.6)
+                            transform: Scale { origin.x: stackPop.originX; origin.y: stackPop.originY; xScale: 0.3 + 0.7 * panelS.value; yScale: xScale }
+                            Spring { id: panelS; target: stackPop.opening ? 1 : 0; response: stackPop.opening ? 0.34 : 0.24; epsilon: stackPop.opening ? 0.001 : 0.01; animated: stackPop.motion }
+                            Connections { target: stackPop; function onSnapShut() { panelS.snap(); } }
                             color: app.darkMode ? Qt.rgba(0.12, 0.12, 0.14, 0.92) : Qt.rgba(0.96, 0.96, 0.98, 0.94)
                             border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
                             clip: true

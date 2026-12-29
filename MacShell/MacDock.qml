@@ -1469,7 +1469,7 @@ Scope {
                 bottom: true
             }
             Binding { target: win; property: "margins.top"; value: (root.isVertical && root.bar && root.bar.barEnabled) ? root.bar.barH : 0 }
-            readonly property bool popupOpen: ui.menuOpen || menu.visible || ui.stackOpen
+            readonly property bool popupOpen: ui.menuOpen || menu.visible || stackPopLoader.active
             readonly property bool tuckedCollapsed: ui.tucked && !popupOpen && (root.isVertical
                 ? Math.abs(dock.tuckOffX) >= dock.width + root.margin + 5
                 : dock.tuckOffY >= dock.height + root.margin + 5)
@@ -2868,9 +2868,9 @@ Scope {
                 // ── Dock Folder Stack Popover (Fan / Grid / List) ──
                 Loader {
                     id: stackPopLoader
-                    z: 58
-                    active: ui.stackOpen
-                    Component.onCompleted: stackPopLoader.setSource(Qt.resolvedUrl("DockStackPopover.qml"), { app: root, hostUi: ui, barItem: dock, fanItemTransform: function (index, count) { return DockLogic.fanItemTransform(index, count); } })
+                    z: 58; property bool closing: false      // set by the stack while it folds back into the Dock icon
+                    active: ui.stackOpen || closing
+                    Component.onCompleted: stackPopLoader.setSource(Qt.resolvedUrl("DockStackPopover.qml"), { app: root, hostUi: ui, barItem: dock, loader: stackPopLoader })
                     onActiveChanged: if (!active && win.backingWindowVisible) Qt.callLater(function () { gc(); })     // not for the start-up value
                 }
 

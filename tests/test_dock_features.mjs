@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 const DL = loadPragmaLib("MacShell/DockLogic.js", [
     "normalizePosition", "isVerticalPosition", "expandHome", "folderBaseName",
     "normalizeFolders", "updateRecentApps", "badgeCountFor", "formatBadgeText",
-    "fanItemTransform", "buildOpenFilesArgs", "parseFolderListing", "computeBusyMonitors"
+    "buildOpenFilesArgs", "parseFolderListing", "computeBusyMonitors"
 ]);
 
 // Position helpers
@@ -38,10 +38,18 @@ assert.equal(listing.length, 2);
 assert.equal(listing[0].isImage, true);
 assert.equal(listing[1].isDir, true);
 
-const fan0 = DL.fanItemTransform(0, 5);
-const fan4 = DL.fanItemTransform(4, 5);
-assert.ok(fan4.offsetY < fan0.offsetY);
-assert.ok(fan4.rotation < fan0.rotation);
+// Folder stack: every file goes from the Dock icon (p = 0) straight up to its place (p = 1)
+const stackQml = readFileSync(new URL("../MacShell/DockStackPopover.qml", import.meta.url), "utf8");
+const fanExpr = (re) => re.exec(stackQml)[1].replace(/\/\/.*/, "");
+const fanRow = new Function("row", "p", `const stackPop = { originX: 268, originY: 520, fanCx: 270, fanPitch: 54, height: 472 };
+    const height = 54, isHead = false, restY = ${fanExpr(/property real restY: (.*)/)};
+    return { x: 0 + ${fanExpr(/\n {36}x: (.*)/)}, y: ${fanExpr(/\n {36}y: (.*)/)}, opacity: ${fanExpr(/\n {36}opacity: (.*)/)} };`);
+const fanRows = [0, 1, 2, 3, 4, 5, 6, 7];
+assert.deepEqual(fanRows.map((r) => fanRow(r, 1).x), fanRows.map(() => 0), "the open stack is one straight column");
+assert.deepEqual(fanRows.map((r) => fanRow(r, 1).y), fanRows.map((r) => 472 - 54 * (r + 1)), "the newest file stands at the bottom, evenly spaced");
+assert.deepEqual(fanRow(5, 0), { x: -2, y: 493, opacity: 0 }, "a closed stack lies invisible on the Dock icon");
+assert.ok(fanRow(5, 0.5).y < fanRow(5, 0.2).y, "a file rises while the stack opens");
+assert.equal(fanRow(5, 0.5).opacity, 1, "the files are solid on their way");
 
 // Recent apps
 const rec = DL.updateRecentApps(["gimp", "vlc", "code"], ["firefox", "pinnedapp"], { pinnedapp: true }, { code: true }, 3);
@@ -101,7 +109,7 @@ assert.equal(DL.buildOpenFilesArgs(["code", "%F"], []), null);
 
 const dockQml = readFileSync(new URL("../MacShell/MacDock.qml", import.meta.url), "utf8");
 assert.ok(dockQml.includes("dockPosition") && dockQml.includes("isVertical"), "Vertical Dock positioning missing");
-assert.ok(dockQml.includes("stackPopLoader") && dockQml.includes("fanItemTransform"), "Dock Folder Stacks missing");
+assert.ok(dockQml.includes("stackPopLoader") && dockQml.includes("DockStackPopover.qml"), "Dock Folder Stacks missing");
 assert.ok(dockQml.includes("badgePill") && dockQml.includes("badgeCountFor"), "Dock notification badges missing");
 assert.ok(dockQml.includes("recentApps") && dockQml.includes("sep:recent"), "Recent Apps section missing");
 assert.ok(dockQml.includes("DropArea") && dockQml.includes("dropFilesOnApp"), "Dock Drag & Drop missing");

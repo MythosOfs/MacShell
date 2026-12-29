@@ -74,7 +74,7 @@ class DesktopDockVramTests(unittest.TestCase):
         context = {
             "DockDisplaysBackend.qml": ("dock", "bar"),
             "DockDragOverlay.qml": ("root", "ui", "win"),
-            "DockStackPopover.qml": ("app", "hostUi", "barItem", "fanItemTransform"),
+            "DockStackPopover.qml": ("app", "hostUi", "barItem", "loader"),
             "DockContextMenu.qml": ("app", "hostUi", "barItem", "backdropItem"),
         }
         for name, props in context.items():

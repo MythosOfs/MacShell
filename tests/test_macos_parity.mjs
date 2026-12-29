@@ -21,7 +21,7 @@ assert.ok(bar.includes("ccFocusPage") && bar.includes("ccMirrorPage") && bar.inc
 // 3. Dock parity (Left/Right outward magnification, vertical glass capture, Stacks, Badges, Recents, Drop)
 const dock = qmlSource("MacDock.qml");
 assert.ok(dock.includes('root.dockPosition === "left"') && dock.includes('root.dockPosition === "right"'), "Vertical Left/Right Dock positioning missing");
-assert.ok(dock.includes("stackPopLoader") && dock.includes("fanItemTransform"), "macOS Dock Folder Stacks missing");
+assert.ok(dock.includes("stackPopLoader") && dock.includes("DockStackPopover.qml"), "macOS Dock Folder Stacks missing");
 assert.ok(dock.includes("badgePill") && dock.includes("recentApps") && dock.includes("DropArea"), "macOS Dock badges/recents/drop missing");
 
 // 4. Spotlight Tahoe parity

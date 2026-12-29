@@ -166,23 +166,18 @@ test("Dock stack popover mirrors Fan geometry for Left Dock, themes Light pills,
     const menu = read("DockContextMenu.qml");
 
     assert.match(stack, /readonly property bool isLeft:\s*app\.dockPosition === "left"/);
-    assert.match(stack, /transformOrigin:\s*stackPop\.isLeft \? Item\.Left : Item\.Right/);
     assert.match(stack, /source: slRow\.modelData\.isImage \? FileUrl\.fromPath\(slRow\.modelData\.path\)/);
     assert.match(stack, /anchors\.right:\s*listOpenTxt\.left/);
     assert.match(stack, /anchors\.right:\s*gridOpenTxt\.left/);
 
-    // Mirror symmetry at rest (tf.offsetX === 0) inside a 300px stack popover:
-    // right/bottom places 44px icon box at [250, 294]; left places 44px icon box at [6, 50].
-    const popW = 300;
-    const itemW = popW - 12;
-    const iconW = 44;
-    const rightItemX = popW - 60 + 0 - (itemW - 54);
-    const rightIconRange = [rightItemX + (itemW - iconW), rightItemX + itemW];
-    const leftItemX = 6 - 0;
-    const leftIconRange = [leftItemX + 0, leftItemX + iconW];
-    assert.deepEqual(rightIconRange, [250, 294]);
-    assert.deepEqual(leftIconRange, [6, 50]);
-    assert.equal(leftIconRange[0], popW - rightIconRange[1]);
+    // The names stand right of the icons at a left Dock (and near the left screen edge), left of them everywhere else.
+    const expr = (name) => new RegExp(`property \\w+ ${name}: (.*)`).exec(stack)[1];
+    const iconX = (dockPosition, stackAnchorX) => {
+        const app = { isVertical: dockPosition !== "bottom", stackAnchorX };
+        const labelsRight = new Function("isLeft", "app", "return " + expr("labelsRight"))(dockPosition === "left", app);
+        return new Function("labelsRight", "width", "return " + expr("fanCx"))(labelsRight, 300);
+    };
+    assert.deepEqual([iconX("left", 40), iconX("bottom", 120), iconX("bottom", 1645), iconX("right", 2500)], [30, 30, 270, 270]);
 
     // Vertical Docks suppress the bottom triangle tail on DockContextMenu.
     assert.match(menu, /readonly property bool vertical:\s*!!\(app && app\.isVertical\)/);
@@ -202,9 +197,10 @@ test("Notification property-change redelivery declares closure variable before u
 });
 
 test("Dock fan stands on the clicked folder, above the Dock, with room for all eight entries", () => {
-    const stack = read("DockStackPopover.qml"), dock = read("MacDock.qml"), logic = read("DockLogic.js");
+    const stack = read("DockStackPopover.qml"), dock = read("MacDock.qml");
     const expr = (src, re) => re.exec(src)[1].replace(/\/\/.*/g, "");
-    const at = new Function(logic.match(/function fanItemTransform[^]*?\n\}/)[0] + "; return fanItemTransform;")();
+    const num = (name) => Number(expr(stack, new RegExp(`property int ${name}: (\\d+)`)));
+    const fanCx = 270, fanPitch = num("fanPitch"), fanHeadH = num("fanHeadH");
     const n = 8, width = 300, bgHeight = 68, margin = 6, dockHeight = 184;
     const room = Number(expr(dock, /property int stackRoom: (\d+)/));
     const surface = new Function("dockHeight", "menuRoom", "isVertical", "margin", "bgHeight", "stackRoom",
@@ -212,6 +208,7 @@ test("Dock fan stands on the clicked folder, above the Dock, with room for all e
     const barItem = { x: 500, y: surface - margin - bgHeight, width: 1500 };
     const app = { stackItems: Array(n).fill(0), stackAnchorX: 1645, dockPosition: "bottom", isVertical: false };
     const env = { app, barItem, hostUi: { width: 2560, height: surface }, isFan: true, isGrid: false, width,
+                  fanCount: n, fanPitch, fanHeadH, fanCx,
                   stackGridCol: {}, stackListCol: {} };
     const run = (code) => new Function(...Object.keys(env), "return " + code)(...Object.values(env));
     const top = stack.slice(0, stack.indexOf("// Fan view"));
@@ -219,7 +216,7 @@ test("Dock fan stands on the clicked folder, above the Dock, with room for all e
     const x = run(expr(top, /\n\s+x: ([^]*?)\n\s+y: /));
     const y = run(expr(top, /\n\s+y: ([^]*?)\n\s*\n/));
 
-    assert.equal(x + 272, 1645, "icon column over the folder");
+    assert.equal(x + fanCx, 1645, "icon column over the folder");
     assert.ok(y + env.height <= barItem.y - 8, `fan ends above the Dock (${y + env.height} / ${barItem.y})`);
-    assert.ok(env.height + at(n - 1, n).offsetY >= 28 + 4, "the last entry clears the button on top");
+    assert.ok(env.height - n * fanPitch >= 34, "the last entry clears the button on top");
 });
