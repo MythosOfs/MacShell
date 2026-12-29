@@ -26,6 +26,7 @@ import unittest
 from http.server import BaseHTTPRequestHandler, HTTPServer
 from unittest import mock
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -699,16 +700,8 @@ class DaemonChaosAndHardening(unittest.TestCase):
             [sys.executable, "-S", "-I", "-B", str(SEM), "serve"],
             env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE,
         )
-        self.assertTrue(_wait_for(lambda: sock.exists(), timeout=5.0), "daemon socket did not appear")
-        self.assertTrue(_wait_for(lambda: self._can_ping(sock), timeout=5.0), "daemon did not respond to ping")
+        wait_ready(proc, sock, hang=5.0)
         return proc
-
-    @staticmethod
-    def _can_ping(sock: pathlib.Path) -> bool:
-        try:
-            return bool(_sock_call(sock, {"op": "ping"}, timeout=1.0).get("ok"))
-        except Exception:
-            return False
 
     def test_four_slowloris_connections_and_stop_finish_under_200ms(self):
         with tempfile.TemporaryDirectory(prefix="ai5w2-slow-") as td:

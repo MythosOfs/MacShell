@@ -35,26 +35,86 @@ EXPECTED_ALLOWLIST_SHA256 = "e1500ff95abbc0f8c1257655f51219fcf05ab651eac361dde9d
 
 # Existing socket-file wait loops outside daemon_ready.wait_ready; every entry must still occur exactly as counted.
 SOCKET_EXISTS_WAIT_ALLOWLIST = {
+    # Benchmark harness: waits for shell-ai bind before measuring idle context switches.
+    "tests/bench_hillclimb_wave11.py": {
+        "while not sock.exists() and time.monotonic() < end:": 1,
+    },
+    # live-transcribe uses {"cmd": ...} requests, not wait_ready's {"op": ...} envelope.
     "tests/test_ai2_wave3_transcribe.py": {
         "while not os.path.exists(sock) and time.monotonic() < deadline:": 1,
     },
+    # Idle-stop lifecycle test waits for bind before sending {"op": "stop"}, not ping readiness.
+    "tests/test_ai2_wave4_writing_notif.py": {
+        "while time.monotonic() < end and not sock.exists() and proc.poll() is None:": 1,
+    },
+    # Multi-process bind race: several serve() processes compete for the same socket.
     "tests/test_ai2_wave5_qml_zerofork.py": {
         "if os.path.exists(sock):": 1,
     },
+    # Shared helper for daemons with different wire protocols (shell-ai/writing use status, not ping).
+    "tests/test_ai4_wave1_core_clients.py": {
+        "if sock_path.exists():": 1,
+    },
+    # In-process daemon threads have no subprocess handle for wait_ready.
     "tests/test_ai4_wave5_stt_dual_model.py": {
         "while not os.path.exists(sock_path) and time.monotonic() < deadline:": 2,
     },
+    # Shared helper for daemons with different wire protocols (shell-ai/writing use status, not ping).
+    "tests/test_ai5_wave1_ipc_llm_chaos.py": {
+        "if sock_path.exists():": 1,
+    },
+    # Generic e2e helper probes connectability; daemons do not share one JSON envelope.
+    "tests/test_ai5_wave7_qml_e2e_full.py": {
+        "if sock_path.exists():": 1,
+    },
+    # First wait is an in-process serve thread; second fills all accept slots before any ping.
+    "tests/test_ai6_wave1_notif_fifo.py": {
+        "while time.monotonic() < end and not sock_path.exists():": 1,
+        "while time.monotonic() < end and not sock_path.exists() and proc.poll() is None:": 1,
+    },
+    # In-process FakeWatchDaemon thread (socket is bound before run()).
     "tests/test_ai7_wave2_screenshot_push.py": {
         "while not os.path.exists(sock) and time.monotonic() < deadline:": 1,
     },
+    # Shared helper for daemons with different wire protocols (shell-ai/writing use status, not ping).
+    "tests/test_ai7_wave5_llm_daemons.py": {
+        "if sock_path.exists():": 1,
+    },
+    # In-process semantic daemon simulation inside this test.
+    "tests/test_ai8_wave2_semantic_simd.py": {
+        "if sock_path.exists():": 1,
+    },
+    # Shared helper for daemons with different wire protocols (shell-ai/writing use status, not ping).
+    "tests/test_ai8_wave6_llm_daemons.py": {
+        "if sock_path.exists():": 1,
+    },
+    # shell-ai daemon answers status, not wait_ready's default ping op.
+    "tests/test_ai_wave345_gpu_server.py": {
+        "while not sock.exists():": 1,
+    },
+    # Idle-exit race test: either the socket appears or the process exits first by design.
+    "tests/test_dx1_w3_idle_resources.py": {
+        "if self.sock.exists() or proc.poll() is not None:": 1,
+    },
+    # Idle-daemon lifetime test waits for bind and then self-exit; no ping is part of the scenario.
+    "tests/test_notif_ai.py": {
+        "while time.monotonic() < deadline and not sock.exists() and proc.poll() is None:": 1,
+    },
+    # Helium bridge uses {"type": "ping"} / {"type": "pong"}, not wait_ready's op/ok envelope.
     "tests/test_overnight_hardening_wave11_tools.py": {
         "if os.path.exists(self.sock_path):": 1,
     },
+    # Multi-process bind race / daemon lock contention tests.
     "tests/test_r4_wave6_daemons.py": {
         "while time.monotonic() < deadline and not os.path.exists(sock_path):": 1,
     },
+    # mac-earbuds daemon uses an OK/ERR line protocol, not wait_ready's JSON op/ok envelope.
     "tests/test_r5_wave6_daemons.py": {
         "while time.monotonic() < deadline and not os.path.exists(sock_path):": 1,
+    },
+    # Wayland compositor (mutter) socket, not a JSON helper daemon.
+    "tests/test_shell_config_load_smoke.py": {
+        "if sock.exists() and proc.poll() is None:": 1,
     },
 }
 
@@ -2979,31 +3039,43 @@ def _call_name(func: ast.AST) -> str:
     return ""
 
 
-def _socket_exists_call(node: ast.AST) -> bool:
-    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "exists"):
-        return False
-    owner = node.func.value
-    if not (isinstance(owner, ast.Attribute) and owner.attr == "path"
-            and isinstance(owner.value, ast.Name) and owner.value.id == "os"
-            and len(node.args) == 1):
-        return False
+def _expression_names(node: ast.AST) -> str:
     parts = []
-    for child in ast.walk(node.args[0]):
+    for child in ast.walk(node):
         if isinstance(child, ast.Name):
             parts.append(child.id)
         elif isinstance(child, ast.Attribute):
             parts.append(child.attr)
         elif isinstance(child, ast.Constant) and isinstance(child.value, str):
             parts.append(child.value)
-    return "sock" in " ".join(parts).lower()
+    return " ".join(parts).lower()
 
 
-def _exists_calls(node: ast.AST, negated: bool = False) -> list[int]:
+def _socket_exists_call(node: ast.AST) -> bool:
+    if not (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute) and node.func.attr == "exists"):
+        return False
+    owner = node.func.value
+    if (isinstance(owner, ast.Attribute) and owner.attr == "path"
+            and isinstance(owner.value, ast.Name) and owner.value.id == "os"
+            and len(node.args) == 1):
+        return "sock" in _expression_names(node.args[0])
+    if not node.args and not node.keywords:
+        return "sock" in _expression_names(owner)
+    return False
+
+
+def _exists_calls(node: ast.AST, negated: bool = False, skip_finally: bool = False) -> list[int]:
     if isinstance(node, ast.UnaryOp) and isinstance(node.op, ast.Not):
-        return _exists_calls(node.operand, not negated)
+        return _exists_calls(node.operand, not negated, skip_finally)
     if _socket_exists_call(node):
         return [] if negated else [node.lineno]
-    return [line for child in ast.iter_child_nodes(node) for line in _exists_calls(child, negated)]
+    if skip_finally and isinstance(node, ast.Try):
+        children = [*node.body, *(stmt for handler in node.handlers for stmt in handler.body), *node.orelse]
+        return [line for child in children for line in _exists_calls(child, negated, skip_finally)]
+    return [
+        line for child in ast.iter_child_nodes(node)
+        for line in _exists_calls(child, negated, skip_finally)
+    ]
 
 
 def _negated_exists_calls(node: ast.AST, negated: bool = False) -> list[int]:
@@ -3027,9 +3099,9 @@ def socket_exists_wait_violations(src: str) -> list[int]:
     for node in ast.walk(ast.parse(src)):
         if isinstance(node, ast.While):
             lines.update(_negated_exists_calls(node.test))
-            lines.update(line for stmt in node.body for line in _exists_calls(stmt))
+            lines.update(line for stmt in node.body for line in _exists_calls(stmt, skip_finally=True))
         elif isinstance(node, ast.For) and _has_polling(node.body):
-            lines.update(line for stmt in node.body for line in _exists_calls(stmt))
+            lines.update(line for stmt in node.body for line in _exists_calls(stmt, skip_finally=True))
         elif isinstance(node, ast.Call) and "wait" in _call_name(node.func).lower():
             for arg in [*node.args, *(kw.value for kw in node.keywords)]:
                 lines.update(_exists_calls(arg))
@@ -5472,7 +5544,7 @@ class RepoInvariantsTest(unittest.TestCase):
         self.assertEqual(own('x(["pkill", "-x", "localsend"]); y(["sh", "-c", "pgrep -f \\"$1\\"", "sh", re])'), [])
         self.assertEqual(own('x(["sh", "-c", "pkill --full warpinator"])'), [1])
         self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '[unclosed'\"])"), [1])
-        self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '[[:space:]]'\"])"), [1])
+        self.assertEqual(own("x([\"sh\", \"-c\", \"pkill -f '*warpinator'\"])"), [1])
         self.assertEqual(foreign_player_kill_violations("pkill -TERM -x mpvpaper"), [1])
         self.assertEqual(foreign_player_kill_violations('pkill -g "$g" -x mpvpaper\npgrep -x mpvpaper; pkill -P 1'), [])
         play = unbounded_pw_play_violations
@@ -5487,10 +5559,7 @@ class RepoInvariantsTest(unittest.TestCase):
         seen: dict[str, Counter[str]] = {}
         for path in sorted((ROOT / "tests").glob("*.py")):
             src = _read_repo_text(path)
-            try:
-                violations = socket_exists_wait_violations(src)
-            except SyntaxError:
-                continue
+            violations = socket_exists_wait_violations(src)
             if violations:
                 rel = path.relative_to(ROOT).as_posix()
                 lines = src.splitlines()
@@ -5510,6 +5579,8 @@ class RepoInvariantsTest(unittest.TestCase):
         check = socket_exists_wait_violations
         self.assertEqual(check("def f():\n    while not os.path.exists(sock):\n        time.sleep(0.01)\n"), [2])
         self.assertEqual(check("def f():\n    wait_for(lambda: os.path.exists(self.sock_path), timeout=3.0)\n"), [2])
+        self.assertEqual(check("def f():\n    while not sock.exists():\n        time.sleep(0.01)\n"), [2])
+        self.assertEqual(check("def f():\n    wait_for(lambda: Path(sock).exists(), timeout=3.0)\n"), [2])
         self.assertEqual(check("def f():\n    while time.monotonic() < end:\n        if os.path.exists(sock):\n            connect(sock)\n        time.sleep(0.01)\n"), [3])
         self.assertEqual(check("def f():\n    while os.path.exists(sock):\n        time.sleep(0.01)\n"), [])
         self.assertEqual(check("def f():\n    assert os.path.exists(sock_path)\n"), [])

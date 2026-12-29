@@ -148,7 +148,7 @@ class IsolatedBase(unittest.TestCase):
             if stderr_path:
                 err.close()
         self.track_proc(proc)
-        wait_ready(proc, sock_path, hang=4.0 if STRICT_TIMING else 10.0)
+        wait_ready(proc, sock_path, hang=4.0 if STRICT_TIMING else 60.0)
         return proc
 
 

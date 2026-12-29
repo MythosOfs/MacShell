@@ -25,6 +25,7 @@ import types
 import unittest
 from unittest import mock
 from strict_timing import STRICT_TIMING
+from daemon_ready import wait_ready
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
 ASSETS = ROOT / "MacShell" / "assets"
@@ -484,8 +485,7 @@ class DaemonHygiene(unittest.TestCase):
                                     env=env, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
                                     stderr=subprocess.DEVNULL)
             try:
-                self.assertTrue(wait_for(lambda: sock.exists(), timeout=5.0), "daemon socket never appeared")
-                self.assertTrue(wait_for(lambda: self._can_ping(sock), timeout=5.0), "daemon never answered ping")
+                wait_ready(proc, sock, hang=5.0)
                 self.assertTrue(pathlib.Path(str(sock) + ".bind.lock").exists(),
                                 "AI4-BUG-005: serve() did not take .bind.lock")
                 # 30 sequential connections: pruned worker list keeps the daemon lean and responsive
@@ -534,14 +534,6 @@ class DaemonHygiene(unittest.TestCase):
                     except subprocess.TimeoutExpired:
                         proc.kill()
                         proc.wait(timeout=3)
-
-    @staticmethod
-    def _can_ping(sock):
-        try:
-            return sock_call(sock, {"op": "ping"}, timeout=1.0).get("ok")
-        except Exception:
-            return False
-
 
 # ── AI4-PERF-002: thin-client cold start < 10–12 ms ─────────────────────────────────────────────────────────
 
