@@ -2852,6 +2852,7 @@ Type=Application
 Name=MacShell Installer
 Comment=Install, update or repair MacShell
 Exec=sh $LINK_DIR/macshell-installer
+Icon=system-software-install
 Terminal=false
 Categories=System;Settings;
 DESK

@@ -28,6 +28,7 @@ class LucioleRoundTrip(unittest.TestCase):
         for rel, text in {"applications/dev.noctalia.luciole.desktop": "[Desktop Entry]\nExec=luciole %F\n",
                           "applications/dev.noctalia.luciole-chooser.desktop": "[Desktop Entry]\nExec=luciole --file-chooser-service\n",
                           "dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service": "[D-BUS Service]\n",
+                          "icons/hicolor/scalable/apps/dev.noctalia.luciole.svg": "<svg/>\n",
                           "xdg-desktop-portal/portals/luciole.portal": "[portal]\n"}.items():
             (sh / rel).parent.mkdir(parents=True, exist_ok=True); (sh / rel).write_text(text)
         commit = re.search(r'^luciole_commit="(\w+)"', TOOL.read_text(), re.M).group(1)
@@ -82,6 +83,20 @@ class LucioleRoundTrip(unittest.TestCase):
         self.assertIn(f"Exec={built} --file-manager-service",
                       (self.t / "d/dbus-1/services/org.freedesktop.FileManager1.service").read_text())
         self.assertTrue((self.t / "d/xdg-desktop-portal/portals/luciole.portal").exists())
+
+    def test_the_launchers_icon_is_on_the_icon_search_path(self):
+        icon = self.t / "d/icons/hicolor/scalable/apps/dev.noctalia.luciole.svg"
+        self.assertEqual(self.run_tool("install").returncode, 0)
+        self.assertEqual(icon.read_text(), "<svg/>\n")
+        self.assertEqual(self.run_tool("remove").returncode, 0)
+        self.assertFalse(icon.exists())
+
+    def test_users_own_icon_is_kept(self):
+        icon = self.t / "d/icons/hicolor/scalable/apps/dev.noctalia.luciole.svg"
+        icon.parent.mkdir(parents=True); icon.write_text("mine")
+        for action in ("install", "install", "remove"):
+            self.assertEqual(self.run_tool(action).returncode, 0)
+            self.assertEqual(icon.read_text(), "mine")
 
     def test_users_own_launcher_is_kept(self):
         own = self.t / "d/applications/dev.noctalia.luciole.desktop"

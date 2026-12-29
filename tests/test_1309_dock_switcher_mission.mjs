@@ -66,6 +66,7 @@ test("Dock surface offsets cover bottom, left and right docks below the bar on a
 test("Dock icon resolution handles file URIs, case-sensitive Flatpak icon fallbacks and MacShell's own windows", () => {
     const theme = new Set(["org.gnome.calculator", "application-x-executable", "folder"]);
     const iconSrc = loadFn(dock, "iconSrc", {
+        root: { bar: { iconFileUrl: (n) => (n === "strata-desktop" ? "file:///home/u/.local/share/icons/strata-desktop.png" : "") } },
         Quickshell: {
             iconPath(name, arg) {
                 const found = theme.has(name);
@@ -79,6 +80,9 @@ test("Dock icon resolution handles file URIs, case-sensitive Flatpak icon fallba
     assert.equal(iconSrc("/usr/share/icons/app.png"), "file:///usr/share/icons/app.png");
     // Flatpak installs reverse-DNS icons with their original case; a lowercase theme entry must still be found.
     assert.equal(iconSrc("org.gnome.Calculator"), "img:org.gnome.calculator");
+    // an icon lying loose in ~/.local/share/icons is no theme icon; the Bar knows its file
+    assert.equal(iconSrc("strata-desktop"), "file:///home/u/.local/share/icons/strata-desktop.png");
+    assert.equal(iconSrc("no-such-icon"), "img:application-x-executable");
     assert.equal(iconSrc(""), "img:application-x-executable");
 
     const appOf = loadFn(dock, "appOf", {});
@@ -101,6 +105,19 @@ test("Dock icon resolution handles file URIs, case-sensitive Flatpak icon fallba
     assert.ok(dock.includes("icon: own3 ? logoPath : (e3 ? e3.icon : appOf(tl)),"), "window tile icon fallback must keep case");
     assert.ok(!dock.includes("extras[x].appId.toLowerCase()"), "no lowercased running-app icon fallback");
     assert.ok(!dock.includes("tl.appId.toLowerCase()"), "no lowercased window-tile icon fallback");
+});
+
+test("Icons lying loose in the user's icon folder are read by name, .png first, and never from another folder", () => {
+    const read1 = (files) => {
+        const ctx = { looseIconDir: "/home/u/.local/share/icons", looseIcons: {}, looseIconModel: { count: files.length, get: (i, role) => (role === "filePath" ? files[i] : undefined) } };
+        loadFn(read("MacBar.qml"), "readLooseIcons", ctx)();
+        return { ...ctx.looseIcons };
+    };
+    const d = "/home/u/.local/share/icons/";
+    assert.deepEqual(read1([d + "dev.orchid.orchid.png", d + "b.xpm", d + "b.svg", d + "b.png", d + "c.xpm", d + "c.svg"]),
+        { "dev.orchid.orchid": d + "dev.orchid.orchid.png", b: d + "b.png", c: d + "c.svg" });
+    // without the icon folder the model lists the working directory
+    assert.deepEqual(read1(["/home/u/secret.png", "/home/u/.local/share/other/x.png"]), {});
 });
 
 test("Window switcher resolves MacShell's own windows and desktop entries instead of showing raw app ids", () => {

@@ -19,6 +19,7 @@ backup="$state/backup"
 manifest="$state/manifest"
 marker="# Installed by MacShell (contrib/luciole/macshell-luciole)."
 desktop_id="dev.noctalia.luciole.desktop"
+icon_rel="icons/hicolor/scalable/apps/dev.noctalia.luciole.svg" # Luciole's own icon, below share/
 # the build: Luciole v1.0.0 (MIT, Noctalia project) + patches/, kept apart from the stock package
 built="$data/macshell/luciole"
 built_marker="$built/.macshell-build"
@@ -86,6 +87,12 @@ PY
 chooser_value() { # current FileChooser value of a file, empty if none
     [[ -f "$1" ]] || return 0
     sed -n "s/^$chooser_key=//p" "$1" | head -n1
+}
+
+# Qt and GTK trust an existing icon cache, so it has to know about a new or removed icon; without one they read the folder
+refresh_icon_cache() {
+    [[ ! -f "$data/icons/hicolor/icon-theme.cache" ]] || ! command -v gtk-update-icon-cache >/dev/null \
+        || gtk-update-icon-cache -q -f -t "$data/icons/hicolor" >/dev/null 2>&1 || true
 }
 
 # a file we may write: absent or ours; a file of the user's is left alone
@@ -158,6 +165,9 @@ do_install() {
         { printf '%s\n' "$marker"; sed "s|^Exec=luciole |Exec=$lbin |" "$built/share/applications/$f"; } > "$data/applications/$f"
         record "file:$data/applications/$f"
     done
+    # the launcher names the icon, but the build's share/ is not on the icon search path
+    if [[ -e "$data/$icon_rel" ]] && ! recorded "icon"; then say "kept your own icon $data/$icon_rel"
+    else install -D -m 644 -- "$built/share/$icon_rel" "$data/$icon_rel"; record "icon"; refresh_icon_cache; fi
     for f in dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service xdg-desktop-portal/portals/luciole.portal; do
         own_file "$data/$f" || continue
         mkdir -p "$data/$(dirname "$f")"
@@ -201,6 +211,7 @@ do_remove() {
             file-backup:*) f="${line#file-backup:}"; name="$(printf '%s' "$f" | tr '/' '_')"
                 [[ -e "$backup/$name" ]] && { mkdir -p "$(dirname "$f")"; cp -a -- "$backup/$name" "$f"; } ;;
             script:*) rm -f -- "$data/luciole/scripts/${line#script:}" ;;
+            icon) rm -f -- "$data/$icon_rel"; refresh_icon_cache ;;
             mime-set) if recorded "mime-had-file"; then cp -a -- "$backup/mimeapps.orig" "$cfg/mimeapps.list"; else rm -f -- "$cfg/mimeapps.list"; fi ;;
             portal:*) f="${line#portal:}"
                 if recorded "portal-had-file:$f"; then cp -a -- "$backup/portal.$(printf '%s' "$f" | tr '/' '_')" "$f"

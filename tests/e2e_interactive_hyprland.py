@@ -415,6 +415,9 @@ def precompile_like_installer(installer: Path, root: Path) -> None:
                    stdout=subprocess.DEVNULL)
 
 
+LOOSE_ICON_RGB = (255, 0, 255)
+
+
 def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient: Path) -> dict:
     for d in ("log", "shots", "bus", "home/.config/quickshell", "home/.config/macbar", "home/.config/macdock",
               "home/.local/share/applications", "home/.cache", "home/.local/state", "home/Documents"):
@@ -456,6 +459,12 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     (apps_dir / "e2e-term-beta.desktop").write_text(
         "[Desktop Entry]\nType=Application\nName=E2E Terminal Beta\nComment=Spotlight E2E Stub Beta\n"
         "Exec=e2e-app-launch term-beta\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n")
+    # an icon lying directly in ~/.local/share/icons (AppImages do that), which Qt's own theme lookup does not find
+    loose = work / "home/.local/share/icons/e2e-loose.png"
+    loose.parent.mkdir(parents=True, exist_ok=True)
+    Image.new("RGB", (128, 128), LOOSE_ICON_RGB).save(loose)
+    (apps_dir / "e2e-loose.desktop").write_text(
+        "[Desktop Entry]\nType=Application\nName=Loosepaint\nExec=e2e-app-launch loose\nIcon=e2e-loose\nCategories=Graphics;\n")
     for app_id, icon in (("fw-alpha", "utilities-terminal"), ("fw-beta", "text-editor"), ("fw-gamma", "web-browser"),
                          ("fw-full", "applications-games")):
         (apps_dir / f"{app_id}.desktop").write_text(
@@ -3701,6 +3710,19 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     sc.info["arrow_down_diff"] = down_diff
     sc.shot("spotlight-live-down", SPOT_BOX)
     sc.check("Down arrow updates Spotlight selection/preview", bool(down_ch) and down_diff > 150, f"diff={down_diff}")
+
+    # an app whose icon file lies loose in ~/.local/share/icons shows that icon, not the generic one
+    ctx.inp.key("Escape")
+    ctx.inp.type("loosepaint", 0)
+
+    def loose_px():
+        r, g, b = LOOSE_ICON_RGB
+        return sum(n for n, (cr, cg, cb) in ctx.grab(SPOT_BOX).getcolors(1 << 24)
+                   if abs(cr - r) < 24 and abs(cg - g) < 24 and abs(cb - b) < 24)
+    ctx.wait(lambda: loose_px() > 300, 3.0, 0.1)
+    sc.info["loose_icon_px"] = loose_px()
+    sc.shot("spotlight-loose-icon", SPOT_BOX)
+    sc.check("app icon lying loose in ~/.local/share/icons is shown", sc.info["loose_icon_px"] > 300, sc.info["loose_icon_px"])
 
     # Escape clears non-empty query first (macOS Spotlight spEscape contract), second Escape closes the layer
     ctx.inp.key("Escape")
