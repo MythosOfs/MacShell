@@ -6,12 +6,13 @@
 One helper per file. It prints one JSON object per line and reads commands ("ok", "install", "run", "cancel") from stdin.
 The end of stdin means the window is gone: an open question counts as "cancel", a running Flatpak install is cancelled.
 
-  meta       what the file itself says (name, icon, version ...), before anything is loaded
+  meta       what the file itself says (name, icon, version ...), before anything is loaded; once more after a preview with
+             "details", with what a source added just now knows about the app
   source     a new Flatpak source is needed: waits for "ok" or "cancel", nothing has been added yet
   preview    everything known, waits for "install" (AppImage also: "run") or "cancel"
   installed  this very app is already there
   progress   fraction 0..1, part i of n
-  done / cancelled / error
+  done / cancelled / error (code: what the window explains, detail: the original message, kept: finished parts that stay)
 """
 import filecmp
 import gzip
@@ -62,11 +63,29 @@ def read_commands():
 
 
 class Failure(Exception):
-    """code: what the window explains, detail: the original message."""
+    """The fields of the "error" message."""
 
-    def __init__(self, code, detail=""):
+    def __init__(self, code, detail="", kept=""):
         super().__init__(detail)
-        self.code, self.detail = code, detail
+        self.code, self.detail, self.kept = code, detail, kept
+
+
+# Flatpak wraps most causes in one general error, OSTree has no codes and AppManager prints a line (translated by GLib): only
+# the text tells them apart. [n] is curl's error number.
+REASONS = (
+    ("space", r"No space left|[Kk]ein Speicherplatz|min-free-space|[Nn]ot enough (disk )?space"),
+    ("permission", r"[Pp]ermission denied|Keine Berechtigung|[Rr]ead-only file ?system|nur lesbar"),
+    ("untrusted", r"GPG|\[60\]"),
+    ("offline", r"\[(5|6|7|16|18|28|35|52|55|56|92)\]"),
+    ("busy", r"(HTTP|status) (429|5\d\d)"),
+    ("runtime", r"requires the runtime"),
+    ("gone", r"(HTTP|status) (404|410)|No such ref|doesn't exist in remote|has no summary file"),
+    ("old-flatpak", r"needs a later flatpak version"),
+)
+
+
+def reason(text):
+    return next((code for code, pattern in REASONS if re.search(pattern, text)), "failed")
 
 
 def languages():
@@ -153,6 +172,17 @@ def cached_info(installs, url, app):
     return {}
 
 
+def store_data(folder, url, gpg, app):
+    """The --store-data process: loads the store data of a source into this folder and prints what it says about the app."""
+    text = f"[Flatpak Repo]\nUrl={url}\n" + (f"GPGKey={gpg}\n" if gpg else "")
+    inst = Flatpak.Installation.new_for_path(Gio.File.new_for_path(folder), True, None)
+    remote = Flatpak.Remote.new_from_file("new", GLib.Bytes.new(text.encode()))
+    remote.set_gpg_verify(bool(gpg))
+    inst.add_remote(remote, False, None)
+    inst.update_appstream_full_sync("new", None, None, None, None, None)
+    print(json.dumps({a: b for a, b in cached_info([inst], url, app).items() if b}))
+
+
 def permissions(keyfile):
     """Codes for what the sandbox lets through; AppInstaller.qml has the texts."""
     def items(name):
@@ -218,14 +248,14 @@ def done(found):
 
 def flatpak(path):
     if not Flatpak:
-        raise Failure("failed", "Flatpak is not installed")
+        raise Failure("no-flatpak")
     user = Flatpak.Installation.new_user(None)
     installs = [user]
     try:
         installs.append(Flatpak.Installation.new_system(None))
     except GLib.Error:
         pass
-    gfile, meta, ref_data = Gio.File.new_for_path(path), {"kind": "flatpak"}, None
+    gfile, meta, ref_data, gpg = Gio.File.new_for_path(path), {"kind": "flatpak"}, None, ""
     if path.lower().endswith(".flatpak"):
         try:
             bundle = Flatpak.BundleRef.new(gfile)
@@ -250,7 +280,7 @@ def flatpak(path):
         except GLib.Error as e:
             raise Failure("broken", e.message) from e
         branch, arch = key(k, "Flatpak Ref", "Branch") or "master", None
-        is_app = key(k, "Flatpak Ref", "IsRuntime") != "true"
+        is_app, gpg = key(k, "Flatpak Ref", "IsRuntime") != "true", key(k, "Flatpak Ref", "GPGKey")
         meta.update({a: b for a, b in cached_info(installs, url, app).items() if b})
         meta.setdefault("summary", key(k, "Flatpak Ref", "Comment"))
         title = key(k, "Flatpak Ref", "Title")
@@ -287,13 +317,57 @@ def flatpak(path):
         asked.append(name)
         return True
 
+    def same_url(remote):
+        return (remote.get_url() or "").rstrip("/") == url.rstrip("/")
+
+    def load_details():
+        """The store data of the new source: tens of MB, so the preview does not wait for it. Returns what ends it. A process of
+        its own, because libflatpak notices a cancel only after half a minute when the server is silent, and a folder of its own,
+        because Flatpak keeps what a cancelled download left behind."""
+        os.makedirs(GLib.get_user_cache_dir(), exist_ok=True)
+        folder = tempfile.mkdtemp(prefix="macshell-app-installer-", dir=GLib.get_user_cache_dir())
+        try:
+            child = subprocess.Popen([sys.executable, "-I", __file__, "--store-data", folder, url, gpg, app], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE)
+        except OSError:
+            shutil.rmtree(folder, ignore_errors=True)
+            raise
+
+        def tell():
+            out = child.communicate()[0]
+            if child.returncode == 0:
+                found = json.loads(out)
+                if "icon" in found:
+                    found["icon"] = shutil.copy(found["icon"], workdir + "/icon.png")
+                meta.update(found)
+            if child.returncode != -signal.SIGKILL:
+                emit("meta", **meta)
+        teller = threading.Thread(target=tell)
+        teller.start()
+
+        def stop():
+            child.kill()
+            teller.join()
+            shutil.rmtree(folder, ignore_errors=True)
+        return stop
+
     def ready(tr):
         ops = tr.get_operations()
         main = next((o for o in ops if o.get_ref().split("/")[1] == app), ops[-1])
         silent = {r.get_name() for r in user.list_remotes(None)} - before - set(asked)
-        emit("preview", download=sum(o.get_download_size() for o in ops), size=sum(o.get_installed_size() for o in ops),
+        # a bundle brings its own icon and version
+        details = bool(asked and ref_data and not (meta.get("icon") and meta.get("version")))
+        emit("preview", details=details, download=sum(o.get_download_size() for o in ops), size=sum(o.get_installed_size() for o in ops),
              extra=len(ops) - 1, newSource=bool(asked or silent), permissions=permissions(main.get_metadata()) if is_app else [])
+        stop = None
+        if details:
+            try:
+                stop = load_details()
+            except OSError as e:
+                print("store data:", e, file=sys.stderr)
+                emit("meta", **meta)
         state["accepted"] = commands.get() == "install"
+        if stop:      # the install gets the whole line
+            stop()
         state["total"] = sum(max(o.get_download_size(), 1 << 20) for o in ops)
         state["count"] = len(ops)
         return state["accepted"]
@@ -329,12 +403,19 @@ def flatpak(path):
     if failure is None:
         done({"name": meta["name"], "icon": meta.get("icon", ""), **{a: b for a, b in exported(user, app).items() if b}, "app": app})
         return
+    detail = failure.message
+    if reason(detail) in ("gone", "runtime"):       # Flatpak says so for every source it cannot read: ask that source why
+        try:
+            for remote in user.list_remotes(None):
+                if same_url(remote):
+                    user.list_remote_refs_sync(remote.get_name(), cancellable)
+        except GLib.Error as e:
+            detail = e.message
     kept = clean_up(user, before, asked, finished)
     if cancellable.is_cancelled() or not state["accepted"] and failure.matches(Flatpak.Error.quark(), Flatpak.Error.ABORTED):
         emit("cancelled", kept=kept)
         return
-    offline = failure.domain in ("g-resolver-error-quark",) or not Gio.NetworkMonitor.get_default().get_network_available()
-    raise Failure("offline" if offline else "failed", failure.message + (("\n" + kept) if kept else ""))
+    raise Failure(reason(detail), detail, kept)
 
 
 def clean_up(user, before, asked, finished):
@@ -497,7 +578,8 @@ def appimage(path):
     changed = [x for x in registry() if earlier.get(x["installed_path"]) != (x.get("installed_at"), x.get("updated_at"), x.get("source_checksum"))]
     mine = [x for x in changed if x.get("source_path") == path] or [x for x in changed if entry and x.get("original_name") == original]
     if r.returncode != 0 or not mine or not os.path.isfile(mine[0].get("desktop_file", "")):
-        raise Failure("failed", (r.stderr.strip() or r.stdout.strip()).split("\n")[-1])
+        detail = (r.stderr.strip() or r.stdout.strip()).split("\n")[-1]
+        raise Failure(reason(detail), detail)
     done(describe(mine[0]))
 
 
@@ -514,12 +596,16 @@ def main():
         (appimage if path.lower().endswith(".appimage") or open(path, "rb").read(4) == b"\x7fELF" else flatpak)(path)
         closed.wait()  # the window still shows the icon from workdir; it closes our stdin when it is done
     except Failure as e:
-        emit("error", code=e.code, detail=e.detail)
+        emit("error", code=e.code, detail=e.detail, kept=e.kept)
     except (GLib.Error, OSError, ValueError) as e:
-        emit("error", code="failed", detail=getattr(e, "message", None) or str(e))
+        detail = getattr(e, "message", None) or str(e)
+        emit("error", code=reason(detail), detail=detail, kept="")
     finally:
         shutil.rmtree(workdir, ignore_errors=True)
 
 
 if __name__ == "__main__":
-    main()
+    if sys.argv[1] == "--store-data":
+        store_data(*sys.argv[2:])
+    else:
+        main()

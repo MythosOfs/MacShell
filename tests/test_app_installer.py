@@ -1,12 +1,16 @@
 """Item 1878: the backend of the app installer window (MacInstaller/app-installer.py), driven from outside like the window does.
 
 Everything runs in a throwaway HOME with its own Flatpak folders. Flatpak installs come from a repository built here
-(file://, no network), AppImages are built here too, and `app-manager` is a stand-in that writes the same registry.
+(file:// or a server on 127.0.0.1, no network), AppImages are built here too, and `app-manager` is a stand-in that writes the same registry.
 Needs flatpak and squashfs-tools (both are in scripts/check-container).
 """
 
+import base64
+import gzip
+import http.server
 import json
 import os
+import re
 import shutil
 import stat
 import struct
@@ -16,6 +20,7 @@ import tempfile
 import threading
 import time
 import unittest
+from functools import partial
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -23,11 +28,14 @@ HELPER = ROOT / "MacInstaller" / "app-installer.py"
 APP = "org.example.Probe"
 ARCH = os.uname().machine
 
+STORE = f"""<components><component type="desktop"><id>{APP}</id><name>Probe Store</name><name xml:lang="de">Sonde aus dem Laden</name>
+<summary>Tests</summary><icon type="cached" height="128" width="128">{APP}.png</icon><releases><release version="4.2" timestamp="1"/></releases></component></components>"""
+
 APP_MANAGER = r'''#!/usr/bin/env python3
 import json, os, shutil, sys
 home, path = os.environ["HOME"], sys.argv[2]
 if os.path.exists(home + "/am-fails"):
-    sys.exit("No space left")
+    sys.exit(open(home + "/am-fails").read())
 data = home + "/.local/share"
 os.makedirs(home + "/Applications", exist_ok=True); os.makedirs(data + "/applications", exist_ok=True); os.makedirs(data + "/app-manager", exist_ok=True)
 reg = data + "/app-manager/installations.json"
@@ -44,6 +52,26 @@ json.dump(known, open(reg, "w"))
 '''
 
 
+class Source(http.server.SimpleHTTPRequestHandler):
+    """The repository over HTTP. fault(path) gives an HTTP status, "stall" (no answer until the test ends) or None."""
+
+    def __init__(self, fault, over, *args, **kwargs):
+        self.fault, self.over = fault, over
+        super().__init__(*args, **kwargs)
+
+    def do_GET(self):
+        wrong = self.fault(self.path)
+        if wrong == "stall":
+            self.over.wait(60)
+        elif wrong:
+            self.send_error(wrong)
+        else:
+            super().do_GET()
+
+    def log_message(self, *_):
+        pass
+
+
 class AppInstaller(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -55,7 +83,7 @@ class AppInstaller(unittest.TestCase):
             d = cls.shared / name
             for path, text in files.items():
                 (d / path).parent.mkdir(parents=True, exist_ok=True)
-                (d / path).write_text(text)
+                (d / path).write_bytes(text if isinstance(text, bytes) else text.encode())
             (d / "metadata").write_text(metadata)
             return subprocess.run(["flatpak", "build-export", "--disable-sandbox", *extra, str(cls.repo), str(d), "stable"],
                                   env=cls.environment(cls.shared), capture_output=True, text=True, check=True)
@@ -63,7 +91,8 @@ class AppInstaller(unittest.TestCase):
         desktop = f"[Desktop Entry]\nType=Application\nName=Probe\nName[de]=Sonde\nExec=probe\nIcon={APP}\n"
         build("app", f"[Application]\nname={APP}\nruntime=org.example.Platform/{ARCH}/stable\ncommand=probe\n\n"
                      "[Context]\nshared=network;\nsockets=wayland;pulseaudio;\nfilesystems=home;xdg-music:ro;\n",
-              {"files/bin/probe": "#!/bin/sh\n", f"export/share/applications/{APP}.desktop": desktop})
+              {"files/bin/probe": "#!/bin/sh\n", "files/share/app-info/icons/flatpak/128x128/" + APP + ".png": b"\x89PNG" + b"0" * 200,
+               f"files/share/app-info/xmls/{APP}.xml.gz": gzip.compress(STORE.encode()), f"export/share/applications/{APP}.desktop": desktop})
         subprocess.run(["flatpak", "build-update-repo", str(cls.repo)], env=cls.environment(cls.shared), capture_output=True, check=True)
 
     @staticmethod
@@ -83,8 +112,19 @@ class AppInstaller(unittest.TestCase):
         self.ref = self.home / "probe.flatpakref"
         self.ref.write_text(f"[Flatpak Ref]\nName={APP}\nBranch=stable\nUrl=file://{self.repo}\nIsRuntime=false\nSuggestRemoteName=example\n")
 
+    def serve(self, fault=lambda path: None):
+        """Points the ref file to a server that has this fault."""
+        over = threading.Event()
+        server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), partial(Source, fault, over, directory=str(self.repo)))
+        threading.Thread(target=server.serve_forever, daemon=True).start()
+        self.addCleanup(server.server_close)
+        self.addCleanup(server.shutdown)
+        self.addCleanup(over.set)
+        self.ref.write_text(re.sub(r"(?m)^Url=.*$", f"Url=http://127.0.0.1:{server.server_port}", self.ref.read_text()))
+
     def talk(self, path, *answers):
-        """Sends each answer when its message arrives, then ends stdin on the last message. {type: message}, in order."""
+        """Sends each answer when its message arrives ("": says nothing), then ends stdin on the last message.
+        {type: message}, in order; a "meta" after the preview is listed as "details"."""
         waiting = dict(answers)
         p = subprocess.Popen([sys.executable, "-I", str(HELPER), str(path)], env=self.env, text=True,
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
@@ -95,12 +135,15 @@ class AppInstaller(unittest.TestCase):
         try:
             for line in p.stdout:
                 m = json.loads(line)
+                if m["type"] == "meta" and "preview" in seen:
+                    m["type"] = "details"
                 seen[m["type"]] = m
                 if m["type"] in waiting:
                     word = waiting.pop(m["type"])
+                    word = word() if callable(word) else word
                     if word is None:
                         p.stdin.close()
-                    else:
+                    elif word:
                         p.stdin.write(word + "\n")
                         p.stdin.flush()
                 elif m["type"] in ("done", "installed", "cancelled", "error", "started", "source", "preview") and not p.stdin.closed:
@@ -117,11 +160,22 @@ class AppInstaller(unittest.TestCase):
         self.assertEqual(os.listdir(self.home / "run"), [], "the work folder stays behind")
         return seen
 
+    def wait_until(self, condition):
+        end = time.monotonic() + 30
+        while not condition():
+            self.assertLess(time.monotonic(), end)
+            time.sleep(0.02)
+
     def remotes(self):
         return subprocess.run(["flatpak", "--user", "remotes", "--columns=name"], env=self.env, capture_output=True, text=True, check=True).stdout.split()
 
     def installed(self):
         return subprocess.run(["flatpak", "--user", "list", "--columns=application"], env=self.env, capture_output=True, text=True, check=True).stdout.split()
+
+    def leftovers(self):
+        """Files of a source that was not kept: in Flatpak's repository (half loaded ones too) and in the cache folder."""
+        places = [*(self.home / "fp/repo/objects").rglob("*"), *(self.home / "fp/repo/tmp").glob("staging*/**/*"), *(self.home / ".cache").glob("macshell*")]
+        return [str(p) for p in places if p.is_file() or p.parent.name == ".cache"]
 
     # ── Flatpak ──
 
@@ -194,12 +248,86 @@ class AppInstaller(unittest.TestCase):
                     (self.home / name).write_bytes(content)
                 self.assertEqual(self.talk(self.home / name)["error"]["code"], code)
 
-    def test_unreachable_source_is_an_error_and_leaves_nothing(self):
-        self.ref.write_text(self.ref.read_text().replace(str(self.repo), "/nonexistent/repo"))
-        seen = self.talk(self.ref, ("source", "ok"))
-        self.assertIn(seen["error"]["code"], ("failed", "offline"))
-        self.assertTrue(seen["error"]["detail"])
-        self.assertEqual(self.remotes(), [])
+    def test_new_source_tells_icon_and_version_after_the_yes(self):
+        for name, serve in (("file", None), ("http", self.serve)):
+            with self.subTest(source=name):
+                if serve:
+                    serve()
+                seen = self.talk(self.ref, ("source", "ok"), ("preview", ""), ("details", "cancel"))
+                self.assertEqual((seen["meta"].get("icon"), seen["meta"].get("version"), seen["preview"]["details"]), (None, None, True))
+                self.assertEqual((seen["details"]["name"], seen["details"]["version"], seen["details"]["id"]), ("Sonde aus dem Laden", "4.2", APP))
+                self.assertTrue(seen["details"]["icon"].endswith("/icon.png"))
+                self.assertIn("cancelled", seen)
+                self.assertEqual(self.remotes(), [])
+                self.assertEqual(self.leftovers(), [])
+        self.assertIn("done", self.talk(self.ref, ("source", "ok"), ("preview", ""), ("details", "install")))
+
+    def test_slow_or_broken_store_data_holds_nothing_up(self):
+        commit = (self.repo / "refs/heads/appstream2" / ARCH).read_text().strip()
+        asked = []
+
+        def in_the_middle(path):
+            if asked or commit[2:] in path:
+                asked.append(path)
+            return "stall" if len(asked) > 4 else None
+        self.serve(in_the_middle)
+        self.assertIn("cancelled", self.talk(self.ref, ("source", "ok"), ("preview", lambda: self.wait_until(lambda: len(asked) > 4) or "cancel")))
+        self.assertEqual((self.remotes(), self.leftovers()), ([], []))
+        self.serve(lambda path: "stall" if commit[2:] in path else None)
+        for answer, end in (("cancel", "cancelled"), (None, "cancelled"), ("install", "done")):
+            with self.subTest(answer=answer):
+                start = time.monotonic()
+                seen = self.talk(self.ref, ("source", "ok"), ("preview", answer))
+                self.assertTrue(seen["preview"]["details"])
+                self.assertIn(end, seen)
+                self.assertNotIn("details", seen)
+                # a hang bound: the server is silent for 60 s, and libflatpak needs 30 s to notice a cancel then
+                self.assertLess(time.monotonic() - start, 25, "waited for the store data")
+        subprocess.run(["flatpak", "--user", "uninstall", "-y", "--all"], env=self.env, check=True, capture_output=True)
+        subprocess.run(["flatpak", "--user", "remote-delete", "--force", "example"], env=self.env, check=True, capture_output=True)
+        self.serve(lambda path: 503 if commit[2:] in path else None)
+        seen = self.talk(self.ref, ("source", "ok"), ("preview", ""), ("details", "install"))
+        self.assertNotIn("version", seen["details"])
+        self.assertIn("done", seen)
+
+    def test_source_errors_are_told_apart(self):
+        key = self.home / "gpg"
+        key.mkdir(mode=0o700)
+        gpg = ["gpg", "--homedir", str(key), "--batch", "--passphrase", ""]
+        subprocess.run([*gpg, "--quick-gen-key", "probe", "ed25519", "sign", "never"], env=self.env, check=True, capture_output=True)
+        public = base64.b64encode(subprocess.run([*gpg, "--export"], env=self.env, check=True, capture_output=True).stdout).decode()
+        subprocess.run(["gpgconf", "--homedir", str(key), "--kill", "all"], env=self.env, check=False, capture_output=True)
+        shutil.rmtree(self.home / "run/gnupg", ignore_errors=True)
+        plain = self.ref.read_text()
+
+        def ref(*change, more=""):
+            self.ref.write_text(plain.replace(*change) + more)
+        for name, prepare, code in (
+                ("refused", lambda: ref(f"file://{self.repo}", "http://127.0.0.1:9"), "offline"),
+                ("server error", lambda: self.serve(lambda path: 503), "busy"),
+                ("no repository", lambda: self.serve(lambda path: 404), "gone"),
+                ("no such app", lambda: ref("Branch=stable", "Branch=weg"), "gone"),
+                ("folder is gone", lambda: ref(str(self.repo), "/nonexistent/repo"), "gone"),
+                ("not signed", lambda: ref("", "", more=f"GPGKey={public}\n"), "untrusted"),
+                ("breaks off", lambda: self.serve(lambda path: 503 if "/objects/" in path else None), "busy")):
+            with self.subTest(name=name):
+                ref("", "")
+                prepare()
+                seen = self.talk(self.ref, ("source", "ok"), ("preview", "install"))
+                self.assertEqual(seen["error"]["code"], code, seen["error"])
+                self.assertTrue(seen["error"]["detail"])
+                self.assertEqual((self.remotes(), self.installed()), ([], []))
+
+    def test_every_error_has_its_own_text(self):
+        helper, window = HELPER.read_text(), (HELPER.parent / "AppInstaller.qml").read_text()
+        german = (ROOT / "shared/lang/de.js").read_text()
+        codes = set(re.findall(r'Failure\("([\w-]+)"', helper)) | set(re.findall(r'(?m)^    \("([\w-]+)", r"', helper))
+        self.assertGreaterEqual(len(codes), 13)
+        for code in codes:
+            with self.subTest(code=code):
+                text = re.search(rf'case "{code}": return I18n\.tr\("([^"]+)"\)', window)
+                self.assertTrue(text)
+                self.assertIn(f'"{text[1]}": "', german)
 
     # ── AppImage ──
 
@@ -265,9 +393,15 @@ class AppInstaller(unittest.TestCase):
         cut.write_bytes(cut.read_bytes()[:-3900])
         self.assertEqual(self.talk(cut)["error"]["code"], "truncated")
         self.assertEqual(self.talk(self.appimage("old.AppImage", kind=1))["error"]["code"], "type1")
-        (self.home / "am-fails").touch()
-        seen = self.talk(self.appimage(), ("preview", "install"))
-        self.assertEqual((seen["error"]["code"], seen["error"]["detail"]), ("failed", "No space left"))
+        # the lines AppManager 4.0.2 printed with a full disk, a locked folder and a broken file
+        for line, code in (("Install failed: Fehler beim Zusammenfügen der Datei: Auf dem Gerät ist kein Speicherplatz mehr verfügbar", "space"),
+                           ("Install failed: Error splicing file: No space left on device", "space"),
+                           ("Install failed: Fehler beim Verschieben der Datei /x/T.AppImage: Keine Berechtigung", "permission"),
+                           ("Install failed: No .desktop file found in AppImage root", "failed")):
+            with self.subTest(line=line):
+                (self.home / "am-fails").write_text(line)
+                seen = self.talk(self.appimage(), ("preview", "install"))
+                self.assertEqual((seen["error"]["code"], seen["error"]["detail"]), (code, line))
 
     def test_preview_never_runs_or_changes_the_file(self):
         path = self.appimage()

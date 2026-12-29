@@ -1861,5 +1861,15 @@ var strings = {
     "Next: ": "Danach: ",
     "Add Source": "Quelle hinzufügen",
     "Just Open": "Nur öffnen",
-    "Reinstall": "Neu installieren"
+    "Reinstall": "Neu installieren",
+    "Parts that were already finished stay for the next try: ": "Schon fertige Teile bleiben für den nächsten Versuch: ",
+    "The source has a problem right now. Try again later.": "Die Quelle hat gerade ein Problem. Versuche es später noch einmal.",
+    "The source does not offer this app, or not for this computer.": "Die Quelle bietet diese App nicht an oder nicht für diesen Computer.",
+    "A part this app needs was not found in any source.": "Ein Teil, den diese App braucht, wurde in keiner Quelle gefunden.",
+    "The source could not prove that it is genuine. For your safety the app was not installed.": "Die Echtheit der Quelle ließ sich nicht bestätigen. Zur Sicherheit wurde die App nicht installiert.",
+    "There is not enough free disk space.": "Es ist nicht genug Speicherplatz frei.",
+    "Permission is missing. Check the access rights of the file and of your home folder.": "Die Berechtigung fehlt. Prüfe die Zugriffsrechte der Datei und deines persönlichen Ordners.",
+    "Installing this file needs the program Flatpak.": "Zum Installieren dieser Datei fehlt das Programm Flatpak.",
+    "This app needs a newer version of Flatpak. Update your system first.": "Diese App braucht eine neuere Version von Flatpak. Aktualisiere zuerst dein System.",
+    "Technical details": "Technische Details"
 };

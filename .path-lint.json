@@ -12,10 +12,18 @@
     {
       "id": "bare-except",
       "paths": [
+        "install.sh",
         "MacShell/**",
         "MacLock/**",
+        "MacInstaller/**",
+        "MacGreeter/**",
+        "apps/**",
+        "contrib/**",
+        "compat/**",
+        "hypr-macshell/**",
+        "scripts/**",
         "shared/**",
-        "hypr-macshell/**"
+        "tools/**"
       ],
       "forbid": "^\\s*except\\s*:",
       "reason": "name the exceptions: this also swallows Ctrl+C"
@@ -26,7 +34,15 @@
         "install.sh",
         "MacShell/**",
         "MacLock/**",
-        "contrib/**"
+        "MacInstaller/**",
+        "MacGreeter/**",
+        "apps/**",
+        "contrib/**",
+        "compat/**",
+        "hypr-macshell/**",
+        "scripts/**",
+        "shared/**",
+        "tools/**"
       ],
       "forbid": "\\bverify\\s*=\\s*False\\b|_create_unverified_context|\\bcurl\\b.*\\s--insecure\\b",
       "reason": "installer and updater run downloaded code"

@@ -59,15 +59,17 @@ ShellRoot {
     property int part: 1
     property int parts: 1
     property bool closeRefused: false         // closing was tried while something is being installed: say why nothing happened
+    property bool loadingDetails: false       // a source added just now is still telling icon and version
+    property bool showDetail: false           // the original error message is folded out
     property bool leaving: false
     readonly property bool busy: phase === "working"
     readonly property bool appimage: meta.kind === "appimage"
     readonly property string fileName: files.length > 0 ? files[0].split("/").pop() : ""
     readonly property string appName: meta.name || fileName
-    onPhaseChanged: closeRefused = false
+    onPhaseChanged: { closeRefused = false; showDetail = false; }
 
     function start() {
-        phase = "loading"; meta = {}; info = {}; fraction = -1; leaving = false;
+        phase = "loading"; meta = {}; info = {}; fraction = -1; leaving = false; loadingDetails = false;
         helper.command = ["python3", "-I", decodeURIComponent(String(Qt.resolvedUrl("app-installer.py")).replace("file://", "")), files[0]];
         helper.stdinEnabled = true;
         helper.running = true;
@@ -112,11 +114,12 @@ ShellRoot {
             onRead: line => {
                 var m;
                 try { m = JSON.parse(line); } catch (e) { return; }
-                if (m.type === "meta") { root.meta = m; return; }
+                if (m.type === "meta") { root.meta = m; root.loadingDetails = false; return; }
                 if (m.type === "progress") { root.fraction = m.fraction; root.part = m.part; root.parts = m.parts; return; }
                 if (m.type === "started") { root.phase = "done"; root.leave(); return; }
                 root.phase = "loading";      // no state may read the message of another one
                 root.info = m;
+                root.loadingDetails = m.details === true;
                 root.phase = m.type;
             }
         }
@@ -174,17 +177,27 @@ ShellRoot {
         case "installed": return info.version ? I18n.tr("You already have this app, version ") + info.version + "." : I18n.tr("You already have this app.");
         case "done": return info.hidden ? "" : info.desktop ? I18n.tr("You can find the app in Spotlight.") : I18n.tr("This package has no app to open.");
         case "cancelled": return info.kept ? I18n.tr("The app was not installed. Parts that were already finished stay for the next try: ") + info.kept : I18n.tr("Nothing was installed.");
-        case "error":
-            switch (info.code) {
-            case "missing": return I18n.tr("The file no longer exists.");
-            case "broken": return I18n.tr("The file is damaged or is not an app package.");
-            case "truncated": return I18n.tr("The file is incomplete. Download it again.");
-            case "type1": return I18n.tr("This AppImage uses an old format that is no longer supported.");
-            case "offline": return I18n.tr("The source could not be reached. Check your internet connection.");
-            }
-            return I18n.tr("Something went wrong. The app was not installed.");
+        case "error": return errorText(info.code) + (info.kept ? " " + I18n.tr("Parts that were already finished stay for the next try: ") + info.kept : "");
         }
         return "";
+    }
+    function errorText(code) {
+        switch (code) {
+        case "missing": return I18n.tr("The file no longer exists.");
+        case "broken": return I18n.tr("The file is damaged or is not an app package.");
+        case "truncated": return I18n.tr("The file is incomplete. Download it again.");
+        case "type1": return I18n.tr("This AppImage uses an old format that is no longer supported.");
+        case "offline": return I18n.tr("The source could not be reached. Check your internet connection.");
+        case "busy": return I18n.tr("The source has a problem right now. Try again later.");
+        case "gone": return I18n.tr("The source does not offer this app, or not for this computer.");
+        case "runtime": return I18n.tr("A part this app needs was not found in any source.");
+        case "untrusted": return I18n.tr("The source could not prove that it is genuine. For your safety the app was not installed.");
+        case "space": return I18n.tr("There is not enough free disk space.");
+        case "permission": return I18n.tr("Permission is missing. Check the access rights of the file and of your home folder.");
+        case "no-flatpak": return I18n.tr("Installing this file needs the program Flatpak.");
+        case "old-flatpak": return I18n.tr("This app needs a newer version of Flatpak. Update your system first.");
+        }
+        return I18n.tr("Something went wrong. The app was not installed.");
     }
     readonly property var rows: {
         if (phase === "source") return [[I18n.tr("Name"), info.name], [I18n.tr("Address"), info.url]];
@@ -196,7 +209,7 @@ ShellRoot {
             if (info.installable) r.push([I18n.tr("Location"), I18n.tr("Is moved to ") + "~/Applications"]);
             return r;
         }
-        return [[I18n.tr("Version"), meta.version || unknown],
+        return [[I18n.tr("Version"), meta.version || (loadingDetails ? I18n.tr("Loading…") : unknown)],
                 [I18n.tr("Source"), (meta.origin || I18n.tr("This file")) + (info.newSource ? " · " + I18n.tr("new") : "")],
                 [I18n.tr("Download"), info.download > 0 ? I18n.tr("up to ") + bytes(info.download) : I18n.tr("Not needed")],
                 [I18n.tr("Disk space"), I18n.tr("up to ") + bytes(info.size) + (info.extra > 0 ? " · " + I18n.tr("with shared parts") : "")]];
@@ -389,8 +402,15 @@ ShellRoot {
                         color: pal.text2
                     }
                     T {
+                        anchors.horizontalCenter: parent.horizontalCenter
+                        visible: root.phase === "error" && !!root.info.detail
+                        text: I18n.tr("Technical details") + (root.showDetail ? " ▴" : " ▾")
+                        color: pal.text2; font.pixelSize: 12
+                        MouseArea { anchors.fill: parent; anchors.margins: -6; cursorShape: Qt.PointingHandCursor; onClicked: root.showDetail = !root.showDetail }
+                    }
+                    T {
                         width: parent.width; horizontalAlignment: Text.AlignHCenter; wrapMode: Text.Wrap
-                        visible: root.phase === "error" && text !== ""
+                        visible: root.phase === "error" && root.showDetail
                         text: root.info.detail || ""
                         color: pal.text2; font.pixelSize: 11
                     }
