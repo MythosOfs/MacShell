@@ -415,6 +415,7 @@ class AcceptLoopStarvationTests(unittest.TestCase):
     def _fake_llama(self, path: pathlib.Path, start_delay: float) -> pathlib.Path:
         script = f"""#!{sys.executable}
 import http.server, socketserver, time
+open(__file__ + ".started", "w").close()
 time.sleep({start_delay})
 
 class Handler(http.server.BaseHTTPRequestHandler):
@@ -507,11 +508,10 @@ Server(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serv
                     s.sendall(json.dumps({"op": "triage", "app": f"app-{i}", "summary": "s",
                                           "body": "b"}).encode() + b"\n")
                     conns.append(s)
-                time.sleep(0.5)  # all 32 accept slots are now occupied by blocked triage connections
 
-                def timed(payload: bytes) -> tuple[dict, float]:
+                def timed(payload: bytes, timeout: float = 2) -> tuple[dict, float]:
                     s = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
-                    s.settimeout(2)
+                    s.settimeout(timeout)
                     try:
                         t0 = time.monotonic()
                         s.connect(str(sock_path))
@@ -526,6 +526,14 @@ Server(("127.0.0.1", int(sys.argv[sys.argv.index("--port") + 1])), Handler).serv
                     finally:
                         s.close()
                     return json.loads(buf.split(b"\n", 1)[0] or b"{}"), elapsed
+
+                # The 33rd triage is refused only once all 32 slots are taken; on a busy host that takes seconds.
+                self.assertEqual(timed(b'{"op":"triage","app":"x","summary":"s","body":"b"}\n', 30)[0],
+                                 {"ok": False, "error": "busy"})
+                end = time.monotonic() + 30
+                while not (base / "fake-llama.py.started").exists():
+                    self.assertLess(time.monotonic(), end, "the model never started")
+                    time.sleep(0.01)
 
                 # Best of 3 status round-trips: a single OS scheduling spike must not trip the 50 ms budget.
                 status_samples = []
