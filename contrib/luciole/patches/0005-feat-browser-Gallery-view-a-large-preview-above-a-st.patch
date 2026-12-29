@@ -1,0 +1,343 @@
+From 04878ecbba2721d142b0fee44d103dc68edb6838 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 01:17:49 +0100
+Subject: [PATCH] feat(browser): Gallery view, a large preview above a strip of
+ small icons
+
+view_gallery is an unassigned keybind command and a view menu entry. Grid with the preview docked on top; not remembered per folder.
+---
+ assets/translations/de.json       |  2 ++
+ assets/translations/en.json       |  2 ++
+ docs/user/keybinds.md             |  1 +
+ src/app/page/browser_page.cpp     | 26 +++++++++++++++++++++++---
+ src/app/page/browser_page.h       |  3 +++
+ src/app/page/menu_controller.cpp  |  2 +-
+ src/app/workspace_application.cpp | 18 ++++++++++++------
+ src/browser/action_registry.cpp   |  9 ++++++++-
+ src/browser/action_registry.h     |  2 ++
+ src/config/keybinds.cpp           |  3 ++-
+ src/config/keybinds.h             |  3 ++-
+ 11 files changed, 58 insertions(+), 13 deletions(-)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index b4dcfaa..52942c2 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -258,6 +258,7 @@
+     "view": {
+       "already-default": "Dieser Ordner verwendet bereits die Standardansicht.",
+       "columns": "Spaltenansicht",
++      "gallery": "Galerieansicht",
+       "grid": "Gitteransicht",
+       "list": "Listenansicht",
+       "per-folder-off": "Ordnerspezifische Ansichten sind in den Einstellungen deaktiviert.",
+@@ -2311,6 +2312,7 @@
+       "focus-next": "Nächster Fokus",
+       "focus-previous": "Vorheriger Fokus",
+       "fullscreen": "Vollbild",
++      "gallery-view": "Galerieansicht",
+       "go-applications": "Zu Programme",
+       "go-desktop": "Zum Schreibtisch",
+       "go-documents": "Zu Dokumente",
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 031ad58..4672d40 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -258,6 +258,7 @@
+     "view": {
+       "already-default": "This folder already uses the default view.",
+       "columns": "Column View",
++      "gallery": "Gallery View",
+       "grid": "Grid View",
+       "list": "List View",
+       "per-folder-off": "Per-folder views are off in Settings.",
+@@ -2311,6 +2312,7 @@
+       "focus-next": "Focus Next",
+       "focus-previous": "Focus Previous",
+       "fullscreen": "Fullscreen",
++      "gallery-view": "Gallery View",
+       "go-applications": "Go to Applications",
+       "go-desktop": "Go to Desktop",
+       "go-documents": "Go to Documents",
+diff --git a/docs/user/keybinds.md b/docs/user/keybinds.md
+index c1302d3..9e8564a 100644
+--- a/docs/user/keybinds.md
++++ b/docs/user/keybinds.md
+@@ -47,6 +47,7 @@ Chords use key names such as `Return`, `Escape`, `Tab`, `space`, `BackSpace`, `D
+ | Grid View | `Ctrl+1` | `view_grid` |
+ | List View | `Ctrl+2` | `view_list` |
+ | Column View | `Ctrl+3` | `view_miller` |
++| Gallery View | unassigned | `view_gallery` |
+ | Show Hidden | `Ctrl+H` | `toggle_hidden` |
+ | Toggle Sidebar | `F9` | `toggle_sidebar` |
+ | Toggle Preview | `F8` | `toggle_preview` |
+diff --git a/src/app/page/browser_page.cpp b/src/app/page/browser_page.cpp
+index acb4a52..8b89e5b 100644
+--- a/src/app/page/browser_page.cpp
++++ b/src/app/page/browser_page.cpp
+@@ -668,7 +668,7 @@ bool BrowserPage::previewEnabled() const {
+   return choosing() ? m_savedSettings.chooserShowPreview : m_savedSettings.showPreview;
+ }
+ 
+-bool BrowserPage::previewVisible() const { return previewEnabled() && !overlay(); }
++bool BrowserPage::previewVisible() const { return (previewEnabled() || m_gallery) && !overlay(); }
+ 
+ void BrowserPage::togglePreview() {
+   const bool shown = !previewEnabled();
+@@ -1412,7 +1412,7 @@ bool BrowserPage::shortcutKey(const KeyboardEvent& event) {
+     return true;
+   }
+   // View chords cannot be plain text keys, so they switch the view even while typing in a field.
+-  if (dispatchShortcut(event, {Action::Grid, Action::List, Action::Miller})) {
++  if (dispatchShortcut(event, {Action::Grid, Action::List, Action::Miller, Action::Gallery})) {
+     return true;
+   }
+   if (!editing && dispatchShortcut(event, {Action::ShowHidden})) {
+@@ -1521,6 +1521,7 @@ luciole::ActionContext BrowserPage::actionContext() const {
+       .canEditRecent = !m_recentController.busy(),
+       .pinned = [this](const auto& location) { return m_pins.contains(location); },
+       .viewMode = m_viewMode,
++      .gallery = m_gallery,
+       .showSidebar = m_sidebar.visible(),
+       .showPreview = previewEnabled(),
+       .clipboardAvailable = m_clipboard.available(),
+@@ -1726,6 +1727,7 @@ void BrowserPage::runAction(
+       {Action::Grid, [](BrowserPage& page, const Call&) { page.setViewMode(luciole::ViewMode::Grid); }},
+       {Action::List, [](BrowserPage& page, const Call&) { page.setViewMode(luciole::ViewMode::List); }},
+       {Action::Miller, [](BrowserPage& page, const Call&) { page.setViewMode(luciole::ViewMode::Miller); }},
++      {Action::Gallery, [](BrowserPage& page, const Call&) { page.setGallery(); }},
+       {Action::ShowHidden, [](BrowserPage& page, const Call&) { page.toggleHidden(); }},
+       {Action::ShowSidebar, [](BrowserPage& page, const Call&) { page.m_sidebar.toggle(); }},
+       {Action::ShowPreview, [](BrowserPage& page, const Call&) { page.togglePreview(); }},
+@@ -2480,6 +2482,7 @@ void BrowserPage::changeSort(luciole::SortOptions options) {
+ }
+ 
+ void BrowserPage::showViewMode(luciole::ViewMode mode) {
++  m_gallery = m_gallery && mode == luciole::ViewMode::Grid;
+   if (mode == m_viewMode) {
+     return;
+   }
+@@ -2493,7 +2496,21 @@ void BrowserPage::showViewMode(luciole::ViewMode mode) {
+   m_surface->requestUpdate();
+ }
+ 
++// Gallery is Grid with the preview docked on top and a short strip of small icons below; it is not remembered.
++void BrowserPage::setGallery() {
++  setViewMode(luciole::ViewMode::Grid);
++  m_gallery = true;
++  m_browserDirty = true;
++  m_surface->requestUpdate();
++  m_surface->requestLayout();
++}
++
+ void BrowserPage::setViewMode(luciole::ViewMode mode) {
++  if (m_gallery) {
++    m_gallery = false;
++    m_browserDirty = true;
++    m_surface->requestLayout();
++  }
+   if (mode == m_viewMode) {
+     return;
+   }
+@@ -2555,7 +2572,10 @@ float BrowserPage::gridHeight() const {
+       : luciole::fileRowHeight(m_savedSettings.presentation, context, rowIconSize());
+ }
+ 
+-float BrowserPage::gridIconSize() const { return static_cast<float>(luciole::kGridIconSizes[m_gridZoom]); }
++float BrowserPage::gridIconSize() const {
++  const auto size = static_cast<float>(luciole::kGridIconSizes[m_gridZoom]);
++  return m_gallery ? std::min(size, 64.0F) : size;
++}
+ float BrowserPage::rowIconSize() const {
+   return m_viewMode == luciole::ViewMode::Miller
+       ? luciole::millerRowIconSize(m_savedSettings.presentation, m_millerIconSize)
+diff --git a/src/app/page/browser_page.h b/src/app/page/browser_page.h
+index a654764..5375dac 100644
+--- a/src/app/page/browser_page.h
++++ b/src/app/page/browser_page.h
+@@ -186,6 +186,7 @@ public:
+   // Mouse Back/Forward while an overlay covers the page: Disk Usage walks its own folder history.
+   void overlayNavigate(bool back);
+   bool previewVisible() const;
++  bool gallery() const { return m_gallery; }
+   int previewWidth() const;
+   float previewAreaWidth() const;
+   void savePreviewWidth(int width);
+@@ -358,6 +359,7 @@ private:
+   // Back or forward through the column history in Column view, otherwise the folder history.
+   void navigateHistory(bool back);
+   void goToUserDirectory(GUserDirectory directory);
++  void setGallery();
+ 
+   // Frame: prepareFrame() syncs the page and its controllers, then layoutFrame() lays them out.
+   void syncBrowser();
+@@ -408,6 +410,7 @@ private:
+   luciole::BrowserController m_browser;
+   luciole::MillerColumns m_miller;
+   MillerView* m_millerView = nullptr;
++  bool m_gallery = false;
+   VirtualGridView* m_regularList = nullptr;
+   bool m_millerFocusPending = false;
+   bool m_restartMiller = false;
+diff --git a/src/app/page/menu_controller.cpp b/src/app/page/menu_controller.cpp
+index 5665ca6..7b899c4 100644
+--- a/src/app/page/menu_controller.cpp
++++ b/src/app/page/menu_controller.cpp
+@@ -1224,7 +1224,7 @@ void MenuController::openMenu() {
+   entries.push_back(actionEntry(Action::Redo, request));
+   addSeparator(entries);
+   entries.push_back(actionEntry(Action::Search, request));
+-  for (const auto action : {Action::Grid, Action::List, Action::Miller}) {
++  for (const auto action : {Action::Grid, Action::List, Action::Miller, Action::Gallery}) {
+     entries.push_back(actionEntry(action, request, true));
+   }
+   if (m_page.browser().folderView()) {
+diff --git a/src/app/workspace_application.cpp b/src/app/workspace_application.cpp
+index 41b7c0d..99b775e 100644
+--- a/src/app/workspace_application.cpp
++++ b/src/app/workspace_application.cpp
+@@ -2304,7 +2304,10 @@ void WorkspaceApplication::prepare(Host& host) {
+   const float right = width;
+   const bool split = visible.size() == 2;
+   const float previewBudget = right - left - kMinimumPaneWidth * (split ? 2.0F : 1.0F);
+-  const float previewWidth = active.previewVisible() && previewBudget >= kMinimumPreviewWidth
++  // Gallery view docks the preview on top over the full width instead of at the side.
++  const bool gallery = active.gallery() && !split;
++  const float galleryHeight = gallery ? std::clamp(bodyHeight * 0.62F, 120.0F, std::max(120.0F, bodyHeight - 150.0F)) : 0;
++  const float previewWidth = !gallery && active.previewVisible() && previewBudget >= kMinimumPreviewWidth
+       ? std::min(static_cast<float>(host.previewDragWidth.value_or(active.previewWidth())), previewBudget)
+       : 0;
+   host.previewDivider->setVisible(previewWidth > 0);
+@@ -2322,13 +2325,14 @@ void WorkspaceApplication::prepare(Host& host) {
+   host.previewDivider->children().front()->arrange(renderer, {2.5F, 0, 1, bodyHeight});
+   for (auto tab : visible) {
+     m_pages.at(tab)->setPreviewBounds(
+-        tab == window.active && previewWidth > 0
+-            ? std::optional(LayoutRect{right - previewWidth, top, previewWidth, bodyHeight})
+-            : std::nullopt
++        tab != window.active ? std::nullopt
++            : gallery        ? std::optional(LayoutRect{left, top, right - left, galleryHeight})
++            : previewWidth > 0 ? std::optional(LayoutRect{right - previewWidth, top, previewWidth, bodyHeight})
++                               : std::nullopt
+     );
+   }
+   const float content = std::max(1.0F, right - left - previewWidth);
+-  host.browsingBounds = {left, top, content, bodyHeight};
++  host.browsingBounds = {left, top + galleryHeight, content, bodyHeight - galleryHeight};
+   const float minimumPane = std::min(kMinimumPaneWidth, content * 0.5F);
+   const float first = split ? std::clamp(content * window.fraction, minimumPane, content - minimumPane) : content;
+   host.divider->setVisible(split);
+@@ -2340,7 +2344,9 @@ void WorkspaceApplication::prepare(Host& host) {
+   host.activePaneBar->setVisible(split);
+   for (std::size_t index = 0; index < visible.size(); ++index) {
+     const auto tab = visible[index];
+-    const LayoutRect bounds{left + (index ? first : 0), top, index ? content - first : first, bodyHeight};
++    const LayoutRect bounds{
++        left + (index ? first : 0), top + galleryHeight, index ? content - first : first, bodyHeight - galleryHeight
++    };
+     if (split && tab == window.active) {
+       // Inset by the corner radius on both ends so it reads as an indicator, not a clipped border.
+       const float radius = workspaceRadius();
+diff --git a/src/browser/action_registry.cpp b/src/browser/action_registry.cpp
+index 4ebc48b..11938c8 100644
+--- a/src/browser/action_registry.cpp
++++ b/src/browser/action_registry.cpp
+@@ -510,7 +510,7 @@ namespace {
+        .labelKey = "actions.view.grid",
+        .glyph = "layout-grid",
+        .keybind = K::ViewGrid,
+-       .rule = [](const C& c, const R&) { return checked(c.viewMode == luciole::ViewMode::Grid); }},
++       .rule = [](const C& c, const R&) { return checked(c.viewMode == luciole::ViewMode::Grid && !c.gallery); }},
+       {.action = A::List,
+        .labelKey = "actions.view.list",
+        .glyph = "layout-list",
+@@ -521,6 +521,11 @@ namespace {
+        .glyph = "columns-3",
+        .keybind = K::ViewMiller,
+        .rule = [](const C& c, const R&) { return checked(c.viewMode == luciole::ViewMode::Miller); }},
++      {.action = A::Gallery,
++       .labelKey = "actions.view.gallery",
++       .glyph = "carousel-horizontal",
++       .keybind = K::ViewGallery,
++       .rule = [](const C& c, const R&) { return checked(c.gallery); }},
+       {.action = A::ShowHidden,
+        .labelKey = "actions.view.show-hidden",
+        .glyph = "eye",
+@@ -1046,6 +1051,7 @@ bool luciole::chooserAction(BrowserAction action) {
+   case A::Grid:
+   case A::List:
+   case A::Miller:
++  case A::Gallery:
+   case A::ShowHidden:
+   case A::ShowSidebar:
+   case A::ShowPreview:
+@@ -1149,6 +1155,7 @@ bool luciole::recentAction(BrowserAction action) {
+   case A::Grid:
+   case A::List:
+   case A::Miller:
++  case A::Gallery:
+   case A::ShowHidden:
+   case A::ShowSidebar:
+   case A::ShowPreview:
+diff --git a/src/browser/action_registry.h b/src/browser/action_registry.h
+index ae73261..35e6360 100644
+--- a/src/browser/action_registry.h
++++ b/src/browser/action_registry.h
+@@ -31,6 +31,7 @@ namespace luciole {
+     Grid,
+     List,
+     Miller,
++    Gallery,
+     ShowHidden,
+     ShowSidebar,
+     ShowPreview,
+@@ -138,6 +139,7 @@ namespace luciole {
+     bool canEditRecent = true;
+     std::function<bool(const Location&)> pinned;
+     ViewMode viewMode = ViewMode::List;
++    bool gallery = false;
+     bool showSidebar = true;
+     bool showPreview = false;
+     bool clipboardAvailable = false;
+diff --git a/src/config/keybinds.cpp b/src/config/keybinds.cpp
+index 6bcbc97..27b8087 100644
+--- a/src/config/keybinds.cpp
++++ b/src/config/keybinds.cpp
+@@ -213,6 +213,7 @@ namespace {
+        "view_miller",
+        "shortcuts.command.column-view",
+        {"Ctrl+3"}},
++      {KeybindCommand::ViewGallery, KeybindScope::FileBrowser, "view_gallery", "shortcuts.command.gallery-view", {}},
+       {KeybindCommand::ToggleHidden,
+        KeybindScope::FileBrowser,
+        "toggle_hidden",
+@@ -454,7 +455,7 @@ namespace {
+   );
+ 
+   constexpr std::size_t kControlKeybindCount = 12;
+-  constexpr std::size_t kFileBrowserKeybindCount = 50;
++  constexpr std::size_t kFileBrowserKeybindCount = 51;
+   constexpr std::size_t kTabsAndWindowsKeybindCount = 22;
+   static_assert(kControlKeybindCount + kFileBrowserKeybindCount + kTabsAndWindowsKeybindCount == kKeybindSpecs.size());
+ } // namespace
+diff --git a/src/config/keybinds.h b/src/config/keybinds.h
+index 30dca26..521359a 100644
+--- a/src/config/keybinds.h
++++ b/src/config/keybinds.h
+@@ -58,6 +58,7 @@ namespace luciole {
+     ViewGrid,
+     ViewList,
+     ViewMiller,
++    ViewGallery,
+     ToggleHidden,
+     ToggleSidebar,
+     TogglePreview,
+@@ -119,7 +120,7 @@ namespace luciole {
+     SelectTab8,
+     SelectTab9,
+   };
+-  inline constexpr std::size_t kKeybindCommandCount = 84;
++  inline constexpr std::size_t kKeybindCommandCount = 85;
+   inline constexpr std::size_t kMaxKeybindChords = 4;
+   inline constexpr std::array<KeybindScope, 3> kKeybindScopes{
+       KeybindScope::Controls, KeybindScope::FileBrowser, KeybindScope::TabsAndWindows

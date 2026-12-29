@@ -1,0 +1,232 @@
+#!/usr/bin/env bash
+# macshell-luciole build|install|remove|status: Luciole as MacShell's file manager, in the style of the macOS Finder. Opt-in.
+#   build    Luciole v1.0.0 from source plus patches/*.patch, into ~/.local/share/macshell/luciole (nothing system-wide).
+#            Needs git, meson, ninja, a C++ compiler and Luciole's libraries (the luciole package brings them).
+#   install  builds first when needed, then: config.toml + colors.toml + Finder scripts, the folder default
+#            (inode/directory), the FileManager1 service ("Show in Folder"), and Luciole as the Open/Save dialog
+#            (xdg-desktop-portal). The config uses keys only the patched build knows, so it is checked against that
+#            build and nothing is written if the check fails (for example with the stock package).
+#   remove   puts everything back from the backups kept in the state folder and deletes the build.
+#   status   shows what is set.
+# It never restarts the portal or the Dock: log out and in, or run `systemctl --user restart xdg-desktop-portal`.
+set -euo pipefail
+
+here="$(cd "$(dirname "$0")" && pwd)"
+cfg="${XDG_CONFIG_HOME:-$HOME/.config}"
+data="${XDG_DATA_HOME:-$HOME/.local/share}"
+state="${XDG_STATE_HOME:-$HOME/.local/state}/macshell/luciole"
+backup="$state/backup"
+manifest="$state/manifest"
+marker="# Installed by MacShell (contrib/luciole/macshell-luciole)."
+desktop_id="dev.noctalia.luciole.desktop"
+# the build: Luciole v1.0.0 (MIT, Noctalia project) + patches/, kept apart from the stock package
+built="$data/macshell/luciole"
+built_marker="$built/.macshell-build"
+luciole_repo="${LUCIOLE_REPO:-https://github.com/noctalia-dev/luciole}"
+luciole_commit="785dcadc9e39d3f1b8aaad7866c1285a4be66460" # tag v1.0.0
+# Luciole needs stb/stb_image_resize2.h, which Arch's stb package lacks: one pinned file, hash-checked
+stb_url="https://raw.githubusercontent.com/nothings/stb/31c1ad37456438565541f4919958214b6e762fb4/stb_image_resize2.h"
+stb_sha256="173e654634f6ccaad98f603e686ea212eec1fe8ea6d2a5e5e8056efa10ae3880"
+chooser_key="org.freedesktop.impl.portal.FileChooser"
+fm1="$data/dbus-1/services/org.freedesktop.FileManager1.service"
+
+say() { printf '%s\n' "$*"; }
+die() { printf 'macshell-luciole: %s\n' "$*" >&2; exit 1; }
+recorded() { [[ -f "$manifest" ]] && grep -qxF "$1" "$manifest"; }
+record() { recorded "$1" || printf '%s\n' "$1" >> "$manifest"; }
+
+# a file we may overwrite: absent, or carrying our marker. Anything else is moved into the backup folder first.
+place() { # place <source> <destination>
+    local src="$1" dst="$2" name
+    if [[ -e "$dst" ]] && ! grep -qxF "$marker" "$dst" 2>/dev/null; then
+        name="$(printf '%s' "$dst" | tr '/' '_')"
+        [[ -e "$backup/$name" ]] || cp -a -- "$dst" "$backup/$name"
+        record "file-backup:$dst"
+    fi
+    mkdir -p "$(dirname "$dst")"
+    { printf '%s\n' "$marker"; cat -- "$src"; } > "$dst.tmp.$$" && mv -f -- "$dst.tmp.$$" "$dst"
+    record "file:$dst"
+}
+
+portal_conf() { # the user file that is in effect, else the one to create
+    local d names=() f
+    IFS=: read -ra d <<< "${XDG_CURRENT_DESKTOP:-}"
+    for f in "${d[@]}"; do [[ -n "$f" ]] && names+=("${f,,}-portals.conf"); done
+    names+=("portals.conf")
+    for f in "${names[@]}"; do [[ -f "$cfg/xdg-desktop-portal/$f" ]] && { printf '%s\n' "$cfg/xdg-desktop-portal/$f"; return; }; done
+    for f in "${names[@]}"; do
+        if [[ -f "/usr/share/xdg-desktop-portal/$f" ]]; then printf '%s\n' "$cfg/xdg-desktop-portal/$f"; return; fi
+    done
+    printf '%s\n' "$cfg/xdg-desktop-portal/${names[0]}"
+}
+
+set_chooser() { # set_chooser <file> <value|-> : sets or removes the FileChooser preference
+    python3 -I - "$1" "$2" "$chooser_key" <<'PY'
+import sys, os
+path, value, key = sys.argv[1:4]
+lines = open(path).read().splitlines() if os.path.exists(path) else []
+out, done, in_pref = [], False, False
+for line in lines:
+    s = line.strip()
+    if s.startswith("["):
+        if in_pref and not done and value != "-": out.append(f"{key}={value}"); done = True
+        in_pref = s == "[preferred]"
+    elif in_pref and s.split("=", 1)[0].strip() == key:
+        if value != "-": out.append(f"{key}={value}"); done = True
+        continue
+    out.append(line)
+if not done and value != "-":
+    if not any(l.strip() == "[preferred]" for l in out): out += ["[preferred]", "default=gtk"]
+    i = max(i for i, l in enumerate(out) if l.strip() == "[preferred]")
+    out.insert(i + 1, f"{key}={value}")
+tmp = path + ".tmp"
+open(tmp, "w").write("\n".join(out) + "\n"); os.replace(tmp, path)
+PY
+}
+chooser_value() { # current FileChooser value of a file, empty if none
+    [[ -f "$1" ]] || return 0
+    sed -n "s/^$chooser_key=//p" "$1" | head -n1
+}
+
+# a file we may write: absent or ours; a file of the user's is left alone
+own_file() { [[ ! -e "$1" ]] || grep -qxF "$marker" "$1" || { say "kept your own file $1"; return 1; }; }
+remove_build() { rm -rf -- "$built.old"; [[ -f "$built_marker" ]] && rm -rf -- "$built"; rmdir "$data/macshell" 2>/dev/null || true; }
+
+series_id() { cat -- "$here"/patches/*.patch | sha256sum | cut -d' ' -f1; }
+
+do_build() {
+    [[ "$built" != *" "* ]] || die "the install path contains a space, which Exec= lines cannot hold: $built"
+    [[ -x "$built/bin/luciole" && "$(cat "$built_marker" 2>/dev/null)" == "$luciole_commit $(series_id)" ]] && { say "Luciole build is current: $built"; return 0; }
+    local t work
+    for t in git meson ninja c++ pkg-config; do command -v "$t" >/dev/null || die "$t is missing: the build needs git, meson, ninja, a C++ compiler and pkg-config"; done
+    compgen -G "$here/patches/*.patch" >/dev/null || die "patches/ is missing next to this script"
+    mkdir -p "$state"; work="$(mktemp -d "$state/build.XXXXXX")"
+    # shellcheck disable=SC2064
+    trap "rm -rf -- '$work'" EXIT
+    say "Building Luciole $luciole_commit with ${here##*/}/patches (a few minutes)"
+    git clone -q --no-checkout "$luciole_repo" "$work/src" || die "could not fetch $luciole_repo"
+    git -C "$work/src" checkout -q --detach "$luciole_commit" || die "commit $luciole_commit not found in $luciole_repo"
+    git -C "$work/src" -c user.name=macshell -c user.email=macshell@localhost -c commit.gpgsign=false am -q "$here"/patches/*.patch \
+        || die "the patches do not apply to Luciole $luciole_commit"
+    local args=(--prefix="$built" --buildtype=release -Dtests=disabled -Dwerror=false)
+    if ! printf '#include <stb/stb_image_resize2.h>\n' | c++ -x c++ -fsyntax-only - 2>/dev/null; then
+        mkdir -p "$work/deps/stb"
+        curl -fsSL --max-time 60 -o "$work/deps/stb/stb_image_resize2.h" "$stb_url" || die "could not fetch stb_image_resize2.h"
+        [[ "$(sha256sum "$work/deps/stb/stb_image_resize2.h" | cut -d' ' -f1)" == "$stb_sha256" ]] || die "stb_image_resize2.h does not match its pinned hash"
+        args+=("-Dcpp_args=-isystem $work/deps" "-Dc_args=-isystem $work/deps")
+    fi
+    meson setup "$work/b" "$work/src" "${args[@]}" > "$work/setup.log" 2>&1 || { tail -n 20 "$work/setup.log" >&2; die "meson setup failed: a Luciole library is missing (the luciole package brings them)"; }
+    nice -n 15 ninja -C "$work/b" -j "$(( $(nproc) > 2 ? $(nproc) / 2 : 1 ))" > "$work/build.log" 2>&1 || { tail -n 30 "$work/build.log" >&2; die "the Luciole build failed"; }
+    # keep the working build until the new one is in place
+    rm -rf -- "$built.old"; [[ -d "$built" ]] && mv -- "$built" "$built.old"
+    if ! meson install -C "$work/b" --quiet >/dev/null 2>&1; then
+        rm -rf -- "$built"; [[ -d "$built.old" ]] && mv -- "$built.old" "$built"
+        die "installing the build failed"
+    fi
+    rm -rf -- "$built.old"
+    printf '%s %s\n' "$luciole_commit" "$(series_id)" > "$built_marker"
+    say "Built: $built/bin/luciole"
+}
+
+do_install() {
+    [[ -f "$here/config.toml" && -f "$here/colors.toml" ]] || die "config.toml/colors.toml are missing next to this script"
+    do_build
+    local lbin="$built/bin/luciole"
+    "$lbin" config validate "$here/config.toml" >/dev/null || die "config.toml is not valid for the patched build"
+    mkdir -p "$state" "$backup"; : >> "$manifest"
+
+    place "$here/config.toml" "$cfg/luciole/config.toml"
+    place "$here/colors.toml" "$cfg/luciole/colors.toml"
+    local s
+    for s in "$here"/scripts/*; do
+        [[ -e "$data/luciole/scripts/$(basename "$s")" ]] && ! recorded "script:$(basename "$s")" && { say "kept your own script $(basename "$s")"; continue; }
+        install -D -m 755 -- "$s" "$data/luciole/scripts/$(basename "$s")"; record "script:$(basename "$s")"
+    done
+
+    # folder default: keep mimeapps.list as it was, so remove restores it byte for byte
+    if ! recorded "mime-set"; then
+        if [[ -f "$cfg/mimeapps.list" ]]; then cp -a -- "$cfg/mimeapps.list" "$backup/mimeapps.orig"; record "mime-had-file"; fi
+        record "mime-set"
+    fi
+    xdg-mime default "$desktop_id" inode/directory
+
+    # the build lives outside the system paths: user-level launcher and portal files that point at it
+    local f
+    for f in dev.noctalia.luciole.desktop dev.noctalia.luciole-chooser.desktop; do
+        own_file "$data/applications/$f" || continue
+        mkdir -p "$data/applications"
+        { printf '%s\n' "$marker"; sed "s|^Exec=luciole |Exec=$lbin |" "$built/share/applications/$f"; } > "$data/applications/$f"
+        record "file:$data/applications/$f"
+    done
+    for f in dbus-1/services/org.freedesktop.impl.portal.desktop.luciole.service xdg-desktop-portal/portals/luciole.portal; do
+        own_file "$data/$f" || continue
+        mkdir -p "$data/$(dirname "$f")"
+        { printf '%s\n' "$marker"; cat -- "$built/share/$f"; } > "$data/$f"
+        record "file:$data/$f"
+    done
+
+    # "Show in Folder" (org.freedesktop.FileManager1): a user service wins over the system ones, e.g. Nautilus's
+    if [[ ! -e "$fm1" ]] || grep -qxF "$marker" "$fm1"; then
+        mkdir -p "$(dirname "$fm1")"
+        printf '%s\n[D-BUS Service]\nName=org.freedesktop.FileManager1\nExec=%s --file-manager-service\n' "$marker" "$lbin" > "$fm1"
+        record "file:$fm1"
+    else say "kept the FileManager1 service you already have: $fm1"; fi
+
+    # Open/Save dialogs
+    local pc cur
+    pc="$(portal_conf)"; cur="$(chooser_value "$pc")"
+    if [[ "$cur" != luciole\;* && "$cur" != "luciole" ]]; then
+        if ! recorded "portal:$pc"; then
+            if [[ -f "$pc" ]]; then cp -a -- "$pc" "$backup/portal.$(printf '%s' "$pc" | tr '/' '_')"; record "portal-had-file:$pc"; fi
+            record "portal:$pc"
+        fi
+        local rest="${cur:-gtk}"
+        [[ -f "$pc" ]] || { [[ -f "/usr/share/xdg-desktop-portal/$(basename "$pc")" ]] && { mkdir -p "$(dirname "$pc")"; cp -- "/usr/share/xdg-desktop-portal/$(basename "$pc")" "$pc"; }; }
+        mkdir -p "$(dirname "$pc")"; set_chooser "$pc" "luciole;$rest"
+    fi
+    say "Luciole is set up. Log out and in (or restart xdg-desktop-portal) for the Open/Save dialogs, and restart open apps for the folder default."
+}
+
+do_remove() {
+    [[ -f "$manifest" ]] || { remove_build; say "nothing to remove"; return 0; }
+    local line f name
+    while IFS= read -r line; do
+        case "$line" in
+            file:*) f="${line#file:}"
+                if grep -qxF "$marker" "$f" 2>/dev/null; then rm -f -- "$f"; fi ;;
+        esac
+    done < "$manifest"
+    while IFS= read -r line; do
+        case "$line" in
+            file-backup:*) f="${line#file-backup:}"; name="$(printf '%s' "$f" | tr '/' '_')"
+                [[ -e "$backup/$name" ]] && { mkdir -p "$(dirname "$f")"; cp -a -- "$backup/$name" "$f"; } ;;
+            script:*) rm -f -- "$data/luciole/scripts/${line#script:}" ;;
+            mime-set) if recorded "mime-had-file"; then cp -a -- "$backup/mimeapps.orig" "$cfg/mimeapps.list"; else rm -f -- "$cfg/mimeapps.list"; fi ;;
+            portal:*) f="${line#portal:}"
+                if recorded "portal-had-file:$f"; then cp -a -- "$backup/portal.$(printf '%s' "$f" | tr '/' '_')" "$f"
+                else rm -f -- "$f"; fi ;;
+        esac
+    done < "$manifest"
+    rmdir "$data/luciole/scripts" 2>/dev/null || true
+    remove_build
+    rm -rf -- "$state"
+    say "Luciole settings removed; the previous folder default and portal choice are back."
+}
+
+do_status() {
+    local pc; pc="$(portal_conf)"
+    say "luciole build:  $([[ -x "$built/bin/luciole" ]] && echo "$built" || echo 'not built')"
+    say "folder default: $(xdg-mime query default inode/directory 2>/dev/null || echo '?')"
+    say "config.toml:    $([[ -f "$cfg/luciole/config.toml" ]] && { grep -qxF "$marker" "$cfg/luciole/config.toml" && echo MacShell || echo yours; } || echo none)"
+    say "FileManager1:   $([[ -f "$fm1" ]] && { grep -qxF "$marker" "$fm1" && echo MacShell || echo yours; } || echo 'system default')"
+    say "file dialogs:   $(chooser_value "$pc" || true) ($pc)"
+    say "installed:      $([[ -f "$manifest" ]] && echo yes || echo no)"
+}
+
+case "${1:-}" in
+    build) do_build ;;
+    install) do_install ;;
+    remove) do_remove ;;
+    status) do_status ;;
+    *) echo "usage: macshell-luciole build|install|remove|status" >&2; exit 2 ;;
+esac

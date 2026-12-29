@@ -2116,6 +2116,8 @@ sh_extra=(
     MacGreeter/macshell-greeter-apply
     MacGreeter/macshell-greeter-sync
     contrib/quickshell-capture-fix/manage
+    contrib/luciole/macshell-luciole
+    contrib/luciole/scripts/*
     contrib/hypr-terminal-glass/macshell-glass-plugin
 )
 sh_files_arr=()

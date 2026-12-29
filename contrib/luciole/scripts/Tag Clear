@@ -1,0 +1,4 @@
+#!/bin/sh
+# Removes every tag (user.xdg.tags) from the selected items.
+for f in "$@"; do setfattr -x user.xdg.tags -- "$f" 2>/dev/null; done
+exit 0

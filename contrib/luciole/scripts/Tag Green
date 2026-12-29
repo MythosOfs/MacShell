@@ -1,0 +1,8 @@
+#!/bin/sh
+# Finder's colour tag Green: toggles "Green" in the user.xdg.tags attribute (patched Luciole shows a dot; search "tag:green").
+for f in "$@"; do
+    cur=$(getfattr --only-values -n user.xdg.tags -- "$f" 2>/dev/null | tr ',' '\n' | grep -vx '' )
+    if printf '%s\n' "$cur" | grep -qx 'Green'; then new=$(printf '%s\n' "$cur" | grep -vx 'Green' | paste -sd,)
+    else new=$(printf '%s\n%s\n' "$cur" 'Green' | grep -vx '' | paste -sd,); fi
+    if [ -n "$new" ]; then setfattr -n user.xdg.tags -v "$new" -- "$f"; else setfattr -x user.xdg.tags -- "$f" 2>/dev/null; fi
+done

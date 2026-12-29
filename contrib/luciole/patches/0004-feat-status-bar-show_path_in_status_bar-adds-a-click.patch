@@ -1,0 +1,214 @@
+From a7df62bb3280b94fdfb83c61eda7d44a35d138d4 Mon Sep 17 00:00:00 2001
+From: MythosOfs <noreply@users.noreply.github.com>
+Date: Tue, 8 Dec 2026 00:41:59 +0100
+Subject: [PATCH] feat(status-bar): show_path_in_status_bar adds a clickable
+ folder path to the status bar
+
+Each folder of the path is a button that opens it, like the Finder path bar. Off by default.
+---
+ assets/translations/de.json            |  4 +++
+ assets/translations/en.json            |  4 +++
+ docs/user/configuration.md             |  1 +
+ src/app/page/status_bar_controller.cpp | 38 ++++++++++++++++++++++++++
+ src/app/page/status_bar_controller.h   |  5 ++++
+ src/config/settings.cpp                |  1 +
+ src/config/settings.h                  |  3 ++
+ src/ui/dialogs/settings_dialog.cpp     |  3 ++
+ 8 files changed, 59 insertions(+)
+
+diff --git a/assets/translations/de.json b/assets/translations/de.json
+index 556646c..b4dcfaa 100644
+--- a/assets/translations/de.json
++++ b/assets/translations/de.json
+@@ -2232,6 +2232,10 @@
+       "hint": "Objektanzahl und freier Speicherplatz, auch im Leerlauf",
+       "label": "Statusleiste immer anzeigen"
+     },
++    "status-path": {
++      "hint": "Zeigt den Pfad des aktuellen Ordners in der Statusleiste, wie die Pfadleiste im Finder",
++      "label": "Pfad in der Statusleiste"
++    },
+     "switch-new-tab": {
+       "hint": "Sonst im aktuellen Tab weiterbrowsen",
+       "label": "Zu neuen Ordner-Tabs wechseln"
+diff --git a/assets/translations/en.json b/assets/translations/en.json
+index 3ea7426..031ad58 100644
+--- a/assets/translations/en.json
++++ b/assets/translations/en.json
+@@ -2232,6 +2232,10 @@
+       "hint": "Item count and free space, even when idle",
+       "label": "Always Show Status Bar"
+     },
++    "status-path": {
++      "hint": "Show the current folder's path in the status bar, like the Finder path bar",
++      "label": "Show Path in Status Bar"
++    },
+     "switch-new-tab": {
+       "hint": "Otherwise keep browsing the current tab",
+       "label": "Switch to New Folder Tabs"
+diff --git a/docs/user/configuration.md b/docs/user/configuration.md
+index 277fdb0..4f61a00 100644
+--- a/docs/user/configuration.md
++++ b/docs/user/configuration.md
+@@ -113,6 +113,7 @@ All keys belong in `[browser]`. Dimensions are logical pixels. View, zoom, sorti
+ | `sort_descending` | `false` | Reverse sort direction |
+ | `directories_first` | `true` | Group folders, and links to local folders, before files |
+ | `hidden_last` | `false` | Sort shown hidden items after visible ones; `directories_first` applies within each group |
++| `show_path_in_status_bar` | `false` | Prefix the status bar with the folder path as `~ › folder › subfolder`, like the Finder path bar; each folder is a button |
+ | `show_sidebar` | `true` | Show the docked sidebar in wide windows; narrow windows use a temporary drawer |
+ | `sidebar_width` | `206` | Integer `160` through `400` |
+ | `sidebar_tree` | `false` | Sidebar folder tree |
+diff --git a/src/app/page/status_bar_controller.cpp b/src/app/page/status_bar_controller.cpp
+index 535f9c2..d242b03 100644
+--- a/src/app/page/status_bar_controller.cpp
++++ b/src/app/page/status_bar_controller.cpp
+@@ -5,6 +5,7 @@
+ #include "app/page/settings_controller.h"
+ #include "app/workspace_layout.h"
+ #include "browser/browser_controller.h"
++#include "browser/location_presentation.h"
+ #include "browser/places.h"
+ #include "fs/gio_ptr.h"
+ #include "i18n/i18n.h"
+@@ -61,6 +62,7 @@ std::unique_ptr<Flex> StatusBarController::build() {
+        .configure = [](Flex& tab) { tab.setStyleRadii(Radii(Style::radiusMd, Style::radiusMd, 0.0F, 0.0F)); }},
+       ui::row(
+           {.align = FlexAlign::Center},
++          ui::row({.out = &m_pathRow, .align = FlexAlign::Center, .visible = false, .participatesInLayout = false}),
+           ui::label(
+               {.out = &m_message,
+                .fontSize = Style::fontSizeCaption,
+@@ -219,6 +221,11 @@ void StatusBarController::sync(bool miller) {
+     needed = true;
+     status = i18n::tr("status-bar.typeahead.select", "text", typed) + (status.empty() ? "" : " · " + status);
+   }
++  const bool showPath = m_page.settings().showPathInStatusBar && snapshot.location;
++  needed = needed || showPath;
++  if (needed) {
++    syncPath(showPath ? snapshot.location : std::nullopt);
++  }
+   // A hiding tab keeps its last message while it fades out.
+   if (needed) {
+     m_message->setText(message);
+@@ -330,6 +337,37 @@ void StatusBarController::arrange(Renderer& renderer, float width, float height)
+   );
+ }
+ 
++void StatusBarController::syncPath(const std::optional<luciole::Location>& location) {
++  m_pathRow->setVisible(location.has_value());
++  m_pathRow->setParticipatesInLayout(location.has_value());
++  if (!location || m_pathLocation == location) {
++    return;
++  }
++  m_pathLocation = location;
++  while (!m_pathRow->children().empty()) {
++    m_pathRow->removeChild(m_pathRow->children().back().get());
++  }
++  const auto crumbs = luciole::locationBreadcrumbs(*location);
++  for (std::size_t i = 0; i < crumbs.size(); ++i) {
++    if (i != 0) {
++      m_pathRow->addChild(ui::label(
++          {.text = "›", .fontSize = Style::fontSizeCaption, .color = colorSpecFromRole(ColorRole::OnSurfaceVariant)}
++      ));
++    }
++    const auto target = crumbs[i].location;
++    m_pathRow->addChild(ui::button(
++        {.text = crumbs[i].label,
++         .fontSize = Style::fontSizeCaption,
++         .controlHeight = Style::controlHeightSm,
++         .variant = ButtonVariant::Ghost,
++         .maxWidth = 160.0F,
++         .paddingH = Style::spaceXs,
++         .onClick = [this, target] { m_page.locationBrowser().open(target); },
++         .configure = [](Button& button) { button.label()->setUseMarkup(false); }}
++    ));
++  }
++}
++
+ void StatusBarController::reveal() {
+   m_animations.cancelForOwner(this);
+   if (m_needed) {
+diff --git a/src/app/page/status_bar_controller.h b/src/app/page/status_bar_controller.h
+index 5379e7a..95a4267 100644
+--- a/src/app/page/status_bar_controller.h
++++ b/src/app/page/status_bar_controller.h
+@@ -1,6 +1,7 @@
+ #pragma once
+ 
+ #include "core/timer_manager.h"
++#include "fs/location.h"
+ #include "render/scene/node.h"
+ 
+ #include <cstdint>
+@@ -54,6 +55,7 @@ public:
+ 
+ private:
+   void reveal();
++  void syncPath(const std::optional<luciole::Location>& location);
+ 
+   PageContext& m_page;
+   AnimationManager& m_animations;
+@@ -66,6 +68,9 @@ private:
+   bool m_contextLoaded = false;
+   std::optional<std::uint64_t> m_freeBytes;
+   Flex* m_pill = nullptr;
++  // Clickable folder path (Finder path bar), rebuilt when the folder changes.
++  Flex* m_pathRow = nullptr;
++  std::optional<luciole::Location> m_pathLocation;
+   Label* m_message = nullptr;
+   Label* m_status = nullptr;
+   Label* m_freeSpace = nullptr;
+diff --git a/src/config/settings.cpp b/src/config/settings.cpp
+index a125d7c..75554d7 100644
+--- a/src/config/settings.cpp
++++ b/src/config/settings.cpp
+@@ -369,6 +369,7 @@ namespace {
+           [](S& s) -> auto& { return s.confirmPermanentDeletion; }
+       ),
+       describe(P::ConfirmDriveRemoval, "confirm_drive_removal", [](S& s) -> auto& { return s.confirmDriveRemoval; }),
++      describe(P::ShowPathInStatusBar, "show_path_in_status_bar", [](S& s) -> auto& { return s.showPathInStatusBar; }),
+       describe(P::AltDragCopies, "alt_drag_copies", [](S& s) -> auto& { return s.altDragCopies; }),
+       describe(
+           P::ShowPermanentDeletion, "show_permanent_deletion", [](S& s) -> auto& { return s.showPermanentDeletion; }
+diff --git a/src/config/settings.h b/src/config/settings.h
+index ff37d45..6fe5324 100644
+--- a/src/config/settings.h
++++ b/src/config/settings.h
+@@ -39,6 +39,7 @@ namespace luciole {
+     bool alwaysShowTabBar = true;
+     bool centerTabs = false;
+     bool alwaysShowStatusBar = false;
++    bool showPathInStatusBar = false; // Prefix the status bar with the folder path, like the Finder path bar.
+     bool compactMenus = true;
+     bool contextMenuIcons = true;
+     bool showCloseButtons = true;
+@@ -114,6 +115,7 @@ namespace luciole {
+     BrowseArchives,
+     ConfirmPermanentDeletion,
+     ConfirmDriveRemoval,
++    ShowPathInStatusBar,
+     AltDragCopies,
+     ShowPermanentDeletion,
+     SwitchToNewTab,
+@@ -240,6 +242,7 @@ namespace luciole {
+     static constexpr PreferenceKey<bool> ConfirmPermanentDeletion{Id::ConfirmPermanentDeletion};
+     static constexpr PreferenceKey<bool> ConfirmDriveRemoval{Id::ConfirmDriveRemoval};
+     static constexpr PreferenceKey<bool> AltDragCopies{Id::AltDragCopies};
++    static constexpr PreferenceKey<bool> ShowPathInStatusBar{Id::ShowPathInStatusBar};
+     static constexpr PreferenceKey<bool> ShowPermanentDeletion{Id::ShowPermanentDeletion};
+     static constexpr PreferenceKey<bool> SwitchToNewTab{Id::SwitchToNewTab};
+     static constexpr PreferenceKey<bool> RestoreLastWindow{Id::RestoreLastWindow};
+diff --git a/src/ui/dialogs/settings_dialog.cpp b/src/ui/dialogs/settings_dialog.cpp
+index 00d0041..98a1488 100644
+--- a/src/ui/dialogs/settings_dialog.cpp
++++ b/src/ui/dialogs/settings_dialog.cpp
+@@ -286,6 +286,9 @@ void SettingsDialog::addGeneralPage() {
+   addBool(
+       P::ConfirmDriveRemoval, i18n::tr("settings.confirm-removal.label"), i18n::tr("settings.confirm-removal.hint")
+   );
++  addBool(
++      P::ShowPathInStatusBar, i18n::tr("settings.status-path.label"), i18n::tr("settings.status-path.hint")
++  );
+   addBool(P::AltDragCopies, i18n::tr("settings.alt-drag-copies.label"), i18n::tr("settings.alt-drag-copies.hint"));
+   card(i18n::tr("settings.card.terminal"));
+   addTerminal();
