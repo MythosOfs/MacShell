@@ -316,9 +316,9 @@ Scope {
                             anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
                             text: {
-                                var kind = { dir: I18n.tr("Folder"), file: I18n.tr("Document"), image: I18n.tr("Image") }[root.fileKind] || root.fileKind;
+                                var kind = I18n.tr({ dir: "Folder", image: "Image", video: "Video", audio: "Audio", pdf: "PDF", text: "Text" }[root.fileKind] || "Document");
                                 // a folder's own size says nothing about what is in it
-                                var sz = root.fileKind !== "dir" && root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size) : "";
+                                var sz = root.fileKind !== "dir" && root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size, Qt.locale().decimalPoint) : "";
                                 return kind.toUpperCase() + (sz ? " \u00b7 " + sz : "");
                             }
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.52) : Qt.rgba(0, 0, 0, 0.50)

@@ -177,13 +177,14 @@ function fileKindFromPath(path, isDir) {
     return FILE_KINDS[ext] || "file";
 }
 
-function formatBytes(bytes) {
-    var b = Number(bytes) || 0;
+// decimal: the locale's decimal separator ("." when left out)
+function formatBytes(bytes, decimal) {
+    var b = Number(bytes) || 0, sep = decimal || ".";
     if (b <= 0) return "";
     if (b < 1024) return b + " B";
-    if (b < 1048576) return (b / 1024).toFixed(1) + " KB";
-    if (b < 1073741824) return (b / 1048576).toFixed(1) + " MB";
-    return (b / 1073741824).toFixed(2) + " GB";
+    if (b < 1048576) return (b / 1024).toFixed(1).replace(".", sep) + " KB";
+    if (b < 1073741824) return (b / 1048576).toFixed(1).replace(".", sep) + " MB";
+    return (b / 1073741824).toFixed(2).replace(".", sep) + " GB";
 }
 
 function parseSearchJson(text) {

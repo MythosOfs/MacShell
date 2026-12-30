@@ -244,7 +244,7 @@ Item {
                                     textFormat: Text.PlainText
                                     text: {
                                         if (!spPreviewPane.item) return "";
-                                        var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Spotlight.formatBytes(barCtx.spPreviewData.size) : "");
+                                        var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes, Qt.locale().decimalPoint) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Spotlight.formatBytes(barCtx.spPreviewData.size, Qt.locale().decimalPoint) : "");
                                         return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
                                     }
                                     color: spotRoot.hintInk

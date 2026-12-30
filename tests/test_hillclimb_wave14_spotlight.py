@@ -22,6 +22,7 @@ import sys
 import tempfile
 import time
 import unittest
+from unittest import mock
 
 from strict_timing import TIME_FACTOR
 
@@ -135,6 +136,26 @@ class Bug126ColonPathSearchTest(unittest.TestCase):
             )
             hits = json.loads(proc.stdout)
             self.assertTrue(any(h["path"] == str(target) and h["snippet"] == "L1: Wave14DirColonToken456" for h in hits), hits)
+
+
+class ContentFileNameTest(unittest.TestCase):
+    def test_a_completed_file_name_still_finds_the_file(self):
+        """Tab puts the hit's file name into the field; the name itself is nowhere in the file's text."""
+        mod = _load("spotlight_providers_names", PROVIDERS_PY)
+        with tempfile.TemporaryDirectory() as d:
+            notes = pathlib.Path(d) / "Notes"
+            (notes / "sub").mkdir(parents=True)
+            for name in ("term-beta-report.txt", "sub/Term-Beta-Report.txt", "x-term-beta-report.txt", "plan [v1] {a}*!.md"):
+                (notes / name).write_text("nothing about the name\n", encoding="utf-8")
+            (notes / "index.md").write_text("see term-beta-report.txt\n", encoding="utf-8")
+            with mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(notes)}):
+                def found(query):
+                    return [os.path.relpath(h["action"]["path"], notes) for h in mod.search(query, ["content"], budget=5.0)]
+
+                self.assertEqual(found("term-beta-report.txt"), ["sub/Term-Beta-Report.txt", "term-beta-report.txt", "index.md"])
+                self.assertEqual(found("plan [v1] {a}*!.md"), ["plan [v1] {a}*!.md"])
+                self.assertEqual(found("*.md"), [])
+                self.assertEqual(found("../Notes/index.md"), [])
 
 
 class Bug127ProviderBudgetTest(unittest.TestCase):

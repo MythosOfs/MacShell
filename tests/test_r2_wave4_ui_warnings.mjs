@@ -220,6 +220,10 @@ function parseRgba(expr) {
     "rightReserve must only be 28 when arrowShown && isWide"
   );
   assert.match(src, /Behavior on rightReserve/, "rightReserve should animate smoothly");
+  // the arrow fades in over 200 ms: a click during the fade must open the detail, not fall through to the tile and toggle it
+  const arrowArea = src.slice(src.indexOf("id: arrowMa"), src.indexOf("btn.arrowClicked()"));
+  assert.ok(arrowArea.length > 0);
+  assert.doesNotMatch(arrowArea, /\benabled:|\bvisible:/, "the arrow takes clicks as soon as the tile has one");
   assert.match(src, /width:\s*Math\.max\(\s*0\s*,\s*btn\.width\s*-\s*x\s*-\s*rightReserve\s*\)/);
 }
 

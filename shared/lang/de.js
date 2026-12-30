@@ -383,6 +383,7 @@ var strings = {
     "document": "Dokument",
     "file": "Datei",
     "Document": "Dokument",
+    "PDF": "PDF",
     "Quick Preview": "Übersicht",
     "Size": "Größe",
     "item": "Objekt",

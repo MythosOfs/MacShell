@@ -50,6 +50,11 @@ assert.equal(SP.fileKindFromPath("/tmp/doc.pdf", false), "pdf");
 assert.equal(SP.fileKindFromPath("/tmp/main.py", false), "text");
 assert.equal(SP.fileKindFromPath("/tmp/dir", true), "dir");
 assert.equal(SP.formatBytes(1536), "1.5 KB");
+assert.deepEqual([1536, 1572864, 1610612736, 512].map((b) => SP.formatBytes(b, ",")), ["1,5 KB", "1,5 MB", "1,50 GB", "512 B"]);
+for (const f of ["QuickLook.qml", "SpotlightPanel.qml"]) {
+    const calls = readFileSync(new URL("../MacShell/" + f, import.meta.url), "utf8").match(/Spotlight\.formatBytes\([^()]*(?:\(\)[^()]*)?\)/g);
+    assert.ok(calls.length > 0 && calls.every((c) => c.endsWith(", Qt.locale().decimalPoint)")), `${f}: sizes use the locale's decimal separator`);
+}
 
 // Dictionary JSON parsing
 const dict = SP.parseDictionaryJson(JSON.stringify([{

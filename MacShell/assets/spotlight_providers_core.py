@@ -2478,10 +2478,42 @@ def _provide_content_rg(query: str, deadline: float) -> list[dict]:
     return hits
 
 
+def _names_content_file(query: str) -> bool:
+    stem, dot, ext = query.strip().lower().rpartition(".")
+    return bool(stem and dot) and ext in CONTENT_EXTS
+
+
+def _content_file_hits(name: str, deadline: float) -> list[dict]:
+    """Files called exactly `name`: Tab completes a hit to its file name, which need not occur in the file's text."""
+    rg = which("rg")
+    dirs = content_dirs()
+    if not rg or not dirs or "/" in name:
+        return []
+    glob = "".join("\\" + c if c in "\\*?[]{}!" else c for c in name)
+    cmd = [rg, "--files", "--null", "--max-depth", "6", "--threads", "2", "--no-messages", "--iglob", glob, "--"] + dirs
+    home = os.path.expanduser("~")
+    hits = []
+    for path in run_child(cmd, max(0.01, deadline - time.monotonic() - 0.02)).split("\0"):
+        if os.path.basename(path).lower() != name.lower():
+            continue
+        shown = "~" + path[len(home):] if path.startswith(home + "/") else path
+        hits.append({"kind": "content", "title": os.path.basename(path), "sub": shown,
+                     "score": 60, "action": {"type": "path", "path": path}})
+    return sorted(hits, key=lambda h: h["action"]["path"])[:MAX_PER_KIND]
+
+
 def provide_content(query: str, deadline: float) -> list[dict]:
     q = query.strip()
     if len(q) < 3:
         return []
+    if _names_content_file(q):
+        named = _content_file_hits(q, deadline)
+        paths = {h["action"]["path"] for h in named}
+        return named + [h for h in _provide_content_text(q, deadline) if h["action"]["path"] not in paths]
+    return _provide_content_text(q, deadline)
+
+
+def _provide_content_text(q: str, deadline: float) -> list[dict]:
     indexed = _try_indexed_content(q)
     if indexed is not None:
         return indexed
@@ -2623,7 +2655,7 @@ def _try_inline_provider(name: str, query: str, deadline: float) -> list[dict] |
         runtime = os.environ.get("XDG_RUNTIME_DIR")
         return [] if (not runtime or not os.path.exists(os.path.join(runtime, "macshell-helium-audio.sock"))) else None
     if name == "content":
-        return _try_indexed_content(query)
+        return None if _names_content_file(query) else _try_indexed_content(query)
     return None
 
 
@@ -2639,7 +2671,7 @@ def search(query: str, providers: list[str] | None = None, budget: float = PROVI
 
     def worker(name: str) -> None:
         try:
-            fn = _provide_content_rg if name == "content" else PROVIDERS[name]
+            fn = _provide_content_rg if name == "content" and not _names_content_file(query) else PROVIDERS[name]
             results[name] = fn(query, deadline)
         except Exception:
             results[name] = []

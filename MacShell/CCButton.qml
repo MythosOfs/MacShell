@@ -95,7 +95,6 @@ Item {
             MouseArea {
                 id: arrowMa
                 anchors.fill: parent
-                enabled: btnArrow.opacity > 0.2
                 hoverEnabled: true
                 cursorShape: Qt.PointingHandCursor
                 onClicked: btn.arrowClicked()
