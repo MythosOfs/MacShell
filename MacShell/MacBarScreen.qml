@@ -734,7 +734,10 @@ Scope {
                             barRef.refreshActive();
                             menuModel = barRef.menuModelFor(name);
                         }
-                        if (name === "cal") { var d = new Date(); calYear = d.getFullYear(); calMonth = d.getMonth(); }
+                        if (name === "cal") {
+                            var d = new Date(); calYear = d.getFullYear(); calMonth = d.getMonth();
+                            if (barRef.calendarBackend) barRef.calendarBackend.refreshIfStale(5 * 60 * 1000);
+                        }
                         pop = name;
                     }
                     function hoverPop(name, x) {
@@ -754,13 +757,18 @@ Scope {
                     function calCells() {
                         var first = new Date(calYear, calMonth, 1);
                         var off = (first.getDay() - (barRef.weekStartsMonday ? 1 : 0) + 7) % 7;
-                        var today = new Date(), out = [];
+                        var today = new Date(), out = [], cb = barRef.calendarBackend;
                         for (var i = 0; i < 42; i++) {
                             var d = new Date(calYear, calMonth, 1 - off + i);
                             out.push({ n: d.getDate(), cur: d.getMonth() === calMonth,
+                                       dots: cb ? cb.dayColors(d.getFullYear(), d.getMonth(), d.getDate()) : [],
                                        today: d.getFullYear() === today.getFullYear() && d.getMonth() === today.getMonth() && d.getDate() === today.getDate() });
                         }
                         return out;
+                    }
+                    function calEventsInMonth() {
+                        var cb = barRef.calendarBackend;
+                        return cb ? cb.eventsInMonth(calYear, calMonth) : [];
                     }
                     function shiftMonth(delta) {
                         var d = new Date(calYear, calMonth + delta, 1);
@@ -768,7 +776,8 @@ Scope {
                     }
                     // depends on the day, not every clock tick: a new array makes the Repeater rebuild all 42 cells
                     readonly property string calDay: Qt.formatDate(barClock.date, "yyyyMMdd")
-                    readonly property var calData: { void calDay; return calCells(); }
+                    readonly property int calRevision: barRef.calendarBackend ? barRef.calendarBackend.revision : 0
+                    readonly property var calData: { void calDay; void calRevision; return calCells(); }
 
                     // ── Liquid Glass backdrop: wallpaper + live windows behind the popovers, in screen coordinates ──
                     // The backdrop (wallpaper + one capture per window) used to be built from scratch every time a popover opened,

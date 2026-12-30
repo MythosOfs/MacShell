@@ -30,6 +30,14 @@ Item {
     property real screenX: x
     property real screenY: y
     property int weekStart: 0           // 0 = Sunday, 1 = Monday
+    property var calendarEvents: []     // parsed subscription events, e.g. from MacBar's CalendarBackend
+    function dayColors(y, m, d) {
+        var evs = w.calendarEvents || [], out = [];
+        var a = new Date(y, m, d).getTime(), b = new Date(y, m, d + 1).getTime();
+        for (var i = 0; i < evs.length && out.length < 3; i++)
+            if (evs[i].startMs < b && evs[i].endMs > a && out.indexOf(evs[i].color) < 0) out.push(evs[i].color);
+        return out;
+    }
 
     // ── liquid glass inputs (the Appearance sliders) ──
     property bool glassReady: false     // liquidglass.frag.qsb compiled
@@ -222,6 +230,7 @@ Item {
                 readonly property int day: index - w.cal.lead + 1
                 readonly property bool valid: day >= 1 && day <= w.cal.days
                 readonly property bool isToday: valid && day === w.cal.today
+                readonly property var dots: valid ? w.dayColors(w.cal.year, w.cal.month, cell.day) : []
                 visible: valid
                 // the box that holds the circle and the number: a whole-pixel square centred in the cell
                 x: Math.round((index % 7 + 0.5) * grid.cw) - grid.circ / 2
@@ -244,6 +253,24 @@ Item {
                     font.family: Fonts.forWeight((cell.isToday ? Font.Bold : Font.DemiBold), w.fam)
                     font.pixelSize: grid.dayPx
                     font.weight: cell.isToday ? Font.Bold : Font.DemiBold
+                }
+                Row {
+                    visible: cell.dots.length > 0
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    y: parent.height - Math.max(4, Math.round(4 * w.s))
+                    spacing: Math.max(1, Math.round(1.5 * w.s))
+                    Repeater {
+                        model: cell.dots
+                        delegate: Rectangle {
+                            required property var modelData
+                            width: Math.max(3, Math.round(3 * w.s))
+                            height: width
+                            radius: width / 2
+                            color: modelData
+                            border.width: cell.isToday ? 0.8 : 0
+                            border.color: "white"
+                        }
+                    }
                 }
             }
         }

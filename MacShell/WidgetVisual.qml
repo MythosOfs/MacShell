@@ -76,6 +76,7 @@ Item {
                 fam: host.fontFamily
                 screenX: v.sx; screenY: v.sy
                 weekStart: 0
+                calendarEvents: (host && host.hub && host.hub.bar && host.hub.bar.calendarBackend) ? host.hub.bar.calendarBackend.events : []
                 glassReady: host.glassState === "ready"
                 shaderUrl: host.fileUrl(host.glassShaderOut)
                 wallUrl: host.fileUrl(host.wallpaperFor(v.sname))

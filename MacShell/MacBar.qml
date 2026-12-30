@@ -282,6 +282,8 @@ Scope {
     Loader { id: switcherBackendL; active: false; Component.onCompleted: switcherBackendL.setSource(Qt.resolvedUrl("MacBarSwitcherBackend.qml"), { barCtx: root }) }
     Loader { id: toneBackendL; active: false; Component.onCompleted: toneBackendL.setSource(Qt.resolvedUrl("MacBarToneBackend.qml"), { barCtx: root }) }
     Loader { id: controlsBackendL; active: false; Component.onCompleted: controlsBackendL.setSource(Qt.resolvedUrl("MacBarControlsBackend.qml"), { barCtx: root }) }
+    Loader { id: calendarBackendL; active: true; source: Qt.resolvedUrl("CalendarBackend.qml") }
+    readonly property var calendarBackend: calendarBackendL.item
     // Bindings ask for backends too (barCustomLogoUrl, audioOutputs, ...). Activating a Loader emits itemChanged at once (even
     // before setSource ran), so a binding that read `item` before activating it would see its own dependency change: a binding
     // loop. The first request is remembered outside any QML property and `item` is read only after activating.

@@ -7,6 +7,16 @@ import "shared/I18n.js" as I18n
     property var palRef: null
     property var clockRef: null
                     id: cal
+                    readonly property var monthEvents: {
+                        var r = barRef.calendarBackend ? barRef.calendarBackend.revision : 0;
+                        return uiRef.calEventsInMonth();
+                    }
+                    function eventWhen(e) {
+                        var d = new Date(e.startMs);
+                        var s = Qt.formatDate(d, "dd.MM.");
+                        if (!e.allDay) s += " " + Qt.formatTime(d, "HH:mm");
+                        return s;
+                    }
                     z: 10
                     width: 310
                     height: calCol.height + 28
@@ -115,20 +125,71 @@ import "shared/I18n.js" as I18n
                                 delegate: Item {
                                     required property var modelData
                                     width: calCol.width / 7
-                                    height: 32
+                                    height: 36
                                     Rectangle {
-                                        anchors.centerIn: parent
+                                        id: dayCircle
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 2
                                         width: 28; height: 28; radius: 14
-                                        color: parent.modelData.today ? barRef.accent : "transparent"
+                                        color: modelData.today ? barRef.accent : "transparent"
                                     }
                                     Text {
-                                        anchors.centerIn: parent
+                                        anchors.centerIn: dayCircle
                                         textFormat: Text.PlainText
-                                        text: parent.modelData.n
-                                        color: parent.modelData.today ? "white" : (parent.modelData.cur ? palRef.fg : palRef.fg3)
-                                        font.family: barRef.fontForWeight((parent.modelData.today ? Font.DemiBold : Font.Normal), palRef.fam)
+                                        text: modelData.n
+                                        color: modelData.today ? "white" : (modelData.cur ? palRef.fg : palRef.fg3)
+                                        font.family: barRef.fontForWeight((modelData.today ? Font.DemiBold : Font.Normal), palRef.fam)
                                         font.pixelSize: 13
-                                        font.weight: parent.modelData.today ? Font.DemiBold : Font.Normal
+                                        font.weight: modelData.today ? Font.DemiBold : Font.Normal
+                                    }
+                                    Row {
+                                        visible: modelData.dots.length > 0
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        y: 31
+                                        spacing: 2
+                                        Repeater {
+                                            model: modelData.dots
+                                            delegate: Rectangle {
+                                                required property string modelData
+                                                width: 4; height: 4; radius: 2
+                                                color: modelData
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        Item {
+                            visible: cal.monthEvents.length > 0
+                            width: parent.width
+                            height: visible ? Math.max(36, Math.min(170, evList.contentHeight)) + 4 : 0
+                            ListView {
+                                id: evList
+                                anchors.fill: parent
+                                anchors.topMargin: 4
+                                clip: true
+                                spacing: 4
+                                model: cal.monthEvents
+                                delegate: Item {
+                                    required property var modelData
+                                    width: evList.width
+                                    height: 34
+                                    Rectangle { x: 0; y: 5; width: 6; height: 6; radius: 3; color: modelData.color || barRef.accent }
+                                    Text {
+                                        x: 12; y: 0; width: parent.width - 12
+                                        textFormat: Text.PlainText
+                                        text: modelData.summary
+                                        elide: Text.ElideRight
+                                        color: palRef.fg
+                                        font.family: barRef.fontForWeight(Font.DemiBold, palRef.fam); font.pixelSize: 12; font.weight: Font.DemiBold
+                                    }
+                                    Text {
+                                        x: 12; y: 16; width: parent.width - 12
+                                        textFormat: Text.PlainText
+                                        text: cal.eventWhen(modelData) + " · " + modelData.calendarName + (modelData.location ? " · " + modelData.location : "")
+                                        elide: Text.ElideRight
+                                        color: palRef.fg2
+                                        font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 11
                                     }
                                 }
                             }
