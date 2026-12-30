@@ -277,7 +277,7 @@ Scope {
                         }
 
                         Column {
-                            visible: root.fileKind === "image" ? qlImage.status === Image.Error
+                            visible: root.fileKind === "image" ? root.previewError !== "" || qlImage.status === Image.Error
                                      : root.previewError !== "" || !root.previewData || !root.previewData.text
                             anchors.centerIn: parent
                             width: parent.width

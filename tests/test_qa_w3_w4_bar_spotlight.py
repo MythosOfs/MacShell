@@ -118,7 +118,8 @@ class ControlCenterEditResetTest(unittest.TestCase):
     def test_edit_mode_state_is_mirrored_to_bar_and_cleared(self):
         self.assertIn("barRef.ccEditing = ccEdit;", BAR)
         self.assertIn("if (!ccEdit) ccQuery = \"\";", BAR)
-        self.assertIn('esc === "exitCcEdit") { ccEdit = false;', BAR)
+        keys = (ROOT / "MacShell" / "MacBarPopKeys.qml").read_text()
+        self.assertIn('esc === "exitCcEdit") { uiCtx.ccEdit = false;', keys)
 
 
 if __name__ == "__main__":
