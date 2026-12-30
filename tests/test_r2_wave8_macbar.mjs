@@ -200,6 +200,7 @@ test("R2-BUG-014 / R2-PERF-008: mergeSettings deduplicates startup load (1x) and
     const appliedCalls = [];
     let glassStarts = 0, inputApplies = 0;
     const root = {
+        screenshotMigrated: false, screenshotDesktop: false, screenshotDir: "",
         dockLookText: JSON.stringify({ darkMode: false, accent: "#ff0000", fontFamily: "Inter", dockStyle: "blur" }),
         dockLookDone: false,
         barSettingsText: JSON.stringify({ darkMode: true, accent: "#0a84ff", barStyle: "liquid", ccMigGame: true, ccMigRec: true, ccMigTv: true }),
@@ -266,6 +267,27 @@ test("R2-BUG-014 / R2-PERF-008: mergeSettings deduplicates startup load (1x) and
     assert.equal(root.settingsReady, true);
     assert.deepEqual(root.ccControls, ["focus"]);
     assert.deepEqual([root.ccMigGame, root.ccMigRec, root.ccMigTv], [true, true, true], "no migration on a later merge either");
+    assert.equal(root.screenshotMigrated, true, "fresh install marks the screenshot migration done so a Desktop opt-in persists");
+
+    // Old default config (Desktop, no custom folder, no migration flag) moves to the new Pictures/Screenshots default once
+    Object.assign(root, {
+        settingsMerged: false, settingsReady: false, barSettingsFailed: false,
+        barSettingsText: JSON.stringify({ screenshotDesktop: true, screenshotDir: "", ccMigGame: true, ccMigRec: true, ccMigTv: true }),
+        settingKeys: ["screenshotDesktop", "screenshotDir", "screenshotMigrated", "ccMigGame", "ccMigRec", "ccMigTv"],
+        ccControls: ["focus", "record", "gaming", "tv"], screenshotMigrated: false,
+        screenshotDesktop: false, screenshotDir: "",
+    });
+    runMerge(root, MB, TvMode, FocusModes, inputApplyT);
+    assert.deepEqual([root.screenshotDesktop, root.screenshotDir, root.screenshotMigrated], [false, "", true]);
+
+    // A saved Desktop opt-in with the migration flag stays on the Desktop
+    Object.assign(root, {
+        settingsMerged: false, settingsReady: false,
+        barSettingsText: JSON.stringify({ screenshotDesktop: true, screenshotDir: "", screenshotMigrated: true, ccMigGame: true, ccMigRec: true, ccMigTv: true }),
+        screenshotMigrated: true, screenshotDesktop: false, screenshotDir: "",
+    });
+    runMerge(root, MB, TvMode, FocusModes, inputApplyT);
+    assert.deepEqual([root.screenshotDesktop, root.screenshotDir, root.screenshotMigrated], [true, "", true]);
 
     // 3. FileView write coalescing + in-flight serialization
     const storeAt = barSrc.search(/id:\s*store\b/);

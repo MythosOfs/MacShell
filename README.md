@@ -407,7 +407,9 @@ environment variables (for example `MACSHELL_AI_TEXT_THREADS`, `MACSHELL_AI_IMAG
 
 In System Settings, under Screenshots, turn on **Search screenshots in Spotlight**. Open Spotlight and type `shot` to see recent captures. Try `shot reset vpn` for text or `shot #chart` for a tag. Press Return or click a result to open the original file.
 
-MacShell scans PNG and JPEG files up to 16 MiB directly in the configured screenshot folder, or `~/Pictures/Screenshots` if none is set. It also scans `Screenshot-*` images on the Desktop. It does not scan subfolders or clipboard-only captures. The first pass runs in the background. Tesseract reads English and German if both language packs are installed. Without Tesseract, filename search still works.
+New screenshots are saved in `<Pictures>/Screenshots` (the `xdg-user-dir PICTURES` folder, usually `~/Pictures/Screenshots` or localized e.g. `~/Bilder/Screenshots`) and named `Screenshot-YYYY-MM-DD_HH-MM-SS.png`, with `-2`, `-3`, ... appended when several captures share a second. Turn on **Save on Desktop** to put them on the Desktop instead, or enter a custom folder under **Save location**.
+
+MacShell scans PNG and JPEG files up to 16 MiB directly in the configured screenshot folder, or `<Pictures>/Screenshots` (via `xdg-user-dir PICTURES`) if none is set. It also scans `Screenshot-*` images on the Desktop. It does not scan subfolders or clipboard-only captures. The first pass runs in the background. Tesseract reads English and German if both language packs are installed. Without Tesseract, filename search still works.
 
 With a local vision model, **Auto-rename new screenshots** is on by default when screenshot search is enabled. New captures with MacShell's timestamped filename get a short title, such as `Screenshot-2026-11-22_16-20-00 -- clear-dashboard.png`. Existing files keep their names. MacShell never overwrites a file while renaming it. Turn off auto-rename under Screenshots to keep the original names for future captures. A capture keeps its original name if the model cannot describe it.
 
@@ -491,7 +493,7 @@ by default (`wallpaperDir`).
 | `~/.config/macwidgets/images/` | Pictures used by Image widgets |
 | `~/.local/share/macshell/` | Installer state, `macshell-update`, backups |
 | `~/.cache/macbar/` | Clipboard history helper files (images, timestamps) |
-| `~/Pictures/Screenshots` | Default screenshot folder |
+| `<Pictures>/Screenshots` (e.g. `~/Pictures/Screenshots` or `~/Bilder/Screenshots`) | Default screenshot folder (respects `XDG_PICTURES_DIR`) |
 
 Clipboard history is kept on disk (cliphist's database plus `~/.cache/macbar/clip`). Turn it off with `clipHistory: false`
 in `~/.config/macbar/settings.json` if you don't want that.

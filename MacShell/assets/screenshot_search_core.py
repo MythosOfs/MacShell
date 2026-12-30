@@ -505,6 +505,20 @@ def desktop_folder():
     return _Path(os.path.join(os.path.expanduser("~"), "Desktop"))
 
 
+def pictures_folder():
+    if _mod("shutil").which("xdg-user-dir"):
+        result = _mod("subprocess").run(["xdg-user-dir", "PICTURES"], capture_output=True,
+                                        text=True, timeout=5, check=False)
+        path = result.stdout.strip()
+        if result.returncode == 0 and path and _Path(path) != _Path(os.path.expanduser("~")):
+            return _Path(path)
+    return _Path(os.path.join(os.path.expanduser("~"), "Pictures"))
+
+
+def default_screenshot_folder():
+    return pictures_folder() / "Screenshots"
+
+
 def file_stamp(info):
     # No st_ctime_ns: setting our own window xattrs bumps ctime and would make every tagged capture look "changed"
     # and re-index/re-OCR it. No st_dev either: btrfs hands out a new device number on every boot, which made every
@@ -515,8 +529,8 @@ def file_stamp(info):
 def _screenshot_source_dirs(folder):
     desktop = _h("desktop_folder")().resolve()
     home = _Path(os.path.expanduser("~"))
-    path = _Path(folder).expanduser() if folder else home / "Pictures" / "Screenshots"
-    chosen = (home / path).resolve()
+    path = _Path(folder).expanduser() if folder else _h("default_screenshot_folder")()
+    chosen = (home / path).resolve() if not path.is_absolute() else path.resolve()
     return desktop, home.resolve(), list(dict.fromkeys((desktop, chosen)))
 
 
@@ -1450,8 +1464,8 @@ def _db_state_key(db) -> str:
 
 def _folder_state_key(folder) -> str:
     home = _Path(os.path.expanduser("~"))
-    path = _Path(folder).expanduser() if folder else home / "Pictures" / "Screenshots"
-    return str((home / path).resolve())
+    path = _Path(folder).expanduser() if folder else _h("default_screenshot_folder")()
+    return str(path.resolve() if path.is_absolute() else (home / path).resolve())
 
 
 def _make_inotify_state(key, folder):

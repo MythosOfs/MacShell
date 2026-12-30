@@ -397,7 +397,9 @@ class ShotFinishScriptTest(unittest.TestCase):
 
         self.stub("wl-copy", f'cat > "{self.clip}"')
         self.stub("notify-send", f'printf "%s\\n" "$*" >> "{self.notify}"')
-        self.stub("xdg-user-dir", f'printf "%s\\n" "{self.home / "Desktop"}"')
+        desktop = self.home / "Desktop"
+        pictures = self.home / "Pictures"
+        self.stub("xdg-user-dir", f'case "$1" in DESKTOP) printf "%s\\n" "{desktop}";; PICTURES) printf "%s\\n" "{pictures}";; esac')
         self.stub("hyprctl", 'printf \'{"address":"0x1","class":"helium","title":"Home / X — Helium"}\\n\'')
 
     def stub(self, name, body):

@@ -18,7 +18,7 @@ class ShotCase(unittest.TestCase):
         self.box.stub("grim", 'for f; do :; done; printf PNG > "$f"')
         self.box.stub("wl-copy", "cat > /dev/null")
         self.box.stub("notify-send", "")
-        self.box.stub("xdg-user-dir", 'echo "$HOME/Desktop"')
+        self.box.stub("xdg-user-dir", 'case "$1" in DESKTOP) echo "$HOME/Desktop";; PICTURES) echo "$HOME/Pictures";; esac')
         # Qt's offscreen platform has no layer-shell window for the region picker
         cfg = self.box.dir / "cfg/MacShell"
         (cfg / "FakeWindow.qml").write_text("import QtQuick\nItem { property var screen; property color color; property int exclusionMode }\n")

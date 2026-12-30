@@ -998,7 +998,7 @@ Scope {
         barCtx.terminal = "kitty"; barCtx.launcher = ""; barCtx.filesCmd = "xdg-open \"$HOME\"";
         barCtx.clipboardCmd = "cliphist list | (fuzzel --dmenu || wofi --dmenu || rofi -dmenu) | cliphist decode | wl-copy";
         barCtx.appUsage = ({}); barCtx.clipHistory = true; barCtx.clipAutoPaste = true; barCtx.emojiRecent = [];
-        barCtx.screenshotDir = ""; barCtx.screenshotDesktop = true; barCtx.screenshotSave = true; barCtx.screenshotClipboard = true; barCtx.screenshotNotify = true; barCtx.screenshotSearchEnabled = false; barCtx.screenshotAutoRename = true; barCtx.screenshotRenameSince = 0;
+        barCtx.screenshotDir = ""; barCtx.screenshotDesktop = false; barCtx.screenshotSave = true; barCtx.screenshotClipboard = true; barCtx.screenshotNotify = true; barCtx.screenshotSearchEnabled = false; barCtx.screenshotAutoRename = true; barCtx.screenshotRenameSince = 0; barCtx.screenshotMigrated = true;
         barCtx.nightTemp = 4000; barCtx.ccUsage = ({});
         barCtx.wallpaperPath = ""; barCtx.wallpaperDir = ""; barCtx.wallpaperFavs = []; barCtx.wallpaperCmd = ""; barCtx.wallpaperVideo = ""; barCtx.wpRestorePath = "";
         barCtx.wallpaperAppearance = "auto"; barCtx.wpPairLight = ""; barCtx.wpPairDark = ""; barCtx.wallpaperAllSpaces = true; barCtx.wallpaperSpaces = ({});

@@ -32,6 +32,21 @@ def desktop_folder(home):
     return os.path.join(home, "Desktop")
 
 
+def pictures_folder(home):
+    cfg = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    try:
+        with open(os.path.join(cfg, "user-dirs.dirs")) as lines:
+            for line in lines:
+                line = line.strip()
+                if line.startswith("XDG_PICTURES_DIR="):
+                    path = line.split("=", 1)[1].strip().strip('"').replace("$HOME", home)
+                    if path and os.path.realpath(path) != os.path.realpath(home):
+                        return path
+    except OSError:
+        pass
+    return os.path.join(home, "Pictures")
+
+
 def vision_state():
     raw = os.environ.get("MACSHELL_SCREENSHOT_VISION_PORT", "0")
     try:
@@ -60,7 +75,7 @@ def vision_state():
 
 def signature(home, folder):
     desktop = os.path.realpath(desktop_folder(home))
-    raw_folder = os.path.expanduser(folder) if folder else os.path.join(home, "Pictures", "Screenshots")
+    raw_folder = os.path.expanduser(folder) if folder else os.path.join(pictures_folder(home), "Screenshots")
     path = os.path.realpath(os.path.join(home, raw_folder))
     files = []
     for source in dict.fromkeys((desktop, path)):

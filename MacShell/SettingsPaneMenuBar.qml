@@ -733,7 +733,7 @@ Column {
             subtitle: I18n.tr("New screenshots land on the Desktop as icons. Turn off to save them in the folder below")
             SettingsControls.SSwitch {
                 t: pal
-                checked: root.bar ? root.bar.screenshotDesktop : true
+                checked: root.bar ? root.bar.screenshotDesktop : false
                 onToggled: v => { if (root.bar) root.bar.screenshotDesktop = v; }
             }
         }
@@ -749,7 +749,7 @@ Column {
         }
         SettingsControls.SRow {
             t: pal
-            visible: !(root.bar ? root.bar.screenshotDesktop : true)
+            visible: !(root.bar ? root.bar.screenshotDesktop : false)
             title: I18n.tr("Save location")
             subtitle: I18n.tr("Leave empty to use ~/Pictures/Screenshots")
             Row {
@@ -796,11 +796,11 @@ Column {
         }
         SettingsControls.SRow {
             t: pal
-            visible: !(root.bar ? root.bar.screenshotDesktop : true)
+            visible: !(root.bar ? root.bar.screenshotDesktop : false)
             title: I18n.tr("Quick folders")
             SettingsControls.SSegmented {
                 t: pal
-                property var dirs: ["~/Pictures/Screenshots", "~/Pictures", "~/Desktop", "~/Downloads"]
+                property var dirs: ["", "~/Pictures", "~/Desktop", "~/Downloads"]
                 model: ["Screenshots", "Pictures", "Desktop", "Downloads"]
                 segWidth: 84
                 current: {

@@ -526,12 +526,13 @@ Scope {
     property bool clipHistory: true           // keep a clipboard history for Spotlight → Clipboard (needs wl-clipboard + cliphist)
     property bool clipAutoPaste: true         // after picking a clipboard entry / emoji, paste it into the focused app
     property var emojiRecent: []              // recently used emoji, newest first
-    property string screenshotDir: ""         // where screenshots are saved ("" = the Desktop folder, so they show up as icons)
-    property bool screenshotDesktop: true     // save screenshots on the Desktop (they show up as icons); off = use screenshotDir
+    property string screenshotDir: ""         // where screenshots are saved ("" = <Pictures>/Screenshots, respecting XDG_PICTURES_DIR)
+    property bool screenshotDesktop: false    // save screenshots on the Desktop (they show up as icons) instead of screenshotDir
     property bool screenshotSave: true        // save the PNG to screenshotDir
     property bool screenshotSearchEnabled: false
     property bool screenshotAutoRename: true
     property real screenshotRenameSince: 0
+    property bool screenshotMigrated: false   // one-time: old default saved on Desktop moves to <Pictures>/Screenshots
     property bool screenshotClipboard: true   // also copy it to the clipboard
     property bool screenshotNotify: true      // "Screenshot saved" notification
     property int spotRequest: 0
@@ -654,7 +655,7 @@ Scope {
         "barStyle", "barGlass", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "barBgOpacity", "glassRealtime", "liveWallGlass", "glassDebug", "wallpaperPath", "use24h", "language", "showDate",
         "showSeconds", "showBattery", "showBatteryPercent", "showCpu", "showRam", "showGpu", "showDisk", "showTemp", "showNet", "showTray", "trayCollapse", "showSearch", "showAudioHub",
         "spotlightEnabled", "reduceMotion", "reduceTransparency", "showBorders", "increaseContrast", "ccEnabled", "notificationsEnabled", "clockAppEnabled", "ccStyle", "barLogoMode", "barCustomLogoPath", "barWidgets", "weekStart", "terminal", "launcher",
-        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "ccMigTv", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd", "lockArtBackground",
+        "filesCmd", "clipboardCmd", "appUsage", "clipHistory", "clipAutoPaste", "emojiRecent", "screenshotDir", "screenshotDesktop", "screenshotSave", "screenshotClipboard", "screenshotNotify", "screenshotSearchEnabled", "screenshotAutoRename", "screenshotRenameSince", "screenshotMigrated", "nightTemp", "ccControls", "ccPos", "ccSizes", "ccMigRec", "ccUsage", "ccMigTv", "wallpaperDir", "wallpaperFavs", "wallpaperCmd", "wallpaperVideo", "wpRestorePath", "uiSounds", "btAudioAutoSwitch", "iphoneMirroring", "iphoneMirroringName", "iphoneControl", "gamingMode", "gamingAuto", "ccMigGame", "tvMode", "tvModeScale", "tvModeDockIconSize", "tvModeSavedDesktop", "tvModeOnCmd", "tvModeOffCmd", "lockArtBackground",
         "lockClockStyle", "switcherStyle", "lockClockFont", "lockClockWeight", "lockClockMaterial", "lockClockIntensity", "lockClockTint", "lockClockDate", "lockClockScope", "autoContrast", "wallpaperAppearance", "wpPairLight", "wpPairDark",
         "wallpaperAllSpaces", "wallpaperSpaces", "recordMicSource", "recordSystemAudio",
         "notifDnd", "dnd", "nightOn", "keepAwake",
@@ -2995,7 +2996,7 @@ Scope {
             case "clipboardCmd": root.clipboardCmd = v; break; case "appUsage": root.appUsage = v; break; case "clipHistory": root.clipHistory = v; break; case "clipAutoPaste": root.clipAutoPaste = v; break;
             case "emojiRecent": root.emojiRecent = v; break; case "screenshotDir": root.screenshotDir = v; break; case "screenshotDesktop": root.screenshotDesktop = v; break; case "screenshotSave": root.screenshotSave = v; break;
             case "screenshotClipboard": root.screenshotClipboard = v; break; case "screenshotNotify": root.screenshotNotify = v; break; case "screenshotSearchEnabled": root.screenshotSearchEnabled = v; break; case "screenshotAutoRename": root.screenshotAutoRename = v; break;
-            case "screenshotRenameSince": root.screenshotRenameSince = v; break; case "nightTemp": root.nightTemp = v; break; case "ccControls": root.ccControls = v; break; case "ccPos": root.ccPos = v; break;
+            case "screenshotRenameSince": root.screenshotRenameSince = v; break; case "screenshotMigrated": root.screenshotMigrated = v; break; case "nightTemp": root.nightTemp = v; break; case "ccControls": root.ccControls = v; break; case "ccPos": root.ccPos = v; break;
             case "ccSizes": root.ccSizes = v; break; case "ccMigRec": root.ccMigRec = v; break; case "ccUsage": root.ccUsage = v; break; case "ccMigTv": root.ccMigTv = v; break;
             case "wallpaperDir": root.wallpaperDir = v; break; case "wallpaperFavs": root.wallpaperFavs = v; break; case "wallpaperCmd": root.wallpaperCmd = v; break; case "wallpaperVideo": root.wallpaperVideo = v; break;
             case "wpRestorePath": root.wpRestorePath = v; break; case "uiSounds": root.uiSounds = v; break; case "btAudioAutoSwitch": root.btAudioAutoSwitch = v; break; case "iphoneMirroring": root.iphoneMirroring = v; break;
@@ -3056,10 +3057,14 @@ Scope {
             root.applySettings(o, ["darkMode", "appearanceMode", "accent", "fontFamily", "glassOpacity", "glassRim", "glassGrain", "glassLiquid", "glassBlur", "wallpaperPath"].filter(function (k) { return !barObj || barObj[k] === undefined; }));
             if (o.dockStyle !== undefined && (!barObj || barObj.barStyle === undefined)) root.barStyle = (o.dockStyle === "liquid") ? "liquid" : "blur";
         } catch (err) { }
-        if (barSettingsFailed) { root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
+        if (barSettingsFailed) { root.ccMigRec = true; root.ccMigGame = true; root.ccMigTv = true; root.screenshotMigrated = true; root.settingsReady = true; if (root.barStyle === "liquid") root.startGlass(); return; }
         try { root.applySettings(JSON.parse(barSettingsText), root.settingKeys); } catch (err) { }
         // older files hold weekStartsMonday: true was chosen, false is only the old default
         if (barObj && barObj.weekStart === undefined && barObj.weekStartsMonday === true) root.weekStart = "mon";
+        if (!root.screenshotMigrated) {
+            root.screenshotMigrated = true;
+            if (root.screenshotDesktop && root.screenshotDir === "") root.screenshotDesktop = false;
+        }
         if (!root.ccMigGame) {
             root.ccMigGame = true;
             var cg = root.ccControls.slice();
