@@ -56,6 +56,10 @@ for (const [name, hex, ok] of [
     ["png", png, true], ["jpeg", " ff d8 ff e0 00 10 4a 46", true], ["gif", " 47 49 46 38 39 61", true], ["bmp", " 42 4d 36 00", true],
     ["webp", " 52 49 46 46 24 00 00 00 57 45 42 50 56 50 38 20", true], ["avif", " 00 00 00 20 66 74 79 70 61 76 69 66 00 00 00 00", true],
     ["svg", " 3c 73 76 67", true], ["svg with BOM and blank line", " ef bb bf 0a 3c 3f 78 6d 6c", true], ["svgz", " 1f 8b 08 00", true],
+    ["heic", " 00 00 00 18 66 74 79 70 68 65 69 63 00 00 00 00", true], ["svg with a prefix", " 3c 6e 73 30 3a 73 76 67", true],
+    ["svg doctype", " 3c 21 44 4f 43 54 59 50 45 20 73 76 67 20 50 55", true],
+    ["web page", " 3c 68 74 6d 6c 3e", false], ["web page with doctype", " 3c 21 64 6f 63 74 79 70 65 20 68 74 6d 6c 3e 0a", false],
+    ["film", " 00 00 00 20 66 74 79 70 69 73 6f 6d 00 00 02 00", false],
     ["text", " 6e 6f 74 20 61 20 70 69 63 74 75 72 65\n", false], ["wav", " 52 49 46 46 24 00 00 00 57 41 56 45 66 6d 74 20", false],
     ["empty or unreadable", "", false], ["zeros", " 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", false]
 ]) assert.equal(SP.isPicture(hex), ok, name);

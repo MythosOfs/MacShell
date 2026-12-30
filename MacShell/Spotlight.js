@@ -178,10 +178,10 @@ function fileKindFromPath(path, isDir) {
 }
 
 // hex: the first 16 bytes of a file as `od -An -tx1` prints them. True when they start one of the picture formats Qt may decode
-// (the name decides nothing: a PNG called .jpg opens, a text file called .png does not).
+// (the name decides nothing: a PNG called .jpg opens, a text file, a web page or a film called .png does not).
 function isPicture(hex) {
     var h = String(hex || "").replace(/\s+/g, "");
-    return /^(89504e470d0a1a0a|ffd8ff|47494638|52494646.{8}57454250|424d|.{8}66747970|49492a00|4d4d002a|00000100|ff0a|0000000c4a584c20|1f8b|(efbbbf)?(20|09|0a|0d)*3c)/.test(h);
+    return /^(89504e470d0a1a0a|ffd8ff|47494638|52494646.{8}57454250|424d|.{8}66747970(617669|686569|6d696631|6d736631)|49492a00|4d4d002a|00000100|ff0a|0000000c4a584c20|1f8b|(efbbbf)?(20|09|0a|0d)*3c(?![46]8[57]4|21[46]4[46]f[46]3[57]4[57]9[57]0[46]520[46]8))/.test(h);
 }
 
 function parseSearchJson(text) {

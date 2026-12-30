@@ -27,7 +27,7 @@ for (const f of readdirSync(dir).filter((n) => /\.(qml|js)$/.test(n))) {
     // the argument list of each call, brackets counted
     for (const m of src.matchAll(/\bUnits\.(size|rate|decimals)\(/g)) {
         let i = m.index + m[0].length;
-        for (let d = 1; d > 0; i++) d += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;
+        for (let d = 1; d > 0 && i < src.length; i++) d += src[i] === "(" ? 1 : src[i] === ")" ? -1 : 0;
         assert.match(src.slice(m.index, i), /, (Qt\.locale\(\)\.decimalPoint|dec)\)$/, `${f}: ${src.slice(m.index, i)}`);
         callers.push(f);
     }
@@ -35,4 +35,7 @@ for (const f of readdirSync(dir).filter((n) => /\.(qml|js)$/.test(n))) {
 for (const f of ["QuickLook", "SpotlightPanel", "Desktop", "SettingsPaneSystem", "SystemMonitorPopover", "SystemMonitorWidget",
     "MacWidgets", "MacBarHubBackend", "SystemDialogs", "AboutApp"])
     assert.ok(callers.includes(f + ".qml"), `${f}.qml shows sizes through shared/Units.js`);
+// finished speed texts of sysmon_reader.py ("1.2 MB/s") get the separator where they come in
+for (const f of ["SystemDialogs", "SystemMonitorWidget"])
+    assert.match(read(`../MacShell/${f}.qml`), /etSpeed = Units\.decimals\(o\.net \|\|/, f);
 console.log("units ok");

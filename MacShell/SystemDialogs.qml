@@ -175,7 +175,7 @@ Scope {
                     else if (o.ram_pct !== undefined) root.liveRamPct = Math.round(o.ram_pct);
                     if (o.disk !== undefined) root.liveDiskPct = Math.round(o.disk);
                     else if (o.disk_pct !== undefined) root.liveDiskPct = Math.round(o.disk_pct);
-                    if (o.net || o.net_speed) root.liveNetSpeed = String(o.net || o.net_speed);
+                    if (o.net || o.net_speed) root.liveNetSpeed = Units.decimals(o.net || o.net_speed, Qt.locale().decimalPoint);
                 } catch (e) {}
             }
         }
