@@ -785,24 +785,7 @@ Window {
                     border.color: Qt.rgba(pal.accent.r, pal.accent.g, pal.accent.b, 0.5)
                     visible: searchInput.activeFocus
                 }
-                Item {   // magnifier
-                    x: 9
-                    anchors.verticalCenter: parent.verticalCenter
-                    width: 14; height: 14
-                    Rectangle {
-                        width: 9; height: 9; radius: 4.5
-                        color: "transparent"
-                        border.width: 2
-                        border.color: pal.text3
-                    }
-                    Rectangle {
-                        x: 8; y: 9
-                        width: 5; height: 1.6; radius: 0.8
-                        color: pal.text3
-                        rotation: 45
-                        transformOrigin: Item.Left
-                    }
-                }
+                SettingsControls.SSearchIcon { t: pal; x: 9; anchors.verticalCenter: parent.verticalCenter }
                 TextInput {
                     id: searchInput
                     x: 30

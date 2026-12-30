@@ -21,6 +21,26 @@ QtObject {
         Column { id: col; width: parent.width }
     }
 
+    // The magnifier at the left end of a search field
+    component SSearchIcon: Item {
+        id: si
+        required property var t
+        width: 14; height: 14
+        Rectangle {
+            width: 9; height: 9; radius: 4.5
+            color: "transparent"
+            border.width: 2
+            border.color: si.t.text3
+        }
+        Rectangle {
+            x: 8; y: 9
+            width: 5; height: 1.6; radius: 0.8
+            color: si.t.text3
+            rotation: 45
+            transformOrigin: Item.Left
+        }
+    }
+
     // One row inside a card: title (+ subtitle) on the left, control on the right
     component SRow: Item {
         id: r

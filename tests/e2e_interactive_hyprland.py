@@ -346,7 +346,9 @@ NMCLI = r"""case "$*" in
 *"IN-USE,SSID,SIGNAL,SECURITY dev wifi list"*) printf '*:Testnetz:82:WPA2\n :Nachbar:41:WPA2\n :Cafe:63:\n' ;;
 *"NAME,TYPE,DEVICE connection show"*) printf 'Testnetz:802-11-wireless:wlan0\n' ;;
 *"NAME,TYPE connection show"*) printf 'Testnetz:802-11-wireless\n' ;;
-*"DEVICE,TYPE,STATE,CONNECTION dev"*) [ -f "$MSH_E2E_W/nmcli-empty" ] || printf 'wlan0:wifi:connected:Testnetz\n' ;;
+*"DEVICE,TYPE,STATE,CONNECTION dev"*) if [ -f "$MSH_E2E_W/nmcli-empty" ]; then :
+    elif [ -f "$MSH_E2E_W/wifi-off" ]; then printf 'wlan0:wifi:unavailable:\n'    # what NetworkManager reports with the radio off
+    else printf 'wlan0:wifi:connected:Testnetz\n'; fi ;;
 *"DEVICE,TYPE dev"*) printf 'wlan0:wifi\n' ;;
 *"radio wifi"*) [ -f "$MSH_E2E_W/wifi-off" ] && echo disabled || echo enabled ;;
 esac

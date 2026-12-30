@@ -99,7 +99,7 @@ Column {
                 Text {
                     width: parent.width
                     textFormat: Text.PlainText
-                    text: wpPane.curVideo !== "" ? I18n.tr("Animated wallpaper") : I18n.tr("Picture")
+                    text: wpPane.curVideo !== "" ? I18n.tr("Animated wallpaper") : I18n.tr("Image")
                     color: pal.text2; font.family: root.fontForWeight(Font.Normal, pal.fam); font.pixelSize: 12
                 }
                 Text {
@@ -267,13 +267,7 @@ Column {
             anchors.leftMargin: 12
             anchors.rightMargin: 8
             spacing: 8
-            Text {
-                anchors.verticalCenter: parent.verticalCenter
-                textFormat: Text.PlainText
-                text: "⌕"
-                color: pal.text3
-                font.family: Fonts.forWeight(Font.Normal, pal.fam); font.pixelSize: 19
-            }
+            SettingsControls.SSearchIcon { t: pal; anchors.verticalCenter: parent.verticalCenter }
             Item {
                 width: parent.width - 52
                 height: parent.height

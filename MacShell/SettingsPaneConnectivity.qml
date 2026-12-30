@@ -240,12 +240,13 @@ Loader {
                 Repeater {
                     model: netPane.devs
                     delegate: SettingsControls.SRow {
+                        id: devRow
                         required property var modelData
                         t: pal
                         readonly property bool up: modelData.state.indexOf("connected") === 0
                         title: ({ ethernet: I18n.tr("Ethernet"), wifi: I18n.tr("Wi-Fi"), tun: modelData.dev === "tailscale0" ? I18n.tr("Tailscale") : I18n.tr("VPN") })[modelData.type] || modelData.dev
                         subtitle: (up ? I18n.tr("Connected") : I18n.tr("Not Connected")) + (modelData.con !== "" ? " · " + modelData.con : "") + (modelData.ip !== "" ? " · " + modelData.ip : "")
-                        Rectangle { width: 10; height: 10; radius: 5; color: parent.up ? "#30D158" : pal.text3 }
+                        Rectangle { width: 10; height: 10; radius: 5; color: devRow.up ? "#30D158" : pal.text3 }
                     }
                 }
                 SettingsControls.SRow {

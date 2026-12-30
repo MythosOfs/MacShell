@@ -679,10 +679,11 @@ Loader {
                                     Rectangle {
                                         x: 18; y: 8; width: parent.width - 36; height: 30; radius: 8
                                         color: pal.ctrl; border.width: 1; border.color: pal.cardBorder
+                                        SettingsControls.SSearchIcon { t: pal; x: 9; anchors.verticalCenter: parent.verticalCenter }
                                         TextInput {
                                             id: pickerSearch
                                             anchors.fill: parent
-                                            anchors.leftMargin: 10; anchors.rightMargin: 10
+                                            anchors.leftMargin: 30; anchors.rightMargin: 10
                                             verticalAlignment: TextInput.AlignVCenter
                                             clip: true; selectByMouse: true
                                             color: pal.text; selectionColor: pal.accent

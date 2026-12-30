@@ -189,11 +189,12 @@ Loader {
                 }
                 // preset tiles
                 Item {
-                    width: parent.width; height: Math.max(132, presetFlow.height + 18)
-                    Flow {
-                        id: presetFlow
+                    width: parent.width; height: presetRow.height + 18
+                    Row {
+                        id: presetRow
+                        // all five side by side: at 92 px the last one wrapped into a line of its own
+                        readonly property real tileSize: Math.min(92, Math.floor((parent.width - 28 - 4 * spacing) / 5))
                         anchors.centerIn: parent
-                        width: Math.max(1, Math.min(5, Math.floor((parent.width - 18) / 102))) * 102 - 10
                         spacing: 10
                         Repeater {
                             model: [
@@ -209,7 +210,7 @@ Loader {
                                 readonly property bool sel: root.bar && root.bar.lockClockStyle === modelData.id
                                 spacing: 6
                                 Rectangle {
-                                    width: 92; height: 92; radius: 14
+                                    width: presetRow.tileSize; height: width; radius: 14
                                     gradient: Gradient {
                                         GradientStop { position: 0; color: "#8C7A6B" }
                                         GradientStop { position: 1; color: "#3E3530" }

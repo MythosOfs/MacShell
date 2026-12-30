@@ -238,6 +238,7 @@ Scope {
                         clip: true
 
                         Image {
+                            id: qlImage
                             visible: root.fileKind === "image"
                             anchors.fill: parent
                             source: root.fileKind === "image" ? FileUrl.fromPath(root.filePath) : ""
@@ -272,24 +273,28 @@ Scope {
                         }
 
                         Column {
-                            visible: root.fileKind !== "image" && (root.previewError !== "" || !root.previewData || !root.previewData.text)
+                            visible: root.fileKind === "image" ? qlImage.status === Image.Error
+                                     : root.previewError !== "" || !root.previewData || !root.previewData.text
                             anchors.centerIn: parent
+                            width: parent.width
                             spacing: 10
                             Text {
                                 anchors.horizontalCenter: parent.horizontalCenter
                                 textFormat: Text.PlainText
                                 text: root.previewError !== "" ? root.previewError
+                                      : root.fileKind === "image" ? I18n.tr("Preview failed")
                                       : (root.loading ? I18n.tr("Loading preview\u2026")
                                       : (root.fileKind === "video" || root.fileKind === "audio"
                                          ? I18n.tr("Media file — press Return to play")
                                          : (root.fileKind === "pdf" ? I18n.tr("PDF document — press Return to open")
                                             : I18n.tr("Press Return to open file"))))
-                                color: root.previewError !== "" ? "#FF6B63"
+                                color: root.previewError !== "" || root.fileKind === "image" ? (root.darkMode ? "#FF6B63" : "#B3000F")
                                       : (root.darkMode ? Qt.rgba(1, 1, 1, 0.72) : Qt.rgba(0, 0, 0, 0.65))
                                 font.family: Fonts.forWeight(Font.Medium, root.fam); font.pixelSize: 14
                             }
                             Text {
-                                anchors.horizontalCenter: parent.horizontalCenter
+                                width: parent.width
+                                horizontalAlignment: Text.AlignHCenter; elide: Text.ElideMiddle
                                 textFormat: Text.PlainText
                                 text: root.filePath
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
@@ -311,8 +316,10 @@ Scope {
                             anchors.left: parent.left; anchors.leftMargin: 14; anchors.verticalCenter: parent.verticalCenter
                             textFormat: Text.PlainText
                             text: {
-                                var sz = root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size) : "";
-                                return root.fileKind.toUpperCase() + (sz ? " \u00b7 " + sz : "");
+                                var kind = { dir: I18n.tr("Folder"), file: I18n.tr("Document"), image: I18n.tr("Image") }[root.fileKind] || root.fileKind;
+                                // a folder's own size says nothing about what is in it
+                                var sz = root.fileKind !== "dir" && root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size) : "";
+                                return kind.toUpperCase() + (sz ? " \u00b7 " + sz : "");
                             }
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.52) : Qt.rgba(0, 0, 0, 0.50)
                             font.pixelSize: 11

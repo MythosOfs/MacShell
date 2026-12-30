@@ -107,12 +107,7 @@ Column {
             color: pane.t.ctrl
             border.width: 1
             border.color: search.activeFocus ? pane.t.accent : pane.t.cardBorder
-            Item {                          // magnifier
-                x: 9; width: 12; height: 12
-                anchors.verticalCenter: parent.verticalCenter
-                Rectangle { width: 9; height: 9; radius: 4.5; color: "transparent"; border.width: 1.4; border.color: pane.t.text2 }
-                Rectangle { x: 7; y: 8.6; width: 5; height: 1.4; radius: 0.7; rotation: 45; color: pane.t.text2 }
-            }
+            SettingsControls.SSearchIcon { t: pane.t; x: 9; anchors.verticalCenter: parent.verticalCenter }
             TextInput {
                 id: search
                 objectName: "steamVpnSearch"

@@ -8,6 +8,11 @@
   G6 Settings -> Users: only one sidebar entry is selected
   G7 Spotlight "Shell AI is off": Return opens the page with the switch
   G8 Settings -> Wi-Fi: no "Scan Again" while Wi-Fi is off
+  G9 Settings -> Network: green dot for a connected device, "Not Connected" and grey once Wi-Fi is off
+  G10 Settings -> Wallpaper: the search field has the same magnifier as the sidebar
+  G11 Settings -> Lock Screen: the five clock styles stand in one row
+  G12 Quick Look: a broken picture says so, a long path keeps its file name, the kind follows the language, no size for folders
+  G13 Settings -> Wallpaper in German: the current wallpaper is a "Bild", not a "Profilbild"
   python3 -I tests/e2e_settings_dogfood.py --out <dir> [--src <MacShell dir>]
 """
 from __future__ import annotations
@@ -225,8 +230,162 @@ def g8_wifi_off_no_scan(ctx, sc):
     sc.check("no Scan Again button while Wi-Fi is off", left < 50, left)
 
 
+def g9_network_dot(ctx, sc):
+    import numpy as np
+
+    flag = ctx.W / "wifi-off"
+    was_off = flag.exists()
+    try:
+        for theme in ("light", "dark"):
+            dogfood.set_theme(ctx, theme)
+            looks = {}
+            for state in ("on", "off"):
+                flag.unlink(missing_ok=True) if state == "on" else flag.touch()
+                open_pane(ctx, "wifi")          # the page asks for the devices when it opens
+                x, y, w, h = open_pane(ctx, "network")
+                ctx.move_neutral()
+                time.sleep(0.5)
+                sc.shot(f"g9-wifi-{state}-{theme}", (x, y, w, h))
+                row = (x + 262, y + 60, w - 280, 80)
+                looks[state] = ctx.grab(row)
+                a = np.asarray(looks[state], dtype=np.int16)
+                green = int(((a[..., 1] > 180) & (a[..., 0] < 90) & (a[..., 2] < 130)).sum())
+                sc.check(f"{theme}: Wi-Fi {state}: the dot is {'green' if state == 'on' else 'not green'}",
+                         (green > 40) == (state == "on"), green)
+            changed = ctx.diff(looks["on"], looks["off"])
+            sc.check(f"{theme}: the row no longer says Connected with Wi-Fi off", changed > 200, changed)
+    finally:
+        flag.touch() if was_off else flag.unlink(missing_ok=True)
+
+
+def g10_wallpaper_search_icon(ctx, sc):
+    import numpy as np
+
+    def ink(box):
+        a = np.asarray(ctx.grab(box), dtype=np.int16)
+        return np.abs(a - a[0, -1]).max(axis=2) > 40
+
+    def trim(m):
+        ys, xs = np.nonzero(m)
+        return m[ys.min():ys.max() + 1, xs.min():xs.max() + 1] if len(xs) else m[:0, :0]
+
+    for theme in ("light", "dark"):
+        dogfood.set_theme(ctx, theme)
+        x, y, w, h = open_pane(ctx, "wallpaper")
+        ctx.move_neutral()
+        time.sleep(0.5)
+        sc.shot(f"g10-wallpaper-{theme}", (x, y, w, h))
+        side, wall = (trim(ink((x + bx, y + by, 20, 20))) for bx, by in ((22, 62), (271, 384)))
+        sc.check(f"{theme}: both fields show a magnifier", side.size > 60 and wall.size > 60, (side.shape, wall.shape))
+        sc.check(f"{theme}: it is the same one", max(abs(a - b) for a, b in zip(side.shape, wall.shape)) <= 1,
+                 (side.shape, wall.shape))
+
+
+def g11_clock_styles_in_one_row(ctx, sc):
+    import numpy as np
+
+    for theme in ("light", "dark"):
+        dogfood.set_theme(ctx, theme)
+        x, y, w, h = open_pane(ctx, "lockscreen")
+        ctx.move_neutral()
+        time.sleep(0.5)
+        for _ in range(4):      # to the end of the page, where the tiles are whole
+            ctx.inp.move(x + 500, y + 500)
+            ctx.inp.cmd("scroll 5")
+            time.sleep(0.2)
+        time.sleep(0.8)
+        sc.shot(f"g11-lockscreen-{theme}", (x, y, w, h))
+        a = np.asarray(ctx.grab((x + 250, y + 60, w - 260, h - 70)), dtype=np.int16)
+        # the brown of the tiles, from #8C7A6B down to #3E3530: runs of it at least 60 px wide
+        r, g, b = a[..., 0], a[..., 1], a[..., 2]
+        brown = (r - g >= 6) & (r - g <= 22) & (g - b >= 3) & (g - b <= 19) & (r >= 60) & (r <= 142)
+        rows = []
+        for line in brown:
+            edges = np.flatnonzero(np.diff(np.concatenate(([0], line.astype(np.int8), [0]))))
+            rows.append(sum(1 for s, e in zip(edges[::2], edges[1::2]) if e - s >= 60))
+        # digits, round corners and the selection ring interrupt single lines
+        counts = {n: rows.count(n) for n in set(rows) if n}
+        sc.check(f"{theme}: a line through the tiles meets all five", sum(counts.values()) > 30 and max(counts, key=counts.get) == 5, counts)
+
+
 e2e.prepare = prepare
 e2e.PARTS = {}
+def g12_quicklook(ctx, sc):
+    import numpy as np
+
+    d = ctx.W / "home" / ("A rather long folder name for the preview " * 5) / "and one more folder below it"
+    d.mkdir(parents=True)
+    (d / "broken.png").write_bytes(b"not a picture")
+    for name in ("aabb.bin", "bbaa.bin"):
+        (d / name).write_bytes(bytes(range(256)) * 20)
+    for name, files in (("few", 1), ("many", 400)):
+        (d / name).mkdir()
+        for i in range(files):
+            (d / name / f"{i:03d}-with-a-long-file-name-{'x' * 40}").touch()
+    up = lambda: ctx.layer("macquicklook") is not None
+    cx, cy = e2e.SW // 2, e2e.SH // 2 - 24
+    card = (cx - 440, cy - 300, 880, 600)
+    path_line = (cx - 330, cy - 5, 660, 35)
+    footer = (cx - 335, cy + 212, 200, 24)
+
+    def look(path, tag):
+        ctx.ipc("quicklook", "open", str(path))
+        ctx.wait(up, 4)
+        time.sleep(1.4)
+        sc.shot(f"g12-{tag}", card)
+        shots = {"card": ctx.grab(card), "path": ctx.grab(path_line), "footer": ctx.grab(footer)}
+        ctx.inp.key("Escape")
+        ctx.wait(lambda: not up(), 4)
+        time.sleep(0.7)
+        return shots
+
+    for theme in ("light", "dark"):
+        dogfood.set_theme(ctx, theme)
+        ctx.ipc("settings", "close")
+        ctx.move_neutral()
+        time.sleep(0.6)
+        a = np.asarray(look(d / "broken.png", f"broken-{theme}")["card"], dtype=np.int16)[100:500, 60:820]
+        want = (179, 0, 15) if theme == "light" else (255, 107, 99)      # dark red on light glass, else it is unreadable
+        red = int((np.abs(a - want).max(axis=2) < 30).sum())
+        sc.check(f"{theme}: a broken picture shows the error text", red > 60, red)
+        one, two = (look(d / f"{n}.bin", f"{n}-{theme}")["path"] for n in ("aabb", "bbaa"))   # equally wide, so only the visible name can differ
+        sc.check(f"{theme}: a long path still shows the file name", ctx.diff(one, two) > 30, ctx.diff(one, two))
+        few, many = (look(d / n, f"{n}-{theme}")["footer"] for n in ("few", "many"))
+        sizes = [(d / n).stat().st_size for n in ("few", "many")]
+        sc.check(f"{theme}: folders show no size of their own", sizes[0] != sizes[1] and ctx.diff(few, many) == 0,
+                 (sizes, ctx.diff(few, many)))
+    english = look(d / "few", "folder-en")["footer"]
+    try:
+        ctx.stop_shell()
+        ctx.start_shell({"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8"})
+        ctx.move_neutral()
+        time.sleep(1.0)
+        german = look(d / "few", "folder-de")["footer"]
+    finally:
+        ctx.stop_shell()
+        ctx.start_shell()
+    sc.check("the kind in the footer follows the language", ctx.diff(english, german) > 30, ctx.diff(english, german))
+
+
+def g13_wallpaper_caption(ctx, sc):
+    import numpy as np
+
+    try:
+        ctx.stop_shell()
+        ctx.start_shell({"LANG": "de_DE.UTF-8", "LC_ALL": "de_DE.UTF-8"})
+        x, y, w, h = open_pane(ctx, "wallpaper")
+        ctx.move_neutral()
+        time.sleep(0.5)
+        sc.shot("g13-wallpaper-de", (x, y, w, h))
+        a = np.asarray(ctx.grab((x + 535, y + 122, 160, 20)), dtype=np.int16)
+    finally:
+        ctx.stop_shell()
+        ctx.start_shell()
+    xs = np.nonzero((np.abs(a - a[0, -1]).max(axis=2) > 60).any(axis=0))[0]
+    width = int(xs[-1] - xs[0]) if len(xs) else 0
+    sc.check("the caption is as wide as Bild, not Profilbild", 10 < width < 35, width)
+
+
 e2e.SCENARIOS = [
     ("G1", "Pop-up menus: arrow keys, Home, End, Enter", g1_popup_keys),
     ("G2", "Wallpaper search: Escape clears first", g2_wallpaper_search_escape),
@@ -236,8 +395,13 @@ e2e.SCENARIOS = [
     ("G6", "Sidebar: Users & Groups is selected once", g6_single_sidebar_selection),
     ("G7", "Spotlight: Shell AI is off leads to its switch", g7_shell_ai_off_target),
     ("G8", "Wi-Fi off: nothing to scan", g8_wifi_off_no_scan),
+    ("G9", "Network: the dot follows the connection", g9_network_dot),
+    ("G10", "Wallpaper search: the magnifier of the sidebar", g10_wallpaper_search_icon),
+    ("G11", "Lock Screen: five clock styles in one row", g11_clock_styles_in_one_row),
+    ("G12", "Quick Look: errors, long paths, folders", g12_quicklook),
+    ("G13", "Wallpaper in German: the caption", g13_wallpaper_caption),
 ]
-e2e.SHARDS = [["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"]]
+e2e.SHARDS = [["G1", "G2", "G3", "G4", "G5", "G6", "G7", "G8"], ["G9", "G10", "G11"], ["G12", "G13"]]
 
 if __name__ == "__main__":
     sys.exit(e2e.main())
