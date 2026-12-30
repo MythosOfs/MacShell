@@ -177,14 +177,11 @@ function fileKindFromPath(path, isDir) {
     return FILE_KINDS[ext] || "file";
 }
 
-// decimal: the locale's decimal separator ("." when left out)
-function formatBytes(bytes, decimal) {
-    var b = Number(bytes) || 0, sep = decimal || ".";
-    if (b <= 0) return "";
-    if (b < 1024) return b + " B";
-    if (b < 1048576) return (b / 1024).toFixed(1).replace(".", sep) + " KB";
-    if (b < 1073741824) return (b / 1048576).toFixed(1).replace(".", sep) + " MB";
-    return (b / 1073741824).toFixed(2).replace(".", sep) + " GB";
+// hex: the first 16 bytes of a file as `od -An -tx1` prints them. True when they start one of the picture formats Qt may decode
+// (the name decides nothing: a PNG called .jpg opens, a text file called .png does not).
+function isPicture(hex) {
+    var h = String(hex || "").replace(/\s+/g, "");
+    return /^(89504e470d0a1a0a|ffd8ff|47494638|52494646.{8}57454250|424d|.{8}66747970|49492a00|4d4d002a|00000100|ff0a|0000000c4a584c20|1f8b|(efbbbf)?(20|09|0a|0d)*3c)/.test(h);
 }
 
 function parseSearchJson(text) {

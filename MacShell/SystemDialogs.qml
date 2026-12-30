@@ -5,6 +5,7 @@ import Quickshell.Io
 import Quickshell.Wayland
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 
 Scope {
@@ -600,7 +601,7 @@ Scope {
                                         anchors.fill: parent; anchors.leftMargin: 6
                                         Text { width: parent.width - 240; anchors.verticalCenter: parent.verticalCenter; elide: Text.ElideRight; textFormat: Text.PlainText; text: prRow.modelData.name; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                         Text { width: 70; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: String(prRow.modelData.pid); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? Qt.rgba(1, 1, 1, 0.65) : Qt.rgba(0, 0, 0, 0.65)); font.pixelSize: 12 }
-                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: root.actTab === "disk" ? ((prRow.modelData.ioKbs || 0).toFixed(0) + " KB/s") : (prRow.modelData.cpu.toFixed(1) + "%"); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
+                                        Text { width: 75; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: root.actTab === "disk" ? Units.rate((prRow.modelData.ioKbs || 0) * 1024, Qt.locale().decimalPoint) : (Units.decimals(prRow.modelData.cpu.toFixed(1), Qt.locale().decimalPoint) + "%"); color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                         Text { width: 95; anchors.verticalCenter: parent.verticalCenter; textFormat: Text.PlainText; text: prRow.modelData.rssMb + " MB"; color: prRow.sel ? "#FFFFFF" : (root.darkMode ? "#FFFFFF" : "#1D1D1F"); font.pixelSize: 12 }
                                     }
                                     MouseArea { anchors.fill: parent; onClicked: root.actSelectedPid = prRow.modelData.pid }

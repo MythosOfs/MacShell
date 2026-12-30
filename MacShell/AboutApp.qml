@@ -12,6 +12,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Hyprland
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 
@@ -129,7 +130,7 @@ Scope {
         r.push({ k: I18n.tr("Processor"), v: o.cpu, s: o.cpusub || "" });
         r.push({ k: I18n.tr("Graphics"), v: (o.gpu || "").split("|").join("\n"), s: "" });
         r.push({ k: I18n.tr("Memory"), v: o.mem || "", s: "" });
-        r.push({ k: I18n.tr("Storage"), v: o.disk || "", s: o.disksub || "" });
+        r.push({ k: I18n.tr("Storage"), v: Units.decimals(o.disk || "", Qt.locale().decimalPoint), s: Units.decimals(o.disksub || "", Qt.locale().decimalPoint) });
         r.push({ k: I18n.tr("Kernel"), v: o.kernel || "", s: "" });
         r.push({ k: o.osname || "Linux", v: o.osver || "", s: "" });
         if (uptime) r.push({ k: I18n.tr("Uptime"), v: uptime, s: "" });

@@ -7,6 +7,7 @@ import Quickshell.Services.Pipewire
 import Quickshell.Services.Notifications
 import "shared/FileUrl.js" as FileUrl
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "MenuBar.js" as MenuBar
 import "FocusModes.js" as FocusModes
 import "TvMode.js" as TvMode
@@ -325,14 +326,10 @@ Scope {
                     var dRx = Math.max(0, rxBytes - barCtx._netPrev.rx) / dtSec;
                     var dTx = Math.max(0, txBytes - barCtx._netPrev.tx) / dtSec;
                     var totSpeed = dRx + dTx;
-                    var fmt = function(b) {
-                        if (b >= 1048576) return (b / 1048576).toFixed(1) + " MB/s";
-                        if (b >= 1024) return Math.round(b / 1024) + " KB/s";
-                        return Math.round(b) + " B/s";
-                    };
-                    barCtx.netDownSpeed = fmt(dRx);
-                    barCtx.netUpSpeed = fmt(dTx);
-                    barCtx.netSpeed = fmt(totSpeed);
+                    var dec = Qt.locale().decimalPoint;
+                    barCtx.netDownSpeed = Units.rate(dRx, dec);
+                    barCtx.netUpSpeed = Units.rate(dTx, dec);
+                    barCtx.netSpeed = Units.rate(totSpeed, dec);
                 }
                 barCtx._netPrev = { time: nowNet, rx: rxBytes, tx: txBytes };
             } else if (line.indexOf("RC6:") === 0) {

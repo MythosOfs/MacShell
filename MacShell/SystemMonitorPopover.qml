@@ -1,6 +1,7 @@
 import QtQuick
 import Quickshell
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 
                 Item {
     property var barRef: null
@@ -178,7 +179,7 @@ import "shared/I18n.js" as I18n
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: (barRef.ramUsedGb > 0 ? (barRef.ramUsedGb + " / " + barRef.ramTotalGb + " GB") : "")
+                                        text: (barRef.ramUsedGb > 0 ? Units.decimals(barRef.ramUsedGb + " / " + barRef.ramTotalGb + " GB", Qt.locale().decimalPoint) : "")
                                         color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11
                                     }
                                     Text {
@@ -242,7 +243,7 @@ import "shared/I18n.js" as I18n
                                     anchors.right: parent.right; anchors.verticalCenter: parent.verticalCenter; spacing: 6
                                     Text {
                                         textFormat: Text.PlainText
-                                        text: barRef.diskFreeGb > 0 ? (barRef.diskFreeGb + " GB " + I18n.tr("free")) : ""
+                                        text: barRef.diskFreeGb > 0 ? (Units.decimals(barRef.diskFreeGb, Qt.locale().decimalPoint) + " GB " + I18n.tr("free")) : ""
                                         color: panelPalRef.fg2; font.family: panelPalRef.fam; font.pixelSize: 11
                                     }
                                     Text {

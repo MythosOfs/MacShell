@@ -11,6 +11,7 @@ import Quickshell
 import Quickshell.Io
 import Quickshell.Wayland
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "GlassWall.js" as GlassWall
@@ -511,12 +512,6 @@ Scope {
                               extra: (l[1] || "").trim(), link: (l[2] || "").trim(), dims: (l[3] || "").trim(), ready: true };
             }
         }
-    }
-    function humanSize(n) {
-        if (isNaN(n)) return "\u2014";
-        var u = ["bytes", "KB", "MB", "GB", "TB"], i = 0, v = n;
-        while (v >= 1000 && i < u.length - 1) { v /= 1000; i++; }
-        return (i === 0 ? String(n) : (v >= 100 ? v.toFixed(0) : v.toFixed(1))) + " " + u[i];
     }
     function fmtDate(sec) {
         if (!sec || sec <= 0 || isNaN(sec)) return "\u2014";
@@ -1550,7 +1545,7 @@ Scope {
                         var it = item, f = root.info, r = [];
                         if (!it) return r;
                         var n = Number(f.extra);
-                        r.push([I18n.tr("Size"), it.isDir ? (f.ready ? n + " " + (n === 1 ? I18n.tr("item") : I18n.tr("items")) : "—") : root.humanSize(f.size)]);
+                        r.push([I18n.tr("Size"), it.isDir ? (f.ready ? n + " " + (n === 1 ? I18n.tr("item") : I18n.tr("items")) : "—") : (Units.size(f.size, Qt.locale().decimalPoint) || "\u2014")]);
                         r.push([I18n.tr("Created"), root.fmtDate(f.birth)]);
                         r.push([I18n.tr("Modified"), root.fmtDate(f.mod)]);
                         if (it.kind === "Image" && f.dims) r.push([I18n.tr("Dimensions"), f.dims.replace("x", " × ")]);

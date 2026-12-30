@@ -7,6 +7,7 @@ import Quickshell
 import Quickshell.Io
 import "shared/Contrast.js" as Contrast
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "SearchCore.js" as SearchCore
 import "SystemSettingsPanes.js" as SysPanes
 
@@ -90,6 +91,7 @@ Loader {
                     stProc.running = true;
                 }
             }
+            function sizeText(gb) { return Units.size(gb * 1073741824, Qt.locale().decimalPoint); }
             function rescan() {
                 if (!stProc.running) stProc.running = true;
             }
@@ -158,7 +160,7 @@ Loader {
                     t: pal
                     title: I18n.tr("Disk Usage")
                     subtitle: storagePaneCol.info.totalGb > 0
-                              ? (storagePaneCol.info.usedGb.toFixed(1) + " GB " + I18n.tr("used of") + " " + storagePaneCol.info.totalGb.toFixed(1) + " GB (" + storagePaneCol.info.availGb.toFixed(1) + " GB " + I18n.tr("free") + ")")
+                              ? (storagePaneCol.sizeText(storagePaneCol.info.usedGb) + " " + I18n.tr("used of") + " " + storagePaneCol.sizeText(storagePaneCol.info.totalGb) + " (" + storagePaneCol.sizeText(storagePaneCol.info.availGb) + " " + I18n.tr("free") + ")")
                               : I18n.tr("Scanning disk\u2026")
                     SettingsControls.SButton { t: pal; text: I18n.tr("Refresh"); onClicked: storagePaneCol.rescan() }
                 }
@@ -188,7 +190,7 @@ Loader {
                         required property var modelData
                         t: pal
                         title: I18n.tr(modelData.name)
-                        subtitle: modelData.gb.toFixed(2) + " GB"
+                        subtitle: storagePaneCol.sizeText(modelData.gb)
                         Rectangle { width: 10; height: 10; radius: 5; color: modelData.color }
                     }
                 }

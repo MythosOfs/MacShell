@@ -17,6 +17,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import Quickshell.Services.Mpris
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/FileUrl.js" as FileUrl
 import "GlassWall.js" as GlassWall
 import "DesktopWidgets.js" as DesktopWidgets
@@ -92,13 +93,13 @@ Scope {
                         root.sysmonCpu = o.cpu !== undefined ? o.cpu : root.sysmonCpu;
                         root.sysmonGpu = o.gpu !== undefined ? o.gpu : root.sysmonGpu;
                         root.sysmonRam = o.ram !== undefined ? o.ram : (o.ram_pct !== undefined ? o.ram_pct : root.sysmonRam);
-                        root.sysmonRamUsed = o.ram_used !== undefined ? (o.ram_used + "G") : (o.ram_used || root.sysmonRamUsed);
-                        root.sysmonRamTotal = o.ram_total !== undefined ? (o.ram_total + "G") : (o.ram_total || root.sysmonRamTotal);
+                        root.sysmonRamUsed = o.ram_used !== undefined ? (Units.decimals(o.ram_used, Qt.locale().decimalPoint) + "G") : (o.ram_used || root.sysmonRamUsed);
+                        root.sysmonRamTotal = o.ram_total !== undefined ? (Units.decimals(o.ram_total, Qt.locale().decimalPoint) + "G") : (o.ram_total || root.sysmonRamTotal);
                         root.sysmonDisk = o.disk !== undefined ? o.disk : (o.disk_pct !== undefined ? o.disk_pct : root.sysmonDisk);
-                        root.sysmonDiskFree = o.disk_free !== undefined ? (o.disk_free + " GB") : (root.sysmonDiskFree);
-                        root.sysmonDiskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || root.sysmonDiskTotal);
+                        root.sysmonDiskFree = o.disk_free !== undefined ? (Units.decimals(o.disk_free, Qt.locale().decimalPoint) + " GB") : (root.sysmonDiskFree);
+                        root.sysmonDiskTotal = o.disk_total !== undefined ? (Units.decimals(o.disk_total, Qt.locale().decimalPoint) + " GB") : (o.disk_total || root.sysmonDiskTotal);
                         root.sysmonTemp = o.temp !== undefined ? o.temp : root.sysmonTemp;
-                        root.sysmonNet = o.net || o.net_speed || root.sysmonNet;
+                        root.sysmonNet = Units.decimals(o.net || o.net_speed || root.sysmonNet, Qt.locale().decimalPoint);
                     } catch (e) {}
                 }
             }

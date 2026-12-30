@@ -7,6 +7,7 @@ import Quickshell.Wayland
 import Quickshell.Hyprland
 import "Spotlight.js" as Spotlight
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 
@@ -27,6 +28,7 @@ Scope {
     property var previewData: null
     property bool loading: false
     property string previewError: ""
+    property bool pictureOk: false          // the file starts like a picture: only then the Image below decodes it
     property var openScreen: null
     property int qlToken: 0
     property var qlProc: null
@@ -62,6 +64,11 @@ Scope {
     function handleQlStream(token, text) {
         if (token !== root.qlToken) return;       // a stopped/older job's partial stream is ignored (BUG-190)
         root.loading = false;
+        if (root.fileKind === "image") {
+            root.pictureOk = Spotlight.isPicture(text);
+            if (!root.pictureOk) root.previewError = I18n.tr("Preview failed");
+            return;
+        }
         try {
             var o = JSON.parse(text);
             if (!o || typeof o !== "object" || Array.isArray(o)) {
@@ -92,13 +99,9 @@ Scope {
         fileKind = Spotlight.fileKindFromPath(p, false);
         previewData = null;
         previewError = "";
+        pictureOk = false;
         openScreen = focusedScreen();
         open = true;
-        if (fileKind === "image") {
-            stopQl();
-            loading = false;
-            return;
-        }
         loading = true;
         startQl(p);
     }
@@ -129,7 +132,8 @@ Scope {
             id: qlJob
             property int token: 0
             property string targetPath: ""
-            command: ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
+            command: root.fileKind === "image" ? ["od", "-An", "-tx1", "-N16", "--", targetPath]
+                                               : ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
             stdout: StdioCollector {
                 onStreamFinished: root.handleQlStream(qlJob.token, text)
             }
@@ -241,7 +245,7 @@ Scope {
                             id: qlImage
                             visible: root.fileKind === "image"
                             anchors.fill: parent
-                            source: root.fileKind === "image" ? FileUrl.fromPath(root.filePath) : ""
+                            source: root.fileKind === "image" && root.pictureOk ? FileUrl.fromPath(root.filePath) : ""
                             // decode into the on-screen body box instead of a fixed 1600² texture (both dimensions,
                             // so tall/portrait images are capped too; Qt fits inside the box keeping the aspect).
                             // scale by the device pixel ratio so the preview stays sharp on HiDPI outputs.
@@ -318,7 +322,7 @@ Scope {
                             text: {
                                 var kind = I18n.tr({ dir: "Folder", image: "Image", video: "Video", audio: "Audio", pdf: "PDF", text: "Text" }[root.fileKind] || "Document");
                                 // a folder's own size says nothing about what is in it
-                                var sz = root.fileKind !== "dir" && root.previewData && root.previewData.size ? Spotlight.formatBytes(root.previewData.size, Qt.locale().decimalPoint) : "";
+                                var sz = root.fileKind !== "dir" && root.previewData && root.previewData.size ? Units.size(root.previewData.size, Qt.locale().decimalPoint) : "";
                                 return kind.toUpperCase() + (sz ? " \u00b7 " + sz : "");
                             }
                             color: root.darkMode ? Qt.rgba(1, 1, 1, 0.52) : Qt.rgba(0, 0, 0, 0.50)

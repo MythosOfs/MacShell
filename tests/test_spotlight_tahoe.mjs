@@ -11,7 +11,7 @@ function loadPragmaLib(relPath, exportsList) {
 
 const SP = loadPragmaLib("MacShell/Spotlight.js", [
     "FALLBACK_RATES_USD", "parseCurrencyQuery", "parseDurationMs", "parseQuickAction",
-    "fileKindFromPath", "formatBytes", "parseSearchJson", "parseDictionaryJson"
+    "fileKindFromPath", "isPicture", "parseSearchJson", "parseDictionaryJson"
 ]);
 
 // Currency conversion
@@ -49,12 +49,16 @@ assert.equal(SP.fileKindFromPath("/tmp/a.png", false), "image");
 assert.equal(SP.fileKindFromPath("/tmp/doc.pdf", false), "pdf");
 assert.equal(SP.fileKindFromPath("/tmp/main.py", false), "text");
 assert.equal(SP.fileKindFromPath("/tmp/dir", true), "dir");
-assert.equal(SP.formatBytes(1536), "1.5 KB");
-assert.deepEqual([1536, 1572864, 1610612736, 512].map((b) => SP.formatBytes(b, ",")), ["1,5 KB", "1,5 MB", "1,50 GB", "512 B"]);
-for (const f of ["QuickLook.qml", "SpotlightPanel.qml"]) {
-    const calls = readFileSync(new URL("../MacShell/" + f, import.meta.url), "utf8").match(/Spotlight\.formatBytes\([^()]*(?:\(\)[^()]*)?\)/g);
-    assert.ok(calls.length > 0 && calls.every((c) => c.endsWith(", Qt.locale().decimalPoint)")), `${f}: sizes use the locale's decimal separator`);
-}
+
+// Quick Look hands a file to the Image only when it starts like a picture (Qt logs a decode warning for anything else)
+const png = " 89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 48 44 52\n";
+for (const [name, hex, ok] of [
+    ["png", png, true], ["jpeg", " ff d8 ff e0 00 10 4a 46", true], ["gif", " 47 49 46 38 39 61", true], ["bmp", " 42 4d 36 00", true],
+    ["webp", " 52 49 46 46 24 00 00 00 57 45 42 50 56 50 38 20", true], ["avif", " 00 00 00 20 66 74 79 70 61 76 69 66 00 00 00 00", true],
+    ["svg", " 3c 73 76 67", true], ["svg with BOM and blank line", " ef bb bf 0a 3c 3f 78 6d 6c", true], ["svgz", " 1f 8b 08 00", true],
+    ["text", " 6e 6f 74 20 61 20 70 69 63 74 75 72 65\n", false], ["wav", " 52 49 46 46 24 00 00 00 57 41 56 45 66 6d 74 20", false],
+    ["empty or unreadable", "", false], ["zeros", " 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00 00", false]
+]) assert.equal(SP.isPicture(hex), ok, name);
 
 // Dictionary JSON parsing
 const dict = SP.parseDictionaryJson(JSON.stringify([{

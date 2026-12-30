@@ -5,6 +5,7 @@
 import QtQuick
 import Quickshell.Io
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 
 Item {
     id: w
@@ -119,13 +120,13 @@ Item {
                         w._cpuPct = o.cpu !== undefined ? o.cpu : w._cpuPct;
                         w._gpuPct = o.gpu !== undefined ? o.gpu : w._gpuPct;
                         w._ramPct = o.ram !== undefined ? o.ram : (o.ram_pct !== undefined ? o.ram_pct : w._ramPct);
-                        w._ramUsed = o.ram_used !== undefined ? (o.ram_used + "G") : (o.ram_used || w._ramUsed);
-                        w._ramTotal = o.ram_total !== undefined ? (o.ram_total + "G") : (o.ram_total || w._ramTotal);
+                        w._ramUsed = o.ram_used !== undefined ? (Units.decimals(o.ram_used, Qt.locale().decimalPoint) + "G") : (o.ram_used || w._ramUsed);
+                        w._ramTotal = o.ram_total !== undefined ? (Units.decimals(o.ram_total, Qt.locale().decimalPoint) + "G") : (o.ram_total || w._ramTotal);
                         w._diskPct = o.disk !== undefined ? o.disk : (o.disk_pct !== undefined ? o.disk_pct : w._diskPct);
-                        w._diskFree = o.disk_free !== undefined ? (o.disk_free + " GB") : (w._diskFree);
-                        w._diskTotal = o.disk_total !== undefined ? (o.disk_total + " GB") : (o.disk_total || w._diskTotal);
+                        w._diskFree = o.disk_free !== undefined ? (Units.decimals(o.disk_free, Qt.locale().decimalPoint) + " GB") : (w._diskFree);
+                        w._diskTotal = o.disk_total !== undefined ? (Units.decimals(o.disk_total, Qt.locale().decimalPoint) + " GB") : (o.disk_total || w._diskTotal);
                         w._tempVal = o.temp !== undefined ? o.temp : w._tempVal;
-                        w._netSpeed = o.net || o.net_speed || w._netSpeed;
+                        w._netSpeed = Units.decimals(o.net || o.net_speed || w._netSpeed, Qt.locale().decimalPoint);
                     } catch (e) {}
                 }
             }

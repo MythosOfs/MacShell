@@ -12,6 +12,8 @@ function extractFunction(name) {
     return qml.slice(at, end);
 }
 
+const Units = new Function(readFileSync(new URL("../shared/Units.js", import.meta.url), "utf8").replace(".pragma library", "")
+    + "\nreturn { size, rate, decimals };")();
 const parseSrc = extractFunction("parseSysRes");
 
 function makeContext() {
@@ -38,7 +40,7 @@ function makeContext() {
 }
 
 function parserFor(ctx) {
-    return new Function("barCtx", `return (${parseSrc});`)(ctx);
+    return new Function("barCtx", "Units", "Qt", `return (${parseSrc});`)(ctx, Units, { locale: () => ({ decimalPoint: "," }) });
 }
 
 {
@@ -70,6 +72,9 @@ function parserFor(ctx) {
         assert.equal(ctx.netDownSpeed, "0 B/s");
         assert.equal(ctx.netUpSpeed, "512 B/s");
         assert.equal(ctx.netSpeed, "512 B/s");
+        now = 5000;
+        parse("NET:1572864:512");
+        assert.equal(ctx.netDownSpeed, "1,5 MB/s", "the speed uses the locale's decimal separator");
     } finally {
         Date.now = realNow;
     }

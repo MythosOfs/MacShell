@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Effects
 import Quickshell
 import "shared/I18n.js" as I18n
+import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "Spotlight.js" as Spotlight
@@ -244,7 +245,7 @@ Item {
                                     textFormat: Text.PlainText
                                     text: {
                                         if (!spPreviewPane.item) return "";
-                                        var sz = spPreviewPane.item.sizeBytes ? Spotlight.formatBytes(spPreviewPane.item.sizeBytes, Qt.locale().decimalPoint) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Spotlight.formatBytes(barCtx.spPreviewData.size, Qt.locale().decimalPoint) : "");
+                                        var sz = spPreviewPane.item.sizeBytes ? Units.size(spPreviewPane.item.sizeBytes, Qt.locale().decimalPoint) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Units.size(barCtx.spPreviewData.size, Qt.locale().decimalPoint) : "");
                                         return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
                                     }
                                     color: spotRoot.hintInk
