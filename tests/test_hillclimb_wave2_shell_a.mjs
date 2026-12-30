@@ -163,7 +163,7 @@ function mkGeoHub(opts = {}) {
     };
     const s = {
         Hyprland, geoWanted: true, geoHot: false, geoWarm: false, geoLast: "", decorWantsGeo: false,
-        geoSeen: { geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 },
+        geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 },
         geoSettleUntil: 0, settlePass: 0, geoReqAt: 0, geoReqMon: false, monSettleMs: 700, monEventAt: 0, ipcOk: false, ipcBroken: false, ipcMiss: 0, monTick: 0,
         monData: ["keep"], glassClients: ["keep"], tlSeed() {},
         requestGeo() { calls.requestGeo++; },
@@ -179,7 +179,7 @@ function mkGeoHub(opts = {}) {
     const settleBody = block(shell, shell.indexOf("onTriggered:", shell.indexOf("id: settleT")))
         .replace(/sharedHub\./g, "s.");
     s.settleT = mkTimer(function () { new Function("s", "self", `with (self) {${settleBody}}`)(s, this); });
-    for (const n of ["refreshGeo", "geoFlush", "geoSettle", "geoSeries", "geoRead", "geoChanged", "geoPut", "ipcObjects", "ipcPoll"]) s[n] = bind(s, n);
+    for (const n of ["refreshGeo", "geoFlush", "geoSettle", "geoSeries", "geoRead", "geoChanged", "geoPut", "geoCell", "ipcObjects", "ipcPoll"]) s[n] = bind(s, n);
     // the main IPC timer: interval expression taken from shell.qml
     const intervalExpr = shell.match(/interval: (sharedHub\.geoHot \? 16 : [^\n]*)/)[1].replace(/sharedHub\./g, "s.");
     const mainT = mkTimer(function () { s.ipcPoll(); this.interval = new Function("s", `return ${intervalExpr};`)(s); this.restart(); });

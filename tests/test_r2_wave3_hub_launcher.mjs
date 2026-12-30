@@ -45,9 +45,9 @@ function extractFn(src, name, nth = 0) {
     assert.equal(evalInterval({ geoWarm: true }), 250, "warm path stays 4 Hz");
     // ipcPoll toggles recovery on miss / error and clears it on a good read
     const poll = extractFn(shell, "ipcPoll");
-    const hubFn = (name) => { const f = extractFn(shell, name); return new Function(...f.params, f.body); };
+    const hubFn = (name) => { const f = extractFn(shell, name); return new Function(...f.params, f.body.replace(/\bgeoCell\(/g, "this.geoCell(")); };
     const pollOn = (Hyprland, s) => new Function(...poll.params, "Hyprland", "s", poll.body.replace(
-        /\b(ipcOk|ipcBroken|ipcRecovery|ipcMiss|monTick|geoLast|geoSeen|geoPut|ipcObjects|decorWantsGeo|monData|glassClients|decorClients|refreshGeo|geoChanged|tlSeed)\b/g, "s.$1",
+        /\b(ipcOk|ipcBroken|ipcRecovery|ipcMiss|monTick|geoLast|geoSeen|geoPut|geoCell|ipcObjects|decorWantsGeo|monData|glassClients|decorClients|refreshGeo|geoChanged|tlSeed)\b/g, "s.$1",
     ))(undefined, Hyprland, s);
     const runPoll = (state, throwErr) => {
         const Hyprland = throwErr
@@ -58,8 +58,8 @@ function extractFn(src, name, nth = 0) {
             };
         const s = {
             ipcOk: false, ipcBroken: false, ipcRecovery: false, ipcMiss: 0, monTick: 0,
-            geoLast: "", geoSeen: { geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 }, decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
-            refreshGeo() {}, geoChanged() {}, tlSeed() {}, geoPut: hubFn("geoPut"), ipcObjects: hubFn("ipcObjects"), ...state,
+            geoLast: "", geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 }, decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
+            refreshGeo() {}, geoChanged() {}, tlSeed() {}, geoPut: hubFn("geoPut"), geoCell: hubFn("geoCell"), ipcObjects: hubFn("ipcObjects"), ...state,
         };
         pollOn(Hyprland, s);
         return s;

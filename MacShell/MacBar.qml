@@ -585,74 +585,69 @@ Scope {
             var area = [j.gw, j.gh, j.rect, j.inner].join(), old = last && last.area === area ? last.d : [], i = 0;
             while (i < d.length && d[i] === old[i]) i++;
             if (i === d.length) return last.res;
-            var res = diffOnly ? { v: runs, sd: 0 } : yield* toneStats(d, j.gw, j.gh, 1, j.rect, j.inner);
+            var res = diffOnly ? { v: runs, sd: 0 } : yield* toneStats(d, j.gw, j.gh, j.rect, j.inner);
             last = { area: area, d: d, res: res };
             return res;
         }
-        // tone.sh's numbers from RGBA pixels d (gw*k x gh*k): the luma-weighted stddev of the raw grid and the luma mean
-        // after a per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted
-        // unless less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4
-        // for Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread.
-        function* toneStats(d, gw, gh, k, rect, inner) {
-            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = new Float64Array(n), G = new Float64Array(n), B = new Float64Array(n);
-            var MR = new Float64Array(n), MG = new Float64Array(n), MB = new Float64Array(n), i = 0, x, y;
-            for (y = 0; y < gh; y++)
-                for (x = 0; x < gw; x++) {
-                    var sr = 0, sg = 0, sb = 0;
-                    for (var yy = 0; yy < k; yy++)
-                        for (var o = ((y * k + yy) * rw + x * k) * 4, oe = o + k * 4; o < oe; o += 4) {
-                            sr += d[o]; sg += d[o + 1]; sb += d[o + 2];
-                        }
-                    R[i] = sr / kk; G[i] = sg / kk; B[i] = sb / kk; i++;
-                    if (x === gw - 1) yield;
+        // tone.sh's numbers from RGBA pixels d (gw x gh): the luma-weighted stddev of the raw grid and the luma mean after a
+        // per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted unless
+        // less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4 for
+        // Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread. It reads the pixels in
+        // place and sums whole bytes: a copy per channel was most of the garbage while typing in Spotlight.
+        function* toneStats(d, gw, gh, rect, inner) {
+            var n = gw * gh, cx = 0, cy = 0, cw = 0, ch = 0, kept = 0, r = 0, g = 0, b = 0, rr = 0, gg = 0, bb = 0, v;
+            for (var y = 0; y < gh; y++) {
+                for (var o = y * gw * 4, oe = o + gw * 4; o < oe; o += 4) {
+                    v = d[o]; r += v; rr += v * v;
+                    v = d[o + 1]; g += v; gg += v * v;
+                    v = d[o + 2]; b += v; bb += v * v;
                 }
-            function dev(c) {
-                var s = 0, q = 0;
-                for (var t = 0; t < n; t++) { s += c[t]; q += c[t] * c[t]; }
-                var m = s / n;
-                return Math.sqrt(Math.max(0, q / n - m * m));
+                yield;
             }
-            // 3x3 median with a 19-exchange sorting network (Paeth) over locals; sort() with a comparator per cell was 3x slower
-            // the first pass (whole area) keeps its medians in M: the crop's cells off its edge have the same neighbours there
-            function* median(c, M, crop, x0, y0, w, h) {
-                var sum = 0;
+            function dev(sum, squares) { return Math.sqrt(Math.max(0, squares / n - (sum / n) * (sum / n))) / 255; }
+            if (inner && inner.width > 0 && inner.height > 0) {
+                var rx = gw / rect.width, ry = gh / rect.height;
+                cx = ((inner.x - rect.x) * rx) | 0; cy = ((inner.y - rect.y) * ry) | 0;
+                cw = (inner.width * rx) | 0; ch = (inner.height * ry) | 0;     // | 0, not Math.trunc: V4 allocates per array access with a double index
+                if (cx < 0) { cw += cx; cx = 0; }
+                if (cy < 0) { ch += cy; cy = 0; }
+                if (cx + cw > gw) cw = gw - cx;
+                if (cy + ch > gh) ch = gh - cy;
+                if (cw <= 0 || ch <= 0 || n - cw * ch < n * 0.08) cw = ch = 0;
+            }
+            // Sum of the 3x3 medians of channel c, by a 19-exchange sorting network (Paeth) over locals; sort() with a comparator
+            // per cell was 3x slower. The pass over the whole area also sums the cells inside the crop (kept): only those on the
+            // crop's edge have other neighbours there, so the crop pass computes just them
+            function* median(c, crop, x0, y0, w, h) {
+                var sum = 0, row = gw * 4, xl = cx, xr = cx + cw - 1;
                 for (var py = 0; py < h; py++) {
-                    var r1 = (y0 + py) * gw + x0, r0 = py > 0 ? r1 - gw : r1, r2 = py < h - 1 ? r1 + gw : r1;
+                    var r1 = ((y0 + py) * gw + x0) * 4 + c, r0 = py > 0 ? r1 - row : r1, r2 = py < h - 1 ? r1 + row : r1;
+                    var within = crop ? py > 0 && py < h - 1 : py > cy && py < cy + ch - 1;
                     for (var px = 0; px < w; px++) {
-                        if (crop && px > 0 && px < w - 1 && py > 0 && py < h - 1) { sum += M[r1 + px]; continue; }
-                        var a = px > 0 ? px - 1 : 0, b = px < w - 1 ? px + 1 : w - 1;
-                        var p0 = c[r0 + a], p1 = c[r0 + px], p2 = c[r0 + b], p3 = c[r1 + a], p4 = c[r1 + px], p5 = c[r1 + b];
-                        var p6 = c[r2 + a], p7 = c[r2 + px], p8 = c[r2 + b], s;
+                        if (crop && within && px > 0 && px < w - 1) continue;
+                        var m = px * 4, a = px > 0 ? m - 4 : 0, z = px < w - 1 ? m + 4 : m;
+                        var p0 = d[r0 + a], p1 = d[r0 + m], p2 = d[r0 + z], p3 = d[r1 + a], p4 = d[r1 + m], p5 = d[r1 + z];
+                        var p6 = d[r2 + a], p7 = d[r2 + m], p8 = d[r2 + z], s;
                         if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; } if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p1) { s = p0; p0 = p1; p1 = s; }
                         if (p3 > p4) { s = p3; p3 = p4; p4 = s; } if (p6 > p7) { s = p6; p6 = p7; p7 = s; } if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; }
                         if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p3) { s = p0; p0 = p3; p3 = s; } if (p5 > p8) { s = p5; p5 = p8; p8 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
                         if (p3 > p6) { s = p3; p3 = p6; p6 = s; } if (p1 > p4) { s = p1; p1 = p4; p4 = s; } if (p2 > p5) { s = p2; p2 = p5; p5 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
                         if (p4 > p2) { s = p4; p4 = p2; p2 = s; } if (p6 > p4) { s = p6; p6 = p4; p4 = s; } if (p4 > p2) { s = p4; p4 = p2; p2 = s; }
                         sum += p4;
-                        if (!crop) M[r1 + px] = p4;
+                        if (!crop && within && px > xl && px < xr) kept += p4;
                     }
                     yield;
                 }
-                return sum / (w * h);
+                return sum;
             }
-            function* luma(crop, x0, y0, w, h) {
-                var r = yield* median(R, MR, crop, x0, y0, w, h), g = yield* median(G, MG, crop, x0, y0, w, h), b = yield* median(B, MB, crop, x0, y0, w, h);
-                return 0.299 * r + 0.587 * g + 0.114 * b;
+            var all = 0, cut = 0;
+            for (var c = 0; c < 3; c++) {
+                var weight = c === 0 ? 0.299 : c === 1 ? 0.587 : 0.114;
+                kept = 0;
+                all += weight * (yield* median(c, false, 0, 0, gw, gh));
+                if (cw > 0) cut += weight * ((yield* median(c, true, cx, cy, cw, ch)) + kept);
             }
-            var sd = 0.299 * dev(R) + 0.587 * dev(G) + 0.114 * dev(B);
-            var mo = yield* luma(false, 0, 0, gw, gh);
-            if (inner && inner.width > 0 && inner.height > 0) {
-                var rx = gw / rect.width, ry = gh / rect.height;
-                var cx = ((inner.x - rect.x) * rx) | 0, cy = ((inner.y - rect.y) * ry) | 0;
-                var cw = (inner.width * rx) | 0, ch = (inner.height * ry) | 0;     // | 0, not Math.trunc: V4 allocates per array access with a double index
-                if (cx < 0) { cw += cx; cx = 0; }
-                if (cy < 0) { ch += cy; cy = 0; }
-                if (cx + cw > gw) cw = gw - cx;
-                if (cy + ch > gh) ch = gh - cy;
-                if (cw > 0 && ch > 0 && n - cw * ch >= n * 0.08)
-                    mo = (mo * n - (yield* luma(true, cx, cy, cw, ch)) * cw * ch) / (n - cw * ch);
-            }
-            return { v: mo, sd: sd };
+            return { v: (all - cut) / (n - cw * ch) / 255, sd: 0.299 * dev(r, rr) + 0.587 * dev(g, gg) + 0.114 * dev(b, bb) };
         }
         ShaderEffectSource {
             id: grabSrc

@@ -297,14 +297,14 @@ assert.match(barQml, /hub\.minimizeWindow/);
     assert.equal(counters.refreshMon, 0);
 
     // S4 regression (poll path): ipcPoll publishes title/focus change when decorWantsGeo is true without waking geoHot
-    const hubFn = (name) => { const f = extractFn(shellQml, name); return new Function(...f.params, f.body); };
+    const hubFn = (name) => { const f = extractFn(shellQml, name); return new Function(...f.params, f.body.replace(/\bgeoCell\(/g, "this.geoCell(")); };
     const pState = {
         ipcOk: false,
         ipcBroken: false,
         monTick: 0,
         geoLast: "",
-        geoSeen: { geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 },
-        geoPut: hubFn("geoPut"),
+        geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 },
+        geoPut: hubFn("geoPut"), geoCell: hubFn("geoCell"),
         ipcObjects: hubFn("ipcObjects"),
         geoHot: false,
         decorWantsGeo: true,
@@ -320,7 +320,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
     const ipcPoll = new Function(
         "Hyprland", "tlSeed", "geoCool", "s", ...pollSpec.params,
         pollSpec.body
-            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|geoSeen|geoPut|ipcObjects|geoHot|decorWantsGeo|monData|glassClients|decorClients|ipcMiss|refreshGeo|geoChanged)\b/g, "s.$1"),
+            .replace(/\b(ipcOk|ipcBroken|monTick|geoLast|geoSeen|geoPut|geoCell|ipcObjects|geoHot|decorWantsGeo|monData|glassClients|decorClients|ipcMiss|refreshGeo|geoChanged)\b/g, "s.$1"),
     );
     ipcPoll(Hyprland, () => {}, pState.geoCool, pState);
     pState.geoHot = false;

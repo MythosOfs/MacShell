@@ -399,16 +399,10 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
 // ── PERF-001: ToneProbe's stats run as a generator, one row per step, so a big panel never blocks the GUI thread (a single
 // call was ~100-250 ms of V4 for Spotlight / a large menu); the result equals a plain sort()-based reference ──
 {
-    const toneStats = new Function(`return function* toneStats(d, gw, gh, k, rect, inner) ${body("function* toneStats(")};`)();
-    function reference(d, gw, gh, k, rect, inner) {
+    const toneStats = new Function(`return function* toneStats(d, gw, gh, rect, inner) ${body("function* toneStats(")};`)();
+    function reference(d, gw, gh, rect, inner) {
         const R = [], G = [], B = [], n = gw * gh;
-        for (let y = 0; y < gh; y++)
-            for (let x = 0; x < gw; x++) {
-                let s = [0, 0, 0];
-                for (let yy = 0; yy < k; yy++)
-                    for (let xx = 0; xx < k; xx++) for (let c = 0; c < 3; c++) s[c] += d[((y * k + yy) * gw * k + x * k + xx) * 4 + c];
-                R.push(s[0] / (k * k * 255)); G.push(s[1] / (k * k * 255)); B.push(s[2] / (k * k * 255));
-            }
+        for (let o = 0; o < n * 4; o += 4) { R.push(d[o] / 255); G.push(d[o + 1] / 255); B.push(d[o + 2] / 255); }
         const dev = (c) => { const m = c.reduce((a, b) => a + b, 0) / n; return Math.sqrt(Math.max(0, c.reduce((a, b) => a + b * b, 0) / n - m * m)); };
         const median = (c, x0, y0, w, h) => {
             let sum = 0;
@@ -431,14 +425,14 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
     }
     let seed = 12345;
     const rnd = () => (seed = (seed * 1103515245 + 12345) >>> 0) / 4294967296;
-    for (const [gw, gh, k, ties] of [[22, 37, 4, false], [68, 42, 4, true], [120, 80, 2, false]]) {
-        const d = Array.from({ length: gw * k * gh * k * 4 }, () => (ties ? Math.floor(rnd() * 3) * 120 : Math.floor(rnd() * 256)));
+    for (const [gw, gh, ties] of [[22, 37, false], [68, 42, true], [240, 160, false], [272, 168, true]]) {
+        const d = Array.from({ length: gw * gh * 4 }, () => (ties ? Math.floor(rnd() * 3) * 120 : Math.floor(rnd() * 256)));
         const rect = Qt.rect(0, 0, gw * 10, gh * 10), inner = Qt.rect(gw * 2.5, gh * 2.5, gw * 5, gh * 5);
-        const it = toneStats(d, gw, gh, k, rect, inner);
+        const it = toneStats(d, gw, gh, rect, inner);
         let r, steps = 0;
         while (!(r = it.next()).done) steps++;
         assert.ok(steps >= gh * 4, `${gw}x${gh}: ${steps} steps, expected one per row of every pass`);
-        const ref = reference(d, gw, gh, k, rect, inner);
+        const ref = reference(d, gw, gh, rect, inner);
         assert.ok(Math.abs(r.value.v - ref.v) < 1e-12 && Math.abs(r.value.sd - ref.sd) < 1e-12, `${gw}x${gh}: ${JSON.stringify(r.value)} vs ${JSON.stringify(ref)}`);
     }
     has(bar, /function step\(\) \{[\s\S]{0,200}stats\.next\(\)[\s\S]{0,120}Date\.now\(\) - t0 >= 4/, "step() runs the generator in <= 4 ms slices");
@@ -453,7 +447,7 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
     const qrect = (...a) => Object.assign(Qt.rect(...a), { toString: () => `QRectF(${a.join(", ")})` });      // as QML prints it
     const area = (x) => ({ gw: 22, gh: 37, rect: qrect(x, 0, 220, 370), inner: qrect(x + 55, 90, 110, 180) });
     for (const [v, x, want] of [[10, 0, 1], [10, 0, 1], [250, 0, 2], [250, 0, 2], [250, 40, 3], [10, 40, 4]]) {
-        assert.deepEqual(run(once(px(v), area(x))), run(toneStats(px(v), 22, 37, 1, area(x).rect, area(x).inner)));
+        assert.deepEqual(run(once(px(v), area(x))), run(toneStats(px(v), 22, 37, area(x).rect, area(x).inner)));
         assert.equal(runs, want, `pixel ${v}, area ${x}: ${runs} computations`);
     }
     // an owner that only asks for changes gets a new result per change and never pays for the statistics

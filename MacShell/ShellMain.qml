@@ -580,8 +580,9 @@ ShellRoot {
         property string lastActive: ""
         property string geoLast: ""
         // ipcPoll's last reading, field by field and changed in place, so a poll that finds nothing new builds no strings or lists.
-        // tag: the geoLast it was published as ("" = holds a change that is not published yet); geoN / decorN: fields in use
-        property var geoSeen: ({ geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 })
+        // geo / decor: a chain of cells ({ v, next }) with the last one visited and how many this poll used, see geoPut.
+        // tag: the geoLast it was published as ("" = holds a change that is not published yet); geoN / decorN: fields then in use
+        property var geoSeen: ({ geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 })
         Timer { id: geoCool; interval: 1500; onTriggered: { sharedHub.geoHot = false; sharedHub.geoWarm = true; geoWarmT.restart(); } }
         Timer { id: geoWarmT; interval: 5000; onTriggered: sharedHub.geoWarm = false }
         // new geometry arrived: unless it is the first read after a reset (start, kickGeo) or an event's layout landing inside its settle
@@ -845,8 +846,9 @@ ShellRoot {
         }
         onIpcOkChanged: if (ipcOk) ipcFailCount = 0
         function ipcPoll(withMonitors) {
-            var ts, ms, i, m, c, at, sz, mons = 0, wins = 0, g = 0, d = 0, moved = 0, retitled = 0;
+            var ts, ms, i, m, c, at, sz, mons = 0, wins = 0, moved = 0, retitled = 0;
             var st = geoSeen, geo = st.geo, decor = st.decor;
+            geo.at = geo; geo.n = 0; decor.at = decor; decor.n = 0;
             try {
                 ts = Hyprland.toplevels.values;
                 ms = Hyprland.monitors.values;
@@ -856,21 +858,21 @@ ShellRoot {
                     m = ms[i].lastIpcObject;
                     if (!m || m.name === undefined) continue;
                     mons++;
-                    moved += geoPut(geo, g++, m.name) + geoPut(geo, g++, m.x) + geoPut(geo, g++, m.y)
-                           + geoPut(geo, g++, m.width) + geoPut(geo, g++, m.height) + geoPut(geo, g++, m.scale)
-                           + geoPut(geo, g++, m.activeWorkspace ? m.activeWorkspace.id : 0)
-                           + geoPut(geo, g++, m.specialWorkspace ? m.specialWorkspace.name : "");
+                    moved += geoPut(geo, m.name) + geoPut(geo, m.x) + geoPut(geo, m.y)
+                           + geoPut(geo, m.width) + geoPut(geo, m.height) + geoPut(geo, m.scale)
+                           + geoPut(geo, m.activeWorkspace ? m.activeWorkspace.id : 0)
+                           + geoPut(geo, m.specialWorkspace ? m.specialWorkspace.name : "");
                 }
-                moved += geoPut(geo, g++, "|");
+                moved += geoPut(geo, "|");
                 for (i = 0; i < ts.length; i++) {
                     c = ts[i].lastIpcObject;
                     if (!c || c.address === undefined) continue;
                     wins++; at = c.at; sz = c.size;
-                    moved += geoPut(geo, g++, c.address) + geoPut(geo, g++, at ? at[0] : "") + geoPut(geo, g++, at ? at[1] : "")
-                           + geoPut(geo, g++, sz ? sz[0] : "") + geoPut(geo, g++, sz ? sz[1] : "")
-                           + geoPut(geo, g++, c.workspace ? c.workspace.id : 0) + geoPut(geo, g++, c.monitor) + geoPut(geo, g++, !!c.floating)
-                           + geoPut(geo, g++, c.fullscreen) + geoPut(geo, g++, !!c.mapped) + geoPut(geo, g++, !!c.hidden);
-                    if (decorWantsGeo) retitled += geoPut(decor, d++, c.address) + geoPut(decor, d++, c.focusHistoryID) + geoPut(decor, d++, c.title || "");
+                    moved += geoPut(geo, c.address) + geoPut(geo, at ? at[0] : "") + geoPut(geo, at ? at[1] : "")
+                           + geoPut(geo, sz ? sz[0] : "") + geoPut(geo, sz ? sz[1] : "")
+                           + geoPut(geo, c.workspace ? c.workspace.id : 0) + geoPut(geo, c.monitor) + geoPut(geo, !!c.floating)
+                           + geoPut(geo, c.fullscreen) + geoPut(geo, !!c.mapped) + geoPut(geo, !!c.hidden);
+                    if (decorWantsGeo) retitled += geoPut(decor, c.address) + geoPut(decor, c.focusHistoryID) + geoPut(decor, c.title || "");
                 }
                 // the answer lands in lastIpcObject and is read on the next poll. Monitors only change on workspace / monitor events
                 // (those refresh them right away, see onRawEvent): every 6th poll is plenty
@@ -885,24 +887,31 @@ ShellRoot {
             ipcBroken = false;
             ipcOk = true;
             ipcRecovery = false;
-            if (geoLast !== "" && geoLast === st.tag && g === st.geoN) {
-                if (decorWantsGeo && (st.decorDirty || d !== st.decorN)) {
-                    st.decorDirty = false; st.decorN = d;
+            if (geoLast !== "" && geoLast === st.tag && geo.n === st.geoN) {
+                if (decorWantsGeo && (st.decorDirty || decor.n !== st.decorN)) {
+                    st.decorDirty = false; st.decorN = decor.n;
                     decorClients = ipcObjects(ts, "address");
                 }
                 return;
             }
             tlSeed();                             // only when the window list / layout changed: new windows always do
             geoChanged();
-            st.geoN = g; st.decorN = d; st.decorDirty = false;
+            st.geoN = geo.n; st.decorN = decor.n; st.decorDirty = false;
             geoLast = st.tag = "ipc" + (++st.seq);
             monData = ipcObjects(ms, "name");
             glassClients = ipcObjects(ts, "address");
         }
-        function geoPut(list, at, v) {
-            if (list[at] === v) return 0;
-            list[at] = v;
+        // the next field of this poll: 1 if it differs from the poll before (a cell is only made for a field never seen so far)
+        function geoPut(chain, v) {
+            var cell = chain.at.next || geoCell(chain.at);
+            chain.at = cell; chain.n++;
+            if (cell.v === v) return 0;
+            cell.v = v;
             return 1;
+        }
+        function geoCell(last) {
+            last.next = { v: undefined, next: null };
+            return last.next;
         }
         function ipcObjects(list, id) {
             var out = [], o;
