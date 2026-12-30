@@ -79,7 +79,7 @@ Scope {
             root.previewData = o;
             root.previewError = "";
             if (o.kind === "dir") root.fileKind = "dir";
-            if (o.ok === false) root.previewError = String(o.error || I18n.tr("Preview failed"));
+            if (o.ok === false) root.previewError = o.error === "missing" ? I18n.tr("File not found") : I18n.tr("Preview failed");
         } catch (e) {
             root.previewData = null;
             root.previewError = I18n.tr("Preview failed") + (String(text).trim() !== "" ? ": " + String(e.message || e) : "");
@@ -161,6 +161,17 @@ Scope {
                 anchors.fill: parent
                 focus: true
                 opacity: qlGlass.ready ? 1 : 0
+                // arrows, Page Up/Down, Home and End scroll a long text; with a modifier they stay with the text selection
+                function scrollKey(e) {
+                    if (!qlScroll.visible || (e.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return;
+                    const f = qlScroll.contentItem as Flickable, end = Math.max(0, f.contentHeight - f.height), page = f.height - 32;
+                    const to = ({ [Qt.Key_Down]: f.contentY + 48, [Qt.Key_Up]: f.contentY - 48, [Qt.Key_PageDown]: f.contentY + page,
+                                  [Qt.Key_PageUp]: f.contentY - page, [Qt.Key_Home]: 0, [Qt.Key_End]: end })[e.key];
+                    if (to === undefined) return;
+                    f.contentY = Math.max(0, Math.min(end, to));
+                    e.accepted = true;
+                }
+                Keys.onPressed: e => scrollKey(e)
                 Keys.onEscapePressed: root.close()
                 Keys.onSpacePressed: root.close()
                 Keys.onReturnPressed: root.activate()
@@ -256,6 +267,7 @@ Scope {
                         }
 
                         ScrollView {
+                            id: qlScroll
                             visible: root.fileKind !== "image" && !!(root.previewData && root.previewData.text && root.previewData.text !== "")
                             anchors.fill: parent
                             clip: true
@@ -269,6 +281,7 @@ Scope {
                                 font.family: root.fileKind === "text" ? "monospace" : root.fam
                                 font.pixelSize: 12
                                 background: Rectangle { color: "transparent" }
+                                Keys.onPressed: e => qlRoot.scrollKey(e)
                                 Keys.onEscapePressed: root.close()
                                 Keys.onSpacePressed: root.close()
                                 Keys.onReturnPressed: root.activate()

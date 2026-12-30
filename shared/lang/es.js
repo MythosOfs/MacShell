@@ -636,6 +636,7 @@ var strings = {
     "Video": "Vídeo",
     "Audio": "Audio",
     "PDF": "PDF",
+    "File not found": "Archivo no encontrado",
     "Preview failed": "Vista previa no disponible",
     "Loading preview…": "Cargando vista previa…",
     "Media file — press Return to play": "Archivo multimedia: pulsa Intro para reproducirlo",

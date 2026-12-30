@@ -638,6 +638,7 @@ var strings = {
     "Video": "Видео",
     "Audio": "Аудио",
     "PDF": "PDF",
+    "File not found": "Файл не найден",
     "Preview failed": "Не удалось создать предпросмотр",
     "Loading preview…": "Загрузка предпросмотра…",
     "Media file — press Return to play": "Медиафайл: нажмите Return для воспроизведения",

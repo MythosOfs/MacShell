@@ -683,6 +683,7 @@ var strings = {
     "Unlock": "Entsperren",
 
     // QuickLook
+    "File not found": "Datei nicht gefunden",
     "Preview failed": "Vorschau fehlgeschlagen",
     "Loading preview…": "Vorschau wird geladen …",
     "Media file — press Return to play": "Mediendatei – Eingabetaste startet die Wiedergabe",

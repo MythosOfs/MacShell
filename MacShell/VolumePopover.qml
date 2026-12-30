@@ -124,7 +124,7 @@ Item {
                                         // while dragging, the knob follows the pointer instead of waiting for the next volume update
                                         property bool dragging: false
                                         property real dragV: 0
-                                        readonly property real vol: dragging ? dragV : (app ? app.volume : 0)
+                                        readonly property real vol: dragging ? dragV : (app && !app.muted ? app.volume : 0)
                                         Timer { id: dragEnd; interval: 500; onTriggered: appRow.dragging = false }
                                         // the browser row folds out into its tabs (Helium Tab Mixer), only while the bridge reports some
                                         readonly property bool tabbed: modelData === barRef.heliumAppKey && barRef.heliumOnline
@@ -172,7 +172,7 @@ Item {
                                         CCSlider {
                                             t: palRef; gx: volPopGlass.ctx; x: 0; y: 20; width: parent.width
                                             value: appRow.vol
-                                            leftKind: "speaker"; leftLevel: appRow.vol < 0.34 ? 1 : (appRow.vol < 0.67 ? 2 : 3)
+                                            leftKind: "speaker"; leftLevel: appRow.vol <= 0.001 ? 0 : appRow.vol < 0.34 ? 1 : (appRow.vol < 0.67 ? 2 : 3)
                                             rightKind: "speaker"; rightLevel: 3
                                             onMoved: v => {
                                                 appRow.dragV = v; appRow.dragging = true; dragEnd.restart();
@@ -261,7 +261,7 @@ Item {
                                                                 x: 10; y: 20; width: parent.width - 10 - (tabsList.interactive ? 6 : 0)
                                                                 value: tabRow.vol
                                                                 opacity: tabRow.muted ? 0.5 : 1
-                                                                leftKind: "speaker"; leftLevel: tabRow.muted ? 0 : (tabRow.vol < 0.34 ? 1 : (tabRow.vol < 0.67 ? 2 : 3))
+                                                                leftKind: "speaker"; leftLevel: tabRow.muted || tabRow.vol <= 0.001 ? 0 : (tabRow.vol < 0.34 ? 1 : (tabRow.vol < 0.67 ? 2 : 3))
                                                                 rightKind: "speaker"; rightLevel: 3
                                                                 onMoved: v => {
                                                                     tabRow.dragV = v; tabRow.dragging = true; tabDragEnd.restart();
