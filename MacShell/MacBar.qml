@@ -248,8 +248,8 @@ Scope {
     function updateFocusProfile(id, patch) { var b = root.spotlightBackend(); return b ? b.updateFocusProfile(id, patch) : undefined; }
     function updateScreenshotRenameSince() {
         if (!root.settingsReady) return;
-        if (!root.screenshotSearchEnabled || !root.screenshotAutoRename) root.screenshotRenameSince = 0;
-        else if (root.screenshotRenameSince === 0) root.screenshotRenameSince = Date.now();
+        if (!root.screenshotAutoRename) root.screenshotRenameSince = 0;
+        else if (!(root.screenshotRenameSince > 0) || root.screenshotRenameSince > Date.now() + 60000) root.screenshotRenameSince = Date.now();
     }
     onScreenshotAutoRenameChanged: updateScreenshotRenameSince()
     onScreenshotSearchEnabledChanged: updateScreenshotRenameSince()
@@ -2261,7 +2261,7 @@ Scope {
         id: screenshotSearchL
         active: false
         Component.onCompleted: screenshotSearchL.setSource(Qt.resolvedUrl("ScreenshotSearch.qml"), {
-            enabled: Qt.binding(function () { return root.settingsReady && root.screenshotSearchEnabled; }),
+            enabled: Qt.binding(function () { return root.settingsReady && (root.screenshotSearchEnabled || root.screenshotAutoRename); }),
             paused: Qt.binding(function () { return root.gaming; }),
             folder: Qt.binding(function () { return root.screenshotDir; }),
             renameSinceMs: Qt.binding(function () { return root.screenshotAutoRename ? root.screenshotRenameSince : 0; })

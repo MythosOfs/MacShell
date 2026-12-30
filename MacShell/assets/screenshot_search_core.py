@@ -583,16 +583,33 @@ def vision_token() -> str:
 _PORT_OWNER_CACHE: dict[int, tuple] = {}
 
 
+def _listener_records(port: int):
+    """Kernel listener table for `port`: (inode, uid) per LISTEN socket.
+
+    The kernel exposes the creating uid directly, so sockets held by systemd --user
+    (whose /proc/PID/fd is not readable) are still attributed correctly.
+    """
+    records = []
+    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
+        try:
+            with open(name, "r", encoding="ascii", errors="replace") as f:
+                next(f, None)
+                for line in f:
+                    parts = line.split()
+                    if len(parts) < 10 or parts[3] != "0A":
+                        continue
+                    try:
+                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
+                            records.append((parts[9], int(parts[7])))
+                    except (ValueError, IndexError):
+                        continue
+        except OSError:
+            continue
+    return records
+
+
 def _listener_present(port: int) -> bool:
-    import socket
-    probe = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    try:
-        probe.settimeout(0.01)
-        return probe.connect_ex(("127.0.0.1", port)) == 0
-    except OSError:
-        return False
-    finally:
-        probe.close()
+    return bool(0 < port <= 65535 and _listener_records(port))
 
 
 def _proc_starttime(pid: int) -> str:
@@ -621,29 +638,14 @@ def _port_owned_by_current_uid(port: int) -> bool:
         if all(_cached_listener_ok(record) for record in cached):
             return True
         _PORT_OWNER_CACHE.pop(port, None)
-    if not _listener_present(port):
+    records = _listener_records(port)
+    if not records:
         return False
-    inodes: set[str] = set()
-    for name in ("/proc/net/tcp", "/proc/net/tcp6"):
-        try:
-            with open(name, "r", encoding="ascii", errors="replace") as f:
-                next(f, None)
-                for line in f:
-                    parts = line.split()
-                    if len(parts) < 10 or parts[3] != "0A":
-                        continue
-                    try:
-                        if int(parts[1].rsplit(":", 1)[1], 16) == port:
-                            inodes.add(parts[9])
-                    except (ValueError, IndexError):
-                        continue
-        except OSError:
-            continue
-    if not inodes:
-        _PORT_OWNER_CACHE.pop(port, None)
-        return False
-    found: dict[str, tuple] = {}
     uid = os.getuid()
+    if any(owner != uid for _, owner in records):
+        return False
+    inodes = {inode for inode, _ in records}
+    found: dict[str, tuple] = {}
     for entry in os.listdir("/proc"):
         if not entry.isdigit():
             continue
@@ -666,10 +668,8 @@ def _port_owned_by_current_uid(port: int) -> bool:
                             continue
         except OSError:
             continue
-    if set(found) != inodes:
-        _PORT_OWNER_CACHE.pop(port, None)
-        return False
-    _PORT_OWNER_CACHE[port] = tuple(found[inode] for inode in inodes)
+    if set(found) == inodes:
+        _PORT_OWNER_CACHE[port] = tuple(found[inode] for inode in inodes)
     return True
 
 
@@ -947,6 +947,33 @@ def resolve_hyprland_window(mode, arg1="", arg2="", arg3=""):
     )
 
 
+_SLUG_STOP_WORDS = frozenset({"screenshot", "screenshots", "capture", "captures", "bildschirmfoto"})
+
+
+def capture_slug(title, limit=48):
+    """Compact, readable filename slug: whole words only, no timestamps or padding."""
+    import unicodedata
+    words = _mod("re").findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
+    kept = []
+    for word in words:
+        if word.isdecimal() or word in _SLUG_STOP_WORDS:
+            continue
+        if len(word) >= 8 and sum(ch.isdigit() for ch in word) >= 6:
+            continue
+        if word in kept:
+            continue
+        kept.append(word)
+    slug = ""
+    for word in kept:
+        candidate = f"{slug}-{word}" if slug else word
+        if len(candidate) > limit:
+            if not slug:
+                slug = word[:limit]
+            break
+        slug = candidate
+    return slug.rstrip("-")
+
+
 def rename_capture(path, stamp, title, since_ms):
     source = _Path(path)
     if not since_ms or not title or not _rx("CAPTURE_NAME").fullmatch(source.name):
@@ -957,9 +984,7 @@ def rename_capture(path, stamp, title, since_ms):
         return path, stamp
 
     # Use only letters and numbers from the model's title, and keep the original timestamp.
-    import unicodedata
-    words = _mod("re").findall(r"[^\W_]+", unicodedata.normalize("NFKC", title).casefold())
-    slug = "-".join(word for word in words if not word.isdecimal())[:48].rstrip("-")
+    slug = capture_slug(title)
     if not slug:
         return path, stamp
 
@@ -1470,6 +1495,13 @@ def _folder_state_key(folder) -> str:
 
 def _make_inotify_state(key, folder):
     desktop, home, sources = _screenshot_source_dirs(folder)
+    chosen = _Path(folder).expanduser() if folder else _h("default_screenshot_folder")()
+    if not chosen.is_absolute():
+        chosen = home / chosen
+    try:
+        chosen.mkdir(parents=True, mode=0o700, exist_ok=True)
+    except OSError:
+        pass
     fd = _inotify_init()
     if fd < 0:
         return None
