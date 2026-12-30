@@ -4482,7 +4482,10 @@ def s23_prewarm(ctx: Ctx, sc: Scenario):
         mid = lambda c: (c[0] + c[1]) // 2
         sc.shot("S23-bar", (0, 0, SW, 28))
         ctx.say(f"  S23 bar: {len(base_items)} -> {len(items)} clusters: {items}")
-        after = len(items) - len(names)          # the System Monitor's clusters sit between volume and bell
+        # The System Monitor's clusters sit between volume and bell; the bell keeps its place. Not from the number of clusters: the
+        # clock splits differently from one minute to the next
+        bell = BAR_NAMES.index("bell")
+        after = next((i for i, c in enumerate(items) if abs(c[0] - base_items[bell][0]) <= 3), 0) - bell
         at = {n: mid(items[i if i <= names.index("volume") else i + after]) for i, n in enumerate(names) if n}
         at["sysmon"] = mid(items[names.index("volume") + 1])
         sc.check("the bar shows its known items and the System Monitor", 0 <= len(names) - len(BAR_NAMES) <= 3 and after >= 1, items)
