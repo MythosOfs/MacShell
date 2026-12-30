@@ -72,8 +72,8 @@ Scope {
             "  exec \"$t\" -e sh -c 'eval \"$1\"; echo; printf \"Done. Press Enter to close \"; read -r _' sh \"$2\"; " +
             "done; " +
             "if command -v gnome-terminal >/dev/null 2>&1; then exec gnome-terminal -- sh -c 'eval \"$1\"; echo; printf \"Done. Press Enter to close \"; read -r _' sh \"$2\"; fi; " +
-            "notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true",
-            "sh", preferred, command]);
+            "notify-send \"$3\" \"$4\" 2>/dev/null || true",
+            "sh", preferred, command, I18n.tr("MacShell"), I18n.tr("No terminal emulator found for the sudo command")]);
     }
 
     // ═════ Displays: main display + resolution / refresh, with a macOS-style "keep or revert" safety net ═════

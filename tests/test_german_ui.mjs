@@ -122,13 +122,6 @@ for (const [k, v] of Object.entries(de)) {
 
 // ── literal notify-send texts ──
 // User-visible notify-send titles/messages must come from I18n.tr or shell argv vars, not literal strings.
-// Only the pre-existing line in MacDock.qml, which the active Chief branch goals-blitz-macshell-r8 still touches,
-// is allowlisted until that branch lands; the allowlist is exact, and all other notify-send calls must be translated.
-const notifyBaseline = {
-    "MacShell/MacDock.qml": [
-        "\"notify-send 'MacShell' 'No terminal emulator found for the sudo command' 2>/dev/null || true\",",
-    ]
-};
 const notifyProperNouns = new Set(["AirDrop"]);
 function notifySplitArgs(text) {
     const out = [];
@@ -337,25 +330,10 @@ for (const dir of notifyDirs) {
     walk(dir);
 }
 notifyFiles.push("MacInstaller/shell.qml");
+assert.ok(notifyFiles.length > 0, "no QML files found for notify-send check");
+assert.ok(notifyFiles.includes("MacShell/MacDock.qml"), "notify-send check must cover MacDock.qml");
 for (const file of notifyFiles) {
-    const lines = read(file).split("\n");
-    const expected = notifyBaseline[file] || [];
-    const baseNums = new Set();
-    for (const t of expected) {
-        const nums = lines.map((l, i) => l.trim() === t ? i + 1 : 0).filter(Boolean);
-        assert.equal(nums.length, 1, `${file}: allowlisted notify-send line must appear exactly once: ${t}`);
-        baseNums.add(nums[0]);
-    }
-    const hitBase = new Set();
-    for (const f of notifyFindings(read(file), file)) {
-        const involved = f.lines && f.lines.length ? f.lines : [f.line];
-        if (involved.every((ln) => baseNums.has(ln))) {
-            for (const ln of involved) hitBase.add(ln);
-            continue;
-        }
-        assert.fail(f.msg);
-    }
-    for (const ln of baseNums) assert.ok(hitBase.has(ln), `${file}:${ln}: stale notify-send allowlist line`);
+    for (const f of notifyFindings(read(file), file)) assert.fail(f.msg);
 }
 
 // Deterministic self-tests for the notify-send guard: every bypass pattern must be reported.
