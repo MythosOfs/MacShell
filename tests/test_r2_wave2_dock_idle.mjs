@@ -246,18 +246,13 @@ function extractBlock(src, header) {
     const initBurstMsMatch = /property int initialBurstMs:\s*(\d+)/.exec(glassCapQml);
     const burstMsMatch = /property int burstMs:\s*(\d+)/.exec(glassCapQml);
     const idleSnapMsMatch = /property int idleSnapMs:\s*(\d+)/.exec(glassCapQml);
-    const idleSnapMaxMsMatch = /property int idleSnapMaxMs:\s*(\d+)/.exec(glassCapQml);
-    assert.ok(initBurstMsMatch && burstMsMatch && idleSnapMsMatch && idleSnapMaxMsMatch, "burst and idleSnap pacing properties declared in GlassCapture.qml");
+    assert.ok(initBurstMsMatch && burstMsMatch && idleSnapMsMatch, "burst and idleSnap pacing properties declared in GlassCapture.qml");
     const initialBurstMs = Number(initBurstMsMatch[1]);
     const burstMs = Number(burstMsMatch[1]);
     const idleSnapMs = Number(idleSnapMsMatch[1]);
-    const idleSnapMaxMs = Number(idleSnapMaxMsMatch[1]);
-    const idleSnapLimit = Number(/property int idleSnapLimit:\s*(\d+)/.exec(glassCapQml)?.[1]);
-    assert.ok(idleSnapLimit >= 1 && idleSnapLimit <= 3, `idleSnapLimit (${idleSnapLimit}) must stop the idle snaps after a few settle shots`);
     assert.ok(initialBurstMs >= 150 && initialBurstMs <= 600, `initialBurstMs (${initialBurstMs}) must be within 150..600 ms`);
     assert.ok(burstMs >= 1200 && burstMs <= 1500, `burstMs (${burstMs}) must be within 1200..1500 ms`);
     assert.ok(idleSnapMs >= 2000 && idleSnapMs <= 3000, `idleSnapMs (${idleSnapMs}) must be within 2000..3000 ms (<=0.5 Hz)`);
-    assert.ok(idleSnapMaxMs >= idleSnapMs && idleSnapMaxMs <= 15000, `idleSnapMaxMs (${idleSnapMaxMs}) must back off sensibly`);
 
     const streamLiveExpr = /readonly property bool streamLive:\s*([^\n]+)/.exec(glassCapQml)?.[1]?.trim();
     const idleSnapBlock = extractBlock(glassCapQml, "Timer {\n        id: idleSnapT");
@@ -282,8 +277,6 @@ function extractBlock(src, header) {
         burstStartedAt: 0,
         idleSnapCount: 0,
         idleSnapMs,
-        idleSnapMaxMs,
-        idleSnapLimit,
         keepOk: true,
         keepDue: false,
     };
@@ -335,33 +328,28 @@ function extractBlock(src, header) {
     bCtx.triggerBurst();
     assert.equal(burstInterval, burstMs, "sustained motion escalates to full 1.3 s smooth live burst");
 
-    // Cooldown expires after burstMs -> drops live to false, arms low-rate idleSnapT with backoff, keepT stops once keepDue clears
+    // Cooldown expires after burstMs -> drops live to false, arms low-rate idleSnapT, keepT stops once keepDue clears
     fireBurstTimeout();
     assert.equal(state.burstActive, false);
     assert.equal(evalStreamLive(), false, "cooldown stops 60 fps stream in static overlap-idle");
     assert.equal(evalIdleSnapRunning(), true, "static overlap-idle runs <=0.5 Hz idleSnapT");
-    assert.equal(evalIdleSnapInterval(), idleSnapMs, "first idle snap starts at idleSnapMs (2.5 s)");
-    state.idleSnapCount = 1;
-    assert.equal(evalIdleSnapInterval(), idleSnapMs * 2, "second idle snap backs off to 5 s");
-    state.idleSnapCount = 2;
-    assert.equal(evalIdleSnapInterval(), idleSnapMaxMs, "steady-state idle snap caps at idleSnapMaxMs (10 s)");
+    assert.equal(evalIdleSnapInterval(), idleSnapMs, "idle snaps come every idleSnapMs");
+    state.idleSnapCount = 100;
+    assert.equal(evalIdleSnapInterval(), idleSnapMs, "and do not get slower");
+    assert.equal(evalIdleSnapRunning(), true, "nor stop: a still window can draw something new at any time, without an event");
     assert.equal(state.keepOk && (evalStreamLive() || state.keepDue), false, "keepT stays stopped in static overlap-idle");
-    state.idleSnapCount = idleSnapLimit - 1;
-    assert.equal(evalIdleSnapRunning(), true, "the last settle snap is still taken");
-    state.idleSnapCount = idleSnapLimit;
-    assert.equal(evalIdleSnapRunning(), false, "a static overlap takes no further idle snaps after idleSnapLimit");
-    assert.equal(evalStreamLive(), false, "and no live stream either: the capture is quiet until the next activity");
+    assert.equal(evalStreamLive(), false, "no live stream until the next activity");
 
-    // Subsequent window drag / hover / focus event re-enters smooth 60 fps burst synchronously and resets backoff
+    // Subsequent window drag / hover / focus event re-enters smooth 60 fps burst synchronously and restarts the count
     bNow += 5000;
     bCtx.triggerBurst();
     assert.equal(state.burstActive, true);
-    assert.equal(state.idleSnapCount, 0, "new activity resets idle snap backoff");
+    assert.equal(state.idleSnapCount, 0, "new activity restarts the idle snap count");
     assert.equal(burstInterval, initialBurstMs);
     assert.equal(evalStreamLive(), true, "next event immediately restores 60 fps live stream");
     assert.equal(evalIdleSnapRunning(), false);
     fireBurstTimeout();
-    assert.equal(evalIdleSnapRunning(), true, "after the next burst the settle snaps run again");
+    assert.equal(evalIdleSnapRunning(), true, "after the next burst the idle snaps run again");
     bCtx.triggerBurst();
 
     // Hold or null want refuses burst
@@ -383,6 +371,23 @@ function extractBlock(src, header) {
     const scBlock2 = extractBlock(dockQml, "GlassCapture {\n                    id: sc");
     assert.match(scBlock2, /paceIdle:\s*true/);
     assert.match(scBlock2, /activityTick:\s*root\.glassBurstTick \+ ui\.glassBurstTick/);
+
+    // The idle shots never stop on their own, so the Dock must switch the capture off wherever its glass cannot be seen
+    const wantLiveExpr = /\n\s*wantLive:\s*(root\.glassRT[\s\S]*?)\n\s*Timer \{/.exec(scBlock2)?.[1]?.trim();
+    assert.ok(wantLiveExpr, "wantLive expression of the Dock capture");
+    const dockWantsLive = (o = {}) => vm.runInNewContext(`(${wantLiveExpr})`, {
+        root: { glassRT: o.glassRT ?? true, bar: o.noBar ? null : { screenFullscreen: o.fullscreen ?? {} } },
+        ui: { tucked: o.tucked ?? false }, gw: { overlap: o.overlap ?? true, fsHold: o.fsHold ?? false },
+        win: { scrName: "DP-1" }, canRun: o.canRun ?? true,
+    });
+    assert.equal(dockWantsLive(), true, "a window under the visible Dock is captured");
+    assert.equal(dockWantsLive({ noBar: true }), true, "also without a menu bar");
+    assert.equal(dockWantsLive({ fullscreen: { "DP-1": true } }), false, "nothing is captured under a fullscreen window");
+    assert.equal(dockWantsLive({ fullscreen: { "DP-2": true } }), true, "fullscreen on another screen does not matter");
+    assert.equal(dockWantsLive({ tucked: true }), false, "nothing for a hidden Dock");
+    assert.equal(dockWantsLive({ overlap: false }), false, "nothing for a window beside the Dock");
+    assert.equal(dockWantsLive({ fsHold: true }), false, "nothing during a fullscreen switch");
+    assert.equal(dockWantsLive({ canRun: false }), false, "nothing while captures are on hold");
 
     const burstEvtSrc = extractFn(dockQml, "shouldBurstGlassForEvent");
     const evtCtx = vm.createContext({ lastBurstActiveAddr: "" });

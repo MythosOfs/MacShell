@@ -42,11 +42,11 @@ Item {
                                  ? (ui.height - capH) / 2
                                  : (ui.height - root.margin - dock.height + (win.scrH - ui.height) - padPx - margin)
     // The FBO chain below re-renders only while something on or behind the Dock can change: hover / magnification,
-    // a window reaching the glass, a playing live wallpaper, or the 1.5 s after any Dock / compositor event.
-    // At static idle it holds its last frame; a scheduleUpdate() takes the final one when it goes idle.
+    // a window under the glass, a playing live wallpaper, or the 1.5 s after any Dock / compositor event.
+    // With none of these it holds its last frame; a scheduleUpdate() takes the final one when it goes idle.
     readonly property bool fboLive: !ui.tucked && !ui.menuOpen
         && (ui.active || ui.strength > 0 || hh.hovered || fboBurst.running
-            || ((!root.glassRT || capBurst.running) && ui.glassWindows > 0)
+            || ui.glassWindows > 0
             || (root.glassLive && !!root.bar && root.bar.glassVideo !== ""))
     onFboLiveChanged: if (!fboLive && !ui.tucked && !ui.menuOpen) { bsrc.scheduleUpdate(); bblur.scheduleUpdate(); if (bn > 1.0) bblur2.scheduleUpdate(); }
     onBnChanged: fboBurst.restart()
@@ -56,15 +56,9 @@ Item {
     onCapWChanged: fboBurst.restart()
     onCapHChanged: fboBurst.restart()
     Timer { id: fboBurst; interval: 1500; running: true }
-    // a capture burst streams 1.3 s, then one settle snap lands 2.5 s later: keep the FBO live that long, then go idle
-    Timer { id: capBurst; interval: 4000 }
 
-    Connections {
-        target: ui
-        function onGlassBurstTickChanged() { fboBurst.restart(); capBurst.restart(); }
-        function onGlassWindowsChanged() { if (ui.glassWindows > 0) capBurst.restart(); else capBurst.stop(); }
-    }
-    Connections { target: root; function onGlassBurstTickChanged() { fboBurst.restart(); capBurst.restart(); } }
+    Connections { target: ui; function onGlassBurstTickChanged() { fboBurst.restart(); } }
+    Connections { target: root; function onGlassBurstTickChanged() { fboBurst.restart(); } }
     Connections { target: glassBackdrop; function onLoaded() { fboBurst.restart(); } }
     ShaderEffectSource {
         id: bsrc

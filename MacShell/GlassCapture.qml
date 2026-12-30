@@ -35,18 +35,14 @@ Item {
     // When `paceIdle` is true, `wantLive: true` streams at full 60 fps immediately on any window/dock activity
     // (short `initialBurstMs` for isolated one-shot jumps, escalating to `burstMs` 1.3 s smooth cooldown on
     // sustained motion like drag/resize/hover sweep), then drops `cap.wantLive` to false while keeping the
-    // capture source attached and refreshing via one single-shot settle snap `idleSnapMs` 2.5 s later (the backoff
-    // to `idleSnapMaxMs` only matters with a higher `idleSnapLimit`). After `idleSnapLimit` snaps it stays quiet until
-    // the next activity: every snap wakes several threads (~60-90 wakeups); three settle snaps and a 200 ms first burst
-    // added ~9 wakeups/s to the first 40 s of a static overlap.
+    // capture source attached and takes a single shot every `idleSnapMs`. Hyprland sends no event when a window that stays
+    // where it is draws something new, so these shots are the only way its new picture reaches the glass.
     property bool paceIdle: false
     property int initialBurstMs: 150
     property int startDelayMs: 50
     property bool startPending: false
     property int burstMs: 1300
     property int idleSnapMs: 2500
-    property int idleSnapMaxMs: 10000
-    property int idleSnapLimit: 1
     property int activityTick: 0
     property bool burstActive: false
     property real burstStartedAt: 0
@@ -139,12 +135,10 @@ Item {
     }
     Timer {
         id: idleSnapT
-        interval: Math.min(Math.max(500, glassCap.idleSnapMaxMs),
-                           Math.max(500, glassCap.idleSnapMs) * Math.pow(2, Math.min(2, glassCap.idleSnapCount)))
+        interval: glassCap.idleSnapMs
         repeat: true
         running: glassCap.paceIdle && glassCap.wantLive && !glassCap.burstActive
                  && glassCap.armed && !glassCap.hold && !glassCap.settling
-                 && glassCap.idleSnapCount < glassCap.idleSnapLimit
         onTriggered: {
             if (glassCap.armed && !glassCap.streamLive) {
                 glassCap.idleSnapCount++;
@@ -249,9 +243,6 @@ Item {
             if (cap.held !== null && glassCap.paceIdle && glassCap.wantLive) glassCap.triggerBurst();
         }
         function onHasContentChanged() {
-            // the first picture of a new capture was taken after the window got there: it is the settled frame, no settle snap
-            // needed (motion from here on starts a burst, and the settle snap after it, as usual)
-            if (glassCap.hasContent && glassCap.paceIdle && !glassCap.burstActive) glassCap.idleSnapCount = glassCap.idleSnapLimit;
             if (!glassCap.fx) return;
             if (glassCap.hasContent) {
                 lostT.stop();

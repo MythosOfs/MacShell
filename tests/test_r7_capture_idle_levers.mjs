@@ -15,17 +15,17 @@ const evalFbo = (s) => vm.runInNewContext(`(${fboExpr})`, {
     root: { glassRT: s.glassRT ?? false, glassLive: s.glassLive ?? false, bar: null },
     hh: { hovered: s.hovered ?? false },
     fboBurst: { running: s.fboBurst ?? false },
-    capBurst: { running: s.capBurst ?? false },
 });
 
 // Real-time glass off: an overlapping window keeps the FBO live (R6 behaviour; the R7 250 ms pulse burst was worse).
 assert.equal(evalFbo({ glassRT: false, glassWindows: 1 }), true, "RT off overlap must update the FBO when the capture lands");
 assert.equal(evalFbo({ glassRT: false, glassWindows: 0 }), false, "no overlapping window, no FBO updates");
-assert.equal(evalFbo({ glassRT: false, glassWindows: 1, capBurst: true }), true, "capture burst keeps the FBO live");
 assert.doesNotMatch(fboExpr, /snapBurst/, "a snap must not hold the FBO live for a 250 ms burst");
-// Real-time glass on: bursts still cover streaming, no permanent live just because a window overlaps.
-assert.equal(evalFbo({ glassRT: true, glassWindows: 1 }), false);
-assert.equal(evalFbo({ glassRT: true, glassWindows: 1, capBurst: true }), true);
+// Real-time glass on: the same. The captures under it change without any event the shell could see (a still window that draws
+// something new), so an FBO that rests would keep the old picture. A live FBO only redraws when its source did.
+assert.equal(evalFbo({ glassRT: true, glassWindows: 1 }), true, "RT on overlap must update the FBO when a shot lands");
+assert.equal(evalFbo({ glassRT: true, glassWindows: 0 }), false, "no overlapping window, no FBO updates");
+assert.equal(evalFbo({ glassRT: true, glassWindows: 1, tucked: true }), false, "a hidden Dock takes none");
 assert.equal(evalFbo({ glassRT: true, glassWindows: 1, active: true }), true);
 assert.equal(evalFbo({ glassRT: false, glassWindows: 1, hovered: true }), true);
 
@@ -57,8 +57,7 @@ assert.match(glassCapture, /signal snapped\(\)/);
 
 // glassSnapTick/onSnapped are gone (no snapBurst receiver left).
 assert.doesNotMatch(dockBackdrop, /glassSnapTick|onSnapped:/);
-assert.match(dockGlass, /\(\(!root\.glassRT \|\| capBurst\.running\) && ui\.glassWindows > 0\)/);
-// Leaving fboLive schedules the final FBO update (held frame after capBurst).
+// Leaving fboLive schedules the final FBO update (held frame after the last window left).
 const liveHandler = dockGlass.match(/onFboLiveChanged: ([\s\S]*?)\n/);
 assert.ok(liveHandler, "onFboLiveChanged not found");
 {

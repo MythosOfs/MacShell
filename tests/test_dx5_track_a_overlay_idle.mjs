@@ -1,7 +1,7 @@
 // A window that comes to rest over the Dock: the Dock creates a GlassCapture for it, Quickshell takes the first picture
 // of the new capture by itself, and that picture already shows the window where it stopped. The shipped triggerBurst()
-// and the capture's onHasContentChanged handler run here against a capture mock: no live burst and no settle snap for
-// that still window, while real motion afterwards still streams live and ends with one settle snap.
+// and the capture's onHasContentChanged handler run here against a capture mock: no live burst for that
+// still window, only the slow single shots, while real motion afterwards still streams live.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
@@ -34,7 +34,7 @@ function makeGlass() {
         paceIdle: true, wantLive: true, hold: false, settling: false,
         burstActive: false, burstStartedAt: 0, idleSnapCount: 0, startPending: false,
         initialBurstMs: num("initialBurstMs"), burstMs: num("burstMs"),
-        idleSnapMs: num("idleSnapMs"), idleSnapMaxMs: num("idleSnapMaxMs"), idleSnapLimit: num("idleSnapLimit"),
+        idleSnapMs: num("idleSnapMs"),
         fx: false,
         get hasContent() { return cap.hasContent === true && cap.held !== null && cap.held === cap.want; },
         get armed() { return this.hasContent; },
@@ -77,7 +77,7 @@ function makeGlass() {
     };
 }
 
-test("a capture created for a window at rest takes its first picture without a live burst or a settle snap", () => {
+test("a capture created for a window at rest takes its first picture without a live burst", () => {
     const m = makeGlass();
     m.attach();
     // the bindings that fire when the Dock creates the capture: onCompleted, wantLive, glassOn, activityTick
@@ -86,10 +86,10 @@ test("a capture created for a window at rest takes its first picture without a l
     assert.equal(m.timers.burstRestarts, 0);
     m.firstPicture();
     assert.equal(m.g.hasContent, true);
-    assert.equal(m.idleSnapRunning(), false, "the first picture is the settled frame: no settle snap follows");
+    assert.equal(m.idleSnapRunning(), true, "the slow single shots follow what the window draws from here on");
 });
 
-test("motion after the first picture still streams live and ends with one settle snap", () => {
+test("motion after the first picture still streams live and ends with the slow single shots", () => {
     const m = makeGlass();
     m.attach();
     m.triggerBurst();
@@ -102,10 +102,9 @@ test("motion after the first picture still streams live and ends with one settle
     m.triggerBurst();
     m.burstTimeout();
     assert.equal(m.g.burstActive, false);
-    assert.ok(m.g.idleSnapLimit >= 1);
-    assert.equal(m.idleSnapRunning(), true, "a settle snap follows the burst");
-    m.g.idleSnapCount = m.g.idleSnapLimit;
-    assert.equal(m.idleSnapRunning(), false, "and stops after idleSnapLimit snaps");
+    assert.equal(m.idleSnapRunning(), true, "single shots follow the burst");
+    m.g.idleSnapCount = 100;
+    assert.equal(m.idleSnapRunning(), true, "and never stop while the window is under the Dock");
 });
 
 test("a picture that arrives during a burst keeps the settle snap after it", () => {

@@ -147,7 +147,7 @@ Item {
                     glassOn: !ui.tucked && gw.overlap
                     want: (gw.near && !gw.gone && !gw.closing && !gw.fsHold && !root.backdropDraining) ? gw.tl : null
                     // Event-/motion-paced live bursts (1.3 s smooth 60 fps on any
-                    // window/workspace/focus/dock activity, then a few settle snaps and quiet while static).
+                    // window/workspace/focus/dock activity, then one single shot every idleSnapMs).
                     paceIdle: true
                     activityTick: root.glassBurstTick + ui.glassBurstTick
                     // Real-time glass ON: a window that reaches the Dock STREAMS (live: every
@@ -161,7 +161,9 @@ Item {
                         : !ui.tucked)
                     hold: quiet || gw.gone || gw.closing || gw.fsHold
                     retiling: !!root.hub && root.hub.retiling
+                    // nothing under a fullscreen window: the Dock cannot be seen there, and a Dock that never hides is not tucked
                     wantLive: root.glassRT && canRun && gw.overlap && !ui.tucked && !gw.fsHold
+                        && !(!!root.bar && root.bar.screenFullscreen[win.scrName] === true)
                     Timer {
                         // With Real-time glass ON no periodic snaps for !gw.overlap
                         // or tucked+overlap; with Real-time glass OFF bd.snapNear() drives frames + 1 Hz safety net.
