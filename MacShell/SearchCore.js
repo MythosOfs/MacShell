@@ -47,12 +47,12 @@ function searchApps(index, q, usage) {
     q = foldAppText(q);
     usage = usage || {};
     if (q === "") return [];
-    var hits = [];
+    var hits = [], word = " " + q;
     for (var i = 0; i < index.length; i++) {
         var it = index[i], n = it.n, sc = 0;
         if (n === q) sc = 100;
         else if (n.indexOf(q) === 0) sc = 80;
-        else if (n.indexOf(" " + q) >= 0) sc = 60;
+        else if (n.indexOf(word) >= 0) sc = 60;
         else if (n.indexOf(q) >= 0) sc = 40;
         else if (it.g.indexOf(q) >= 0) sc = 25;
         else if (it.c.indexOf(q) >= 0) sc = 10;

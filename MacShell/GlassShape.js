@@ -11,17 +11,17 @@
 //   tw, th   tail width at the body edge (fillets included) and its depth; th <= 0 = no tail
 //   tr       radius of the tail tip
 //
-// cmds() describes the outline once; build() replays it on a Canvas 2D context (the caller fills / strokes / clips it) and
-// svg() turns it into an SVG path string (for a QtQuick.Shapes PathSvg).
-function cmds(ox, oy, W, H, r, tx, tw, th, tr) {
+// outline() draws it on anything with the Canvas path methods: build() passes a Canvas 2D context (the caller fills / strokes /
+// clips it), svg() a writer for an SVG path string (for a QtQuick.Shapes PathSvg). It runs per frame while the bubble resizes,
+// so no list of commands is built in between.
+function outline(p, ox, oy, W, H, r, tx, tw, th, tr) {
     var c = Math.max(0.5, Math.min(r * 1.12, W / 2, H / 2));      // corner length: a little longer than r = flatter, Apple-like corner
     var ck = c * 0.66;                                               // bezier handle length (0.5523 would be a plain circular arc)
-    var o = [];
-    o.push(["M", ox + c, oy]);
-    o.push(["L", ox + W - c, oy]);
-    o.push(["C", ox + W - c + ck, oy, ox + W, oy + c - ck, ox + W, oy + c]);
-    o.push(["L", ox + W, oy + H - c]);
-    o.push(["C", ox + W, oy + H - c + ck, ox + W - c + ck, oy + H, ox + W - c, oy + H]);
+    p.moveTo(ox + c, oy);
+    p.lineTo(ox + W - c, oy);
+    p.bezierCurveTo(ox + W - c + ck, oy, ox + W, oy + c - ck, ox + W, oy + c);
+    p.lineTo(ox + W, oy + H - c);
+    p.bezierCurveTo(ox + W, oy + H - c + ck, ox + W - c + ck, oy + H, ox + W - c, oy + H);
 
     var hb = tw / 2;
     var maxHb = Math.max(0, (W - 2 * c) / 2);
@@ -44,42 +44,39 @@ function cmds(ox, oy, W, H, r, tx, tw, th, tr) {
         uy = thA / L;
         var cx = ox + Math.max(c + hb, Math.min(W - c - hb, tx));    // never closer to a corner than the corner itself
         var by = oy + H;
-        o.push(["L", cx + hb, by]);
-        o.push(["Q", cx + hw0, by, cx + hw0 - ux * f, by + uy * f]);
-        o.push(["L", cx + ux * g, by + thA - uy * g]);
-        o.push(["Q", cx, by + thA, cx - ux * g, by + thA - uy * g]);
-        o.push(["L", cx - hw0 + ux * f, by + uy * f]);
-        o.push(["Q", cx - hw0, by, cx - hb, by]);
+        p.lineTo(cx + hb, by);
+        p.quadraticCurveTo(cx + hw0, by, cx + hw0 - ux * f, by + uy * f);
+        p.lineTo(cx + ux * g, by + thA - uy * g);
+        p.quadraticCurveTo(cx, by + thA, cx - ux * g, by + thA - uy * g);
+        p.lineTo(cx - hw0 + ux * f, by + uy * f);
+        p.quadraticCurveTo(cx - hw0, by, cx - hb, by);
     }
 
-    o.push(["L", ox + c, oy + H]);
-    o.push(["C", ox + c - ck, oy + H, ox, oy + H - c + ck, ox, oy + H - c]);
-    o.push(["L", ox, oy + c]);
-    o.push(["C", ox, oy + c - ck, ox + c - ck, oy, ox + c, oy]);
-    o.push(["Z"]);
-    return o;
+    p.lineTo(ox + c, oy + H);
+    p.bezierCurveTo(ox + c - ck, oy + H, ox, oy + H - c + ck, ox, oy + H - c);
+    p.lineTo(ox, oy + c);
+    p.bezierCurveTo(ox, oy + c - ck, ox + c - ck, oy, ox + c, oy);
+    p.closePath();
 }
 
 function build(ctx, ox, oy, W, H, r, tx, tw, th, tr) {
-    var a = cmds(ox, oy, W, H, r, tx, tw, th, tr);
     ctx.beginPath();
-    for (var i = 0; i < a.length; i++) {
-        var s = a[i];
-        if (s[0] === "M") ctx.moveTo(s[1], s[2]);
-        else if (s[0] === "L") ctx.lineTo(s[1], s[2]);
-        else if (s[0] === "C") ctx.bezierCurveTo(s[1], s[2], s[3], s[4], s[5], s[6]);
-        else if (s[0] === "Q") ctx.quadraticCurveTo(s[1], s[2], s[3], s[4]);
-        else ctx.closePath();
-    }
+    outline(ctx, ox, oy, W, H, r, tx, tw, th, tr);
 }
 
+var svgPath = {
+    d: "",
+    moveTo: function (x, y) { this.d += "M" + x.toFixed(2) + " " + y.toFixed(2) + " "; },
+    lineTo: function (x, y) { this.d += "L" + x.toFixed(2) + " " + y.toFixed(2) + " "; },
+    bezierCurveTo: function (x1, y1, x2, y2, x, y) {
+        this.d += "C" + x1.toFixed(2) + " " + y1.toFixed(2) + " " + x2.toFixed(2) + " " + y2.toFixed(2) + " " + x.toFixed(2) + " " + y.toFixed(2) + " ";
+    },
+    quadraticCurveTo: function (x1, y1, x, y) { this.d += "Q" + x1.toFixed(2) + " " + y1.toFixed(2) + " " + x.toFixed(2) + " " + y.toFixed(2) + " "; },
+    closePath: function () { this.d += "Z "; }
+};
+
 function svg(ox, oy, W, H, r, tx, tw, th, tr) {
-    var a = cmds(ox, oy, W, H, r, tx, tw, th, tr), out = "";
-    for (var i = 0; i < a.length; i++) {
-        var s = a[i];
-        out += s[0];
-        for (var j = 1; j < s.length; j++) out += (j > 1 ? " " : "") + s[j].toFixed(2);
-        out += " ";
-    }
-    return out;
+    svgPath.d = "";
+    outline(svgPath, ox, oy, W, H, r, tx, tw, th, tr);
+    return svgPath.d;
 }

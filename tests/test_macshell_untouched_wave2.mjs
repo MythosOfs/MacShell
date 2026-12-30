@@ -72,10 +72,15 @@ test("H4 ShellAiModels: root and directory-less duplicate model names get a real
 });
 
 test("H5 GlassShape: tail stays inside a narrow body", () => {
-    const GS = lib("MacShell/GlassShape.js", ["cmds", "svg"]);
+    const GS = lib("MacShell/GlassShape.js", ["outline", "svg"]);
+    const cmdsOf = (...a) => {
+        const out = [], rec = (k) => (...v) => out.push([k, ...v]);
+        GS.outline({ moveTo: rec("M"), lineTo: rec("L"), bezierCurveTo: rec("C"), quadraticCurveTo: rec("Q"), closePath: rec("Z") }, ...a);
+        return out;
+    };
     const xs = (ox) => {
         const out = [];
-        for (const c of GS.cmds(ox, 0, 100, 40, 12, 50, 90, 10, 5)) {
+        for (const c of cmdsOf(ox, 0, 100, 40, 12, 50, 90, 10, 5)) {
             if (c[0] === "M" || c[0] === "L") out.push(c[1]);
             else if (c[0] === "C") out.push(c[1], c[3], c[5]);
             else if (c[0] === "Q") out.push(c[1], c[3]);
@@ -84,7 +89,7 @@ test("H5 GlassShape: tail stays inside a narrow body", () => {
     };
     const coords = xs(10);
     assert.ok(coords.every((x) => x >= 10 - 1e-9 && x <= 110 + 1e-9), `x outside body: ${coords.join(", ")}`);
-    const cmds = GS.cmds(10, 0, 100, 40, 12, 50, 90, 10, 5);
+    const cmds = cmdsOf(10, 0, 100, 40, 12, 50, 90, 10, 5);
     const ys = [];
     for (const c of cmds) {
         if (c[0] === "M" || c[0] === "L") ys.push(c[2]);
@@ -94,6 +99,9 @@ test("H5 GlassShape: tail stays inside a narrow body", () => {
     assert.ok(ys.some((y) => y > 40), "tail still drawn below the body");
     const narrow = GS.svg(0, 0, 100, 40, 12, 50, 90, 10, 5);
     assert.doesNotMatch(narrow, /NaN/);
+    // the SVG text carries the same commands and numbers as the outline a Canvas gets, on every call anew
+    for (const a of [[0, 0, 100, 40, 12, 50, 90, 10, 5], [1.5, 2, 80, 30, 9, 20, 24, 0, 3]])
+        assert.equal(GS.svg(...a), cmdsOf(...a).map(([k, ...v]) => k + v.map((n) => n.toFixed(2)).join(" ") + " ").join(""));
 });
 
 if (failed) {

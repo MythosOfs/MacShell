@@ -12,6 +12,7 @@ var HEX_CONVERT_RE = /^(0x[0-9a-f]+|0b[01]+|0o[0-7]+)\s+(?:in|to|as)\s+(dec|deci
 var LEADING_EQ_RE = /^=\s*/;
 var SEPARATED_NUMBER_RE = /\d*(?:[.,]\d+)+/g;
 var THOUSANDS_RE = /^\d{1,3}(?:([.,])\d{3})(?:\1\d{3})*$/;
+var MATH_VALUE_RE = /\d|\b(?:pi|e)\b/;      // without a number or constant there is nothing to compute
 var MATH_CHARSET_RE = /^[0-9a-z+\-*/%^!.()\s]+$/;
 var MATH_NUMBER_RE = /^(?:\d+(?:\.\d*)?|\.\d+)(?:e[+\-]?\d+)?/;
 var MATH_OPERATOR_RE = /[+\-*/÷×%^!()]/;
@@ -297,7 +298,11 @@ function evalMath(expr, decimal) {
     var t = String(expr || "").replace(LEADING_EQ_RE, "").replace(MULTIPLY_SIGN_RE, "*").replace(MULTIPLY_X_RE, "$1*").replace(DIVIDE_SIGN_RE, "/").trim().toLowerCase();
     if (t.length > MATH_MAX_LENGTH) return null;
     t = plainNumbers(t, decimal);
-    if (!MATH_CHARSET_RE.test(t)) return null;
+    return MATH_CHARSET_RE.test(t) && MATH_VALUE_RE.test(t) ? mathValue(t) : null;
+}
+
+// Kept apart from evalMath: every call creates the nested functions, and most typed queries hold no number at all.
+function mathValue(t) {
     var i = 0, depth = 0;
     function ws() { while (i < t.length && WS_TEST_RE.test(t[i])) i++; }
     function enter() { if (++depth > MATH_MAX_DEPTH) throw 0; }

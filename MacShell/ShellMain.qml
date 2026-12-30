@@ -579,7 +579,9 @@ ShellRoot {
         property bool geoWarm: false
         property string lastActive: ""
         property string geoLast: ""
-        property string decorLast: ""
+        // ipcPoll's last reading, field by field and changed in place, so a poll that finds nothing new builds no strings or lists.
+        // tag: the geoLast it was published as ("" = holds a change that is not published yet); geoN / decorN: fields in use
+        property var geoSeen: ({ geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 })
         Timer { id: geoCool; interval: 1500; onTriggered: { sharedHub.geoHot = false; sharedHub.geoWarm = true; geoWarmT.restart(); } }
         Timer { id: geoWarmT; interval: 5000; onTriggered: sharedHub.geoWarm = false }
         // new geometry arrived: unless it is the first read after a reset (start, kickGeo) or an event's layout landing inside its settle
@@ -786,14 +788,14 @@ ShellRoot {
         property int tlGen: 0
         Connections { target: Hyprland.toplevels; function onValuesChanged() { sharedHub.tlGen++; } }
         function tlIndex() {
-            var st = tlState, key = tlTick + ":" + tlGen;
-            if (st.idx && st.idxKey === key) return st.idx;
+            var st = tlState, tick = tlTick, gen = tlGen;
+            if (st.idx && st.idxTick === tick && st.idxGen === gen) return st.idx;
             var ts = Hyprland.toplevels.values, idx = {};
             for (var i = 0; i < ts.length; i++) {
                 var a = String(ts[i].address || "").replace(/^0x/i, "").trim().toLowerCase();
                 if (a && idx["0x" + a] === undefined) idx["0x" + a] = ts[i];     // (prefixed: no key can hit Object.prototype)
             }
-            st.idx = idx; st.idxKey = key;
+            st.idx = idx; st.idxTick = tick; st.idxGen = gen;
             return idx;
         }
         function tlFor(addr) {
@@ -843,53 +845,69 @@ ShellRoot {
         }
         onIpcOkChanged: if (ipcOk) ipcFailCount = 0
         function ipcPoll(withMonitors) {
-            var ts, ms, i, o, m, cl = [], mo = [];
+            var ts, ms, i, m, c, at, sz, mons = 0, wins = 0, g = 0, d = 0, moved = 0, retitled = 0;
+            var st = geoSeen, geo = st.geo, decor = st.decor;
             try {
                 ts = Hyprland.toplevels.values;
                 ms = Hyprland.monitors.values;
-                for (i = 0; i < ts.length; i++) { o = ts[i].lastIpcObject; if (o && o.address !== undefined) cl.push(o); }
-                for (i = 0; i < ms.length; i++) { m = ms[i].lastIpcObject; if (m && m.name !== undefined) mo.push(m); }
+                // compare the GEOMETRY only: a window retitling itself (a terminal, a browser tab, a player) is no
+                // reason to wake the 60 Hz path — that kept it hot (and the main thread busy) the whole time
+                for (i = 0; i < ms.length; i++) {
+                    m = ms[i].lastIpcObject;
+                    if (!m || m.name === undefined) continue;
+                    mons++;
+                    moved += geoPut(geo, g++, m.name) + geoPut(geo, g++, m.x) + geoPut(geo, g++, m.y)
+                           + geoPut(geo, g++, m.width) + geoPut(geo, g++, m.height) + geoPut(geo, g++, m.scale)
+                           + geoPut(geo, g++, m.activeWorkspace ? m.activeWorkspace.id : 0)
+                           + geoPut(geo, g++, m.specialWorkspace ? m.specialWorkspace.name : "");
+                }
+                moved += geoPut(geo, g++, "|");
+                for (i = 0; i < ts.length; i++) {
+                    c = ts[i].lastIpcObject;
+                    if (!c || c.address === undefined) continue;
+                    wins++; at = c.at; sz = c.size;
+                    moved += geoPut(geo, g++, c.address) + geoPut(geo, g++, at ? at[0] : "") + geoPut(geo, g++, at ? at[1] : "")
+                           + geoPut(geo, g++, sz ? sz[0] : "") + geoPut(geo, g++, sz ? sz[1] : "")
+                           + geoPut(geo, g++, c.workspace ? c.workspace.id : 0) + geoPut(geo, g++, c.monitor) + geoPut(geo, g++, !!c.floating)
+                           + geoPut(geo, g++, c.fullscreen) + geoPut(geo, g++, !!c.mapped) + geoPut(geo, g++, !!c.hidden);
+                    if (decorWantsGeo) retitled += geoPut(decor, d++, c.address) + geoPut(decor, d++, c.focusHistoryID) + geoPut(decor, d++, c.title || "");
+                }
                 // the answer lands in lastIpcObject and is read on the next poll. Monitors only change on workspace / monitor events
                 // (those refresh them right away, see onRawEvent): every 6th poll is plenty
                 refreshGeo(withMonitors === true || (++monTick % 6) === 0);
-            } catch (err) { ipcBroken = true; ipcOk = false; ipcRecovery = true; return; }
+            } catch (err) { st.tag = ""; ipcBroken = true; ipcOk = false; ipcRecovery = true; return; }
+            if (moved > 0) st.tag = "";
+            if (retitled > 0) st.decorDirty = true;
             // no answer (yet): keep the last good geometry (clearing it blanked every backdrop until the next read) and leave it to
             // the hyprctl fallback only after 3 misses in a row (geoFallback)
-            if (mo.length === 0 || (ts.length > 0 && cl.length === 0)) { ipcOk = false; ipcMiss++; ipcRecovery = true; return; }
+            if (mons === 0 || (ts.length > 0 && wins === 0)) { ipcOk = false; ipcMiss++; ipcRecovery = true; return; }
             ipcMiss = 0;
             ipcBroken = false;
             ipcOk = true;
             ipcRecovery = false;
-            // fingerprint the GEOMETRY only: a window retitling itself (a terminal, a browser tab, a player) is no
-            // reason to wake the 60 Hz path — that kept it hot (and the main thread busy) the whole time.
-            // A plain string (no JSON.stringify of nested arrays): this runs up to 60 times a second.
-            var key = "", decorKey = "", j, c, at, sz;
-            for (j = 0; j < mo.length; j++) {
-                m = mo[j];
-                key += m.name + "," + m.x + "," + m.y + "," + m.width + "," + m.height + "," + m.scale + ","
-                     + (m.activeWorkspace ? m.activeWorkspace.id : 0) + "," + (m.specialWorkspace ? m.specialWorkspace.name : "") + ";";
-            }
-            key += "|";
-            for (j = 0; j < cl.length; j++) {
-                c = cl[j]; at = c.at; sz = c.size;
-                key += c.address + "," + (at ? at[0] + "," + at[1] : "") + "," + (sz ? sz[0] + "," + sz[1] : "") + ","
-                     + (c.workspace ? c.workspace.id : 0) + "," + c.monitor + "," + (c.floating ? 1 : 0) + "," + c.fullscreen + ","
-                     + (c.mapped ? 1 : 0) + (c.hidden ? 1 : 0) + ";";
-                if (decorWantsGeo) decorKey += c.address + "," + c.focusHistoryID + "," + (c.title || "") + ";";
-            }
-            if (key === geoLast) {
-                if (decorWantsGeo && decorKey !== decorLast) {
-                    decorLast = decorKey;
-                    decorClients = cl;
+            if (geoLast !== "" && geoLast === st.tag && g === st.geoN) {
+                if (decorWantsGeo && (st.decorDirty || d !== st.decorN)) {
+                    st.decorDirty = false; st.decorN = d;
+                    decorClients = ipcObjects(ts, "address");
                 }
                 return;
             }
             tlSeed();                             // only when the window list / layout changed: new windows always do
             geoChanged();
-            geoLast = key;
-            decorLast = decorKey;
-            monData = mo;
-            glassClients = cl;
+            st.geoN = g; st.decorN = d; st.decorDirty = false;
+            geoLast = st.tag = "ipc" + (++st.seq);
+            monData = ipcObjects(ms, "name");
+            glassClients = ipcObjects(ts, "address");
+        }
+        function geoPut(list, at, v) {
+            if (list[at] === v) return 0;
+            list[at] = v;
+            return 1;
+        }
+        function ipcObjects(list, id) {
+            var out = [], o;
+            for (var i = 0; i < list.length; i++) { o = list[i].lastIpcObject; if (o && o[id] !== undefined) out.push(o); }
+            return out;
         }
         // Re-read monitors + windows right now (the bar changed size, so every tiled window just moved) and keep re-reading for a moment
         // while Hyprland settles, even when nothing is polling at the time. Forgets the last fingerprint so the result is always applied.

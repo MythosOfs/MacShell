@@ -594,7 +594,8 @@ Scope {
         // unless less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4
         // for Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread.
         function* toneStats(d, gw, gh, k, rect, inner) {
-            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = [], G = [], B = [], MR = [], MG = [], MB = [], x, y;
+            var n = gw * gh, rw = gw * k, kk = k * k * 255, R = new Float64Array(n), G = new Float64Array(n), B = new Float64Array(n);
+            var MR = new Float64Array(n), MG = new Float64Array(n), MB = new Float64Array(n), i = 0, x, y;
             for (y = 0; y < gh; y++)
                 for (x = 0; x < gw; x++) {
                     var sr = 0, sg = 0, sb = 0;
@@ -602,7 +603,7 @@ Scope {
                         for (var o = ((y * k + yy) * rw + x * k) * 4, oe = o + k * 4; o < oe; o += 4) {
                             sr += d[o]; sg += d[o + 1]; sb += d[o + 2];
                         }
-                    R.push(sr / kk); G.push(sg / kk); B.push(sb / kk);
+                    R[i] = sr / kk; G[i] = sg / kk; B[i] = sb / kk; i++;
                     if (x === gw - 1) yield;
                 }
             function dev(c) {
@@ -613,8 +614,8 @@ Scope {
             }
             // 3x3 median with a 19-exchange sorting network (Paeth) over locals; sort() with a comparator per cell was 3x slower
             // the first pass (whole area) keeps its medians in M: the crop's cells off its edge have the same neighbours there
-            function* median(c, M, x0, y0, w, h) {
-                var sum = 0, crop = M.length > 0;
+            function* median(c, M, crop, x0, y0, w, h) {
+                var sum = 0;
                 for (var py = 0; py < h; py++) {
                     var r1 = (y0 + py) * gw + x0, r0 = py > 0 ? r1 - gw : r1, r2 = py < h - 1 ? r1 + gw : r1;
                     for (var px = 0; px < w; px++) {
@@ -628,18 +629,18 @@ Scope {
                         if (p3 > p6) { s = p3; p3 = p6; p6 = s; } if (p1 > p4) { s = p1; p1 = p4; p4 = s; } if (p2 > p5) { s = p2; p2 = p5; p5 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
                         if (p4 > p2) { s = p4; p4 = p2; p2 = s; } if (p6 > p4) { s = p6; p6 = p4; p4 = s; } if (p4 > p2) { s = p4; p4 = p2; p2 = s; }
                         sum += p4;
-                        if (!crop) M.push(p4);
+                        if (!crop) M[r1 + px] = p4;
                     }
                     yield;
                 }
                 return sum / (w * h);
             }
-            function* luma(x0, y0, w, h) {
-                var r = yield* median(R, MR, x0, y0, w, h), g = yield* median(G, MG, x0, y0, w, h), b = yield* median(B, MB, x0, y0, w, h);
+            function* luma(crop, x0, y0, w, h) {
+                var r = yield* median(R, MR, crop, x0, y0, w, h), g = yield* median(G, MG, crop, x0, y0, w, h), b = yield* median(B, MB, crop, x0, y0, w, h);
                 return 0.299 * r + 0.587 * g + 0.114 * b;
             }
             var sd = 0.299 * dev(R) + 0.587 * dev(G) + 0.114 * dev(B);
-            var mo = yield* luma(0, 0, gw, gh);
+            var mo = yield* luma(false, 0, 0, gw, gh);
             if (inner && inner.width > 0 && inner.height > 0) {
                 var rx = gw / rect.width, ry = gh / rect.height;
                 var cx = ((inner.x - rect.x) * rx) | 0, cy = ((inner.y - rect.y) * ry) | 0;
@@ -649,7 +650,7 @@ Scope {
                 if (cx + cw > gw) cw = gw - cx;
                 if (cy + ch > gh) ch = gh - cy;
                 if (cw > 0 && ch > 0 && n - cw * ch >= n * 0.08)
-                    mo = (mo * n - (yield* luma(cx, cy, cw, ch)) * cw * ch) / (n - cw * ch);
+                    mo = (mo * n - (yield* luma(true, cx, cy, cw, ch)) * cw * ch) / (n - cw * ch);
             }
             return { v: mo, sd: sd };
         }

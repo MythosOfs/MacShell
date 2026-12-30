@@ -362,7 +362,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     // window decorations follow the title-only client list too (no full glass rebuild per title change)
     has(shell, /property var decorClients: \[\]/);
     has(shell, /onGlassClientsChanged: decorClients = glassClients/);
-    has(shell, /decorClients = cl;/);
+    has(shell, /decorClients = ipcObjects\(ts, "address"\);/);
     has(decor, /readonly property var clients: hub \? \(hub\.decorClients \|\| \[\]\) : \[\]/);
 }
 

@@ -286,7 +286,7 @@ Scope {
     // widgets/dock: widgetRects() and dockRect() of the screen, computed once per layout pass; taken: set of "x,y"
     // of occupied grid cells (two grid cells overlap only when they are the same cell)
     function isCellFree(cell, widgets, dockR, taken) {
-        if (taken[cell.x + "," + cell.y]) return false;
+        if (taken && taken[cell.x + "," + cell.y]) return false;
         for (var i = 0; i < widgets.length; i++)
             if (rectanglesOverlap(cell.x, cell.y, cellW, cellH, widgets[i], 8)) return false;
         return !(dockR && rectanglesOverlap(cell.x, cell.y, cellW, cellH, dockR, 4));
@@ -295,9 +295,9 @@ Scope {
     // or the Dock covers, checked once per pass instead of once per item and cell
     function layoutGrid(screenName, screenW, screenH) {
         var cells = gridCells(screenW, screenH), wr = widgetRects(screenName), dr = dockRect(screenName, screenW, screenH);
-        var rows = 0, blocked = [], none = ({});
+        var rows = 0, blocked = [];
         while (rows < cells.length && cells[rows].x === cells[0].x) rows++;
-        for (var j = 0; j < cells.length; j++) blocked.push(!isCellFree(cells[j], wr, dr, none));
+        for (var j = 0; j < cells.length; j++) blocked.push(!isCellFree(cells[j], wr, dr, null));
         return { cells: cells, rows: rows, cols: rows > 0 ? cells.length / rows : 0, blocked: blocked };
     }
     // index of the free (occ[j] falsy) cell nearest to (wx, wy), -1 if none; of equally near cells the first in cell

@@ -45,6 +45,10 @@ function extractFn(src, name, nth = 0) {
     assert.equal(evalInterval({ geoWarm: true }), 250, "warm path stays 4 Hz");
     // ipcPoll toggles recovery on miss / error and clears it on a good read
     const poll = extractFn(shell, "ipcPoll");
+    const hubFn = (name) => { const f = extractFn(shell, name); return new Function(...f.params, f.body); };
+    const pollOn = (Hyprland, s) => new Function(...poll.params, "Hyprland", "s", poll.body.replace(
+        /\b(ipcOk|ipcBroken|ipcRecovery|ipcMiss|monTick|geoLast|geoSeen|geoPut|ipcObjects|decorWantsGeo|monData|glassClients|decorClients|refreshGeo|geoChanged|tlSeed)\b/g, "s.$1",
+    ))(undefined, Hyprland, s);
     const runPoll = (state, throwErr) => {
         const Hyprland = throwErr
             ? { get toplevels() { throw new Error("ipc down"); }, monitors: { values: [] } }
@@ -54,17 +58,48 @@ function extractFn(src, name, nth = 0) {
             };
         const s = {
             ipcOk: false, ipcBroken: false, ipcRecovery: false, ipcMiss: 0, monTick: 0,
-            geoLast: "", decorLast: "", decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
-            refreshGeo() {}, geoChanged() {}, tlSeed() {}, ...state,
+            geoLast: "", geoSeen: { geo: [], geoN: 0, decor: [], decorN: 0, decorDirty: false, tag: "", seq: 0 }, decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
+            refreshGeo() {}, geoChanged() {}, tlSeed() {}, geoPut: hubFn("geoPut"), ipcObjects: hubFn("ipcObjects"), ...state,
         };
-        new Function(...poll.params, "Hyprland", "s", poll.body.replace(
-            /\b(ipcOk|ipcBroken|ipcRecovery|ipcMiss|monTick|geoLast|decorLast|decorWantsGeo|monData|glassClients|decorClients|refreshGeo|geoChanged|tlSeed)\b/g, "s.$1",
-        ))(undefined, Hyprland, s);
+        pollOn(Hyprland, s);
         return s;
     };
     assert.equal(runPoll({}, true).ipcRecovery, true, "a broken IPC read enters fast recovery");
     assert.equal(runPoll({}, true).ipcBroken, true);
     assert.equal(runPoll({ ipcOk: true }, false).ipcRecovery, false, "a good read clears recovery");
+    // the reading is compared in place: unchanged polls publish nothing, and a change seen by a poll that then failed is not lost
+    {
+        const win = { address: "0xa1", title: "a", at: [0, 0], size: [10, 10], workspace: { id: 1 }, monitor: 0 }, win2 = { ...win, address: "0xa2" };
+        const mon = { name: "DP-1", x: 0, y: 0, width: 100, height: 100, scale: 1, activeWorkspace: { id: 1 } };
+        const H = { toplevels: { values: [{ lastIpcObject: win }, { lastIpcObject: win2 }] }, monitors: { values: [{ lastIpcObject: mon }] } };
+        const s = { ...runPoll({ decorWantsGeo: true }, false), geoLast: "", glassClients: [] };
+        const step = () => {
+            const before = [s.glassClients, s.decorClients];
+            pollOn(H, s);
+            return [s.glassClients !== before[0], s.decorClients !== before[1]];
+        };
+        assert.deepEqual(step(), [true, false], "first read");
+        assert.deepEqual(s.glassClients, [win, win2]);
+        assert.deepEqual(step(), [false, false], "same reading");
+        win.title = "b";
+        assert.deepEqual(step(), [false, true], "retitled: only the decorations hear of it");
+        assert.deepEqual(step(), [false, false]);
+        win.at = [5, 0];
+        const mons = H.monitors.values;
+        H.monitors.values = [];
+        assert.deepEqual(step(), [false, false], "no monitor answer: the last good geometry stays");
+        H.monitors.values = mons;
+        assert.deepEqual(step(), [true, false], "the move is applied by the next good read");
+        H.toplevels.values.pop();
+        assert.deepEqual(step(), [true, false], "a closed window");
+        assert.deepEqual(s.glassClients, [win]);
+        H.toplevels.values.push({ lastIpcObject: win2 });
+        assert.deepEqual(step(), [true, false], "the same window back again");
+        s.geoLast = "";
+        assert.deepEqual(step(), [true, false], "kickGeo forces a publish");
+        s.geoLast = "text of the hyprctl fallback";
+        assert.deepEqual(step(), [true, false], "after the fallback had published");
+    }
     // events still trigger refreshGeo immediately (not waiting for the 10 s safety poll)
     assert.match(shell, /sharedHub\.refreshGeo\(true\);/);
     assert.match(shell, /function geoFlush\(\)[\s\S]*Hyprland\.refreshToplevels\(\)/);
