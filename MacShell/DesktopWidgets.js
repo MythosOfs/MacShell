@@ -1,6 +1,7 @@
 .pragma library
 
-function groupNotifications(list, expandedMap) {
+// keepId: a card that stays visible although its app is folded (the one being answered)
+function groupNotifications(list, expandedMap, keepId) {
     if (!Array.isArray(list)) return { visibleIds: {}, extraCounts: {}, appOrder: [] };
     var byApp = new Map(), order = [], i;
     for (i = 0; i < list.length; i++) {
@@ -20,10 +21,12 @@ function groupNotifications(list, expandedMap) {
         var isExp = exp[k] === true;
         if (arr.length === 0) continue;
         visibleIds[arr[0].nid] = true;
-        extraCounts[arr[0].nid] = { appKey: k, total: arr.length, hidden: isExp ? 0 : (arr.length - 1), expanded: isExp };
-        if (isExp) {
-            for (var j = 1; j < arr.length; j++) visibleIds[arr[j].nid] = true;
+        var hidden = 0;
+        for (var j = 1; j < arr.length; j++) {
+            if (isExp || arr[j].nid === keepId) visibleIds[arr[j].nid] = true;
+            else hidden++;
         }
+        extraCounts[arr[0].nid] = { appKey: k, total: arr.length, hidden: hidden, expanded: isExp };
     }
     return { visibleIds: visibleIds, extraCounts: extraCounts, appOrder: order };
 }

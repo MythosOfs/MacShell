@@ -31,6 +31,12 @@ assert.equal(expanded.visibleIds[8], true);
 assert.equal(expanded.visibleIds[7], true);
 assert.equal(expanded.extraCounts[10].hidden, 0);
 
+// The card being answered stays when a newer message of its app arrives, and is not counted as folded away
+const answering = DW.groupNotifications(notifs, {}, 8);
+assert.equal(answering.visibleIds[8], true);
+assert.equal(answering.visibleIds[7], undefined);
+assert.equal(answering.extraCounts[10].hidden, 1);
+
 // Multi-monitor widget matching
 assert.equal(DW.widgetMatchesScreen("", "DP-1", "DP-1"), true);
 assert.equal(DW.widgetMatchesScreen("", "HDMI-1", "DP-1"), false);

@@ -181,6 +181,7 @@ Item {
                             color: app.darkMode ? Qt.rgba(0.12, 0.12, 0.14, 0.92) : Qt.rgba(0.96, 0.96, 0.98, 0.94)
                             border.width: 1; border.color: app.darkMode ? Qt.rgba(1, 1, 1, 0.16) : Qt.rgba(0, 0, 0, 0.12)
                             clip: true
+                            MouseArea { anchors.fill: parent }      // a click on the panel itself is not a click outside
 
                             // Grid view
                             Column {

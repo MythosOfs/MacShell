@@ -3793,7 +3793,7 @@ Scope {
             var r = notifHist.get(i);
             list.push({ nid: r.nid, app: r.app });
         }
-        return DesktopWidgets.groupNotifications(list, notifExpandedApps);
+        return DesktopWidgets.groupNotifications(list, notifExpandedApps, notifReplyNid);
     }
     property int notifSeq: 0
     property int notifReplyNid: -1

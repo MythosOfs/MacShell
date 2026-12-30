@@ -73,6 +73,7 @@ PanelWindow {
             Behavior on opacity { NumberAnimation { duration: 120 } }
             Behavior on scale { NumberAnimation { duration: 180; easing.type: Easing.OutCubic } }
 
+            MouseArea { anchors.fill: parent }      // a click on the panel itself is not a click outside
             LGlass {
                 barCtx: barRef
                 anchors.fill: parent
@@ -184,7 +185,7 @@ PanelWindow {
                     font.family: barRef.fontForWeight(Font.Normal, palRef.fam); font.pixelSize: 12
                     onTextChanged: if (barRef.wpQuery !== text) barRef.wpQuery = text
                     Keys.onDownPressed: wpGrid.forceActiveFocus()
-                    Keys.onReturnPressed: {
+                    onAccepted: {
                         if (barRef.wpShown.length > 0) { barRef.wpApply(barRef.wpShown[Math.max(0, wpGrid.currentIndex)].path); barRef.wpOpen = false; }
                     }
                     Text {
@@ -235,12 +236,19 @@ PanelWindow {
                 currentIndex: 0
                 keyNavigationEnabled: true
                 highlightMoveDuration: 0
+                // favourites move to the front: the selection goes with its picture (a new model puts it on the first one)
+                function toggleFav(path) {
+                    var sel = barRef.wpShown[currentIndex];
+                    barRef.wpToggleFav(path);
+                    var i = sel ? barRef.wpShown.findIndex(f => f.path === sel.path) : -1;
+                    if (i >= 0) currentIndex = i;
+                }
                 Keys.onPressed: event => {
                     var ok = currentIndex >= 0 && currentIndex < barRef.wpShown.length;
                     if ((event.key === Qt.Key_Return || event.key === Qt.Key_Enter) && ok) {
                         barRef.wpApply(barRef.wpShown[currentIndex].path); barRef.wpOpen = false; event.accepted = true;
                     } else if (event.key === Qt.Key_Space && ok) {
-                        barRef.wpToggleFav(barRef.wpShown[currentIndex].path); event.accepted = true;
+                        toggleFav(barRef.wpShown[currentIndex].path); event.accepted = true;
                     } else if (event.key === Qt.Key_Slash || (event.text.length === 1 && event.text > " " && event.text !== "\u007f"
                                && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))) {
                         // typing anywhere starts a search
@@ -406,7 +414,7 @@ PanelWindow {
                                 id: wcStarMa
                                 anchors.fill: parent
                                 hoverEnabled: true
-                                onClicked: barRef.wpToggleFav(wc.modelData.path)
+                                onClicked: wpGrid.toggleFav(wc.modelData.path)
                             }
                         }
                     }

@@ -245,7 +245,7 @@ Item {
                                         cardH: hc.height
                                         Rectangle {
                                             id: grpStackPill
-                                            visible: !hcd.grpHidden && hcd.grpInfo !== null && hcd.grpInfo.total > 1
+                                            visible: !hcd.grpHidden && hcd.grpInfo !== null && (hcd.grpInfo.hidden > 0 || (hcd.grpInfo.expanded && hcd.grpInfo.total > 1))
                                             anchors.bottom: parent.bottom; anchors.horizontalCenter: parent.horizontalCenter
                                             width: parent.width - 20; height: 20; radius: 8
                                             color: grpPillMa.containsMouse ? palCtx.btnHover : palCtx.tile
