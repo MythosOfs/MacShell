@@ -8,7 +8,7 @@ const gateJs = read("../MacShell/CaptureGate.js");
 const safeCapQml = read("../MacShell/SafeCapture.qml");
 const glassCapQml = read("../MacShell/GlassCapture.qml");
 const shellQml = read("../MacShell/ShellMain.qml");
-const dockQml = ["MacDock", "DockBackdrop"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
+const dockQml = ["MacDock", "DockBackdrop", "DockDragOverlay"].map((f) => read(`../MacShell/${f}.qml`)).join("\n");
 const thumbQml = read("../MacShell/DockThumb.qml");
 const barQml = ["MacBar", "MacBarScreen", "WindowSwitcherWindow", "WallpaperPickerWindow", "OsdWindow", "SpotlightWindow"].map((f) => f === "MacBar" ? qmlSource("MacBar.qml") : read(`../MacShell/${f}.qml`)).join("\n");
 const backdropQml = read("../MacShell/Backdrop.qml");

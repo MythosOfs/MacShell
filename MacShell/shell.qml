@@ -13,7 +13,15 @@ import "shared/FileUrl.js" as FileUrl
 import Quickshell
 
 ShellRoot {
+    // First child: Quickshell pairs by place. `self` is the old shell's here; a function call into it would run in the wrong engine.
+    PersistentProperties {
+        id: life
+        property bool retired: false
+        property var self: life
+        onReloaded: { self.retired = true; self = life; }
+    }
 //@ if (this.macShellLoads = (this.macShellLoads || 0) + 1) === 1
+    Binding { target: main.item; property: "retired"; value: life.retired }
     Loader {
         id: main
         source: FileUrl.fromPath(Quickshell.shellPath("")) + "ShellMain.qml"
@@ -25,6 +33,6 @@ ShellRoot {
     Timer { id: quitT; interval: 2000; onTriggered: Qt.exit(1) }
 //@ endif
 //@ if this.macShellLoads > 1
-    ShellMain {}
+    ShellMain { retired: life.retired }
 //@ endif
 }

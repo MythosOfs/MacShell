@@ -3547,6 +3547,7 @@ def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
         "FloatingWindow 1.0 PanelWindow.qml\n"
         "Variants 1.0 Variants.qml\n"
         "LazyLoader 1.0 LazyLoader.qml\n"
+        "PersistentProperties 1.0 PersistentProperties.qml\n"
         "Region 1.0 Region.qml\n"
         "Singleton 1.0 Scope.qml\n"
     )
@@ -3603,6 +3604,7 @@ def build_qml_stubs(stubs_dir: Path, fake_home: Path) -> None:
         "}\n"
     )
     (qs / "Variants.qml").write_text("import QtQuick\nItem { property var model: []; default property Component delegate }\n")
+    (qs / "PersistentProperties.qml").write_text("import QtQuick\nItem { signal loaded(); signal reloaded() }\n")
     (qs / "LazyLoader.qml").write_text("import QtQuick\nItem { property bool active: false; property bool loading: false; property Component component; property url source: ''; property var item: null }\n")
     (qs / "Region.qml").write_text("import QtQuick\nQtObject { default property list<QtObject> regions; property var item: null; property int x: 0; property int y: 0; property int width: 0; property int height: 0; property int intersection: 0 }\n")
 

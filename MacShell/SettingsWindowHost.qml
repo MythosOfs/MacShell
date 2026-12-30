@@ -18,6 +18,12 @@ Scope {
         dock = d;
         winLoader.loading = true;
     }
+    // Completes a running build. A new LazyLoader starts only in the next event loop turn and reads `loading: false` until then:
+    // that build is called off.
+    function finishPrewarm() {
+        if (winLoader.loading) winLoader.active = true;
+        else winLoader.loading = false;
+    }
     Component.onDestruction: winLoader.active = false      // destroys the window with the host
     LazyLoader {
         id: winLoader

@@ -247,7 +247,8 @@ t("BUG-031 Empty Trash is disabled live, not when the menu is built", () => {
     assert.doesNotMatch(menuFor, /label: I18n\.tr\("Empty Trash"\)[^}]*disabled: !trashFull/, "state is not captured into the model");
     assert.match(menuFor, /label: I18n\.tr\("Empty Trash"\)[^}]*liveTrash: true/);
     // the delegate asks the current state every time root.trashFull changes
-    assert.match(qml, /readonly property bool off: !isSep && \(modelData\.disabled === true\s*\n\s*\|\| \(modelData\.liveTrash === true && !root\.trashFull\)\)/);
+    const menu = readFileSync(new URL("../MacShell/DockContextMenu.qml", import.meta.url), "utf8");
+    assert.match(menu, /readonly property bool off: !isSep && \(modelData\.disabled === true\s*\n\s*\|\| \(modelData\.liveTrash === true && !\(app && app\.trashFull\)\)\)/);
     assert.match(qml, /property bool trashFull: false/);
 });
 

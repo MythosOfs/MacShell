@@ -1091,6 +1091,8 @@ ShellRoot {
         macBar.loadSettingsNow();
         macDock.loadSettingsNow();
     }
+    property bool retired: false     // a config reload is about to remove this shell; Qt leaks what is still half built then
+    onRetiredChanged: if (retired) macDock.finishPrefsPrewarm()
     // the bar and the Dock show their first frame right after their settings load; 150 ms later the first module follows,
     // then one every 80 ms. A call that needs a module earlier loads it synchronously through mod().
     property int moduleStage: 0

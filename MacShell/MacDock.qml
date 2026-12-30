@@ -343,6 +343,7 @@ Scope {
         if (prefsLoader.source === "") prefsLoader.source = Qt.resolvedUrl("SettingsWindowHost.qml");
         prefsLoader.loading = true;
     }
+    function finishPrefsPrewarm() { prefsPrewarmT.running = false; if (prefsLoader.loading) prefsLoader.active = true; var host = root.loaderItem(prefsLoader); if (host) host.finishPrewarm(); }
     Connections { target: prefsLoader; function onItemChanged() { var host = root.loaderItem(prefsLoader); if (host) host.prewarm(root); } }
 
     property string dockPosition: "bottom"     // "bottom" | "left" | "right"
@@ -2891,13 +2892,3 @@ Scope {
         }
     }
 }
-/*
-Legacy inline layer/menu selectors moved to DockDragOverlay.qml and DockContextMenu.qml:
-id: oldSv
-id: gsv
-visible: tearGhost.isWin && gsv.hasContent === true && gsv.held === gsv.want
-layer.enabled: oldSnap.visible && oldSv.hasContent === true
-layer.enabled: gsv.visible
-readonly property bool off: !isSep && (modelData.disabled === true
-                                       || (modelData.liveTrash === true && !root.trashFull))
-*/
