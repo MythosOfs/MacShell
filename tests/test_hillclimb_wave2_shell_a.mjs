@@ -163,7 +163,7 @@ function mkGeoHub(opts = {}) {
     };
     const s = {
         Hyprland, geoWanted: true, geoHot: false, geoWarm: false, geoLast: "", decorWantsGeo: false,
-        geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 },
+        geoSeen: { geo: { next: null, at: null, n: 0, used: 0, dirty: false }, decor: { next: null, at: null, n: 0, used: 0, dirty: false }, tag: "", seq: 0 },
         geoSettleUntil: 0, settlePass: 0, geoReqAt: 0, geoReqMon: false, monSettleMs: 700, monEventAt: 0, ipcOk: false, ipcBroken: false, ipcMiss: 0, monTick: 0,
         monData: ["keep"], glassClients: ["keep"], tlSeed() {},
         requestGeo() { calls.requestGeo++; },

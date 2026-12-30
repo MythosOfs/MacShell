@@ -58,7 +58,7 @@ function extractFn(src, name, nth = 0) {
             };
         const s = {
             ipcOk: false, ipcBroken: false, ipcRecovery: false, ipcMiss: 0, monTick: 0,
-            geoLast: "", geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 }, decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
+            geoLast: "", geoSeen: { geo: { next: null, at: null, n: 0, used: 0, dirty: false }, decor: { next: null, at: null, n: 0, used: 0, dirty: false }, tag: "", seq: 0 }, decorWantsGeo: false, monData: [], glassClients: [], decorClients: [],
             refreshGeo() {}, geoChanged() {}, tlSeed() {}, geoPut: hubFn("geoPut"), geoCell: hubFn("geoCell"), ipcObjects: hubFn("ipcObjects"), ...state,
         };
         pollOn(Hyprland, s);

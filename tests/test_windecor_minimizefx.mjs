@@ -303,7 +303,7 @@ assert.match(barQml, /hub\.minimizeWindow/);
         ipcBroken: false,
         monTick: 0,
         geoLast: "",
-        geoSeen: { geo: { next: null, at: null, n: 0 }, geoN: 0, decor: { next: null, at: null, n: 0 }, decorN: 0, decorDirty: false, tag: "", seq: 0 },
+        geoSeen: { geo: { next: null, at: null, n: 0, used: 0, dirty: false }, decor: { next: null, at: null, n: 0, used: 0, dirty: false }, tag: "", seq: 0 },
         geoPut: hubFn("geoPut"), geoCell: hubFn("geoCell"),
         ipcObjects: hubFn("ipcObjects"),
         geoHot: false,

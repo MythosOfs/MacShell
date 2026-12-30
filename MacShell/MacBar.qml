@@ -591,33 +591,21 @@ Scope {
         }
         // tone.sh's numbers from RGBA pixels d (gw x gh): the luma-weighted stddev of the raw grid and the luma mean after a
         // per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted unless
-        // less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4 for
-        // Spotlight / a large menu, so step() spreads it over frames instead of blocking the GUI thread. It reads the pixels in
-        // place and sums whole bytes: a copy per channel was most of the garbage while typing in Spotlight.
+        // less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4 for Spotlight / a
+        // large menu, so step() spreads it over frames. Reads the pixels in place: copies were most of the garbage while typing there.
         function* toneStats(d, gw, gh, rect, inner) {
-            var n = gw * gh, cx = 0, cy = 0, cw = 0, ch = 0, kept = 0, r = 0, g = 0, b = 0, rr = 0, gg = 0, bb = 0, v;
-            for (var y = 0; y < gh; y++) {
-                for (var o = y * gw * 4, oe = o + gw * 4; o < oe; o += 4) {
-                    v = d[o]; r += v; rr += v * v;
-                    v = d[o + 1]; g += v; gg += v * v;
-                    v = d[o + 2]; b += v; bb += v * v;
-                }
-                yield;
-            }
-            function dev(sum, squares) { return Math.sqrt(Math.max(0, squares / n - (sum / n) * (sum / n))) / 255; }
+            var n = gw * gh, cx = 0, cy = 0, cw = 0, ch = 0, kept = 0, raw = 0, squares = 0, all = 0, cut = 0, sd = 0;
             if (inner && inner.width > 0 && inner.height > 0) {
                 var rx = gw / rect.width, ry = gh / rect.height;
                 cx = ((inner.x - rect.x) * rx) | 0; cy = ((inner.y - rect.y) * ry) | 0;
                 cw = (inner.width * rx) | 0; ch = (inner.height * ry) | 0;     // | 0, not Math.trunc: V4 allocates per array access with a double index
-                if (cx < 0) { cw += cx; cx = 0; }
-                if (cy < 0) { ch += cy; cy = 0; }
-                if (cx + cw > gw) cw = gw - cx;
-                if (cy + ch > gh) ch = gh - cy;
+                if (cx < 0) { cw += cx; cx = 0; } if (cy < 0) { ch += cy; cy = 0; }
+                cw = Math.min(cw, gw - cx); ch = Math.min(ch, gh - cy);
                 if (cw <= 0 || ch <= 0 || n - cw * ch < n * 0.08) cw = ch = 0;
             }
             // Sum of the 3x3 medians of channel c, by a 19-exchange sorting network (Paeth) over locals; sort() with a comparator
-            // per cell was 3x slower. The pass over the whole area also sums the cells inside the crop (kept): only those on the
-            // crop's edge have other neighbours there, so the crop pass computes just them
+            // per cell was 3x slower. The pass over the whole area also sums the raw values and the medians inside the crop (kept):
+            // only the cells on the crop's edge have other neighbours there, so the crop pass computes just them
             function* median(c, crop, x0, y0, w, h) {
                 var sum = 0, row = gw * 4, xl = cx, xr = cx + cw - 1;
                 for (var py = 0; py < h; py++) {
@@ -628,6 +616,7 @@ Scope {
                         var m = px * 4, a = px > 0 ? m - 4 : 0, z = px < w - 1 ? m + 4 : m;
                         var p0 = d[r0 + a], p1 = d[r0 + m], p2 = d[r0 + z], p3 = d[r1 + a], p4 = d[r1 + m], p5 = d[r1 + z];
                         var p6 = d[r2 + a], p7 = d[r2 + m], p8 = d[r2 + z], s;
+                        if (!crop) { raw += p4; squares += p4 * p4; }
                         if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; } if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p1) { s = p0; p0 = p1; p1 = s; }
                         if (p3 > p4) { s = p3; p3 = p4; p4 = s; } if (p6 > p7) { s = p6; p6 = p7; p7 = s; } if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; }
                         if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p3) { s = p0; p0 = p3; p3 = s; } if (p5 > p8) { s = p5; p5 = p8; p8 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
@@ -640,14 +629,14 @@ Scope {
                 }
                 return sum;
             }
-            var all = 0, cut = 0;
             for (var c = 0; c < 3; c++) {
                 var weight = c === 0 ? 0.299 : c === 1 ? 0.587 : 0.114;
-                kept = 0;
+                kept = raw = squares = 0;
                 all += weight * (yield* median(c, false, 0, 0, gw, gh));
                 if (cw > 0) cut += weight * ((yield* median(c, true, cx, cy, cw, ch)) + kept);
+                sd += weight * Math.sqrt(Math.max(0, squares / n - (raw / n) * (raw / n)));
             }
-            return { v: (all - cut) / (n - cw * ch) / 255, sd: 0.299 * dev(r, rr) + 0.587 * dev(g, gg) + 0.114 * dev(b, bb) };
+            return { v: (all - cut) / (n - cw * ch) / 255, sd: sd / 255 };
         }
         ShaderEffectSource {
             id: grabSrc
