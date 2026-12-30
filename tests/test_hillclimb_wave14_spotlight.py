@@ -145,7 +145,7 @@ class ContentFileNameTest(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             notes = pathlib.Path(d) / "Notes"
             (notes / "sub").mkdir(parents=True)
-            for name in ("term-beta-report.txt", "sub/Term-Beta-Report.txt", "x-term-beta-report.txt", "plan [v1] {a}*!.md"):
+            for name in ("term-beta-report.txt", "sub/Term-Beta-Report.txt", "x-term-beta-report.txt", "plan [v1] {a}*!.md", "#todo.md", "-todo.md"):
                 (notes / name).write_text("nothing about the name\n", encoding="utf-8")
             (notes / "index.md").write_text("see term-beta-report.txt\n", encoding="utf-8")
             with mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_CONTENT_DIRS": str(notes)}):
@@ -154,6 +154,8 @@ class ContentFileNameTest(unittest.TestCase):
 
                 self.assertEqual(found("term-beta-report.txt"), ["sub/Term-Beta-Report.txt", "term-beta-report.txt", "index.md"])
                 self.assertEqual(found("plan [v1] {a}*!.md"), ["plan [v1] {a}*!.md"])
+                self.assertEqual(found("#todo.md"), ["#todo.md"])
+                self.assertEqual(found("-todo.md"), ["-todo.md"])
                 self.assertEqual(found("*.md"), [])
                 self.assertEqual(found("../Notes/index.md"), [])
 

@@ -2489,7 +2489,7 @@ def _content_file_hits(name: str, deadline: float) -> list[dict]:
     dirs = content_dirs()
     if not rg or not dirs or "/" in name:
         return []
-    glob = "".join("\\" + c if c in "\\*?[]{}!" else c for c in name)
+    glob = "".join("\\" + c if c in "\\*?[]{}!#" else c for c in name)
     cmd = [rg, "--files", "--null", "--max-depth", "6", "--threads", "2", "--no-messages", "--iglob", glob, "--"] + dirs
     home = os.path.expanduser("~")
     hits = []
