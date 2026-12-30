@@ -2246,9 +2246,15 @@ export XDG_SESSION_TYPE="${XDG_SESSION_TYPE:-wayland}"
 export XDG_CURRENT_DESKTOP="${XDG_CURRENT_DESKTOP:-Hyprland}"
 export XDG_SESSION_DESKTOP="${XDG_SESSION_DESKTOP:-Hyprland}"
 export QT_QPA_PLATFORM="${QT_QPA_PLATFORM:-wayland}"
-# point glibc at the localtime cache so tzset()/QDateTime stop stat()ing /etc/localtime ~46x/s.
+# name the system time zone (Europe/Berlin) so tzset()/QDateTime stop stat()ing /etc/localtime ~46x/s. It has to be the
+# IANA name: every app started from the shell inherits TZ, and ICU (Steam, Chromium, Node) cannot read ":/etc/localtime"
+# (time zone "Etc/Unknown"), so an inherited one is replaced as well. No name found: TZ stays unset, which all of them read.
 # A user-set TZ (environment, auto-env or ~/.config/macshell/env loaded below) always wins.
-export TZ="${TZ:-:/etc/localtime}"
+case "${TZ:-:/etc/localtime}" in :/etc/localtime)
+    TZ=$(readlink -f /etc/localtime 2>/dev/null | sed -n 's#^.*/zoneinfo/##p')
+    [ -n "$TZ" ] || TZ=$(cat /etc/timezone 2>/dev/null)
+    if [ -n "$TZ" ] && [ -f "/usr/share/zoneinfo/$TZ" ]; then export TZ; else unset TZ; fi ;;
+esac
 # Quickshell's allocator (jemalloc) hands freed memory back to the system only while the same arena keeps allocating, so
 # after a reload or an image burst it keeps 40-160 MiB it no longer uses; a background thread returns it within seconds,
 # and disabling THP avoids 2 MiB page-promotion bloat on THP=always kernels. Two arenas and small thread caches keep the ~40

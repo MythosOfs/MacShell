@@ -1,9 +1,11 @@
 import atexit
 import os
+import re
 import shutil
 import socket
 from pathlib import Path
 import subprocess
+import sys
 import tempfile
 import threading
 import unittest
@@ -197,6 +199,55 @@ class StartGuardTest(unittest.TestCase):
         r = self.run_start()
         self.assertEqual(r.returncode, 0, r.stderr)
         self.assertFalse(self.started.exists())
+
+    def shell_env(self, tz=None, link=None, timezone=None, probe='printf "%s" "${TZ-unset}"'):
+        """What `probe` prints inside the shell that macshell-start launches; the host's zone files are replaced."""
+        localtime, zonefile = self.dir / "localtime", self.dir / "timezone"
+        for f in (localtime, zonefile):
+            f.unlink(missing_ok=True)
+        if link:
+            localtime.symlink_to(link)
+        else:
+            shutil.copy("/usr/share/zoneinfo/Europe/Berlin", localtime)   # a plain copy carries no zone name
+        if timezone is not None:
+            zonefile.write_text(timezone)
+        # a TZ of ":/etc/localtime" must stay literal, so only the files the script reads are redirected
+        start = self.dir / "macshell-start-zone"
+        start.write_text(self.start.read_text().replace("readlink -f /etc/localtime", f"readlink -f {localtime}")
+                         .replace("/etc/timezone", str(zonefile)))
+        out = self.dir / "probe"
+        out.unlink(missing_ok=True)
+        qs = self.home / ".local" / "bin" / "qs"
+        qs.write_text(f'#!/bin/sh\n{{ {probe}; }} > "{out}" 2>&1\nexit 0\n')
+        env = self.env(self.home, self.rt) | ({} if tz is None else {"TZ": tz})
+        r = subprocess.run(["sh", str(start), self.name], env=env, capture_output=True, text=True, timeout=30)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        return out.read_text().strip()
+
+    BERLIN = "/usr/share/zoneinfo/Europe/Berlin"
+
+    def test_apps_started_from_the_shell_get_an_iana_time_zone(self):
+        """Steam/Chromium/Node (ICU) cannot read TZ=:/etc/localtime and fail with "Invalid time zone: Etc/Unknown"."""
+        node = "node -p 'Intl.DateTimeFormat().resolvedOptions().timeZone'"
+        for tz in (None, "", ":/etc/localtime"):   # the last one: inherited from a shell started by an older launcher
+            with self.subTest(tz=tz):
+                self.assertEqual(self.shell_env(tz, link=self.BERLIN, probe=node), "Europe/Berlin")
+
+    def test_time_zone_sources(self):
+        for want, kw in (("Europe/Berlin", {"link": self.BERLIN, "timezone": "Asia/Tokyo\n"}),   # the link wins
+                         ("Asia/Tokyo", {"timezone": "Asia/Tokyo\n"}),
+                         ("unset", {"timezone": "Not/AZone\n"}),   # glibc would silently use UTC
+                         ("unset", {}),
+                         ("unset", {"tz": ":/etc/localtime"}),
+                         ("America/New_York", {"tz": "America/New_York", "link": self.BERLIN})):   # the user's own TZ
+            with self.subTest(kw):
+                self.assertEqual(self.shell_env(**kw), want)
+
+    def test_time_zone_is_not_looked_up_again_on_every_call(self):
+        loop = "import time; [(time.tzset(), time.localtime()) for _ in range(200)]"
+        trace = self.shell_env(link=self.BERLIN, probe=f"strace -e trace=%file {sys.executable} -I -c '{loop}'")
+        self.assertIn("exited with 0", trace)
+        self.assertLess(len(re.findall("localtime|zoneinfo", trace)), 20)
 
 
 _GLASS_TPL_TMP: tempfile.TemporaryDirectory | None = None

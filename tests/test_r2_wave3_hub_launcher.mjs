@@ -176,21 +176,17 @@ function extractFn(src, name, nth = 0) {
     assert.deepEqual(evs, [["raw", "configreloaded", ""]]);
 }
 
-// ── 3. R2-PERF-003: TZ=:/etc/localtime default in the generated macshell-start launcher
+// ── 3. R2-PERF-003: TZ default in the generated macshell-start launcher
 {
     const sync = spawnSync("bash", ["-n", new URL("../install.sh", import.meta.url).pathname], { encoding: "utf8" });
     assert.equal(sync.status, 0, `bash -n install.sh failed: ${sync.stderr}`);
 
     const start = install.split("<<'START'\n")[1]?.split("\nSTART\n")[0];
     assert.ok(start && start.includes("#!/bin/sh"), "macshell-start heredoc not found in install.sh");
-    const line = start.match(/^export TZ="\$\{TZ:-:\/etc\/localtime\}"$/m);
-    assert.ok(line, 'generated macshell-start must contain export TZ="${TZ:-:/etc/localtime}"');
-    assert.ok(start.indexOf(line[0]) < start.indexOf('if [ -f "$CONF/macshell/env" ]'),
+    // the resulting zone is tested in test_shell_hardening.py (StartGuardTest)
+    const tz = start.indexOf('case "${TZ:-');
+    assert.ok(tz >= 0 && tz < start.indexOf('if [ -f "$CONF/macshell/env" ]'),
         "TZ default must be set before the user's env file (user settings win)");
-    // shell semantics: unset TZ gets the cached localtime zone, a user TZ is never overwritten
-    const sh = (env) => spawnSync("sh", ["-c", `${line[0]}\nprintf %s "$TZ"`], { encoding: "utf8", env }).stdout;
-    assert.equal(sh({ PATH: process.env.PATH }), ":/etc/localtime");
-    assert.equal(sh({ PATH: process.env.PATH, TZ: "Europe/Berlin" }), "Europe/Berlin");
     const dir = mkdtempSync(join(tmpdir(), "macshell-start-tz-"));
     try {
         const f = join(dir, "macshell-start");
