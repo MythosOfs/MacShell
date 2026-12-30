@@ -95,7 +95,7 @@ class MissionControlDrainModelTest(unittest.TestCase):
         qml = QML.read_text()
         drain = re.search(r"Timer \{ id: drainT; interval: (\d+); onTriggered: root\.captureDrain = false \}", qml)
         self.assertIsNotNone(drain, "MissionControl.qml: drainT timer not found where expected")
-        grace_body = fn_body(qml, "openWithDrainGrace", "f")
+        grace_body = fn_body(qml, "openWithDrainGrace", "key, f")
         grace = re.search(r"var rem = (\d+) - \(Date\.now\(\) - drainStartT\)", grace_body)
         self.assertIsNotNone(grace, "MissionControl.qml: openWithDrainGrace() grace not found")
         close_body = fn_body(qml, "close", "")

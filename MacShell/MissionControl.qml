@@ -105,12 +105,14 @@ Scope {
     // not released yet: a reopen inside that window waits the rest out first (the overlay is invisible either way), then
     // opens fresh. A close cancels it — and drainT keeps running, so the overlay can never stay loaded on captureDrain.
     property var reopenAfter: null
+    property string reopenKey: ""     // what waits there ("mission", "expose:<app>"): toggling the same again takes it back
     Timer { id: reopenT; onTriggered: { var f = root.reopenAfter; root.reopenAfter = null; if (f) f(); } }
-    function openWithDrainGrace(f) {
+    function openWithDrainGrace(key, f) {
         if (!captureDrain) return false;
         var rem = 250 - (Date.now() - drainStartT);
         if (rem <= 0) return false;
         reopenAfter = f;
+        reopenKey = key;
         reopenT.interval = rem;
         reopenT.restart();
         return true;
@@ -384,7 +386,7 @@ Scope {
     }
 
     function openMission(screenName) {
-        if (openWithDrainGrace(function () { openMission(screenName); })) return;
+        if (openWithDrainGrace("mission", function () { openMission(screenName); })) return;
         if (mode === "mission" && tryWarmReopen()) {     // quick reopen: keep the loaded overlay, only reset what an open resets
             showAllSpaces = false; extraSpaces = []; extraSpaceMon = ({}); selectedIdx = 0; pickedWs = ({});
             var monw = resolveMonitor(screenName);
@@ -413,7 +415,7 @@ Scope {
     }
 
     function openExpose(appIdOrClass, screenName) {
-        if (openWithDrainGrace(function () { openExpose(appIdOrClass, screenName); })) return;
+        if (openWithDrainGrace("expose:" + String(appIdOrClass || "").trim().toLowerCase(), function () { openExpose(appIdOrClass, screenName); })) return;
         if (mode === "expose" && tryWarmReopen()) {
             var keyw = String(appIdOrClass || "").trim().toLowerCase().replace(/\.desktop$/, "");
             if (keyw !== "") {
@@ -463,13 +465,14 @@ Scope {
     }
 
     function toggleMission(screenName) {
-        if (open && mode === "mission") close();
+        if (reopenAfter ? reopenKey === "mission" : open && mode === "mission") close();
         else openMission(screenName);
     }
 
     function toggleExpose(appIdOrClass, screenName) {
         var key = String(appIdOrClass || "").trim().toLowerCase();
-        if (open && mode === "expose" && (key === "" || key === exposeAppKey)) close();
+        if (reopenAfter ? reopenKey === "expose:" + key || (key === "" && reopenKey.startsWith("expose:"))
+                        : open && mode === "expose" && (key === "" || key === exposeAppKey)) close();
         else openExpose(appIdOrClass, screenName);
     }
 
@@ -1457,7 +1460,7 @@ Scope {
                                                 dragged = false;
                                                 return;
                                             }
-                                            root.focusWindowAndClose(wCard.modelData.addr, wCard.modelData.wsId, false);
+                                            if (contains(Qt.point(mouse.x, mouse.y))) root.focusWindowAndClose(wCard.modelData.addr, wCard.modelData.wsId, false);
                                         }
                                         onCanceled: {
                                             dragged = false;
