@@ -158,10 +158,12 @@ class MacShellUpdateTest(unittest.TestCase):
         self.assertEqual((live["hypr-macshell"] / "icc/settings.json").read_text(), "new\n")
         self.assertEqual((live["hypr-macshell"] / "scripts/my-own.sh").read_text(), "mine\n")
 
-    @unittest.skipIf(os.geteuid() == 0, "root ignores folder permissions")
     def test_rollback_names_a_part_it_may_not_write_and_restores_the_rest(self):
         _, live = self._extras_fixture()
         scripts = live["hypr-macshell"] / "scripts"
+        if os.geteuid() == 0:       # root (check container) ignores folder permissions: put a file in the way
+            shutil.rmtree(scripts)
+            scripts.write_text("")
         scripts.chmod(0o555)
         self.addCleanup(scripts.chmod, 0o755)
         r = self._run_installed_rollback(live)
