@@ -31,7 +31,7 @@ FIXTURES_DIR = ROOT / "tests" / "fixtures" / "qml_isolation"
 
 # Pinned allowlist integrity (R9 Info 5 + R10): adding/editing any entry forces a visible reviewable diff here too.
 EXPECTED_ALLOWLIST_COUNT = 29
-EXPECTED_ALLOWLIST_SHA256 = "e1500ff95abbc0f8c1257655f51219fcf05ab651eac361dde9d5ed72ff5ff169"
+EXPECTED_ALLOWLIST_SHA256 = "31792de63f29ecb182585295855a735ad820e7a0b44bf3a5105a040af2ee26b8"
 
 # Existing socket-file wait loops outside daemon_ready.wait_ready; every entry must still occur exactly as counted.
 SOCKET_EXISTS_WAIT_ALLOWLIST = {

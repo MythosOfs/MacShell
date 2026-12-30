@@ -381,7 +381,7 @@ import Quickshell
                         property var stripProbe: null
                         Loader {
                             active: bd.stripPaced
-                            sourceComponent: barRef.toneProbeComp
+                            source: Qt.resolvedUrl("ToneProbe.qml")
                             onItemChanged: { bd.stripProbe = item; if (item) { bd.stripProbe.tex = flatSrc; bd.stripProbe.screen = winRef.modelData; bd.stripProbe.diffOnly = true; } }
                         }
                         Timer {

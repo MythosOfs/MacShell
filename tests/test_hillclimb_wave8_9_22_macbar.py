@@ -29,6 +29,8 @@ from strict_timing import STRICT_TIMING
 
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 BAR = ROOT / "MacShell" / "MacBar.qml"
+TONE_PROBE = ROOT / "MacShell" / "ToneProbe.qml"
+TONE_BACKEND = ROOT / "MacShell" / "MacBarToneBackend.qml"
 MENUBAR_JS = ROOT / "MacShell" / "MenuBar.js"
 TONE_SH = ROOT / "MacShell" / "assets" / "tone.sh"
 
@@ -233,7 +235,7 @@ def _run_tone_probe_golden(self, wall_indices):
     qml, magick = _find_qml(), shutil.which("magick")
     if not qml or not magick:
         self.skipTest("qml runtime or ImageMagick missing")
-    bar = BAR.read_text(encoding="utf-8")
+    tone = TONE_BACKEND.read_text(encoding="utf-8").replace("barCtx.", "")
     td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8tone-"))
     self.addCleanup(shutil.rmtree, td, True)
 
@@ -246,7 +248,7 @@ def _run_tone_probe_golden(self, wall_indices):
 
     # the driver: MacBar's ToneProbe on a flattened texture laid out like Backdrop.qml's (an opacity-0 root holding
     # a half-size ShaderEffectSource of the wallpaper), MacBar's pickTone for probe/tone.sh/jitter decisions
-    (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(bar, "component ToneProbe: Item"), encoding="utf-8")
+    (td / "ToneProbe.qml").write_text(TONE_PROBE.read_text(encoding="utf-8"), encoding="utf-8")
     areas = json.dumps([{"r": list(r), "i": list(i) if i else None} for r, i in AREAS])
     (td / "main.qml").write_text(f"""import QtQuick
 Window {{
@@ -260,7 +262,7 @@ property var jitter: {json.dumps(JITTER)}
 property var probePairs: []
 property int wi: 0
 property int ai: 0
-{_function(bar, "pickTone")}
+{_function(tone, "pickTone")}
 Item {{
     opacity: 0; width: 1920; height: 1080
     Rectangle {{ anchors.fill: parent; color: "black" }}
@@ -364,7 +366,7 @@ class ToneProbeHiDpiTest(unittest.TestCase):
         td = pathlib.Path(tempfile.mkdtemp(prefix="msh-w8dpr-"))
         self.addCleanup(shutil.rmtree, td, True)
         td.chmod(0o700)
-        (td / "ToneProbe.qml").write_text("import QtQuick\nItem " + _block(BAR.read_text(encoding="utf-8"), "component ToneProbe: Item"),
+        (td / "ToneProbe.qml").write_text(TONE_PROBE.read_text(encoding="utf-8"),
                                           encoding="utf-8")
         # 400x400 black with a white top-left quarter; the whole square (v 0.25) and an off-centre square over its
         # corner (1/9 white), whose top-left part alone would be 4/9 white at dpr 2

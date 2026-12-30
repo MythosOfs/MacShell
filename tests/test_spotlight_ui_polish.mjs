@@ -15,10 +15,11 @@ if (!runner) {
     process.exit(0);
 }
 
-const bar = readFileSync(join(ROOT, "MacShell/MacBarScreen.qml"), "utf8");
+// the state block as shipped: its Spotlight functions come from the lazily loaded MacBarSpotlightKeys.qml
+const bar = readFileSync(join(ROOT, "MacShell/MacBarScreen.qml"), "utf8").replace(/\n *Loader \{ id: popKeysL;[^\n]*/, "").replaceAll("screenRoot.barRef", "ui.barRef");
 const from = bar.indexOf('property string spMode: "home"');
 const last = bar.indexOf("function spToggleSection(name)", from);
-const to = bar.indexOf("\n                    }", last) + "\n                    }".length;
+const to = bar.indexOf("\n", last);
 assert.ok(from > 0 && last > from && to > last, "Spotlight state block of MacBarScreen.qml not found");
 const pal = readFileSync(join(ROOT, "MacShell/MacBar.qml"), "utf8");
 const palFrom = pal.indexOf("id: panelPal");

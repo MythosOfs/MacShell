@@ -15,7 +15,7 @@ const timingBudget = (strictMs) => STRICT_TIMING ? strictMs : Math.max(strictMs 
 const mbSrc = readFileSync(new URL("../MacShell/MenuBar.js", import.meta.url), "utf8").replace(/^\s*\.pragma\s+library\s*/m, "");
 const MB = new Function(`${mbSrc}\nreturn { normalizeAddr, isFocusReturn, shouldDismissOnHyprEvent, spotHomeQuery, monitorRuleLua,
     luaString, lruGet, lruPut, deviceSinks, POINTER_REFOCUS_DISPATCH };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => qmlSource(f)).join("\n");
 const waitUntil = async (cond, timeout = timingBudget(1000), step = 5) => {
     const end = Date.now() + timeout;
     while (!cond()) {
@@ -149,7 +149,7 @@ assert.ok(MB.lruGet(cache, "k36"), "a recently used entry survives the next evic
 assert.equal(MB.lruGet(cache, "k37"), null, "the least recently used one goes");
 cache = MB.lruPut(cache, { key: "new", v: 7 }, 64);
 assert.equal(cache.filter((e) => e.key === "new").length, 1, "a key is stored once");
-has(bar, /MenuBar\.lruPut\(root\.toneCache, [^\n]*, 64\)/);
+has(bar, /MenuBar\.lruPut\(toneCache, [^\n]*, 64\)/);
 has(bar, /function onFocusedWsIdChanged\(\) \{ root\.toneCache = \[\]; \}/, "another Space in front clears the cache");
 
 // ── BUG-023/024: LocalSend / KDE Connect match their exact process names ──

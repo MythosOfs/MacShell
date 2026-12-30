@@ -257,7 +257,7 @@ check("recorder abort", () => {
         let now = 100000;
         const saved = [], timers = {};
         const timer = (id) => timers[id] = { due: 0, restart() { this.due = now + this.interval; }, stop() { this.due = 0; } };
-        const procObj = objectOf(bar, "recordProc"), killObj = objectOf(hub, "recKill"), startObj = objectOf(hub, "recStartDelay");
+        const procObj = objectOf(hub, "recordProc"), killObj = objectOf(hub, "recKill"), startObj = objectOf(hub, "recStartDelay");
         timer("recKill").interval = Number(/interval: (\d+)/.exec(killObj)[1]);
         timer("recStartDelay").interval = Number(/interval: (\d+)/.exec(startObj)[1]);
         const root = { recording: false, recRun: false, recGuardUntil: 0, recordFile: "", recSecs: 0, recQueued: false, recordScript: "r.sh" };

@@ -26,6 +26,7 @@ function fn(src, name, scope) {
     assert.ok(at >= 0, `missing function ${name}`);
     const body = block(src.slice(at), "{");
     const text = src.slice(at, src.indexOf(body, at) + body.length);
+    scope.root ??= scope;
     return new Function("scope", `with (scope) { return (${text}); }`)(scope);
 }
 
@@ -83,7 +84,7 @@ function onResult(text, state) {
     const notes = [];
     const root = { hidState: "", hidInfo: {}, hidAnnounce: true, iphoneMirroringName: "", ...state };
     root.hidNeedText = fn(bar, "hidNeedText", { I18n: { tr: (s) => s } });
-    new Function("text", "root", "Quickshell", "I18n", finished)(text, root, { execDetached: (a) => notes.push(a) }, { tr: (s) => s });
+    new Function("text", "root", "Quickshell", "I18n", `with (root) {${finished}}`)(text, root, { execDetached: (a) => notes.push(a) }, { tr: (s) => s });
     return { root, notes };
 }
 {

@@ -88,7 +88,6 @@ import "SearchCore.js" as SearchCore
 import "FocusModes.js" as FocusModes
 import "Spotlight.js" as Spotlight
 import "DesktopWidgets.js" as DesktopWidgets
-import "OsdKinds.js" as OsdKinds
 import "SettingsSig.js" as SettingsSig
 import "TvMode.js" as TvMode
 
@@ -269,7 +268,7 @@ Scope {
     function wsOccupied(id) { var b = root.switcherBackend(); return b ? b.wsOccupied(id) : undefined; }
 
     // Objects the lazy backends drive (ids are not visible across files)
-    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, audioChooseProc: audioChooseProc, recordProc: recordProc, audioOptTimer: audioOptTimer })
+    readonly property var lazyIds: ({ txClientProc: txClientProc, txClientIdleTimer: txClientIdleTimer, fileSearchProc: fileSearchProc, spotSearchIdleTimer: spotSearchIdleTimer, fileSearchFallbackProc: fileSearchFallbackProc, fileDebounce: fileDebounce, fileSearchRetryTimer: fileSearchRetryTimer, spPreviewRetryTimer: spPreviewRetryTimer, wifiOptTimer: wifiOptTimer, wifiToggleProc: wifiToggleProc, airplaneToggleProc: airplaneToggleProc, btOptTimer: btOptTimer, btToggleProc: btToggleProc, connPendingTimer: connPendingTimer, connToggleProc: connToggleProc, spaceWallT: spaceWallT, notifHist: notifHist, notifToasts: notifToasts, swFocusTimer: swFocusTimer, wifiAfter: wifiAfter, audioChooseProc: audioChooseProc, audioOptTimer: audioOptTimer })
     // Lazy URL-loaded cold-path backends, created on first use with barCtx (their MacBar public API) set before they complete
     Loader { id: spotlightBackendL; active: false; Component.onCompleted: spotlightBackendL.setSource(Qt.resolvedUrl("MacBarSpotlightBackend.qml"), { barCtx: root }) }
     readonly property bool appsWanted: !!spotlightBackendL.item
@@ -281,6 +280,8 @@ Scope {
     Loader { id: hubBackendL; active: false; Component.onCompleted: hubBackendL.setSource(Qt.resolvedUrl("MacBarHubBackend.qml"), { barCtx: root }) }
     Loader { id: iphoneBackendL; active: false; Component.onCompleted: iphoneBackendL.setSource(Qt.resolvedUrl("MacBarIPhoneBackend.qml"), { barCtx: root }) }
     Loader { id: switcherBackendL; active: false; Component.onCompleted: switcherBackendL.setSource(Qt.resolvedUrl("MacBarSwitcherBackend.qml"), { barCtx: root }) }
+    Loader { id: toneBackendL; active: false; Component.onCompleted: toneBackendL.setSource(Qt.resolvedUrl("MacBarToneBackend.qml"), { barCtx: root }) }
+    Loader { id: controlsBackendL; active: false; Component.onCompleted: controlsBackendL.setSource(Qt.resolvedUrl("MacBarControlsBackend.qml"), { barCtx: root }) }
     // Bindings ask for backends too (barCustomLogoUrl, audioOutputs, ...). Activating a Loader emits itemChanged at once (even
     // before setSource ran), so a binding that read `item` before activating it would see its own dependency change: a binding
     // loop. The first request is remembered outside any QML property and `item` is read only after activating.
@@ -302,6 +303,8 @@ Scope {
     function screenshotBackend() { return root.lazyBackend(screenshotBackendL); }
     function hubBackend() { return root.lazyBackend(hubBackendL); }
     function iphoneBackend() { return root.lazyBackend(iphoneBackendL); }
+    function toneBackend() { return root.lazyBackend(toneBackendL); }
+    function controlsBackend() { return root.lazyBackend(controlsBackendL); }
     function switcherBackend() { return root.lazyBackend(switcherBackendL); }
 
     // ───────────── CONFIG (all persisted to settings.json) ─────────────
@@ -400,303 +403,27 @@ Scope {
     readonly property string inputSig: [kbRepeatRate, kbRepeatDelay, mouseSens, mouseNatural, tpNatural, tpTap, tpDwt, tpScroll].join("|")
     onInputSigChanged: if (settingsReady) inputApplyT.restart()
     Timer { id: inputApplyT; interval: 150; onTriggered: root.applyInput() }
-    readonly property string updateScript: decodeURIComponent(String(Qt.resolvedUrl("assets/check-update.sh")).replace(/^file:\/\//, ""))
     property string updateUrl: "https://github.com/0-ss/MacShell/releases/latest"     // ← the link the "Update" button opens
     property bool updateChecking: false
     property string updateState: ""            // "" = not checked yet | uptodate | available | error
     property string updateVersion: ""          // the new version, e.g. "1.2.0"
     property bool updateDialogOpen: false      // the "New update x.x.x" window in Settings
-    property bool updateAnnounce: false        // this check may open that window
-    // Automatic checks are cached: opening Settings again within the TTL reuses the last answer instead of
-    // running curl against GitHub every time. The manual button forces a fresh check.
-    property real updateLastCheckMs: 0
-    readonly property int updateCacheTtlMs: 8 * 60 * 60 * 1000
-    function checkForUpdates(announce, force) {
-        updateAnnounce = announce === true;
-        if (updateProc.running) return;
-        if (force !== true && updateLastCheckMs > 0 && (Date.now() - updateLastCheckMs) < updateCacheTtlMs) {
-            if (updateAnnounce && updateState === "available") updateDialogOpen = true;
-            return;
-        }
-        updateChecking = true;
-        updateProc.command = ["sh", updateScript];
-        updateProc.running = true;
-    }
-    Process {
-        id: updateProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                root.updateChecking = false;
-                var o = null;
-                try { o = JSON.parse(text.trim().split("\n").pop()); } catch (e) { o = null; }
-                if (!o) { root.updateState = "error"; return; }     // a transient/parse failure must not suppress checks for the whole TTL
-                root.updateLastCheckMs = Date.now();
-                if (o.url) root.updateUrl = String(o.url);
-                if (o.status === "available") {
-                    root.updateVersion = String(o.latest || "").replace(/^v(?=[0-9])/, "");
-                    root.updateState = "available";
-                    if (root.updateAnnounce) root.updateDialogOpen = true;
-                } else {
-                    root.updateState = o.status === "uptodate" ? "uptodate" : "error";
-                    root.updateDialogOpen = false;
-                }
-            }
-        }
-        onExited: root.updateChecking = false
-    }
+    function checkForUpdates(announce, force) { var b = root.updateBackend(); return b ? b.checkForUpdates(announce, force) : undefined; }
 
     readonly property string recentScript: decodeURIComponent(String(Qt.resolvedUrl("assets/recent-files.sh")).replace(/^file:\/\//, ""))
     readonly property string openPathScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-path.sh")).replace(/^file:\/\//, ""))
     readonly property string brightScript: decodeURIComponent(String(Qt.resolvedUrl("assets/brightness.sh")).replace(/^file:\/\//, ""))
-    readonly property string toneScript: decodeURIComponent(String(Qt.resolvedUrl("assets/tone.sh")).replace(/^file:\/\//, ""))
     readonly property string recordScript: decodeURIComponent(String(Qt.resolvedUrl("assets/record.sh")).replace(/^file:\/\//, ""))
-    // cur: 1 = dark text now (bright backdrop), -1 = white text now, 0 = undecided; v/sd = brightness / spread 0..1
-    function pickTone(cur, v, sd, fresh) {
-        v = Math.max(0, Math.min(1, v)); sd = Math.max(0, Math.min(0.5, sd || 0));
-        var hi = Math.min(1, v + 0.6 * sd), lo = Math.max(0, v - 0.6 * sd);
-        var cw = 1.05 / (Math.pow(hi, 2.2) + 0.05);          // contrast of white text on the brightest part
-        var cd = (Math.pow(lo, 2.2) + 0.05) / 0.0623;         // contrast of dark text on the darkest part
-        if (!fresh && cur === 1) return cw > cd * 1.2 ? -1 : 1;
-        if (!fresh && cur === -1) return cd > cw * 1.2 ? 1 : -1;
-        if (Math.abs(cw - cd) < 0.08 * Math.max(cw, cd)) return darkMode ? -1 : 1;
-        return cd > cw ? 1 : -1;
-    }
-    property var tonePending: null
-    property int toneGen: 0                 // only the newest measurement may overwrite panelTone
     // Measured tone values keyed by wallpaper + region (args). Opening the same popup again reuses the
     // result instead of spawning grim + ImageMagick; cleared whenever the wallpaper or the Space in front changes (other
     // windows behind the panel), and capped at the 64 most recently used areas (BUG-022).
     property var toneCache: []
-    // measure a screen rect (logical coords, in a screen scr); inner (optional) = the panel's own rect, left out of the measurement.
-    function measureArea(scr, rect, inner, fresh) {
-        if (!autoContrast) return;
-        var x = rect.x, y = rect.y, w = rect.width, h = rect.height;
-        if (scr) {                                           // clamp to the screen (grim refuses areas outside the outputs)
-            var x1 = Math.max(scr.x, x), y1 = Math.max(scr.y, y), x2 = Math.min(scr.x + scr.width, x + w), y2 = Math.min(scr.y + scr.height, y + h);
-            x = x1; y = y1; w = x2 - x1; h = y2 - y1;
-        }
-        if (w < 8 || h < 8) return;
-        var args = [Number(0.1), Math.round(x), Math.round(y), Math.round(w), Math.round(h)];
-        if (inner) args.push(Math.round(inner.x), Math.round(inner.y), Math.round(inner.width), Math.round(inner.height));
-        var key = args.join(",");
-        // Only the one-shot measurement when a panel opens is cached; the live poll while it stays open must keep
-        // re-reading (windows moving behind it) and never feed the cache.
-        if (fresh === true) {
-            var hit = MenuBar.lruGet(toneCache, key);
-            if (hit) { panelTone = pickTone(panelTone, hit.v, hit.sd, true); return; }
-        }
-        var req = { args: args, fresh: fresh === true, gen: ++toneGen, key: key };
-        if (measureInProcess(req, inner ? Qt.rect(args[5], args[6], args[7], args[8]) : null)) return;
-        if (panelToneProc.running) { tonePending = req; return; }
-        runPanelTone(req);
-    }
+    function measureArea(scr, rect, inner, fresh) { var b = root.toneBackend(); return b ? b.measureArea(scr, rect, inner, fresh) : undefined; }
     // PERF-001: the glass backdrop already holds what is behind a panel as a texture, so the tone is read from there in-process
-    // (ToneProbe below); grim + ImageMagick (tone.sh) are only the fallback while no probe on that screen has a live texture.
-    property var toneProbes: []             // plain list (no bindings read it): every ToneProbe registers itself here
-    property int toneForks: 0               // tone.sh runs (tests / benchmarks)
+    // (ToneProbe.qml); grim + ImageMagick (tone.sh) are only the fallback while no probe on that screen has a live texture.
+    property var toneProbes: []             // plain list (no bindings read it): every BarToneProbe registers itself here
     function toneProbeAdd(p) { if (toneProbes.indexOf(p) < 0) toneProbes.push(p); }
     function toneProbeDrop(p) { var i = toneProbes.indexOf(p); if (i >= 0) toneProbes.splice(i, 1); }
-    function measureInProcess(req, inner) {
-        var a = req.args, cx = a[1] + a[3] / 2, cy = a[2] + a[4] / 2;
-        for (var i = 0; i < toneProbes.length; i++) {
-            var p = toneProbes[i], s = p ? p.screen : null;
-            if (!p || !p.ready || !s || cx < s.x || cy < s.y || cx >= s.x + s.width || cy >= s.y + s.height) continue;
-            // the probe works in its screen's (= the texture's) coordinates, clamped to the screen like grim would
-            var x1 = Math.max(0, a[1] - s.x), y1 = Math.max(0, a[2] - s.y);
-            var r = Qt.rect(x1, y1, Math.min(s.width, a[1] - s.x + a[3]) - x1, Math.min(s.height, a[2] - s.y + a[4]) - y1);
-            var ir = inner ? Qt.rect(inner.x - s.x, inner.y - s.y, inner.width, inner.height) : null;
-            if (!p.measure(r, ir, function (res) {
-                if (req.gen !== root.toneGen) return;               // a newer area is being measured
-                if (!res) {                                         // the grab failed: measure this area the old way
-                    if (panelToneProc.running) root.tonePending = req; else root.runPanelTone(req);
-                    return;
-                }
-                if (req.fresh) root.toneCache = MenuBar.lruPut(root.toneCache, { key: req.key, v: res.v, sd: res.sd }, 64);
-                root.panelTone = root.pickTone(root.panelTone, res.v, res.sd, req.fresh);
-            })) continue;
-            tonePending = null;                                     // an older queued tone.sh run is superseded
-            return true;
-        }
-        return false;
-    }
-    function runPanelTone(req) {
-        panelToneProc.fresh = req.fresh;
-        panelToneProc.gen = req.gen;
-        panelToneProc.key = req.key;
-        panelToneProc.command = ["sh", toneScript].concat(req.args.map(String));
-        panelToneProc.running = true;
-        toneForks++;
-    }
-    // the area around a panel rect (what its glass shows), for measuring while the panel is open
-    component ToneProbe: Item {
-        id: tp
-        property var tex: null                  // the backdrop's texture (Backdrop.texture: a live ShaderEffectSource)
-        property var screen: null               // the screen the texture shows (x / y / width / height)
-        property bool usable: true              // the owner's condition that the texture shows what is on screen now
-        readonly property bool ready: usable && !!tex && tex.live === true && tex.width > 0 && !!screen
-        property bool diffOnly: false           // the owner only asks whether the area changed: a new result per change, no tone statistics
-        property int runs: 0                    // measurements done in-process (tests / benchmarks)
-        property var job: null
-        property var next: null
-        property string grabUrl: ""             // the running grab's itemgrabber: url (grabImg loads it)
-        property real failUntil: 0              // a grab that failed (window not rendering) benches the probe for 10 s
-        width: 1; height: 1; opacity: 0
-        function measure(rect, inner, cb) {
-            if (!ready || rect.width < 1 || rect.height < 1 || Date.now() < failUntil) return false;
-            var req = { rect: rect, inner: inner, cb: cb };
-            if (job) next = req; else start(req);
-            return true;
-        }
-        function start(req) {
-            var gw = Math.max(1, Math.round(req.rect.width * 0.1)), gh = Math.max(1, Math.round(req.rect.height * 0.1));
-            var k = gw * gh * 16 <= 160000 ? 4 : gw * gh * 4 <= 160000 ? 2 : 1;
-            var j = { rect: req.rect, inner: req.inner, cb: req.cb, gw: gw, gh: gh, img: "", res: null };
-            job = j;
-            grabSrc.sourceRect = req.rect;
-            grabSrc.width = gw; grabSrc.height = gh;           // k x k samples per cell, averaged by the texture's mipmaps
-            grabSrc.textureSize = Qt.size(gw * k, gh * k);
-            readCv.width = gw; readCv.height = gh;
-            grabSrc.scheduleUpdate();
-            watchdog.restart();
-            var gtw = Math.max(1, Math.min(4096, gw)), gth = Math.max(1, Math.min(4096, gh));
-            var ok = grabSrc.grabToImage(function (r) {     // targetSize: the grab is decoded at the canvas size it is drawn into
-                if (tp.job !== j) return;
-                j.res = r;                          // the url is only valid while the grab result is referenced
-                j.img = String(r.url);
-                tp.grabUrl = j.img;
-            }, Qt.size(gtw, gth));
-            if (!ok) finish(null);
-        }
-        function finish(res) {
-            watchdog.stop();
-            stats = null;
-            var j = job, n = next;
-            job = null; next = null;
-            grabUrl = "";
-            if (j && j.img !== "") readCv.unloadImage(j.img);
-            if (res) runs++;
-            else failUntil = Date.now() + 10000;
-            if (n) { if (res && ready) start(n); else n.cb(null); }
-            if (j) j.cb(res);
-        }
-        // the poll of an open panel mostly finds the pixels of the measurement before: that result still holds
-        property var last: null
-        function* toneOnce(d, j) {
-            var area = [j.gw, j.gh, j.rect, j.inner].join(), old = last && last.area === area ? last.d : [], i = 0;
-            while (i < d.length && d[i] === old[i]) i++;
-            if (i === d.length) return last.res;
-            var res = diffOnly ? { v: runs, sd: 0 } : yield* toneStats(d, j.gw, j.gh, j.rect, j.inner);
-            last = { area: area, d: d, res: res };
-            return res;
-        }
-        // tone.sh's numbers from RGBA pixels d (gw x gh): the luma-weighted stddev of the raw grid and the luma mean after a
-        // per-channel 3x3 median (edges clamped); with `inner`, its median-filtered crop is taken out area-weighted unless
-        // less than 8 % of the area would be left. A generator that yields per row: the whole run is 20-250 ms of V4 for Spotlight / a
-        // large menu, so step() spreads it over frames. Reads the pixels in place: copies were most of the garbage while typing there.
-        function* toneStats(d, gw, gh, rect, inner) {
-            var n = gw * gh, cx = 0, cy = 0, cw = 0, ch = 0, kept = 0, raw = 0, squares = 0, all = 0, cut = 0, sd = 0;
-            if (inner && inner.width > 0 && inner.height > 0) {
-                var rx = gw / rect.width, ry = gh / rect.height;
-                cx = ((inner.x - rect.x) * rx) | 0; cy = ((inner.y - rect.y) * ry) | 0;
-                cw = (inner.width * rx) | 0; ch = (inner.height * ry) | 0;     // | 0, not Math.trunc: V4 allocates per array access with a double index
-                if (cx < 0) { cw += cx; cx = 0; } if (cy < 0) { ch += cy; cy = 0; }
-                cw = Math.min(cw, gw - cx); ch = Math.min(ch, gh - cy);
-                if (cw <= 0 || ch <= 0 || n - cw * ch < n * 0.08) cw = ch = 0;
-            }
-            // Sum of the 3x3 medians of channel c, by a 19-exchange sorting network (Paeth) over locals; sort() with a comparator
-            // per cell was 3x slower. The pass over the whole area also sums the raw values and the medians inside the crop (kept):
-            // only the cells on the crop's edge have other neighbours there, so the crop pass computes just them
-            function* median(c, crop, x0, y0, w, h) {
-                var sum = 0, row = gw * 4, xl = cx, xr = cx + cw - 1;
-                for (var py = 0; py < h; py++) {
-                    var r1 = ((y0 + py) * gw + x0) * 4 + c, r0 = py > 0 ? r1 - row : r1, r2 = py < h - 1 ? r1 + row : r1;
-                    var within = crop ? py > 0 && py < h - 1 : py > cy && py < cy + ch - 1;
-                    for (var px = 0; px < w; px++) {
-                        if (crop && within && px > 0 && px < w - 1) continue;
-                        var m = px * 4, a = px > 0 ? m - 4 : 0, z = px < w - 1 ? m + 4 : m;
-                        var p0 = d[r0 + a], p1 = d[r0 + m], p2 = d[r0 + z], p3 = d[r1 + a], p4 = d[r1 + m], p5 = d[r1 + z];
-                        var p6 = d[r2 + a], p7 = d[r2 + m], p8 = d[r2 + z], s;
-                        if (!crop) { raw += p4; squares += p4 * p4; }
-                        if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; } if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p1) { s = p0; p0 = p1; p1 = s; }
-                        if (p3 > p4) { s = p3; p3 = p4; p4 = s; } if (p6 > p7) { s = p6; p6 = p7; p7 = s; } if (p1 > p2) { s = p1; p1 = p2; p2 = s; } if (p4 > p5) { s = p4; p4 = p5; p5 = s; }
-                        if (p7 > p8) { s = p7; p7 = p8; p8 = s; } if (p0 > p3) { s = p0; p0 = p3; p3 = s; } if (p5 > p8) { s = p5; p5 = p8; p8 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
-                        if (p3 > p6) { s = p3; p3 = p6; p6 = s; } if (p1 > p4) { s = p1; p1 = p4; p4 = s; } if (p2 > p5) { s = p2; p2 = p5; p5 = s; } if (p4 > p7) { s = p4; p4 = p7; p7 = s; }
-                        if (p4 > p2) { s = p4; p4 = p2; p2 = s; } if (p6 > p4) { s = p6; p6 = p4; p4 = s; } if (p4 > p2) { s = p4; p4 = p2; p2 = s; }
-                        sum += p4;
-                        if (!crop && within && px > xl && px < xr) kept += p4;
-                    }
-                    yield;
-                }
-                return sum;
-            }
-            for (var c = 0; c < 3; c++) {
-                var weight = c === 0 ? 0.299 : c === 1 ? 0.587 : 0.114;
-                kept = raw = squares = 0;
-                all += weight * (yield* median(c, false, 0, 0, gw, gh));
-                if (cw > 0) cut += weight * ((yield* median(c, true, cx, cy, cw, ch)) + kept);
-                sd += weight * Math.sqrt(Math.max(0, squares / n - (raw / n) * (raw / n)));
-            }
-            return { v: (all - cut) / (n - cw * ch) / 255, sd: sd / 255 };
-        }
-        ShaderEffectSource {
-            id: grabSrc
-            sourceItem: tp.tex
-            live: false
-            hideSource: false
-            mipmap: true
-            width: 1; height: 1
-        }
-        Canvas {
-            id: readCv
-            width: 1; height: 1
-            renderStrategy: Canvas.Immediate
-            onPaint: {
-                var j = tp.job;
-                if (!j || j.img === "" || grabImg.status !== Image.Ready || String(grabImg.source) !== j.img) return;
-                var c = getContext("2d");
-                c.clearRect(0, 0, width, height);
-                c.drawImage(grabImg, 0, 0, width, height);   // the grab is width x height x dpr: scale it back to the canvas
-                tp.stats = tp.toneOnce(c.getImageData(0, 0, j.gw, j.gh).data, j);
-            }
-        }
-        // the documented ItemGrabResult route: an Image shows result.url, the canvas draws that Image
-        Image {
-            id: grabImg
-            visible: false
-            cache: false
-            source: tp.grabUrl
-            onStatusChanged: if (status === Image.Ready) readCv.requestPaint(); else if (status === Image.Error && tp.job) tp.finish(null)
-        }
-        property var stats: null
-        // at most ~4 ms of the computation per tick, so a frame is never held up by more than that
-        function step() {
-            var t0 = Date.now();
-            while (stats) {
-                var r = stats.next();
-                if (r.done) { finish(r.value); return; }
-                if (Date.now() - t0 >= 4) return;
-            }
-        }
-        Timer { interval: 1; repeat: true; running: tp.stats !== null; onTriggered: tp.step() }
-        Timer { id: watchdog; interval: 1500; onTriggered: tp.finish(null) }
-    }
-    Process {
-        id: panelToneProc
-        property bool fresh: false
-        property int gen: 0
-        property string key: ""
-        stdout: StdioCollector {
-            onStreamFinished: {
-                if (panelToneProc.gen !== root.toneGen) return;      // a newer area is being measured
-                var p = text.trim().split(/\s+/);
-                var v = parseFloat(p[0]), sd = parseFloat(p[1]);
-                if (isNaN(v)) return;
-                if (panelToneProc.fresh && panelToneProc.key !== "") root.toneCache = MenuBar.lruPut(root.toneCache, { key: panelToneProc.key, v: v, sd: isNaN(sd) ? 0 : sd }, 64);
-                root.panelTone = root.pickTone(root.panelTone, v, isNaN(sd) ? 0 : sd, panelToneProc.fresh);
-            }
-        }
-        onRunningChanged: if (!running && root.tonePending) { var r = root.tonePending; root.tonePending = null; root.runPanelTone(r); }
-    }
     Connections {
         target: root
         function onDarkModeChanged() { root.panelTone = 0; }
@@ -705,7 +432,6 @@ Scope {
         function onWallpaperVideoChanged() { root.toneCache = []; }
         function onFocusedWsIdChanged() { root.toneCache = []; }
     }
-    readonly property Component toneProbeComp: Component { ToneProbe {} }
     property bool lockArtBackground: true     // lock screen: blurred album art as the background while the cover is enlarged
     // lock screen clock (Settings → Lock Screen → Clock); MacLock reads these when it starts
     property string lockClockStyle: "glass"   // preset last picked: glass | classic | serif | liquid | thin | custom
@@ -1390,25 +1116,7 @@ Scope {
             appMenuBridge.write(JSON.stringify({ cmd: "aboutToShow", service: dbusMenuService, path: dbusMenuPath, id: Number(id) }) + "\n");
         } catch (err) { }
     }
-    // BUG-189: the open submenu chain found again in a refreshed menu. Each level's parent entry is looked up in the old
-    // level, then matched in the new one by its DBusMenu id (by label for menus without ids); a level that is gone cuts the chain.
-    function remapMenuStack(stack, oldModel, newModel) {
-        var out = [], oldItems = oldModel || [], newItems = newModel || [], i, j;
-        for (i = 0; i < stack.length; i++) {
-            var lvl = stack[i], src = null, hit = null;
-            for (j = 0; j < oldItems.length && !src; j++) if (oldItems[j] && oldItems[j].children === lvl.items) src = oldItems[j];
-            for (j = 0; j < newItems.length && !hit; j++) {
-                var it = newItems[j];
-                if (!it || !Array.isArray(it.children) || it.children.length === 0) continue;
-                if (src && src.dbusId !== undefined ? it.dbusId === src.dbusId : it.label === lvl.title) hit = it;
-            }
-            if (!hit) break;
-            out.push({ title: hit.label, items: hit.children });
-            oldItems = lvl.items || [];
-            newItems = hit.children;
-        }
-        return out;
-    }
+    function remapMenuStack(stack, oldModel, newModel) { var b = root.globalMenuBackend(); return b ? b.remapMenuStack(stack, oldModel, newModel) : undefined; }
     readonly property var menuTitles: {
         var out = [
             { id: "apple", label: "" },
@@ -1973,36 +1681,8 @@ Scope {
     property bool wifiScanning: false
     property string wifiBusy: ""               // ssid currently being joined
     property string wifiError: ""
-    function connectWifi(ssid, pw) {
-        if (wifiConnProc.running) return;
-        wifiError = "";
-        wifiBusy = ssid;
-        // The password travels via the environment and nmcli's stdin (--ask), never via argv where `ps` shows it.
-        wifiConnProc.environment = (pw && pw !== "") ? { MACBAR_WIFI_PW: pw } : ({});
-        wifiConnProc.command = ["sh", "-c", wifiConnProc.connScript, "sh", ssid];
-        wifiConnProc.running = true;
-    }
-    Process {
-        id: wifiConnProc
-        readonly property string connScript: 'if [ -n "${MACBAR_WIFI_PW:-}" ]; then\n'
-            + '  pw="$MACBAR_WIFI_PW"; unset MACBAR_WIFI_PW\n'
-            + '  printf \'%s\\n\' "$pw" | nmcli --wait 25 --ask dev wifi connect "$1"\n'
-            + 'else\n'
-            + '  exec nmcli --wait 25 dev wifi connect "$1"\n'
-            + 'fi'
-        stderr: StdioCollector { onStreamFinished: if (text.trim() !== "") root.wifiError = root.nmErr(text) }
-        onExited: (code, status) => {
-            wifiConnProc.environment = ({});
-            root.wifiBusy = "";
-            if (code !== 0 && root.wifiError === "") root.wifiError = I18n.tr("Couldn't join the network.");
-            if (code === 0) root.wifiError = "";
-            wifiAfter.restart();
-        }
-    }
-    function disconnectWifi() {
-        sh("nmcli -t -f DEVICE,TYPE dev | grep ':wifi$' | cut -d: -f1 | head -n1 | xargs -r nmcli dev disconnect");
-        wifiAfter.restart();
-    }
+    function connectWifi(ssid, pw) { var b = root.controlsBackend(); return b ? b.connectWifi(ssid, pw) : undefined; }
+    function disconnectWifi() { var b = root.controlsBackend(); return b ? b.disconnectWifi() : undefined; }
     Timer { id: wifiAfter; interval: 1200; onTriggered: { root.scanWifi(); root.refreshConnections(); } }
     function refreshConnections() { if (!connProc.running) connProc.running = true; }
     Process {
@@ -2076,16 +1756,7 @@ Scope {
     property string btBusy: ""             // mac of device currently connecting/disconnecting
     property string btError: ""
 
-    function scanBt() {
-        if (!root.btOn || btScanProc.running) return;
-        root.btScanning = true;
-        btScanProc.running = true;
-    }
-    Process {
-        id: btScanProc
-        command: ["sh", "-c", "bluetoothctl --timeout 10 scan on >/dev/null 2>&1 </dev/null; exit 0"]
-        onExited: root.btScanning = false
-    }
+    function scanBt() { var b = root.controlsBackend(); return b ? b.scanBt() : undefined; }
 
     function toggleBt() { var b = root.hubBackend(); return b ? b.toggleBt() : undefined; }
     // Airplane Mode is the kernel's rfkill state: on only when at least one radio exists and every radio is soft-blocked.
@@ -2201,106 +1872,27 @@ Scope {
     }
     // only a real sysfs backlight is polled: without one (desktop PCs) the start-up reading is the only brightnessctl run
     Timer { interval: root.popCount > 0 ? 2500 : 8000; repeat: true; running: root.barEnabled && !root.gaming && root.brightMode === "bl" && root.brightDev !== ""; onTriggered: root.refreshBrightness() }
-    // Caps Lock key (IPC hardware capsLock, a non-consuming release bind in macshell.lua): read the new state once, no polling
-    function hwCapsLock() { if (!capsProc.running) capsProc.running = true; }
-    Process {
-        id: capsProc
-        command: ["hyprctl", "-j", "devices"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var on = OsdKinds.capsFromDevices(text);
-                if (on !== null) root.showOsd("caps", on ? 1 : 0);
-            }
-        }
-    }
+    function hwCapsLock() { var b = root.controlsBackend(); return b ? b.hwCapsLock() : undefined; }
 
     // ═════════════ KEYBOARD BRIGHTNESS (Control Center module) ═════════════
     property real kbBrightness: 0.0
     property bool kbBrightAvailable: false
     property string kbBrightDevice: ""
-    function refreshKbBrightness() { if (!kbBrightProc.running) kbBrightProc.running = true; }
-    // keyboard-backlight keys (IPC hardware kbdBrightnessUp/Down): the first press finds the LED device, then steps it
-    property real kbPendingStep: 0
-    function hwKbdBrightness(d) {
-        if (!kbBrightAvailable || kbBrightDevice === "") { kbPendingStep += d; refreshKbBrightness(); return; }
-        setKbBrightness(Math.round((kbBrightness + d) * 100) / 100);
-        showOsd("kbd", kbBrightness);
-    }
-    Process {
-        id: kbBrightProc
-        command: ["sh", "-c",
-            "dev=$(brightnessctl -l -c leds 2>/dev/null | sed -n \"s/^Device '\\([^']*kbd[^']*\\)'.*/\\1/ip\" | head -n1); " +
-            "[ -z \"$dev\" ] && dev=$(brightnessctl -l -c leds 2>/dev/null | sed -n \"s/^Device '\\([^']*keyboard[^']*\\)'.*/\\1/ip\" | head -n1); " +
-            "if [ -n \"$dev\" ]; then cur=$(brightnessctl -d \"$dev\" g 2>/dev/null || echo 0); max=$(brightnessctl -d \"$dev\" m 2>/dev/null || echo 1); printf '%s\\t%s\\t%s\\n' \"$dev\" \"$cur\" \"$max\"; fi"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var p = text.trim().split("\t");
-                if (p.length >= 3 && p[0] !== "") {
-                    root.kbBrightDevice = p[0];
-                    root.kbBrightAvailable = true;
-                    var cur = Number(p[1]) || 0, max = Math.max(1, Number(p[2]) || 1);
-                    root.kbBrightness = Math.max(0, Math.min(1, cur / max));
-                    var step = root.kbPendingStep;
-                    root.kbPendingStep = 0;
-                    if (step !== 0) root.hwKbdBrightness(step);
-                } else {
-                    root.kbBrightAvailable = false;
-                    root.kbBrightDevice = "";
-                    root.kbPendingStep = 0;     // no backlight LED: the key does nothing, no OSD
-                }
-            }
-        }
-    }
+    function refreshKbBrightness() { var b = root.controlsBackend(); return b ? b.refreshKbBrightness() : undefined; }
+    function hwKbdBrightness(d) { var b = root.controlsBackend(); return b ? b.hwKbdBrightness(d) : undefined; }
     // No start-up probe: Control Center and the Hub refresh this the first time they become visible (see `cc` / `hubPop`).
 
     // ═════════════ SCREEN MIRRORING / DISPLAY CASTING (Control Center module) ═════════════
     property string mirrorSource: ""
     property string mirrorDest: ""
     readonly property bool mirroringActive: mirrorSource !== "" && mirrorDest !== ""
-    // the mirrored output's mode/position/scale before mirroring, restored by stopMirroring (BUG-013; Hyprland 0.55+ Lua rules)
-    property var mirrorPrevMon: null
-    function mirrorMonitors(srcName, dstName) {
-        if (!srcName || !dstName || srcName === dstName) return;
-        if (mirrorDest !== "" && mirrorDest !== dstName) stopMirroring();
-        if (mirrorDest !== dstName) {
-            var ms = Hyprland.monitors.values, prev = null;
-            for (var i = 0; i < ms.length; i++) if (ms[i].name === dstName) prev = ms[i].lastIpcObject || null;
-            mirrorPrevMon = prev ? { width: prev.width, height: prev.height, refreshRate: prev.refreshRate, x: prev.x, y: prev.y,
-                                     scale: prev.scale, transform: prev.transform } : null;
-        }
-        mirrorSource = srcName;
-        mirrorDest = dstName;
-        Quickshell.execDetached(["hyprctl", "eval", MenuBar.monitorRuleLua(dstName, null, srcName)]);
-    }
-    function stopMirroring() {
-        if (mirrorDest !== "") {
-            Quickshell.execDetached(["hyprctl", "eval", MenuBar.monitorRuleLua(mirrorDest, mirrorPrevMon, "")]);
-        }
-        mirrorSource = "";
-        mirrorDest = "";
-        mirrorPrevMon = null;
-    }
+    function mirrorMonitors(srcName, dstName) { var b = root.controlsBackend(); return b ? b.mirrorMonitors(srcName, dstName) : undefined; }
+    function stopMirroring() { var b = root.controlsBackend(); return b ? b.stopMirroring() : undefined; }
     property string airdropTool: ""
     property bool airdropActive: false
     // the app itself, started directly or through its interpreter, not every command line with the word in it (R13d-12)
     readonly property string warpinatorRe: "^([^ ]*/)?((python[0-9.]*|sh|bash) (-[^ ]+ )*([^ ]*/)?)?warpinator(-launch)?(\\.py)?( |$)"
-    function refreshAirDrop() { if (!airdropProbe.running) airdropProbe.running = true; }
-    Process {
-        id: airdropProbe
-        command: ["sh", "-c",
-            "t=''; for c in localsend localsend_app kdeconnect-cli warpinator; do command -v \"$c\" >/dev/null 2>&1 && { t=\"$c\"; break; }; done; " +
-            "on=0; if [ \"$t\" = localsend ] || [ \"$t\" = localsend_app ]; then { pgrep -x localsend || pgrep -x localsend_app; } >/dev/null 2>&1 && on=1; " +
-            "elif [ \"$t\" = kdeconnect-cli ]; then pgrep -x kdeconnectd >/dev/null 2>&1 && on=1; " +
-            "elif [ \"$t\" = warpinator ]; then pgrep -f \"$1\" >/dev/null 2>&1 && on=1; fi; " +
-            "printf '%s\\t%s\\n' \"$t\" \"$on\"", "sh", root.warpinatorRe]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var p = text.trim().split("\t");
-                root.airdropTool = p[0] || "";
-                root.airdropActive = p.length >= 2 && p[1] === "1";
-            }
-        }
-    }
+    function refreshAirDrop() { var b = root.controlsBackend(); return b ? b.refreshAirDrop() : undefined; }
     // No start-up probe: Control Center and the Hub refresh this the first time they become visible (see `cc` / `hubPop`).
     readonly property var kbNames: ({
         us: "English (US)", gb: "English (UK)", ca: "Canadian", au: "English (Australian)", ie: "Irish", in: "Indian",
@@ -3298,131 +2890,22 @@ Scope {
     onGamingAutoChanged: { gamingAutoSuppressed = false; if (!gamingAuto) gamingAutoActive = false; else gameProbeDelay.restart(); }
 
     // ═════════════ IPHONE MIRRORING (AirPlay receiver, opt-in) ═════════════
-    // assets/uxplay-ctl.sh owns the uxplay process (own session, pid file, lock), so it outlives a shell restart without a
-    // zombie and a second start is a no-op. Nothing runs while the switch is off; the state is read once per action.
-    readonly property string mirrorScript: decodeURIComponent(String(Qt.resolvedUrl("assets/uxplay-ctl.sh")).replace(/^file:\/\//, ""))
     property string mirrorState: ""           // "" not checked yet | missing (no uxplay) | stopped | running
-    property bool mirrorAnnounce: false       // say how to connect once a user-started receiver is up
-    property var mirrorNext: null             // the latest request made while the helper was busy
-    property string mirrorOp: ""
-    function mirrorRun(args) {
-        if (mirrorProc.running) { mirrorNext = args; return; }
-        mirrorOp = args[0];
-        mirrorProc.command = ["sh", "-c", "\"$0\" \"$@\" 2>&1", mirrorScript].concat(args);
-        mirrorProc.running = true;
-    }
-    function mirrorApply(restart, announce) {
-        mirrorAnnounce = announce;
-        mirrorRun(iphoneMirroring ? [restart ? "restart" : "start", iphoneMirroringName] : ["stop"]);
-    }
-    function mirrorRefresh() { if (!mirrorProc.running && !mirrorNext) mirrorRun(["status"]); }     // a busy helper reports the state anyway
+    function mirrorApply(restart, announce) { var b = root.iphoneBackend(); return b ? b.mirrorApply(restart, announce) : undefined; }
+    function mirrorRefresh() { var b = root.iphoneBackend(); return b ? b.mirrorRefresh() : undefined; }
     function toggleIphoneMirroring() { iphoneMirroring = !iphoneMirroring; }
     onIphoneMirroringChanged: if (settingsReady) mirrorApply(false, true)
     onIphoneMirroringNameChanged: if (settingsReady && iphoneMirroring) mirrorApply(true, true)
-    Process {
-        id: mirrorProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var lines = text.trim().split("\n");
-                var st = lines.pop();
-                var op = root.mirrorOp;
-                root.mirrorState = st;
-                if (op !== "start" && op !== "restart") return;
-                if (st === "running") {
-                    if (root.mirrorAnnounce)
-                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Mirroring"),
-                            I18n.tr("On your iPhone or iPad: Control Center › Screen Mirroring › ") + (root.iphoneMirroringName || I18n.tr("this computer"))]);
-                } else if (root.iphoneMirroring) {
-                    root.iphoneMirroring = false;     // the switch shows what really runs
-                    Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Mirroring"), st === "missing"
-                        ? I18n.tr("uxplay is not installed. Install it with: sudo pacman -S uxplay (avahi-daemon must be running)")
-                        : I18n.tr("Couldn't start the AirPlay receiver. ") + lines.join(" ")]);
-                }
-            }
-        }
-        // later: the output of this run is read first
-        onExited: Qt.callLater(function () { if (root.mirrorNext) { var a = root.mirrorNext; root.mirrorNext = null; root.mirrorRun(a); } })
-    }
 
     // ═════════════ PC -> IPHONE CONTROL (Bluetooth LE HID, opt-in) ═════════════
-    // assets/iphone-hid-ctl.sh owns the bridge process (own session, pid file, lock), like uxplay-ctl.sh. The bridge only
-    // advertises while the switch is on; mouse and keyboard go to the iPhone only after "capture" (Settings button,
-    // Super+Ctrl+I) and come back with Ctrl+Alt+Esc. hidInfo: need (first missing requirement), link, capture, pairing, passkey.
-    readonly property string hidScript: decodeURIComponent(String(Qt.resolvedUrl("assets/iphone-hid-ctl.sh")).replace(/^file:\/\//, ""))
     property string hidState: ""              // "" not checked yet | unavailable | stopped | running
     property var hidInfo: ({})
-    property bool hidAnnounce: false
-    property var hidNext: null
-    property string hidOp: ""
-    function hidRun(args) {
-        if (hidProc.running) { hidNext = args; return; }
-        hidOp = args[0];
-        hidProc.command = ["sh", "-c", "\"$0\" \"$@\" 2>&1", hidScript].concat(args);
-        hidProc.running = true;
-    }
-    function hidApply(announce) {
-        hidAnnounce = announce;
-        hidRun(iphoneControl ? ["start", iphoneMirroringName] : ["stop"]);
-    }
-    function hidRefresh() { if (!hidProc.running && !hidNext) hidRun(["status"]); }
+    function hidApply(announce) { var b = root.iphoneBackend(); return b ? b.hidApply(announce) : undefined; }
+    function hidRefresh() { var b = root.iphoneBackend(); return b ? b.hidRefresh() : undefined; }
     function toggleIphoneControl() { iphoneControl = !iphoneControl; }
-    // capture / release / pair: a signal to the running bridge (it tells the user what happened); the status follows
-    function hidSignal(cmd) {
-        if (iphoneControl) hidRun([cmd]);
-        else Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
-                I18n.tr("Turn on iPhone Control in System Settings › Sharing first.")]);
-    }
-    // the first missing requirement, as a hint for the user
-    function hidNeedText(code) {
-        return ({
-            "python": I18n.tr("python3 is missing \u2013 install it with: sudo pacman -S python"),
-            "python-dbus": I18n.tr("python-dbus is missing \u2013 install it with: sudo pacman -S python-dbus"),
-            "python-gobject": I18n.tr("python-gobject is missing \u2013 install it with: sudo pacman -S python-gobject"),
-            "python-evdev": I18n.tr("python-evdev is missing \u2013 install it with: sudo pacman -S python-evdev"),
-            "input": I18n.tr("No access to keyboard and mouse \u2013 run once: sudo usermod -aG input $USER, then log in again"),
-            "bluez-old": I18n.tr("BlueZ is too old \u2013 version 5.56 or newer is needed"),
-            "bluetoothd": I18n.tr("The Bluetooth service is not running \u2013 run: sudo systemctl enable --now bluetooth"),
-            "adapter": I18n.tr("No Bluetooth adapter found"),
-            "le": I18n.tr("This Bluetooth adapter has no Bluetooth LE (needed for the iPhone)"),
-            "peripheral": I18n.tr("This Bluetooth adapter can't act as a mouse or keyboard (no peripheral role)"),
-            "powered": I18n.tr("Bluetooth is off \u2013 turn it on first")
-        })[code] || I18n.tr("Not available on this computer");
-    }
+    function hidSignal(cmd) { var b = root.iphoneBackend(); return b ? b.hidSignal(cmd) : undefined; }
+    function hidNeedText(code) { var b = root.iphoneBackend(); return b ? b.hidNeedText(code) : undefined; }
     onIphoneControlChanged: if (settingsReady) hidApply(true)
-    Process {
-        id: hidProc
-        stdout: StdioCollector {
-            onStreamFinished: {
-                var lines = text.trim().split("\n");
-                var st = lines.pop();
-                var info = {}, rest = [];
-                for (var i = 0; i < lines.length; i++) {
-                    var m = /^(need|link|capture|pairing|passkey)=(.*)$/.exec(lines[i]);
-                    if (!m) rest.push(lines[i]);
-                    else if (!(m[1] in info)) info[m[1]] = m[2];
-                }
-                root.hidInfo = info;
-                root.hidState = st;
-                if (root.hidOp !== "start") {
-                    if (st !== "running" && ["capture", "release", "pair"].indexOf(root.hidOp) >= 0)
-                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
-                            I18n.tr("The Bluetooth bridge is not running \u2013 turn iPhone Control off and on in System Settings › Sharing.")]);
-                    return;
-                }
-                if (st === "running") {
-                    if (root.hidAnnounce)
-                        Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"),
-                            I18n.tr("On your iPhone: Settings › Bluetooth › ") + (root.iphoneMirroringName || I18n.tr("this computer"))
-                            + I18n.tr(", then type the code shown here. Super+Ctrl+I takes control, Ctrl+Alt+Esc gives it back.")]);
-                } else if (root.iphoneControl) {
-                    root.iphoneControl = false;       // the switch shows what really runs
-                    Quickshell.execDetached(["notify-send", "-a", "macbar", I18n.tr("iPhone Control"), info.need
-                        ? root.hidNeedText(info.need) : I18n.tr("Couldn't start the Bluetooth bridge. ") + rest.join(" ")]);
-                }
-            }
-        }
-        onExited: Qt.callLater(function () { if (root.hidNext) { var a = root.hidNext; root.hidNext = null; root.hidRun(a); } })
-    }
     // qs -c MacShell ipc call iphone control | release   (macshell.lua: Super+Ctrl+I)
     IpcHandler {
         target: "iphone"
@@ -4230,22 +3713,7 @@ Scope {
     property var swMru: []                   // recently focused toplevels, newest first
     function swBuild() { var b = root.switcherBackend(); return b ? b.swBuild() : []; }
     property var swPending: null
-    // Pure: builds the Hyprland Lua focus expression from untrusted window data, "" when nothing safe to focus.
-    function buildFocusLua(t) {
-        var ws = Math.floor(Number(t.ws));
-        var addr = String(t.addr || "");
-        if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
-        if (!/^0x[0-9a-fA-F]+$/.test(addr)) addr = "";
-        // class is matched as an exact regex literal: escape RE2 metacharacters, then escape for a Lua "..." string
-        var cls = String(t.cls || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
-            .replace(/[\\"\x00-\x1f\x7f]/g, function (c) { return c === "\\" || c === "\"" ? "\\" + c : "\\" + ("00" + c.charCodeAt(0)).slice(-3); });
-        if (addr === "" && cls === "") return "";
-        var lua = "";
-        if (ws > 0) lua += "hl.dispatch(hl.dsp.focus({ workspace = \"" + ws + "\" })); ";
-        lua += "hl.dispatch(hl.dsp.focus({ window = \"" + (addr !== "" ? "address:" + addr : "class:^(" + cls + ")$") + "\" })); ";
-        lua += "hl.dispatch(hl.dsp.window.bring_to_top())";
-        return lua;
-    }
+    function buildFocusLua(t) { var b = root.switcherBackend(); return b ? b.buildFocusLua(t) : undefined; }
     Timer {
         id: swFocusTimer
         interval: 60
@@ -4310,27 +3778,6 @@ Scope {
         printErrors: false
         onLoaded: { root.dockLookText = text(); root.dockLookDone = true; root.mergeSettings(); }
         onLoadFailed: { root.dockLookDone = true; root.mergeSettings(); }
-    }
-    Process {
-        id: recordProc
-        // assets/record.sh: wf-recorder on the focused monitor, with the microphone / system audio picked in Capture › Options
-        command: ["sh", root.recordScript, root.recordFile, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "",
-            root.recordMicSource, root.recordSystemAudio ? "1" : "0"]
-        running: root.recRun
-        onExited: (code, status) => {
-            var finishedFile = root.recordFile;
-            var queued = root.recQueued;
-            root.recRun = false;
-            if (root.recording) root.recording = false;
-            root.recSecs = 0;
-            root.recordFile = "";
-            root.recQueued = false;
-            Quickshell.execDetached(["sh", root.recordScript, "--cleanup"]);      // the temporary microphone + system audio mix
-            Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; rm -f \"$run/macbar-recorder.pid\"; if [ -s \"$1\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \"$run/macbar-recorder.log\" 2>/dev/null); notify-send -a macbar \"$2\" \"$1${w:+ ($w)}\"; "
-                + "elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar \"$4\" \"$3\"; "
-                + "else notify-send -a macbar \"$4\" \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", finishedFile, I18n.tr("Screen Recording Saved"), I18n.tr("wf-recorder is not installed"), I18n.tr("Screen Recording Failed")]);
-            if (queued) { root.recGuardUntil = 0; root.toggleRecording(); }
-        }
     }
     function toggleAirDrop() { var b = root.hubBackend(); return b ? b.toggleAirDrop() : undefined; }
 

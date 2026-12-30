@@ -2,6 +2,7 @@
 // and hierarchical Escape navigation (Control Center popKey / ccQueryIn, SettingsWindow context-sensitive Escape).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = p => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const loadLib = (p, names) => new Function(
@@ -122,11 +123,11 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
     assert.match(wmQml, /property string revealedScreen:\s*""/, "WindowMgmt tracks revealedScreen");
     assert.match(wmQml, /WM\.filterScreensByName\(Quickshell\.screens,\s*root\.revealedScreen\)/, "Desktop-reveal Variants filters to revealedScreen");
 
-    const shellQml = read("MacShell/ShellMain.qml");
+    const shellQml = qmlSource("ShellMain.qml");
     assert.match(shellQml, /en === "monitoradded"\s*\|\|\s*en === "monitoraddedv2"\s*\|\|\s*en === "monitorremoved"\s*\|\|\s*en === "monitorremovedv2"/, "shell.qml handles monitoradded/removed events");
     assert.match(shellQml, /sharedHub\.kickGeo\(\)/, "shell.qml triggers kickGeo on monitor hotplug");
 
-    const barQml = ["MacBar.qml", "MacBarScreen.qml"].map((f) => read(`MacShell/${f}`)).join("\n");
+    const barQml = ["MacBar.qml", "MacBarScreen.qml"].map((f) => qmlSource(f)).join("\n");
     const ccPanelQml = read("MacShell/ControlCenterPanel.qml");
     assert.match(barQml, /MenuBar\.popEscapeAction\(/, "MacBar.popKey delegates Escape to MenuBar.popEscapeAction");
     assert.match(ccPanelQml, /id:\s*ccQueryIn[\s\S]{0,1200}uiCtx\.ccEdit = false;\s*uiCtx\.forceActiveFocus\(\)/, "ccQueryIn Escape exits ccEdit instead of closing whole CC");
@@ -139,8 +140,8 @@ const SettingsNav = loadLib("MacShell/SettingsNav.js", ["escapeAction"]);
 
 // ── Minimize target without a Dock icon on that monitor (Dock pinned elsewhere): bottom centre in logical pixels ──
 {
-    const shell = read("MacShell/ShellMain.qml");
-    const body = shell.slice(shell.indexOf("function dockTargetRect("), shell.indexOf("// the focused window's address"));
+    const shell = read("MacShell/ShellMinimizeBackend.qml").replaceAll("hubCtx.", "");
+    const body = shell.slice(shell.indexOf("function dockTargetRect("), shell.indexOf("function minimizeWindow("));
     const target = new Function("dock", `${body}\nreturn dockTargetRect;`)({ iconRectFor: () => null });
     const mon = { name: "DP-2", x: 2560, y: 200, width: 1920, height: 1200, scale: 1, transform: 0 };
     assert.deepEqual(target(mon, "a", ""), { x: 3494, y: 1336, width: 52, height: 52 });

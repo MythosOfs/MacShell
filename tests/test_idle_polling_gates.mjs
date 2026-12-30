@@ -2,8 +2,9 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
-const readBar = () => ["MacBar.qml", "MacBarScreen.qml", "WindowSwitcherWindow.qml", "WallpaperPickerWindow.qml", "OsdWindow.qml"].map((f) => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const readBar = () => ["MacBar.qml", "MacBarScreen.qml", "WindowSwitcherWindow.qml", "WallpaperPickerWindow.qml", "OsdWindow.qml"].map((f) => qmlSource(f)).join("\n");
 
 function fn(file, name) {
     const qml = file === "MacBar.qml" ? readBar() : readFileSync(new URL(`../MacShell/${file}`, import.meta.url), "utf8");
@@ -67,7 +68,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
 {
     const { readFileSync: rf } = await import("node:fs");
     const barSrc = readBar();
-    const shellSrc = rf(new URL("../MacShell/ShellMain.qml", import.meta.url), "utf8");
+    const shellSrc = qmlSource("ShellMain.qml");
     const tickAt = barSrc.indexOf("interval: 30000");
     assert.notEqual(tickAt, -1, "30 s accent timer missing");
     const tick = barSrc.slice(tickAt, barSrc.indexOf("\n", tickAt));

@@ -140,7 +140,7 @@
     "reason": "live-transcribe daemon status socket, $MACSHELL_TRANSCRIBE_SOCKET or fixed $XDG_RUNTIME_DIR/macshell/live-transcribe.sock (BUG-124/PERF-103 status poll without a fork)"
   },
   {
-    "file": "MacShell/MacBar.qml",
+    "file": "MacShell/ToneProbe.qml",
     "object_type": "Image",
     "enclosing_scope": "bind:source",
     "scope_sha256": "33b659dbfedcdcb461c9058a022d7e4e6d003d8c6da3b08fc7123659b2515cea",

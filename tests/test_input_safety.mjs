@@ -4,9 +4,10 @@ import { readFileSync, mkdtempSync, writeFileSync, chmodSync } from "node:fs";
 import { spawnSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = f => readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8");
-const [bar, dock, desktop, settings] = ["MacBar.qml", "MacDock.qml", "DesktopContextOverlay.qml", "SettingsWindow.qml"].map(read);
+const [bar, dock, desktop, settings] = ["MacBar.qml", "MacDock.qml", "DesktopContextOverlay.qml", "SettingsWindow.qml"].map(f => f === "MacBar.qml" ? qmlSource(f) : read(f));
 
 // Pulls `function name(args) { ... }` out of QML by brace depth and returns it as a callable.
 function extract(qml, name) {

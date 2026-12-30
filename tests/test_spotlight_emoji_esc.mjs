@@ -1,8 +1,9 @@
 // Super+. opens the emoji panel directly: Esc closes the overlay instead of dropping into the plain Spotlight.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
-const src = readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8");
+const src = qmlSource("MacBarScreen.qml");
 function block(head) {
     const start = src.indexOf(head);
     assert.ok(start >= 0, `${head} missing`);

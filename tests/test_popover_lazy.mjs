@@ -6,7 +6,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
 const read = (f) => readFileSync(new URL(`../MacShell/${f}.qml`, import.meta.url), "utf8");
-const bar = read("MacBar") + "\n" + read("MacBarScreen") + "\n" + read("SpotlightWindow");
+const bar = read("MacBar") + "\n" + read("MacBarScreen") + "\n" + read("SpotlightWindow") + "\n" + read("MacBarSpotlightKeys");
 
 // the complete `Loader { ... }` that declares `id: <id>`
 function loaderBlock(id) {
@@ -48,7 +48,7 @@ assert.match(spotPanel, /Window\.onWindowChanged: if \(Window\.window && uiCtx\.
 assertSealed(spot, ["spotRoot", "spot", "spInput", "appsInput", "clipInput", "emojiInput", "clipGhost"]);
 for (const fn of ["clearSearchInputs", "focusSearch", "searchTextEmpty"]) {
     assert.match(spotPanel, new RegExp(`function ${fn}\\(`), `spotRoot.${fn} missing`);
-    assert.match(bar.slice(0, spot.open), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
+    assert.match(bar.slice(0, spot.open) + read("MacBarSpotlightKeys"), new RegExp(`(?:spotUi\\.item|su)\\.${fn}\\(`), `${fn} is not called through spotUi.item`);
 }
 
 // ── R3-K1: the popovers are external files loaded by URL on their first open (PopLoader); Wi-Fi and Bluetooth included ──

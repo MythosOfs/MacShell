@@ -170,139 +170,15 @@ ShellRoot {
         function isMinimizedClient(o) {
             return !!(o && o.workspace && String(o.workspace.name || "") === "special:minimized");
         }
-        function findToplevel(addr) {
-            var want = normAddr(addr);
-            if (want === "") return null;
-            var ts = Hyprland.toplevels.values;
-            for (var i = 0; i < ts.length; i++) {
-                var o = ts[i].lastIpcObject || {};
-                var a = normAddr(o.address || ts[i].address);
-                if (a === want) return { tl: ts[i], ipc: o, addr: a };
-            }
-            return null;
-        }
-        function monitorByIdOrName(idOrName) {
-            var ms = monData && monData.length ? monData : [];
-            for (var i = 0; i < ms.length; i++) {
-                if (ms[i].id === idOrName || ms[i].name === idOrName) return ms[i];
-            }
-            var hms = Hyprland.monitors.values;
-            for (var j = 0; j < hms.length; j++) {
-                var m = hms[j].lastIpcObject;
-                if (m && (m.id === idOrName || m.name === idOrName)) return m;
-            }
-            return null;
-        }
-        function dockTargetRect(mon, appId, addr) {
-            var name = mon ? mon.name : "";
-            var r = (dock && dock.iconRectFor && name !== "") ? dock.iconRectFor(name, appId, addr) : null;
-            if (r && r.width > 0 && r.height > 0) return r;
-            var mx = mon ? mon.x : 0, my = mon ? mon.y : 0, mw = mon ? mon.width : 1920, mh = mon ? mon.height : 1080;
-            // width / height are the mode's pixels; x, y and windows are logical: turned with the output and divided by its scale
-            var s = mon && mon.scale > 0 ? mon.scale : 1;
-            if (mon && mon.transform % 2 === 1) { var t = mw; mw = mh; mh = t; }
-            mw /= s; mh /= s;
-            return { x: mx + mw / 2 - 26, y: my + mh - 64, width: 52, height: 52 };
-        }
         // the focused window's address ("" when none): Hyprland's own active toplevel, else the last activewindowv2 event
         function activeWindowAddr() {
             var at = Hyprland.activeToplevel;
             var a = normAddr(at ? at.address : "");
             return a !== "" ? a : normAddr(lastActive);
         }
-        function minimizeWindow(addr) {
-            // "minimize active" (IPC / shortcut) passes no address: resolve the focused window first, so it gets the same
-            // record as a Dock minimize and can be restored from the Dock
-            if (normAddr(addr) === "") addr = activeWindowAddr();
-            var hit = findToplevel(addr);
-            var norm = hit ? hit.addr : normAddr(addr);
-            if (!hit || !hit.ipc || !hit.ipc.at || !hit.ipc.size) {
-                var sel = norm ? (', window = "address:' + norm + '"') : "";
-                Hyprland.dispatch('hl.dsp.window.move({ workspace = "special:minimized", follow = false' + sel + ' })');
-                return;
-            }
-            var o = hit.ipc;
-            if (isMinimizedClient(o) || (pendingMinimize instanceof Map ? pendingMinimize.has(norm) : pendingMinimize[norm])) return;
-            var m = monitorByIdOrName(o.monitor);
-            var monName = m ? m.name : "";
-            var winRect = { x: o.at[0], y: o.at[1], width: o.size[0], height: o.size[1] };
-            var appId = String(o["class"] || (hit.tl.wayland ? hit.tl.wayland.appId : "") || "");
-            var wsId = (o.workspace && o.workspace.id > 0) ? o.workspace.id : (m && m.activeWorkspace ? m.activeWorkspace.id : 1);
-            var info = {};
-            for (var k in minimizedInfo) info[k] = minimizedInfo[k];
-            info[norm] = { ws: wsId, mon: monName, win: winRect, appId: appId };
-            minimizedInfo = info;
-            minimizedOrder = minimizedOrder.filter(function (x) { return x !== norm; }).concat([norm]);
-            var target = dockTargetRect(m, appId, norm);
-            var moveCmd = 'hl.dsp.window.move({ workspace = "special:minimized", follow = false, window = "address:' + norm + '" })';
-            if (minimizeFx && monName !== "" && hit.tl.wayland) {
-                var minJob = {
-                    screen: monName, tl: hit.tl.wayland, win: winRect, target: target, reverse: false,
-                    before: function () {
-                        if (pendingMinimize.get(norm) === minJob) pendingMinimize.delete(norm);
-                        Hyprland.dispatch(moveCmd);
-                    },
-                    after: null
-                };
-                pendingMinimize.set(norm, minJob);
-                minimizeFx.play(minJob);
-            } else {
-                Hyprland.dispatch(moveCmd);
-            }
-        }
-        function restoreWindow(addr) {
-            var norm = normAddr(addr);
-            if (!norm) return false;
-            var pend = pendingMinimize instanceof Map ? pendingMinimize.get(norm) : pendingMinimize[norm];
-            if (pend) {
-                if (pendingMinimize instanceof Map) pendingMinimize.delete(norm);
-                else delete pendingMinimize[norm];
-                if (minimizeFx && minimizeFx.cancel && minimizeFx.cancel(pend)) {
-                    var cinfo = {};
-                    for (var pk in minimizedInfo) if (pk !== norm) cinfo[pk] = minimizedInfo[pk];
-                    minimizedInfo = cinfo;
-                    minimizedOrder = minimizedOrder.filter(function (x) { return x !== norm; });
-                    Hyprland.dispatch('hl.dsp.focus({ window = "address:' + norm + '" })');
-                    return true;
-                }
-            }
-            var hit = findToplevel(norm);
-            var saved = minimizedInfo[norm];
-            if (!hit || !isMinimizedClient(hit.ipc)) {
-                if (saved) {
-                    var clean = {};
-                    for (var ck in minimizedInfo) if (ck !== norm) clean[ck] = minimizedInfo[ck];
-                    minimizedInfo = clean;
-                    minimizedOrder = minimizedOrder.filter(function (x) { return x !== norm; });
-                }
-                return false;
-            }
-            var o = hit.ipc;
-            var m = monitorByIdOrName((saved && saved.mon) ? saved.mon : o.monitor);
-            var monName = m ? m.name : "";
-            var destWs = (saved && saved.ws > 0) ? saved.ws : (m && m.activeWorkspace && m.activeWorkspace.id > 0 ? m.activeWorkspace.id : 1);
-            var winRect = (saved && saved.win) ? saved.win : ((o && o.at && o.size) ? { x: o.at[0], y: o.at[1], width: o.size[0], height: o.size[1] } : null);
-            var appId = (saved && saved.appId) ? saved.appId : String(o["class"] || "");
-            var target = dockTargetRect(m, appId, norm);
-            var info = {};
-            for (var k in minimizedInfo) if (k !== norm) info[k] = minimizedInfo[k];
-            minimizedInfo = info;
-            minimizedOrder = minimizedOrder.filter(function (x) { return x !== norm; });
-            var finishRestore = function () {
-                Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + destWs + '", follow = false, window = "address:' + norm + '" })');
-                Hyprland.dispatch('hl.dsp.focus({ window = "address:' + norm + '" })');
-            };
-            if (minimizeFx && monName !== "" && winRect && hit.tl.wayland) {
-                minimizeFx.play({
-                    screen: monName, tl: hit.tl.wayland, win: winRect, target: target, reverse: true,
-                    before: null,
-                    after: finishRestore
-                });
-            } else {
-                finishRestore();
-            }
-            return true;
-        }
+        function minimizeBackend() { return shellRoot.mod(minimizeBackendL); }
+        function minimizeWindow(addr) { var b = sharedHub.minimizeBackend(); return b ? b.minimizeWindow(addr) : undefined; }
+        function restoreWindow(addr) { var b = sharedHub.minimizeBackend(); return b ? b.restoreWindow(addr) : undefined; }
         // Was notification `id` unread? The unread ones are the newest `unread` entries of the history; rows = macBar.notifSummaryRows()
         // (newest first, capped at 40). An id beyond those 40 rows counts as unread only when the badge itself reaches past them.
         function notifWasUnread(rows, unread, id) {
@@ -313,20 +189,7 @@ ShellRoot {
             var norm = normAddr(addr);
             return norm !== "" && minimizedInfo[norm] !== undefined;
         }
-        function restoreLastMinimized() {
-            while (minimizedOrder.length > 0) {
-                var lenBefore = minimizedOrder.length;
-                var last = minimizedOrder[lenBefore - 1];
-                if (restoreWindow(last)) return true;
-                if (minimizedOrder.length >= lenBefore) minimizedOrder = minimizedOrder.slice(0, lenBefore - 1);
-            }
-            var ts = Hyprland.toplevels.values;
-            for (var i = ts.length - 1; i >= 0; i--) {
-                var o = ts[i].lastIpcObject;
-                if (isMinimizedClient(o)) return restoreWindow(o.address || ts[i].address);
-            }
-            return false;
-        }
+        function restoreLastMinimized() { var b = sharedHub.minimizeBackend(); return b ? b.restoreLastMinimized() : undefined; }
 
         // ── screen recording / screen sharing: the window captures sit out ──
         // A recorder (wf-recorder, a screen share) and the glass's live ScreencopyViews all pull frames from Hyprland at the same
@@ -1068,6 +931,7 @@ ShellRoot {
         Component.onCompleted: minimizeL.setSource(Qt.resolvedUrl("MinimizeFx.qml"), { hub: sharedHub })
         onLoaded: { var m = shellRoot.mod(minimizeL); m.effect = Qt.binding(function () { return macDock.minimizeEffect; }); m.speed = Qt.binding(function () { return macDock.minimizeSpeed; }); }
     }
+    Module { id: minimizeBackendL; Component.onCompleted: minimizeBackendL.setSource(Qt.resolvedUrl("ShellMinimizeBackend.qml"), { hubCtx: sharedHub }) }
     Module { id: aboutL; Component.onCompleted: aboutL.setSource(Qt.resolvedUrl("AboutApp.qml"), { hub: sharedHub }) }
     Module { id: mcL; Component.onCompleted: mcL.setSource(Qt.resolvedUrl("MissionControl.qml"), { hub: sharedHub }) }
     // Mission Control's window captures go a minute after it closes; the hub's stub loads it again on the next call

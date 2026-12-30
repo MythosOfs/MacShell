@@ -1,12 +1,13 @@
 // Item 1171: Shell AI window/workspace/media/radio actions and the push-to-talk flow, run against mocks (no compositor).
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const spot = read("MacShell/SpotlightContent.qml");
-const bar = read("MacShell/MacBar.qml");
-const screen = read("MacShell/MacBarScreen.qml");
-const main = read("MacShell/ShellMain.qml");
+const bar = qmlSource("MacBar.qml");
+const screen = qmlSource("MacBarScreen.qml");
+const main = qmlSource("ShellMain.qml");
 const FastPath = new Function(`${read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { parse };`)();
 const SearchCore = new Function(`${read("MacShell/SearchCore.js").replace(/^\s*\.pragma\s+library\s*/m, "")}\nreturn { roleRequest };`)();
 const listModel = () => ({ rows: [], get count() { return this.rows.length; }, get(i) { return this.rows[i]; }, append(r) { this.rows.push({ ...r }); },
@@ -247,7 +248,7 @@ function voice({ loaded = true, enabled = true } = {}) {
 {
     const log = [];
     const ui = { pop: "spot", spotPanel: () => panel };
-    const u = { ui, spMode: "home", spScope: "all", spQuery: "", spSetMode() {}, barRef: { spotContent: {
+    const u = { ui, get pop() { return ui.pop; }, spotPanel: () => panel, spMode: "home", spScope: "all", spQuery: "", spSetMode() {}, barRef: { spotContent: {
         voiceStart(done) { this.done = done; }, question: q => q.replace(/^\?\s*/, ""), ask: (q, m) => log.push(["ask", q, m]) } } };
     const panel = { setSearch: t => { u.spQuery = t; }, clearSearchInputs: () => { u.spQuery = ""; }, focusSearch() {} };
     bind(u, screen, ["spAsk"]);

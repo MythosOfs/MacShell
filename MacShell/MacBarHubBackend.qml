@@ -49,11 +49,6 @@ Scope {
         var m = 160;
         barCtx.measureArea(scr, Qt.rect(panelRect.x - m, panelRect.y - m, panelRect.width + 2 * m, panelRect.height + 2 * m), panelRect, fresh);
     }
-    // ToneProbe: tone.sh's measurement (brightness after a 3x3 median, spread of the raw pixels, the panel's own rect left
-    // out) on a glass backdrop's flattened texture, in the window that draws it (textures cannot cross windows). It reads the
-    // area at k x the grid tone.sh's grim grab has (0.1 of the logical size), box-averages that down to the grid and runs the
-    // same statistics, so the result matches tone.sh. measure() returns false while the texture is not live; cb gets
-    // { v, sd } or null when the grab failed.
     function applyLockClockPreset(name) {
         var p = barCtx.lockClockPresets[name]; if (!p) return;
         barCtx.lockClockFont = p.f; barCtx.lockClockWeight = p.w; barCtx.lockClockMaterial = p.m; barCtx.lockClockIntensity = p.i; barCtx.lockClockDate = p.d;
@@ -703,7 +698,7 @@ Scope {
     function toggleRecording() {
         if (!barCtx.recording && Date.now() < barCtx.recGuardUntil) return;   // a double click must not start two recorders
         barCtx.recGuardUntil = Date.now() + 1500;
-        if (!barCtx.recording && (barCtx.recRun || barCtx.lazyIds.recordProc.running)) {
+        if (!barCtx.recording && (barCtx.recRun || recordProc.running)) {
             barCtx.recQueued = !barCtx.recQueued;               // the last recording is still being finished: start when it is
         } else if (!barCtx.recording) {
             barCtx.recordFile = Quickshell.env("HOME") + "/Videos/Screen-Recording-" + Qt.formatDateTime(new Date(), "yyyyMMdd-HHmmss") + ".mp4";
@@ -1695,5 +1690,27 @@ Scope {
             ids.push(t.id);
         }
         return { tabs: tabs, ids: JSON.stringify(ids) === JSON.stringify(oldIds) ? oldIds : ids };
+    }
+
+    Process {
+        id: recordProc
+        // assets/record.sh: wf-recorder on the focused monitor, with the microphone / system audio picked in Capture › Options
+        command: ["sh", barCtx.recordScript, barCtx.recordFile, Hyprland.focusedMonitor ? Hyprland.focusedMonitor.name : "",
+            barCtx.recordMicSource, barCtx.recordSystemAudio ? "1" : "0"]
+        running: barCtx.recRun
+        onExited: (code, status) => {
+            var finishedFile = barCtx.recordFile;
+            var queued = barCtx.recQueued;
+            barCtx.recRun = false;
+            if (barCtx.recording) barCtx.recording = false;
+            barCtx.recSecs = 0;
+            barCtx.recordFile = "";
+            barCtx.recQueued = false;
+            Quickshell.execDetached(["sh", barCtx.recordScript, "--cleanup"]);      // the temporary microphone + system audio mix
+            Quickshell.execDetached(["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; rm -f \"$run/macbar-recorder.pid\"; if [ -s \"$1\" ]; then w=$(grep -m1 -e 'recording without' -e 'microphone only' \"$run/macbar-recorder.log\" 2>/dev/null); notify-send -a macbar \"$2\" \"$1${w:+ ($w)}\"; "
+                + "elif ! command -v wf-recorder >/dev/null 2>&1; then notify-send -a macbar \"$4\" \"$3\"; "
+                + "else notify-send -a macbar \"$4\" \"$(grep -v '^\\s*$' \"$run/macbar-recorder.log\" 2>/dev/null | tail -n 2)\"; fi", "sh", finishedFile, I18n.tr("Screen Recording Saved"), I18n.tr("wf-recorder is not installed"), I18n.tr("Screen Recording Failed")]);
+            if (queued) { barCtx.recGuardUntil = 0; barCtx.toggleRecording(); }
+        }
     }
 }

@@ -2,6 +2,7 @@
 // Black-box over OsdKinds.js (what each OSD kind shows), plus the wiring the e2e run (tests/e2e/r2-osds.sh) relies on.
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 const OK = new Function(`${read("MacShell/OsdKinds.js").replace(/^\s*\.pragma\s+library\s*/m, "")}
@@ -36,7 +37,7 @@ assert.equal(OK.capsFromDevices("not json"), null);
 assert.equal(OK.capsFromDevices(""), null);
 
 // wiring: IPC entry points, Lua binds (shipped file and the installer's copy), Stage Manager tile
-const bar = [read("MacShell/MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
+const bar = [qmlSource("MacBar.qml"), read("MacShell/ControlCenterPanel.qml")].join("\n");
 const has = (src, re, msg) => assert.ok(re.test(src), msg || String(re));      // no 1 MB input dump on failure
 for (const fn of ["capsLock(): void { root.hwCapsLock(); }", "kbdBrightnessUp(): void { root.hwKbdBrightness(0.1); }",
     "kbdBrightnessDown(): void { root.hwKbdBrightness(-0.1); }", "micMute(): void { root.hwMicMute(); }"])

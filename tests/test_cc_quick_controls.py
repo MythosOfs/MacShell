@@ -39,6 +39,7 @@ def function(source, name):
 
 def screen():
     src = (ROOT / "MacShell/MacBarScreen.qml").read_text(encoding="utf-8")
+    keys = (ROOT / "MacShell/MacBarPopKeys.qml").read_text(encoding="utf-8").replace("uiCtx.", "ui.")
     # the panel's signals and the state they carry, as declared next to the key handler
     decl = "\n".join(re.findall(r"^\s*(?:property (?:string|int) ccKb\w+: \S+|signal ccKb\w+\(.*?\))", src, re.M))
     params = SCREEN.split("{", 1)[1].rsplit("}", 1)[0]
@@ -90,7 +91,7 @@ Window {
         Loader { id: ccL; anchors.fill: parent }
     }
 }
-""" % (params, decl, function(src, "ccStep"), function(src, "popKey"))
+""" % (params, decl, function(keys, "ccStep"), function(keys, "popKey"))
 
 
 class ControlCenter(unittest.TestCase):

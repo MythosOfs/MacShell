@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 12_200
+STARTUP_LINE_BUDGET = 11_300
 LAZY_FILES = (
     "SettingsBackup", "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",
@@ -26,6 +26,7 @@ LAZY_FILES = (
     "SystemMonitorPopover", "CalendarPopover", "BatteryPopover", "WeatherPopover", "VolumePopover",
     "WifiContent", "BluetoothContent", "WindowSwitcherPanel", "WidgetVisual", "DesktopIcon",
     "SpotlightContent", "ScreenshotSearch", "NotifAi", "ClockApp",
+    "ToneProbe", "MacBarSpotlightKeys", "MacBarPopKeys", "MacBarToneBackend", "MacBarControlsBackend", "ShellMinimizeBackend",
     "BarAim", "BarTray", "BarLiveActivities", "BarFocusPill", "BarPinned", "BarWeather", "BarSystemMonitor", "BarBattery",
     "BarMediaIsland", "MediaIslandBtn", "MediaIslandPopover",
     "DockTip", "DockThumb", "DockBackdrop", "DockGlass", "Backdrop", "BackdropPool", "GlassCapture", "LiveWall",
@@ -759,12 +760,12 @@ class GrabImageSizeTests(unittest.TestCase):
     """Qt ignores sourceSize on an itemgrabber: url and warns on every grab: the size goes to grabToImage as targetSize."""
 
     def test_tone_probe_grab_is_capped_by_target_size_not_source_size(self):
-        bar = read("MacBar")
+        bar = read("ToneProbe")
         grab = re.search(r"var ok = grabSrc\.grabToImage\(function \(r\) \{.*?\}, Qt\.size\(gtw, gth\)\);", bar, re.S)
         self.assertIsNotNone(grab, "grabToImage must get a targetSize")
         for dim, src in (("gtw", "gw"), ("gth", "gh")):
             self.assertRegex(bar, r"%s = Math\.max\(1, Math\.min\(4096, %s\)\)" % (dim, src))
-        img = re.search(r"Image \{\s*id: grabImg\b.*?\n        \}", bar, re.S).group(0)
+        img = re.search(r"Image \{\s*id: grabImg\b.*?\n    \}", bar, re.S).group(0)
         self.assertNotIn("sourceSize", img)
         self.assertIn("tp.grabUrl", img)
 

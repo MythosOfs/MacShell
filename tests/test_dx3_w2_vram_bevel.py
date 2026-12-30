@@ -63,7 +63,7 @@ class LazyWindows(unittest.TestCase):
         win = read("SpotlightWindow.qml")
         self.assertIn('WlrLayershell.namespace: "macspot"', win)
         self.assertIn('WlrKeyboardFocus.Exclusive', win)
-        self.assertIn("Qt.Key_Escape", read("MacBarScreen.qml"))
+        self.assertIn("Qt.Key_Escape", read("MacBarSpotlightKeys.qml"))
 
     def test_spotlight_popcount_balanced_on_destruction(self):
         win = read("SpotlightWindow.qml")

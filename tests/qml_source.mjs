@@ -3,7 +3,8 @@
 // file through qmlSource(), which puts each forwarded function's real body back in place and appends the rest of
 // every used backend, so the tests check the shipped code as if it still lived in the host file. Backend ids
 // (`barCtx.lazyIds.x`) become bare `x`; host members (`barCtx.x` / `dockCtx.x`) become `${prefix}x`, i.e. bare by
-// default or `root.x` for tests that run the code against a root mock.
+// default or `root.x` for tests that run the code against a root mock. MacBarScreen.qml (`uiCtx.x`, its ui item) and
+// ShellMain.qml (`hubCtx.x`, its sharedHub) work the same way, always bare.
 import { readFileSync } from "node:fs";
 
 const DIR = new URL("../MacShell/", import.meta.url);
@@ -18,13 +19,13 @@ function fnEnd(src, decl) {
 export function qmlSource(file, prefix = "") {
     const host = read(file);
     const unprefix = (text, ctx) => text.split(`${ctx}.lazyIds.`).join("")
-        .split(`${ctx}.`).join(prefix);
+        .split(`${ctx}.`).join(ctx === "uiCtx" || ctx === "hubCtx" ? "" : prefix);
     const backends = {};
-    for (const m of host.matchAll(/Loader \{ id: (\w+)L;[^\n]*?setSource\(Qt\.resolvedUrl\("(\w+\.qml)"\), \{ (\w+): root \}\) \}/g))
+    for (const m of host.matchAll(/(?:Loader|Module) \{ id: (\w+)L;[^\n]*?setSource\(Qt\.resolvedUrl\("(\w+\.qml)"\), \{ (\w+Ctx): (?:root|ui|sharedHub)\b[^\n]*\}\) \}/g))
         backends[m[1]] = { file: m[2], ctx: m[3], src: read(m[2]), used: new Set() };
     let out = "";
     let pos = 0;
-    for (const m of host.matchAll(/function (\w+)\([^)]*\) \{ var b = root\.(\w+)\(\); (?:return b \? b\.|if \(b\) (?:return )?b\.)\1\(/g)) {
+    for (const m of host.matchAll(/function (\w+)\([^)]*\) \{ var b = (?:root|ui|sharedHub)\.(\w+)\(\); (?:return b \? b\.|if \(b\) (?:return )?b\.)\1\(/g)) {
         const be = backends[m[2]];
         if (!be) continue;
         const decl = be.src.indexOf(`function ${m[1]}(`);

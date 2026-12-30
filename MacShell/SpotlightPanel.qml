@@ -5,7 +5,6 @@ import "shared/I18n.js" as I18n
 import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
-import "Spotlight.js" as Spotlight
 import "TvMode.js" as TvMode
 import "shared"
 

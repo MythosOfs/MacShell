@@ -5,7 +5,7 @@ import vm from "node:vm";
 import { qmlSource } from "./qml_source.mjs";
 
 const ROOT = path.resolve(path.dirname(new URL(import.meta.url).pathname), "..");
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f, "root.") : fs.readFileSync(path.join(ROOT, "MacShell", f), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => qmlSource(f, "root.")).join("\n");
 const txPop = fs.readFileSync(path.join(ROOT, "MacShell/LiveTranscribePopover.qml"), "utf8");
 
 function extractBlock(src, marker) {

@@ -31,8 +31,19 @@ import QtQuick
 QtObject {
     property var caps: []
     property int snaps: 0
+    // what the panel's glass shows (a new number = a new picture) and the area it was read from
+    property int picture: 1
+    property var measured: null
     function add(c) { caps.push(c); }
     function remove(c) { var i = caps.indexOf(c); if (i >= 0) caps.splice(i, 1); }
+}
+""",
+    "ToneProbe.qml": """import QtQuick
+Item {
+    property var tex: null
+    property var screen: null
+    property bool diffOnly: false
+    function measure(rect, inner, cb) { Probe.measured = rect; cb({ v: Probe.picture, sd: 0 }); }
 }
 """,
     "qmldir": "singleton Probe 1.0 Probe.qml\n",
@@ -105,17 +116,6 @@ Item {
             { name: "HDMI-A-1", id: 1, x: 1920, y: 0, activeWorkspace: { id: 2 }, specialWorkspace: { id: 0 } }
         ]
         property var glassClients: []
-        // what the panel's glass shows (a new number = a new picture) and the area it was read from
-        property int picture: 1
-        property var measured: null
-        property Component toneProbeComp: Component {
-            Item {
-                property var tex: null
-                property var screen: null
-                property bool diffOnly: false
-                function measure(rect, inner, cb) { bar.measured = rect; cb({ v: bar.picture, sd: 0 }); }
-            }
-        }
         function wallpaperFor(n) { return "@WALLDIR@/wall-" + n + ".png"; }
         function fileUrl(p) { return p ? "file://" + p : ""; }
         function backdropPool(name) {
@@ -171,7 +171,7 @@ Item {
     }
 
     property bool keepChanging: false
-    Timer { interval: 100; repeat: true; running: top.keepChanging; onTriggered: bar.picture++ }
+    Timer { interval: 100; repeat: true; running: top.keepChanging; onTriggered: Probe.picture++ }
     function live(addr) { return capsFor(addr).some(function (c) { return c.wantLive; }); }
     function panelOut(tag) { out(tag, { behind: live("p1"), beside: live("p2") }); }
 
@@ -269,8 +269,8 @@ Item {
                 break;
             case 9:
                 top.panelOut("panelStill");
-                top.out("panelArea", { r: [bar.measured.x, bar.measured.y, bar.measured.width, bar.measured.height] });
-                bar.picture++;
+                top.out("panelArea", { r: [Probe.measured.x, Probe.measured.y, Probe.measured.width, Probe.measured.height] });
+                Probe.picture++;
                 top.waitUntil = Date.now() + 800;
                 break;
             case 10:

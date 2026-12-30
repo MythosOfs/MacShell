@@ -3,6 +3,7 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (p) => readFileSync(new URL(`../${p}`, import.meta.url), "utf8");
 function lift(src, file, name, indent = "    ", env = {}) {
@@ -36,10 +37,10 @@ assert.ok(gone.some((r) => r.a === "mic:alsa_input.gone" && r.c && /not connecte
 assert.ok(!optionRows(0, mics, "", false).some((r) => /not connected/.test(r.l || "")));
 assert.doesNotMatch(cap, /recordMic\b/, "the dead recordMic flag is gone");
 
-const bar = read("MacShell/MacBar.qml");
+const bar = qmlSource("MacBar.qml");
 assert.match(bar, /"recordMicSource", "recordSystemAudio"/, "audio choices persist");
-assert.match(bar, /command: \["sh", root\.recordScript, root\.recordFile, [^\]]*root\.recordMicSource, root\.recordSystemAudio \? "1" : "0"\]/, "the recorder gets microphone + system audio");
-assert.match(bar, /execDetached\(\["sh", root\.recordScript, "--cleanup"\]\)/, "the PipeWire mix is removed after a recording");
+assert.match(bar, /command: \["sh", recordScript, recordFile, [^\]]*recordMicSource, recordSystemAudio \? "1" : "0"\]/, "the recorder gets microphone + system audio");
+assert.match(bar, /execDetached\(\["sh", recordScript, "--cleanup"\]\)/, "the PipeWire mix is removed after a recording");
 
 // ── Wallpaper per Space ──
 const spaceWallpaper = lift(bar, "MacBar", "spaceWallpaper");

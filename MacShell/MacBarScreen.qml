@@ -74,7 +74,6 @@ import "shared/I18n.js" as I18n
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "MenuBar.js" as MenuBar
-import "Spotlight.js" as Spotlight
 
 Scope {
     id: screenRoot
@@ -569,207 +568,31 @@ Scope {
                     onSpModeChanged: { barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope)); if (spMode !== "home") barScreenshotSearch.request = ""; }
                     onSpScopeChanged: barRef.homeQueryEffects(MenuBar.spotHomeQuery(spMode, spQuery, spScope))
 
+                    // Spotlight's keys and actions, and the menu keys: compiled with their first use
+                    Loader { id: spotKeysL; active: false; Component.onCompleted: spotKeysL.setSource(Qt.resolvedUrl("MacBarSpotlightKeys.qml"), { uiCtx: ui, barRef: screenRoot.barRef }) }
+                    Loader { id: popKeysL; active: false; Component.onCompleted: popKeysL.setSource(Qt.resolvedUrl("MacBarPopKeys.qml"), { uiCtx: ui, barRef: screenRoot.barRef, menuPopL: menuPopL, menuTitleRep: menuTitleRep }) }
+                    function spotKeys() { spotKeysL.active = true; return spotKeysL.item; }
+                    function popKeys() { popKeysL.active = true; return popKeysL.item; }
                     function spotPanel() { var w = barRef.loaderItem(spotWinL); return w ? w.panel : null; }
 
-                    function spSetMode(m) {
-                        spMode = m; spQuery = ""; spSel = 0; armed = ""; clipMenu = false; spScope = "all"; spAppCat = ""; spDirect = false;
-                        spCloseActions();
-                        var su = ui.spotPanel();
-                        if (su) su.clearSearchInputs();
-                        if (m === "clip") barRef.clipRefresh();
-                        if (m === "files") barRef.loadRecents();
-                        if (m === "emoji") { barRef.emojiEnsure(); emCat = barRef.emojiRecent.length > 0 ? 0 : 1; }
-                        if (su) su.focusSearch();
-                    }
-                    // Back to the plain search pill with nothing typed, without grabbing focus (used once Spotlight has finished closing,
-                    // so the next open starts from the home layout instead of collapsing the Apps / Clipboard / Emoji panel while it fades in)
-                    function spResetClosed() {
-                        var su = ui.spotPanel();
-                        // the content providers forget the closed session's query too, so reopening shows no stale rows
-                        if (typeof barRef.spotContent !== "undefined" && barRef.spotContent) barRef.spotContent.request("");
-                        barRef.stopSpotlightSearchClients();
-                        if (spMode === "home" && spQuery === "" && (su ? su.searchTextEmpty() : true) && !clipMenu && armed === "" && spScope === "all" && spAppCat === "") return;
-                        spMode = "home"; spQuery = ""; spSel = 0; spExpanded = ({}); armed = ""; clipMenu = false; spScope = "all"; spAppCat = "";
-                        spCloseActions();
-                        if (su) su.clearSearchInputs();
-                    }
-                    function spEscape() {
-                        if (typeof barRef.spotContent !== "undefined" && barRef.spotContent && (barRef.spotContent.asking || barRef.spotContent.confirming)) barRef.spotContent.cancelAsk();
-                        if (spActionOpen) { spCloseActions(); return; }
-                        if (barRef.spotContent && barRef.spotContent.voiceState) { barRef.spotContent.voiceCancel(); return; }
-                        if (spDirect) pop = "";      // keep the mode: the panel fades out as it is (spResetClosed resets it afterwards)
-                        else if (clipMenu) clipMenu = false;
-                        else if (spQuery !== "") { var su = ui.spotPanel(); if (su) su.clearSearchInputs(); spQuery = ""; }
-                        else if (spMode !== "home") spSetMode("home");
-                        else pop = "";
-                    }
-                    function spMove(d) {
-                        var n = spResults.length;
-                        if (n > 0) spSel = (Math.min(spSel, n - 1) + d + n) % n;
-                        if (spActionOpen) { spActionSel = 0; spActionArmed = ""; }
-                    }
-                    function spActivate(i) {
-                        var it = spResults[i];
-                        if (!it || !it.run || it.hint) return;      // placeholder rows ("No Results", "Searching files…") keep Spotlight open
-                        if (it.confirm === true && armed !== it.title) { armed = it.title; return; }
-                        if (it.keepOpen !== true) pop = "";
-                        it.run();
-                    }
+                    function spSetMode(m) { var b = ui.spotKeys(); return b ? b.spSetMode(m) : undefined; }
+                    function spResetClosed() { var b = ui.spotKeys(); return b ? b.spResetClosed() : undefined; }
+                    function spActivate(i) { var b = ui.spotKeys(); return b ? b.spActivate(i) : undefined; }
 
                     // ── action panel ──
-                    // Platform callbacks for Spotlight.js's pure actionsFor(): the panel itself only knows labels and glyphs.
-                    function spotActionsFor(it) {
-                        if (!it) return [];
-                        return Spotlight.actionsFor(it, {
-                            copy: function (t) { barRef.copyWithFeedback(String(t)); },
-                            paste: function (t) { var b = barRef.spotlightBackend(); if (b) b.copyThenPaste(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(t)], true); },
-                            openPath: function (p) { barRef.openPath(p); },
-                            revealPath: function (p) { barRef.revealPath(p); },
-                            openWith: function (p) { barRef.openWithPath(p); },
-                            trash: function (p) { barRef.trashPath(p); },
-                            launch: function (e) { barRef.launchApp(e); },
-                            launchNew: function (e) { barRef.launchAppNew(e); },
-                            copyAppPath: function (e) { barRef.copyWithFeedback(barRef.desktopFileFor(e)); },
-                            insertClip: function (en) { barRef.clipPick(en, undefined); },
-                            copyEmoji: function (ch) { Quickshell.execDetached(["sh", "-c", "printf %s \"$1\" | wl-copy", "sh", String(ch)]); }
-                        });
-                    }
-                    function spOpenActions() {
-                        if (spResults.length === 0) return;
-                        spActionTarget = spResults[Math.min(spSel, spResults.length - 1)];
-                        if (spMode === "emoji") spEmojiForActions = spActionTarget;
-                        spActionSel = 0; spActionArmed = ""; spActionOpen = true;
-                    }
-                    function spCloseActions() { spActionOpen = false; spActionTarget = null; spActionSel = 0; spActionArmed = ""; }
-                    // "ask": the search field with "? " typed; "voice": the microphone, then the spoken question is asked
-                    function spAsk(want) {
-                        if (want === "ask" && barRef.spotContent.chat && barRef.spotContent.chat.count > 0 && spMode !== "ask") spSetMode("ask");      // back to the conversation
-                        if (spMode === "ask" && want === "ask") { var open = ui.spotPanel(); if (open) open.focusSearch(); return; }
-                        if (spMode !== "home") spSetMode("home");
-                        spScope = "all";
-                        var su = ui.spotPanel();
-                        if (su) { if (want === "ask") su.setSearch("? "); else su.clearSearchInputs(); su.focusSearch(); }
-                        if (want === "voice") barRef.spotContent.voiceStart(function (text) {
-                            var panel = ui.spotPanel();
-                            if (ui.pop !== "spot" || !panel) return;
-                            panel.setSearch("? " + text);
-                            barRef.spotContent.ask(barRef.spotContent.question(spQuery), "");
-                        });
-                    }
-                    // the conversation: Return sends (an empty field confirms a pending close), Shift+Return stays a line break
-                    function spAskSend() {
-                        var su = ui.spotPanel(), text = su ? su.takeAgentText() : "", content = barRef.spotContent;
-                        if (text === "") { if (content.confirming) content.confirmClose(); }
-                        else if (content.aiEnabled) content.ask(content.question(text), content.contextMode(text));
-                        else { pop = ""; barRef.openSettings("menubar"); }
-                    }
-                    function spNewChat() { barRef.spotContent.newChat(); spSetMode("home"); }
-                    function spAskKey(ev) {
-                        var k = ev.key, ctrl = ev.modifiers & Qt.ControlModifier, su = ui.spotPanel();
-                        if (k === Qt.Key_Escape) {
-                            if (barRef.spotContent.asking || barRef.spotContent.confirming) barRef.spotContent.cancelAsk();
-                            else pop = "";
-                        }
-                        else if ((k === Qt.Key_Return || k === Qt.Key_Enter) && !(ev.modifiers & Qt.ShiftModifier)) { if (!ev.isAutoRepeat) spAskSend(); }
-                        else if (ctrl && k === Qt.Key_N) spNewChat();
-                        else if (su && (k === Qt.Key_PageUp || k === Qt.Key_PageDown)) su.scrollAgent(k === Qt.Key_PageUp ? -1 : 1);
-                        else return;
-                        ev.accepted = true;
-                    }
+                    function spotActionsFor(it) { var b = ui.spotKeys(); return b ? b.spotActionsFor(it) : []; }
+                    function spOpenActions() { var b = ui.spotKeys(); return b ? b.spOpenActions() : undefined; }
+                    function spCloseActions() { var b = ui.spotKeys(); return b ? b.spCloseActions() : undefined; }
+                    function spAsk(want) { var b = ui.spotKeys(); return b ? b.spAsk(want) : undefined; }
+                    function spAskSend() { var b = ui.spotKeys(); return b ? b.spAskSend() : undefined; }
+                    function spNewChat() { var b = ui.spotKeys(); return b ? b.spNewChat() : undefined; }
                     Connections {
                         target: barRef.spotContent
                         function onAsked() { if (ui.pop === "spot" && ui.spMode !== "ask") ui.spSetMode("ask"); }
                     }
-                    function spToggleActions() { if (spActionOpen) spCloseActions(); else spOpenActions(); }
-                    function spMoveAction(d) {
-                        var n = spActionItems.length;
-                        if (n === 0) return;
-                        spActionSel = (Math.max(0, Math.min(spActionSel, n - 1)) + d + n) % n;
-                        spActionArmed = "";
-                    }
-                    function spRunAction(i) {
-                        var a = spActionItems[i];
-                        if (!a) return;
-                        if (a.destructive === true && spActionArmed !== a.id) { spActionArmed = a.id; return; }   // second Return confirms
-                        spCloseActions();
-                        if (a.id !== "copy-path" && a.id !== "copy" && a.id !== "copy-value" && a.id !== "copy-all" && a.id !== "copy-title" && a.id !== "copy-sub" && a.id !== "copy-app-path") pop = "";
-                        a.run();
-                    }
-                    function spEnter() {
-                        if (spMode === "apps") {
-                            var r = barRef.searchApps(spQuery);
-                            if (r.length > 0) { pop = ""; barRef.launchApp(r[0]); }
-                        } else if (spMode === "emoji") {
-                            var em = spResults[Math.min(spSel, spResults.length - 1)];
-                            if (em) { pop = ""; barRef.emojiPick(em); }
-                        } else spActivate(Math.min(spSel, spResults.length - 1));
-                    }
-                    function spKey(ev) {
-                        var k = ev.key, n = spResults.length;
-                        // the action panel is modal while it is open: it takes the arrows, Return, Esc and Ctrl+K
-                        if (spActionOpen) {
-                            if (k === Qt.Key_Escape || ((ev.modifiers & Qt.ControlModifier) && k === Qt.Key_K)) { spCloseActions(); ev.accepted = true; }
-                            else if (k === Qt.Key_Down) { spMoveAction(1); ev.accepted = true; }
-                            else if (k === Qt.Key_Up) { spMoveAction(-1); ev.accepted = true; }
-                            else if (k === Qt.Key_Return || k === Qt.Key_Enter) { spRunAction(spActionSel); ev.accepted = true; }
-                            else if (k === Qt.Key_Tab || k === Qt.Key_Backtab) { spCloseActions(); ev.accepted = true; }
-                            return;
-                        }
-                        if (spMode === "ask") { spAskKey(ev); return; }
-                        if (k === Qt.Key_Escape) { spEscape(); ev.accepted = true; }
-                        else if ((ev.modifiers & Qt.ControlModifier) && k === Qt.Key_K) { spOpenActions(); ev.accepted = true; }
-                        else if (k === Qt.Key_Tab && !spFull && spResults.length > 0) { spOpenActions(); ev.accepted = true; }
-                        else if ((ev.modifiers & Qt.AltModifier) && (k === Qt.Key_Return || k === Qt.Key_Enter)) { spOpenActions(); ev.accepted = true; }
-                        // Backspace in an empty hot-word mode goes back to the plain search
-                        else if (k === Qt.Key_Backspace && spMode !== "home" && spQuery === "") { spSetMode("home"); ev.accepted = true; }
-                        else if ((ev.modifiers & Qt.ControlModifier) && (k === Qt.Key_Left || k === Qt.Key_Right) && spChipStep(k === Qt.Key_Right ? 1 : -1)) ev.accepted = true;
-                        else if (spMode === "emoji" && (k === Qt.Key_Left || k === Qt.Key_Right || k === Qt.Key_Up || k === Qt.Key_Down)) {
-                            var d = k === Qt.Key_Left ? -1 : (k === Qt.Key_Right ? 1 : (k === Qt.Key_Up ? -emCols : emCols));
-                            if (n > 0) spSel = Math.max(0, Math.min(n - 1, Math.min(spSel, n - 1) + d));
-                            ev.accepted = true;
-                        }
-                        else if (spMode === "emoji" && (k === Qt.Key_Tab || k === Qt.Key_Backtab)) {
-                            if (spQuery.trim() === "") { emCat = (emCat + (k === Qt.Key_Tab ? 1 : 9)) % 10; spSel = 0; }
-                            ev.accepted = true;
-                        }
-                        else if (k === Qt.Key_Down) { spMove(1); ev.accepted = true; }
-                        else if (k === Qt.Key_Up) { spMove(-1); ev.accepted = true; }
-                        else if (spMode === "clip" && k === Qt.Key_Delete) {
-                            if (n > 0) barRef.clipDelete(spResults[Math.min(spSel, n - 1)]);
-                            ev.accepted = true;
-                        }
-                        else if (ev.isAutoRepeat && (k === Qt.Key_Return || k === Qt.Key_Enter)) ev.accepted = true;      // a held key must not confirm
-                        else if (k === Qt.Key_Return || k === Qt.Key_Enter) {
-                            if (spMode === "clip" && (ev.modifiers & Qt.ShiftModifier) && n > 0) {
-                                var it = spResults[Math.min(spSel, n - 1)];
-                                pop = "";
-                                barRef.clipPick(it, false);       // Shift+Return: copy only, don't paste
-                            } else spEnter();
-                            ev.accepted = true;
-                        }
-                    }
-                    // Ctrl+Left/Right walks the chip row that is showing: scope chips over search results, category chips in Applications.
-                    // Returns false when no chip row is visible, so the key keeps its normal meaning (word jump in the field).
-                    function spChipStep(d) {
-                        if (spMode === "home" && spQuery.trim() !== "") {
-                            var i = spScopes.indexOf(spScopeEff), j = Math.max(0, Math.min(spScopes.length - 1, i + d));
-                            var su = ui.spotPanel();
-                            if (j !== i && su) su.setScope(spScopes[j]);
-                            return true;
-                        }
-                        if (spMode === "apps" && spQuery.trim() === "") {
-                            var cats = [""].concat(barRef.appCatNames), c = cats.indexOf(spAppCat);
-                            spAppCat = cats[Math.max(0, Math.min(cats.length - 1, c + d))];
-                            return true;
-                        }
-                        return false;
-                    }
-                    function spToggleSection(name) {
-                        var o = {};
-                        for (var k in spExpanded) o[k] = spExpanded[k];
-                        o[name] = !o[name];
-                        spExpanded = o;
-                    }
+                    function spRunAction(i) { var b = ui.spotKeys(); return b ? b.spRunAction(i) : undefined; }
+                    function spKey(ev) { var b = ui.spotKeys(); return b ? b.spKey(ev) : undefined; }
+                    function spToggleSection(name) { var b = ui.spotKeys(); return b ? b.spToggleSection(name) : undefined; }
                     // gutter for check marks when any entry of the open menu has one
                     readonly property bool menuLead: {
                         for (var i = 0; i < menuModel.length; i++) if (menuModel[i].checked !== undefined || menuModel[i].glyph !== undefined) return true;
@@ -926,86 +749,8 @@ Scope {
                     Keys.onPressed: ev => popKey(ev)
                     onWifiPromptChanged: if (wifiPrompt === "" && pop !== "" && pop !== "spot" && pop !== "help") forceActiveFocus()
                     function menuStep(d) { menuKbIdx = MenuBar.nextMenuRow(barRef.loaderProp(menuPopL, "activeItems"), menuKbIdx, d); }
-                    // Tab / Shift+Tab walk the Control Center controls in reading order (row, then column)
-                    function ccStep(d) {
-                        var it = (barRef.ccPlan.items || []).slice().sort(function (a, b) { return a.row - b.row || a.col - b.col; });
-                        if (it.length === 0) return;
-                        var at = -1;
-                        for (var i = 0; i < it.length; i++) if (it[i].id === ccKbId) at = i;
-                        ccKbId = it[at < 0 ? (d > 0 ? 0 : it.length - 1) : ((at + d) % it.length + it.length) % it.length].id;
-                    }
-                    function menuActivate() {
-                        var m = (barRef.loaderProp(menuPopL, "activeItems") || [])[menuKbIdx];
-                        if (!m || m.kind === "sep" || m.disabled === true) return;
-                        if (Array.isArray(m.children) && m.children.length > 0) {
-                            menuSubStack = menuSubStack.concat([{ title: m.label, items: m.children }]);
-                            menuStep(1);
-                            return;
-                        }
-                        if (m.confirm === true && armed !== m.label) { armed = m.label; return; }
-                        var run = m.run;
-                        pop = "";
-                        if (run) run();
-                    }
-                    function menuSwitch(d) {
-                        var ids = [];
-                        for (var i = 0; i < menuTitleRep.count; i++) ids.push(barRef.repItem(menuTitleRep, i).modelData.id);
-                        var to = ids.indexOf(MenuBar.adjacentMenuTitle(ids, pop, d));
-                        if (to >= 0) hoverPop(ids[to], barRef.repItem(menuTitleRep, to).mapToItem(ui, 0, 0).x);
-                    }
-                    function popKey(ev) {
-                        var k = ev.key;
-                        if (k === Qt.Key_Escape) {
-                            var esc = MenuBar.popEscapeAction({
-                                pop: pop,
-                                ccEdit: ccEdit,
-                                ccQuery: ccQuery,
-                                ccPage: ccPage,
-                                wifiPrompt: wifiPrompt,
-                                isMenu: isMenu,
-                                menuSubDepth: menuSubStack.length,
-                                trayDepth: trayStack.length
-                            });
-                            if (esc === "closeWifiPrompt") wifiPrompt = "";
-                            else if (esc === "clearCcQuery") ccQuery = "";
-                            else if (esc === "exitCcEdit") { ccEdit = false; forceActiveFocus(); }
-                            else if (esc === "exitCcPage") { ccPage = ""; forceActiveFocus(); }
-                            else if (esc === "popMenuSub") menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
-                            else if (esc === "popTraySub") trayStack = trayStack.slice(0, trayStack.length - 1);
-                            else pop = "";
-                        } else if (pop === "tray") {            // status-item menu: same keys as the app menus
-                            var tp = ui.trayNav;
-                            if (!tp) return;
-                            if (k === Qt.Key_Down) tp.trayStep(1);
-                            else if (k === Qt.Key_Up) tp.trayStep(-1);
-                            else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) tp.trayActivate(false);
-                            else if (k === Qt.Key_Right) tp.trayActivate(true);
-                            else if (k === Qt.Key_Left && trayStack.length > 0) trayStack = trayStack.slice(0, trayStack.length - 1);
-                            else return;
-                        } else if (pop === "cal") {             // calendar: arrows page through the months
-                            if (k === Qt.Key_Left) shiftMonth(-1);
-                            else if (k === Qt.Key_Right) shiftMonth(1);
-                            else return;
-                        } else if (pop === "cc" && ccPage === "" && !ccEdit) {
-                            if (k === Qt.Key_Tab) ccStep(1);
-                            else if (k === Qt.Key_Backtab) ccStep(-1);
-                            else if ((k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) && ccKbId !== "") ccKbFire++;
-                            else if ((k === Qt.Key_Left || k === Qt.Key_Right) && ccKbId !== "") ccKbStep(k === Qt.Key_Right ? 1 : -1);
-                            else return;
-                        } else if (!isMenu || barRef.loaderProp(menuPopL, "showingHelpSearch")) return;
-                        else if (k === Qt.Key_Down) menuStep(1);
-                        else if (k === Qt.Key_Up) menuStep(-1);
-                        else if (k === Qt.Key_Return || k === Qt.Key_Enter || k === Qt.Key_Space) menuActivate();
-                        else if (k === Qt.Key_Right) {
-                            var m = (barRef.loaderProp(menuPopL, "activeItems") || [])[menuKbIdx];
-                            if (m && Array.isArray(m.children) && m.children.length > 0) menuActivate();
-                            else menuSwitch(1);
-                        } else if (k === Qt.Key_Left) {
-                            if (menuSubStack.length > 0) menuSubStack = menuSubStack.slice(0, menuSubStack.length - 1);
-                            else menuSwitch(-1);
-                        } else return;
-                        ev.accepted = true;
-                    }
+                    function menuActivate() { var b = ui.popKeys(); return b ? b.menuActivate() : undefined; }
+                    function popKey(ev) { var b = ui.popKeys(); return b ? b.popKey(ev) : undefined; }
                     function calCells() {
                         var first = new Date(calYear, calMonth, 1);
                         var off = (first.getDay() - (barRef.weekStartsMonday ? 1 : 0) + 7) % 7;

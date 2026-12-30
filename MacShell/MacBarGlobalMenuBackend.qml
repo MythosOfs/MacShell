@@ -237,4 +237,24 @@ Scope {
         }
         return pool;
     }
+
+    // BUG-189: the open submenu chain found again in a refreshed menu. Each level's parent entry is looked up in the old
+    // level, then matched in the new one by its DBusMenu id (by label for menus without ids); a level that is gone cuts the chain.
+    function remapMenuStack(stack, oldModel, newModel) {
+        var out = [], oldItems = oldModel || [], newItems = newModel || [], i, j;
+        for (i = 0; i < stack.length; i++) {
+            var lvl = stack[i], src = null, hit = null;
+            for (j = 0; j < oldItems.length && !src; j++) if (oldItems[j] && oldItems[j].children === lvl.items) src = oldItems[j];
+            for (j = 0; j < newItems.length && !hit; j++) {
+                var it = newItems[j];
+                if (!it || !Array.isArray(it.children) || it.children.length === 0) continue;
+                if (src && src.dbusId !== undefined ? it.dbusId === src.dbusId : it.label === lvl.title) hit = it;
+            }
+            if (!hit) break;
+            out.push({ title: hit.label, items: hit.children });
+            oldItems = lvl.items || [];
+            newItems = hit.children;
+        }
+        return out;
+    }
 }

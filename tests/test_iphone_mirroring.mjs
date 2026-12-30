@@ -25,6 +25,7 @@ function fn(src, name, scope) {
     assert.ok(at >= 0, `missing function ${name}`);
     const body = block(src.slice(at), "{");
     const text = src.slice(at, src.indexOf(body, at) + body.length);
+    scope.root ??= scope;
     return new Function("scope", `with (scope) { return (${text}); }`)(scope);
 }
 
@@ -95,7 +96,7 @@ const finished = block(bar.slice(bar.indexOf("id: mirrorProc")), "onStreamFinish
 function onResult(text, state) {
     const notes = [];
     const root = { mirrorState: "", mirrorAnnounce: true, iphoneMirroringName: "", ...state };
-    new Function("text", "root", "Quickshell", "I18n", finished)(text, root, { execDetached: (a) => notes.push(a) }, { tr: (s) => s });
+    new Function("text", "root", "Quickshell", "I18n", `with (root) {${finished}}`)(text, root, { execDetached: (a) => notes.push(a) }, { tr: (s) => s });
     return { root, notes };
 }
 {

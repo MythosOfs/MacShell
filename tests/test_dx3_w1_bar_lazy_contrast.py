@@ -25,6 +25,8 @@ BACKENDS = {
     "hubBackendL": "MacBarHubBackend.qml",
     "iphoneBackendL": "MacBarIPhoneBackend.qml",
     "switcherBackendL": "MacBarSwitcherBackend.qml",
+    "toneBackendL": "MacBarToneBackend.qml",
+    "controlsBackendL": "MacBarControlsBackend.qml",
 }
 
 
@@ -90,7 +92,7 @@ class LazyBackendTests(unittest.TestCase):
         lines = re.findall(r"(?m)^    (function \w+\([^)]*\) \{ var b = root\.\w+Backend\(\);.*)$", self.bar)
         self.assertGreater(len(lines), 100)
         js = "var root = { " + ", ".join(f"{r}Backend: function () {{ return null; }}" for r in
-            ("spotlight", "globalMenu", "transcribe", "update", "wallPicker", "screenshot", "hub", "iphone", "switcher")) + " };\n"
+            ("spotlight", "globalMenu", "transcribe", "update", "wallPicker", "screenshot", "hub", "iphone", "switcher", "tone", "controls")) + " };\n"
         js += "\n".join(lines) + "\nvar bad = [];\n"
         for name in re.findall(r"function (\w+)\(", "\n".join(lines)):
             js += f"try {{ {name}(); }} catch (e) {{ bad.push('{name}: ' + e.message); }}\n"

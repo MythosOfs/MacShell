@@ -13,12 +13,13 @@ const mbSrc = read("../MacShell/MenuBar.js").replace(/^\s*\.pragma\s+library\s*/
 const MB = new Function(`${mbSrc}\nreturn { buildLiveActivities, fmtShortClock, lruPut };`)();
 const naSrc = read("../MacShell/NotifAi.js").replace(/^\s*\.pragma\s+library\s*/m, "");
 const NA = new Function(`${naSrc}\nreturn { normalizeLevel, allowsBanner };`)();
-const bar = ["MacBar.qml", "MacBarScreen.qml", "BarLiveActivities.qml", "SpotlightWindow.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f) : read(`../MacShell/${f}`)).join("\n");
-const shell = read("../MacShell/ShellMain.qml");
+const bar = ["MacBar.qml", "MacBarScreen.qml", "BarLiveActivities.qml", "SpotlightWindow.qml"].map((f) => qmlSource(f)).join("\n");
+const shell = qmlSource("ShellMain.qml");
 const decor = read("../MacShell/WindowDecor.qml");
 const has = (text, re, msg) => assert.ok(re.test(text), msg || `missing: ${re}`);
 
 // the block from the first "{" after marker to its matching "}"
+const probeQml = read("../MacShell/ToneProbe.qml");
 function body(marker, text = bar) {
     const a = text.indexOf(marker);
     assert.ok(a >= 0, `marker not found: ${marker}`);
@@ -137,7 +138,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     has(body("function measureArea("), /if \(measureInProcess\(req, inner \? Qt\.rect\(args\[5\], args\[6\], args\[7\], args\[8\]\) : null\)\) return;\s*if \(panelToneProc\.running\)/);
     has(body("function runPanelTone("), /toneForks\+\+/);
     // both glass windows register a probe on their backdrop's texture
-    has(read("../MacShell/BarToneProbe.qml"), /Loader \{[\s\S]*?sourceComponent: barRef \? barRef\.toneProbeComp : null[\s\S]*?barRef\.toneProbeAdd\(item\);[\s\S]*?Component\.onDestruction: if \(item\) barRef\.toneProbeDrop\(item\);/);
+    has(read("../MacShell/BarToneProbe.qml"), /active: false\s*source: Qt\.resolvedUrl\("ToneProbe\.qml"\)[\s\S]*?function probe\(\) \{ active = true; return item; \}[\s\S]*?Component\.onCompleted: barRef\.toneProbeAdd\(probeLoader\)\s*Component\.onDestruction: barRef\.toneProbeDrop\(probeLoader\)/);
     const probes = bar.match(/BarToneProbe \{\s*\n(?:\s*readonly property var backdrop: [^\n]+\n)?\s*barRef: [^\n]+\n\s*tex:/g) || [];
     assert.equal(probes.length, 2, "ui + Spotlight ToneProbe");
     has(bar, /readonly property var backdrop: glassBackdrop\.item\n[^\n]*\n\s*tex: backdrop \? backdrop\.texture : null/);
@@ -368,7 +369,7 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
 
 // ── a handler set twice on one object ("Property value set multiple times") fails the whole MacBar type at load time, which
 // qmllint does not report: every object's direct onXxx: handlers must be unique ──
-for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScreen.qml", read("../MacShell/MacBarScreen.qml")], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
+for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScreen.qml", qmlSource("MacBarScreen.qml")], ["shell.qml", shell], ["WindowDecor.qml", decor]]) {
     const stack = [new Map()];
     let line = 1, i = 0, atLineStart = true;
     while (i < text.length) {
@@ -399,7 +400,7 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
 // ── PERF-001: ToneProbe's stats run as a generator, one row per step, so a big panel never blocks the GUI thread (a single
 // call was ~100-250 ms of V4 for Spotlight / a large menu); the result equals a plain sort()-based reference ──
 {
-    const toneStats = new Function(`return function* toneStats(d, gw, gh, rect, inner) ${body("function* toneStats(")};`)();
+    const toneStats = new Function(`return function* toneStats(d, gw, gh, rect, inner) ${body("function* toneStats(", probeQml)};`)();
     function reference(d, gw, gh, rect, inner) {
         const R = [], G = [], B = [], n = gw * gh;
         for (let o = 0; o < n * 4; o += 4) { R.push(d[o] / 255); G.push(d[o + 1] / 255); B.push(d[o + 2] / 255); }
@@ -435,12 +436,12 @@ for (const [name, text] of [["MacBar.qml", qmlSource("MacBar.qml")], ["MacBarScr
         const ref = reference(d, gw, gh, rect, inner);
         assert.ok(Math.abs(r.value.v - ref.v) < 1e-12 && Math.abs(r.value.sd - ref.sd) < 1e-12, `${gw}x${gh}: ${JSON.stringify(r.value)} vs ${JSON.stringify(ref)}`);
     }
-    has(bar, /function step\(\) \{[\s\S]{0,200}stats\.next\(\)[\s\S]{0,120}Date\.now\(\) - t0 >= 4/, "step() runs the generator in <= 4 ms slices");
-    has(bar, /tp\.stats = tp\.toneOnce\(c\.getImageData\(/);
+    has(probeQml, /function step\(\) \{[\s\S]{0,200}stats\.next\(\)[\s\S]{0,120}Date\.now\(\) - t0 >= 4/, "step() runs the generator in <= 4 ms slices");
+    has(probeQml, /tp\.stats = tp\.toneOnce\(c\.getImageData\(/);
     // Item 746: the poll of an open panel computes only when the pixels or the area changed, and then gives toneStats' result
     let runs = 0;
     const counted = function* (...a) { runs++; return yield* toneStats(...a); };
-    const makeOnce = new Function("toneStats", "diffOnly", "count", `let last = null; return function* toneOnce(d, j) ${body("function* toneOnce(").replace(/\bruns\b/g, "count()")};`);
+    const makeOnce = new Function("toneStats", "diffOnly", "count", `let last = null; return function* toneOnce(d, j) ${body("function* toneOnce(", probeQml).replace(/\bruns\b/g, "count()")};`);
     const once = makeOnce(counted, false, () => runs);
     const run = (it) => { let r; while (!(r = it.next()).done); return r.value; };
     const px = (v) => { const d = new Uint8ClampedArray(22 * 37 * 4).fill(90); d[1500] = v; return d; };

@@ -239,7 +239,7 @@ assert.equal(SP.resultKind({ card: { title: "1" } }), "card");
 assert.deepEqual(SP.actionsFor(null, envSpy().env), []);
 
 // ── MacBar wiring: hot-word prefixes, window actions, footer/action-panel keys ──
-const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => f === "MacBar.qml" ? qmlSource(f, "root.") : readFileSync(new URL(`../MacShell/${f}`, import.meta.url), "utf8")).join("\n");
+const bar = ["MacBar.qml", "MacBarScreen.qml"].map((f) => qmlSource(f, "root.")).join("\n");
 function qmlFunction(name) {
     const start = bar.indexOf(`function ${name}(`);
     assert.ok(start >= 0, `${name} missing`);

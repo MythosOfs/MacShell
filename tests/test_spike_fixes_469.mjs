@@ -6,9 +6,10 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import { loadSources } from "../scripts/gen-settings-index.mjs";
+import { qmlSource } from "./qml_source.mjs";
 
 const read = (rel) => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
-const bar = read("MacShell/MacBar.qml") + "\n" + read("MacShell/MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml");
+const bar = qmlSource("MacBar.qml") + "\n" + qmlSource("MacBarScreen.qml") + "\n" + read("MacShell/WallpaperPickerWindow.qml");
 const settings = Object.values(loadSources()).join("\n");
 const mc = read("MacShell/MissionControl.qml");
 
@@ -18,14 +19,14 @@ const mc = read("MacShell/MissionControl.qml");
     // BUG-022 (Item 546): the cache is an LRU list (MenuBar.lruGet / lruPut, capped at 64), still keyed by region
     assert.match(bar, /if \(fresh === true\) \{\s*var hit = MenuBar\.lruGet\(toneCache, key\);\s*if \(hit\) \{[^\n]*return; \}/,
         "a cached region must reuse its measured value instead of spawning grim+magick");
-    assert.match(bar, /panelToneProc\.fresh && panelToneProc\.key !== ""[^\n]*root\.toneCache = MenuBar\.lruPut\(root\.toneCache, \{ key: panelToneProc\.key/,
+    assert.match(bar, /panelToneProc\.fresh && panelToneProc\.key !== ""[^\n]*(?:root\.)?toneCache = MenuBar\.lruPut\((?:root\.)?toneCache, \{ key: panelToneProc\.key/,
         "only one-shot (open) measurements may feed the cache, not the live poll");
     assert.match(bar, /property string key: ""/, "the running tone process must remember its cache key");
-    assert.match(bar, /root\.toneCache = MenuBar\.lruPut\(root\.toneCache, \{ key: panelToneProc\.key, v: v, sd:/,
+    assert.match(bar, /(?:root\.)?toneCache = MenuBar\.lruPut\((?:root\.)?toneCache, \{ key: panelToneProc\.key, v: v, sd:/,
         "a finished measurement must be stored in the cache");
-    assert.match(bar, /function onWallpaperPathChanged\(\) \{ root\.toneCache = \[\]; \}/,
+    assert.match(bar, /function onWallpaperPathChanged\(\) \{ (?:root\.)?toneCache = \[\]; \}/,
         "the cache must be invalidated when the wallpaper path changes");
-    assert.match(bar, /function onWallpaperVideoChanged\(\) \{ root\.toneCache = \[\]; \}/,
+    assert.match(bar, /function onWallpaperVideoChanged\(\) \{ (?:root\.)?toneCache = \[\]; \}/,
         "the cache must be invalidated when an animated wallpaper changes");
     // closes must never trigger a measurement
     assert.match(bar, /id: toneT; interval: 20[\s\S]{0,240}if \(ui\.pop === "" \|\| ui\.pop === "spot"\) return;/,
@@ -81,7 +82,7 @@ const mc = read("MacShell/MissionControl.qml");
         "an automatic check inside the TTL must be served from cache");
     assert.match(bar, /if \(updateAnnounce && updateState === "available"\) updateDialogOpen = true;/,
         "a cached 'available' answer must still open the update dialog");
-    assert.match(bar, /root\.updateLastCheckMs = Date\.now\(\);[\s\S]{0,120}if \(o\.url\)/,
+    assert.match(bar, /updateLastCheckMs = Date\.now\(\);[\s\S]{0,120}if \(o\.url\)/,
         "a completed check must refresh the cache timestamp");
     assert.doesNotMatch(bar, /if \(!o\) \{[^}]*updateLastCheckMs/,
         "a parse failure must not be cached for the whole TTL");

@@ -107,4 +107,21 @@ Scope {
         }
         barCtx.lazyIds.swFocusTimer.restart();
     }
+
+    // Pure: builds the Hyprland Lua focus expression from untrusted window data, "" when nothing safe to focus.
+    function buildFocusLua(t) {
+        var ws = Math.floor(Number(t.ws));
+        var addr = String(t.addr || "");
+        if (/^[0-9a-fA-F]+$/.test(addr)) addr = "0x" + addr;
+        if (!/^0x[0-9a-fA-F]+$/.test(addr)) addr = "";
+        // class is matched as an exact regex literal: escape RE2 metacharacters, then escape for a Lua "..." string
+        var cls = String(t.cls || "").replace(/[.*+?^${}()|[\]\\]/g, "\\$&")
+            .replace(/[\\"\x00-\x1f\x7f]/g, function (c) { return c === "\\" || c === "\"" ? "\\" + c : "\\" + ("00" + c.charCodeAt(0)).slice(-3); });
+        if (addr === "" && cls === "") return "";
+        var lua = "";
+        if (ws > 0) lua += "hl.dispatch(hl.dsp.focus({ workspace = \"" + ws + "\" })); ";
+        lua += "hl.dispatch(hl.dsp.focus({ window = \"" + (addr !== "" ? "address:" + addr : "class:^(" + cls + ")$") + "\" })); ";
+        lua += "hl.dispatch(hl.dsp.window.bring_to_top())";
+        return lua;
+    }
 }

@@ -2,8 +2,9 @@
 // Runs the real Spotlight block of MacBarScreen.qml on mocks.   node tests/test_spotlight_selection_stability.mjs
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { qmlSource } from "./qml_source.mjs";
 
-const src = readFileSync(new URL("../MacShell/MacBarScreen.qml", import.meta.url), "utf8");
+const src = qmlSource("MacBarScreen.qml");
 function block(marker) {
     const at = src.indexOf(marker);
     if (at < 0) return "";
