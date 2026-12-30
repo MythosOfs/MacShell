@@ -2641,7 +2641,8 @@ list_changed() {
     git diff --name-only --no-renames -z "$base" -- || echo "MACSHELL_CHANGED_BASE: cannot compare with $base" >&2
     git ls-files -z --others --exclude-standard
 }
-if [ "$changed_base" != none ] && list_changed > "$work/changed" && [ -s "$work/changed" ]; then
+# list_changed in a subshell: a trap of this shell writes where the function it interrupts does, red_stop into the file
+if [ "$changed_base" != none ] && ( list_changed ) > "$work/changed" && [ -s "$work/changed" ]; then
     python3 -I -c 'import os, re, sys
 work = sys.argv[1]
 def lines(path):

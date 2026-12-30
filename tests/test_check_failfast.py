@@ -171,6 +171,22 @@ class CheckFailFastTest(unittest.TestCase):
         self.assertIn("FAILED: bg:syntax", out)
         self.assertIn("helper.py", out)
 
+    def test_failure_during_the_list_of_changed_files_is_shown(self) -> None:
+        self.write("tests/test_slow.py", module("slow", "time.sleep(100)"))
+        # The smoke test fails, and fails again, while the main shell waits for git.
+        self.write("tests/qml_runtime_smoke.py", "import os, sys, time\n"
+                   "while not os.path.exists(os.environ['FAILFAST_BOX'] + '/listing'):\n    time.sleep(0.05)\nsys.exit('smoke broken')\n")
+        self.commit()
+        self.write("tool.txt", "1\n")
+        bin_dir = self.box / "bin"
+        bin_dir.mkdir()
+        slow_git = bin_dir / "git"
+        slow_git.write_text(f"#!/bin/sh\ncase \"$*\" in 'diff --name-only'*) : > {self.box}/listing; sleep 5 ;; esac\nexec {shutil.which('git')} \"$@\"\n")
+        slow_git.chmod(0o755)
+        rc, out, _ = self.check(PATH=f"{bin_dir}:{os.environ['PATH']}")
+        self.assertEqual(rc, 1, out[-3000:])
+        self.assertIn("FAILED: bg:smoke", out)
+
     def test_unconfirmed_failure_does_not_stop_the_run_nor_turn_it_green(self) -> None:
         self.write("tests/test_flaky.py", module("flaky", "f = BOX + '/f'; first = not os.path.exists(f); open(f, 'w').close(); self.assertFalse(first)"))
         self.write("tests/test_late.py", module("late", "time.sleep(4)"))
