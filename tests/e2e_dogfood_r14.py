@@ -178,18 +178,20 @@ def r4_stack_clicks(ctx, sc):
 def r5_reload_during_prewarm(ctx, sc):
     shell = dog.cfg_file("quickshell/MacShell/shell.qml")
     loads = lambda: sum("Configuration Loaded" in ln for ln in ctx.log_since(0))
-    mark, warned = ctx.log_mark(), {}
-    for delay in (3.6, 3.8, 4.0, 4.2, 4.4, 4.6, 4.8, 5.0):
+    warns = lambda m: [ln for ln in ctx.log_since(m) if "in the process of being created" in ln]
+    # A warning comes from the teardown, so it belongs to the wait before that reload. The last reload only ends the last wait.
+    mark, warned, waited = ctx.log_mark(), {}, "start"
+    for delay in (3.6, 3.8, 4.0, 4.2, 4.4, 4.6, 4.8, 5.0, None):
         seen, m = loads(), ctx.log_mark()
         with open(shell, "a") as f:
             f.write("\n// reload\n")
-        if not sc.check(f"the config reloads (next after {delay} s)", ctx.wait(lambda: loads() > seen, 20.0, 0.02)[0]):
+        if not sc.check(f"the config reloads (after {waited})", ctx.wait(lambda: loads() > seen, 20.0, 0.02)[0]):
             return
-        time.sleep(delay)
-        warned[delay] = sum("in the process of being created" in ln for ln in ctx.log_since(m))
-    time.sleep(3)
-    hits = [ln for ln in ctx.log_since(mark) if "in the process of being created" in ln]
-    sc.info["warnings_after_delay"] = warned
+        time.sleep(delay or 3)
+        warned[waited] = len(warns(m))
+        waited = delay
+    hits = warns(mark)
+    sc.info["warnings_by_wait_before_reload"] = warned
     sc.check("no reload tears down a half-built item", not hits, f"{len(hits)} warnings, {warned}")
 
 
