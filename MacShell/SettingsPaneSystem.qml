@@ -1165,7 +1165,7 @@ Loader {
                         SettingsControls.SButton { t: pal; text: I18n.tr("Check Again"); onClicked: updPaneCol.checkNow() }
                         SettingsControls.SButton {
                             t: pal; text: I18n.tr("Update Now")
-                            onClicked: root.openTerminalCommand("if command -v yay >/dev/null 2>&1; then yay -Syu; elif command -v pacman >/dev/null 2>&1; then sudo pacman -Syu; elif command -v apt >/dev/null 2>&1; then sudo apt update && sudo apt upgrade; elif command -v dnf >/dev/null 2>&1; then sudo dnf upgrade; fi")
+                            onClicked: root.openTerminalCommand("if command -v paru >/dev/null 2>&1; then paru -Syu; elif command -v yay >/dev/null 2>&1; then yay -Syu; elif command -v pacman >/dev/null 2>&1; then sudo pacman -Syu; elif command -v apt >/dev/null 2>&1; then sudo apt update && sudo apt upgrade; elif command -v dnf >/dev/null 2>&1; then sudo dnf upgrade; fi")
                         }
                     }
                 }
