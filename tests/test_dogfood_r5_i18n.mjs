@@ -12,7 +12,9 @@ assert.ok(texts.size > 20, "texts found: " + texts.size);
 assert.ok(texts.has("m ago") && texts.has("h ago"), "the age of a notification is translated");
 
 // Quick Look names every file kind Spotlight knows in its footer
-const kindNames = new Function("return " + read("MacShell/QuickLook.qml").match(/I18n\.tr\((\{ dir: [^}]*\})\[root\.fileKind\]/)[1])();
+const kindMap = read("MacShell/QuickLook.qml").match(/I18n\.tr\((\{ dir: [^}]*\})\[root\.fileKind\]/);
+assert.ok(kindMap, "Quick Look translates the name of the file kind");
+const kindNames = new Function("return " + kindMap[1])();
 const fileKinds = read("MacShell/Spotlight.js").match(/groups = \{([^}]*)\}/)[1].matchAll(/^\s*(\w+): "/gm);
 for (const kind of ["dir", ...Array.from(fileKinds, m => m[1])]) {
     assert.ok(kindNames[kind], "Quick Look has a name for " + kind);
