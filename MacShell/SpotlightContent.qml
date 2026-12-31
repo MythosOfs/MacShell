@@ -259,7 +259,7 @@ Scope {
     function semanticWanted(s) {
         s = String(s || "").trim();
         if (s.indexOf("~ ") === 0) return s.length > 2;
-        return s.split(reSemanticSpaces).length >= 3 && !sc.isAsk(s);
+        return s.split(reSemanticSpaces).length >= 3 && !sc.isExplicitAsk(s);
     }
     function semanticQueryOf(s) { return String(s || "").trim().replace(reSemanticTilde, ""); }
     function requestSemantic(q, fromBinding) {

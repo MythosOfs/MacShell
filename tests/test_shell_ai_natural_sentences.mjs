@@ -102,6 +102,7 @@ assert.equal(SearchCore.searchApps(appIndex, "visual studio code", {})[0].name, 
 // ── QML wiring: natural trigger, prewarm, folder tool, UX text, visible error feedback ──
 const spot = read("MacShell/SpotlightContent.qml");
 const backend = read("MacShell/MacBarSpotlightBackend.qml");
+assert.ok(spot.includes("!sc.isExplicitAsk(s)"), "semanticWanted must keep semantic search for natural sentences");
 for (const needle of [
     "FastPath.isNaturalSentence(q)", "function isNaturalAsk", "function isExplicitAsk",
     "case \"open_folder\":", "case \"adjust_volume\":", "case \"adjust_brightness\":",
