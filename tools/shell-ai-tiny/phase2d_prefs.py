@@ -92,6 +92,8 @@ def _app_in(text: str) -> str | None:
 def _args_for(tool: str, rng: random.Random, app: str | None = None) -> dict:
     if tool == "set_volume":
         return {"percent": rng.choice(_VOL)}
+    if tool in ("adjust_volume", "adjust_brightness"):
+        return {"delta": rng.choice([-10, 10])}
     if tool == "set_brightness":
         return {"percent": rng.choice(_BRIGHT)}
     if tool == "set_dnd":
@@ -104,6 +106,10 @@ def _args_for(tool: str, rng: random.Random, app: str | None = None) -> dict:
         return {"name": app or rng.choice(gen.APPS)}
     if tool == "search_files":
         return {"query": rng.choice(gen.SEARCH_QUERIES)}
+    if tool == "open_folder":
+        return {"name": rng.choice(["downloads", "documents", "pictures", "desktop", "music", "videos", "home"])}
+    if tool == "search_folders":
+        return {"query": rng.choice(gen.SEARCH_QUERIES), "open": rng.choice([True, False])}
     if tool == "start_timer":
         return {"minutes": rng.choice(_TIMER)}
     if tool == "arrange_window":
@@ -112,7 +118,7 @@ def _args_for(tool: str, rng: random.Random, app: str | None = None) -> dict:
     if tool in ("switch_workspace", "move_to_workspace"):
         return {"number": rng.randint(1, 99)}
     if tool == "media_control":
-        return {"action": rng.choice(["play_pause", "next", "previous"])}
+        return {"action": rng.choice(["play_pause", "play", "pause", "next", "previous"])}
     if tool in ("set_wifi", "set_bluetooth"):
         return {"on": rng.choice([True, False])}
     return {}
