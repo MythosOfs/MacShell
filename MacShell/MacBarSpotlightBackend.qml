@@ -633,6 +633,10 @@ Scope {
         var qa = Spotlight.parseQuickAction(q);
         if (qa && qa.kind === "define") barCtx.lookupWord(qa.word);
     }
+    function webAskRow(q) {
+        return { title: I18n.tr("Ask “") + q.trim() + "”", sub: I18n.tr("Web · Return to open"), glyph: "search", ask: true,
+                 run: function () { Quickshell.execDetached(["xdg-open", "https://search.brave.com/search?q=" + encodeURIComponent(q.trim())]); } };
+    }
     function exactHomeHit(q) {
         var k = String(q || "").trim().toLowerCase();
         if (k === "") return false;
@@ -649,7 +653,12 @@ Scope {
         if (barCtx.isScreenshotQuery(q)) return screenshotItems(q);
         var sc = (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent : null;
         var naturalAsk = sc && typeof sc.isNaturalAsk === "function" && sc.isNaturalAsk(q);
-        if (sc && (sc.isExplicitAsk(q) || (naturalAsk && !exactHomeHit(q)))) return sc.askItems(q);
+        if (sc && (sc.isExplicitAsk(q) || (naturalAsk && !exactHomeHit(q)))) {
+            var askRows = sc.askItems(q);
+            // Natural sentences offer Shell AI first, but keep the web row reachable at the end.
+            if (naturalAsk && !sc.isExplicitAsk(q) && s.length > 0) askRows = askRows.concat([webAskRow(q)]);
+            return askRows;
+        }
         if (/^(file|find)\s+/i.test(q || "")) {
             var fq=s.replace(/^(file|find)\s+/,"").trim();
             if (fq === "") {
@@ -801,10 +810,8 @@ Scope {
         if(s.length>=4 && "bildschirm".indexOf(s)===0 && prefs.length>0){ out.push(prefs.shift()); actCap=6; }
         for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
         for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
-        // Natural sentences with an exact app/calculator/file hit keep that hit at #1 and still offer Shell AI.
-        if (naturalAsk) out = out.slice(0, 6);
-        // Last row always offers the web about the query (Spotlight and Siri share one field there).
-        if(s.length>0) { out=out.slice(0, naturalAsk ? 6 : 7); if (naturalAsk) out.push(sc.askItems(q)[0]); out.push({title:I18n.tr("Ask “")+q.trim()+"”",sub:I18n.tr("Web · Return to open"),glyph:"search",ask:true,run:function(){Quickshell.execDetached(["xdg-open","https://search.brave.com/search?q="+encodeURIComponent(q.trim())]);}}); }
+        // Natural sentences with an exact app/calculator/file hit keep that hit at #1 and still offer Shell AI + web.
+        if(s.length>0) { out=out.slice(0, naturalAsk ? 6 : 7); if (naturalAsk) out.push(sc.askItems(q)[0]); out.push(webAskRow(q)); }
         return out.slice(0,8);
     }
     function sendFileSearchQuery(q) {

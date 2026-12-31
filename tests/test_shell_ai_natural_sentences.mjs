@@ -110,6 +110,9 @@ for (const needle of [
 for (const needle of ["function exactHomeHit", "naturalAsk", "Web · Return to open", "isNaturalAsk"]) {
     assert.ok(backend.includes(needle), `MacBarSpotlightBackend.qml missing: ${needle}`);
 }
+// Natural multi-word queries keep the web row reachable (no early-return dead end).
+assert.match(backend, /askRows = askRows\.concat\(\[webAskRow\(q\)\]\)/);
+assert.match(backend, /out\.push\(webAskRow\(q\)\)/);
 assert.ok(read("MacShell/SpotlightPanel.qml").includes("Search, or just type a sentence"), "placeholder must not say Search or Ask");
 assert.ok(read("MacShell/SettingsPaneMenuBar.qml").includes("Type a normal sentence in Spotlight"), "settings text must explain natural sentences");
 
