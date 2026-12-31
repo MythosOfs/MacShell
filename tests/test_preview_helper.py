@@ -184,6 +184,17 @@ class ParityTest(PreviewHelperBase):
         data, _ = self.assert_parity(p)
         self.assertIn("\ufffd", data["text"])
 
+    def test_integer_mtime_json_matches_python_repr(self):
+        p = self.tmp / "mtime.txt"
+        p.write_text("clock", encoding="utf-8")
+        for sec, nsec in ((1735689600, 0), (1735689600, 500000000), (1700000000, 0)):
+            t = sec * 1_000_000_000 + nsec
+            os.utime(p, ns=(t, t))
+            data, raw = self.assert_parity(p)
+            expected = core.dumps(core.read_preview(str(p)))
+            self.assertEqual(raw, expected)
+            self.assertIn(f'"mtime":{repr(sec + nsec / 1e9)}', raw)
+
     def test_empty_file(self):
         p = self.tmp / "empty.txt"
         p.write_text("", encoding="utf-8")

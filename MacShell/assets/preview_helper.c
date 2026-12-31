@@ -16,6 +16,7 @@
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <math.h>
 #include <poll.h>
 #include <pwd.h>
 #include <signal.h>
@@ -81,26 +82,57 @@ static int buf_put_ll(struct buf *b, long long v) {
 }
 
 static int buf_put_double(struct buf *b, double v) {
-    char tmp[64];
     if (v != v) return buf_puts(b, "null");
-    int n = 0;
-    /* shortest decimal that round-trips to the same double (matches Python's float repr for mtimes) */
-    for (int prec = 1; prec <= 17; prec++) {
-        int m = snprintf(tmp, sizeof(tmp), "%.*g", prec, v);
+    if (v == 0.0) return buf_puts(b, signbit(v) ? "-0.0" : "0.0");
+    /* shortest decimal digits that round-trip, formatted like Python's repr(float) */
+    char sci[64];
+    int prec = 17;
+    for (int p = 1; p <= 17; p++) {
+        int m = snprintf(sci, sizeof(sci), "%.*e", p - 1, v);
         if (m <= 0) break;
         char *end = NULL;
-        double back = strtod(tmp, &end);
-        if (end && *end == '\0' && back == v) { n = m; break; }
+        double back = strtod(sci, &end);
+        if (end && *end == '\0' && back == v) { prec = p; break; }
     }
-    if (n <= 0) n = snprintf(tmp, sizeof(tmp), "%.17g", v);
-    if (n <= 0) return 0;
-    if (!strpbrk(tmp, ".eE")) {
-        if ((size_t)n + 2 >= sizeof(tmp)) return 0;
-        tmp[n++] = '.';
-        tmp[n++] = '0';
-        tmp[n] = '\0';
+    if (prec > 17) snprintf(sci, sizeof(sci), "%.17e", v);
+    (void)prec;
+    const char *q = sci;
+    bool neg = false;
+    if (*q == '-') { neg = true; q++; }
+    else if (*q == '+') q++;
+    char digits[32];
+    int nd = 0;
+    while (*q && *q != 'e' && *q != 'E') {
+        if (*q >= '0' && *q <= '9' && nd < 31) digits[nd++] = *q;
+        q++;
     }
-    return buf_putn(b, tmp, (size_t)n);
+    int E = 0;
+    if (*q == 'e' || *q == 'E') E = atoi(q + 1);
+    while (nd > 1 && digits[nd - 1] == '0') nd--;
+    if (nd == 0) return buf_puts(b, "0.0");
+    int decpt = E + 1;
+    if (neg && !buf_putc(b, '-')) return 0;
+    if (E < -4 || E >= 16) {
+        if (!buf_putc(b, digits[0])) return 0;
+        if (nd > 1) {
+            if (!buf_putc(b, '.') || !buf_putn(b, digits + 1, (size_t)(nd - 1))) return 0;
+        }
+        char exp[16];
+        snprintf(exp, sizeof(exp), "e%+03d", E);
+        return buf_puts(b, exp);
+    }
+    if (decpt <= 0) {
+        if (!buf_puts(b, "0.")) return 0;
+        for (int i = 0; i < -decpt; i++) if (!buf_putc(b, '0')) return 0;
+        return buf_putn(b, digits, (size_t)nd);
+    }
+    if (decpt >= nd) {
+        if (!buf_putn(b, digits, (size_t)nd)) return 0;
+        for (int i = 0; i < decpt - nd; i++) if (!buf_putc(b, '0')) return 0;
+        return buf_puts(b, ".0");
+    }
+    if (!buf_putn(b, digits, (size_t)decpt) || !buf_putc(b, '.')) return 0;
+    return buf_putn(b, digits + decpt, (size_t)(nd - decpt));
 }
 
 /* ── UTF-8 decode with Python "replace" maximal-subpart semantics ── */
@@ -216,6 +248,10 @@ static char *expand_user(const char *p) {
     if (!p || p[0] != '~') return strdup(p ? p : "");
     if (p[1] == '\0' || p[1] == '/') {
         const char *home = getenv("HOME");
+        if (!home || home[0] == '\0') {
+            struct passwd *pw = getpwuid(getuid());
+            home = pw ? pw->pw_dir : NULL;
+        }
         if (!home || home[0] == '\0') return strdup(p);
         size_t hl = strlen(home), rl = strlen(p + 1);
         char *r = (char *)malloc(hl + rl + 1);
