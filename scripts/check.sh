@@ -25,6 +25,11 @@ done
 [ "${MACSHELL_STRICT:-0}" = 1 ] && strict=1
 # A pass cached from a functional run never measured the budgets.
 [ "${MACSHELL_STRICT_TIMING:-0}" = 1 ] && export MACSHELL_CHECK_NOCACHE=1
+timing_warning() {
+    if [ "${MACSHELL_STRICT_TIMING:-0}" != 1 ]; then
+        echo "WARNING: MACSHELL_STRICT_TIMING is not set: wall-clock/CPU timing budgets are SKIPPED; this green run does not cover them. Use 'MACSHELL_STRICT_TIMING=1 bash scripts/check.sh' on a quiet host." >&2
+    fi
+}
 # Without these the suite cannot pass: it would run for minutes and report dozens of false failures. Typical case is a
 # laptop-run / worker-job --portable mirror, which has no .git. Tools with a plain skip (luac, shellcheck) are not listed.
 missing=()
@@ -55,6 +60,7 @@ fi
 if [ "${MACSHELL_NO_WORKER_JOB:-0}" != 1 ] && [ ! -e "${WORKER_JOB_TICKET:-}" ] && command -v worker-job >/dev/null 2>&1; then
     exec worker-job --kind test --cpu-slots 4 -- bash scripts/check.sh "$@"
 fi
+timing_warning
 # No check may reach the live session: a test that needs a display starts its own private headless compositor
 # (tests/test_wpclip_qt6.py, the opt-in E2E suites), so the live display/compositor handles are dropped for every step.
 unset WAYLAND_DISPLAY WAYLAND_SOCKET DISPLAY HYPRLAND_INSTANCE_SIGNATURE SWAYSOCK
@@ -3089,5 +3095,6 @@ fi
 
 echo
 [ ! -s "$work/unconfirmed" ] || sed 's/^/FLAKY, red in the run but green alone: /' "$work/unconfirmed"
+timing_warning
 [ "$fail" = 0 ] && echo "ALL CHECKS PASSED" || echo "CHECKS FAILED"
 exit "$fail"

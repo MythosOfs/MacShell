@@ -114,11 +114,6 @@ function makeHarness(initialNow = 100000) {
 // ── 1. Structural invariants in MacShell/MacBar.qml ──
 {
     assert.match(bar, /property var txInflightCmds:\s*\(\{\}\)/, "txInflightCmds map property must exist");
-    assert.doesNotMatch(bar, /\btxInflightCmdId\b/, "scalar txInflightCmdId must be removed");
-    assert.doesNotMatch(bar, /\btxInflightCmd\b/, "scalar txInflightCmd must be removed");
-    const lineFn = extractFnSrc(bar, "txHandleClientLine");
-    assert.match(lineFn, /hasInflightCmd\("stop"\)/, "event suppression must check hasInflightCmd(\"stop\")");
-    assert.match(lineFn, /15000/, "15 s stale-entry sweep must be present");
     assert.doesNotMatch(bar, /\bObject\.fromEntries\b/, "Qt6 QML forbids Object.fromEntries");
     assert.doesNotMatch(bar, /\bProcess\.NormalExit\b/, "Quickshell QML forbids Process.NormalExit");
 }

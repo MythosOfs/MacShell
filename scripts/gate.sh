@@ -17,6 +17,7 @@ while [ $# -gt 0 ]; do
 done
 [ -n "$OUT" ] || usage
 case "$E2E_RUNS" in 1 | 2) ;; *) usage ;; esac
+export MACSHELL_STRICT_TIMING=1
 [ ! -e "${WORKER_JOB_TICKET:-}" ] || { echo "gate.sh queues its own jobs, do not run it inside worker-job" >&2; exit 2; }
 command -v worker-job > /dev/null || { echo "missing: worker-job" >&2; exit 2; }
 REF=$(git -C "$ROOT" rev-parse --verify "$REF^{commit}") || exit 2

@@ -4,6 +4,7 @@
 set -u
 HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd)
 OUT=$1 BASE=$2 REF=$3
+export MACSHELL_STRICT_TIMING=1
 rc=0 CHILD=""
 trap 'trap "" TERM INT HUP; [ -z "$CHILD" ] || { kill -TERM "$CHILD" 2> /dev/null; wait "$CHILD"; }; exit 143' TERM INT HUP
 run() { "$@" & CHILD=$!; wait "$CHILD"; local s=$?; CHILD=""; [ "$s" = 0 ] || { echo "FAILED ($s): $*"; rc=1; }; }

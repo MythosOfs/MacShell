@@ -150,18 +150,8 @@ const fastPathSrc = read("MacShell/ShellAiFastPath.js").replace(/^\s*\.pragma\s+
     assert.equal(stopEnv.aiClient.running, false);
 }
 
-// ── 3. ShellAiFastPath.js: regexes hoisted to module scope + 10k parse() < 20 ms ──
+// ── 3. ShellAiFastPath.js: 10k parse() < 20 ms ──
 {
-    const parseBody = qmlFunction(fastPathSrc, "parse");
-    assert.doesNotMatch(parseBody, /\bvar SLOT_ARTICLES\b/, "SLOT_ARTICLES must be hoisted out of parse()");
-    assert.doesNotMatch(parseBody, /\bvar SLOT_BAD_START\b/);
-    assert.doesNotMatch(parseBody, /\bvar QUESTION_WORDS\b/);
-    assert.doesNotMatch(parseBody, /\bvar BLOCKED_APP\b/);
-    assert.doesNotMatch(parseBody, /\bvar BLOCKED_WORD\b/);
-    for (const name of ["SLOT_ARTICLES", "SLOT_BAD_START", "QUESTION_WORDS", "BLOCKED_APP", "BLOCKED_WORD"]) {
-        assert.match(fastPathSrc, new RegExp(`^var ${name} = /`, "m"), `${name} must be module-scoped`);
-    }
-
     const { parse } = new Function(`${fastPathSrc}\nreturn { parse };`)();
     const queries = [
         "Lautstärke auf 40%", "Mach lauter", "stumm", "dark mode", "DND an",

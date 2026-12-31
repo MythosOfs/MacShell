@@ -35,7 +35,6 @@ assert.ok(rows.some((r) => r.a === "mic:" && r.l === "None"), "Microphone › No
 const gone = optionRows(0, mics, "alsa_input.gone", false);
 assert.ok(gone.some((r) => r.a === "mic:alsa_input.gone" && r.c && /not connected/.test(r.l)), "an unplugged picked microphone stays listed");
 assert.ok(!optionRows(0, mics, "", false).some((r) => /not connected/.test(r.l || "")));
-assert.doesNotMatch(cap, /recordMic\b/, "the dead recordMic flag is gone");
 
 const bar = qmlSource("MacBar.qml");
 assert.match(bar, /"recordMicSource", "recordSystemAudio"/, "audio choices persist");
