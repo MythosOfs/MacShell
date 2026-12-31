@@ -328,7 +328,7 @@ const cases = {
             for (var d = 0; d < 2; d++) {
                 bar.panelDarkMode = d === 1; bar.rows = [];
                 ui.spSetMode("home"); settle(60);
-                readable("Search or Ask");
+                readable("Search, or just type a sentence");
                 bar.rows = mkRows("terminal", 1); type("te"); settle(60);
                 readable("\\u2014 terminal0");
                 ui.spSetMode("apps"); settle(60); readable("Applications"); readable("Show More");

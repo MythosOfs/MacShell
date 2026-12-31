@@ -26,7 +26,7 @@ Scope {
                                                      && root.fileKind !== "image"
                                                      && root.previewData.text && root.previewData.text !== "")
     readonly property string truncatedHintText: root.truncatedHintVisible
-        ? "Preview shortened \u2014 showing the first " + root.previewData.text.length + " characters"
+        ? I18n.tr("Preview shortened \u2014 showing the first %1 characters").arg(root.previewData.text.length)
         : ""
 
     property bool open: false

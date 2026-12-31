@@ -195,6 +195,7 @@ var strings = {
     "Writing Tools are not reachable.": "Writing Tools sind nicht erreichbar.",
     "Select text in an app first.": "Markiere zuerst Text in einer App.",
     "No preview received.": "Keine Vorschau erhalten.",
+    "Preview shortened \u2014 showing the first %1 characters": "Vorschau gekürzt \u2014 zeigt die ersten %1 Zeichen",
     "Writing Tools could not rewrite the text.": "Writing Tools konnten den Text nicht überarbeiten.",
     "Enter an instruction and press Return.": "Anweisung eingeben und Enter drücken.",
     "Please enter an instruction.": "Bitte eine Anweisung eingeben.",

@@ -175,7 +175,7 @@ Item {
                             readonly property var previewData: (imageFallback && imageFallbackPath === imagePath) ? imageFallback : barCtx.spPreviewData
                             readonly property bool truncatedHintVisible: !!(previewData && previewData.truncated === true && previewData.text && previewData.text !== "" && !isImage)
                             readonly property string truncatedHintText: truncatedHintVisible
-                                ? "Preview shortened \u2014 showing the first " + previewData.text.length + " characters"
+                                ? I18n.tr("Preview shortened \u2014 showing the first %1 characters").arg(previewData.text.length)
                                 : ""
                             readonly property string previewScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
                             readonly property string nativePreviewPath: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"

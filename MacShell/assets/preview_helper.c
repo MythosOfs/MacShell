@@ -86,16 +86,13 @@ static int buf_put_double(struct buf *b, double v) {
     if (v == 0.0) return buf_puts(b, signbit(v) ? "-0.0" : "0.0");
     /* shortest decimal digits that round-trip, formatted like Python's repr(float) */
     char sci[64];
-    int prec = 17;
     for (int p = 1; p <= 17; p++) {
         int m = snprintf(sci, sizeof(sci), "%.*e", p - 1, v);
         if (m <= 0) break;
         char *end = NULL;
         double back = strtod(sci, &end);
-        if (end && *end == '\0' && back == v) { prec = p; break; }
+        if (end && *end == '\0' && back == v) break;
     }
-    if (prec > 17) snprintf(sci, sizeof(sci), "%.17e", v);
-    (void)prec;
     const char *q = sci;
     bool neg = false;
     if (*q == '-') { neg = true; q++; }

@@ -1742,7 +1742,7 @@ def _discard_rg_hits(job) -> None:
     _collect_capture(proc[0], proc[1], 0.0, read_output=False)
 
 
-def _finish_rg_hits(job, q: str, scan_roots: list[str], limit: int, cap: int,
+def _finish_rg_hits(job, limit: int, cap: int,
                     results: list[dict], seen: set[str], live: _LiveSearch | None = None) -> None:
     proc, deadline = job
     # A slow name walk may already have used up the spawn-relative deadline; keep at least a short read window.
@@ -1788,7 +1788,7 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
     job = _start_rg_hits(q, scan_roots)
     if job is None:
         return
-    _finish_rg_hits(job, q, scan_roots, limit, cap, results, seen, live)
+    _finish_rg_hits(job, limit, cap, results, seen, live)
 
 
 def _verify_snapshot_text_paths(idx: dict, paths: list[str]) -> None:
@@ -2125,7 +2125,7 @@ def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch |
             if len(results) < limit:
                 if live is not None:
                     live.show(_ranked(results, limit))
-                _finish_rg_hits(job, q, scan_roots, limit, cap, results, seen, live)
+                _finish_rg_hits(job, limit, cap, results, seen, live)
             else:
                 _discard_rg_hits(job)
     finally:
