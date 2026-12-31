@@ -475,6 +475,7 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     docs = work / "home/Documents"
     (docs / "term-alpha-notes.txt").write_text("Terminal alpha notes for Spotlight preview verification.\nLine two alpha.\n")
     (docs / "term-beta-report.txt").write_text("Terminal beta quarterly report for Spotlight preview diff.\nLine two beta.\n")
+    (docs / "fake.png").write_text("FAKE PNG: plain text preview, not a picture\nsecond preview line\n")
     write_stubs(work, cgroup)
     (work / "hypr.lua").write_text("\n".join([HYPR_LUA, *re.findall(r"^hl\.window_rule.*macshell-(?:preview|text)\".*$", (ROOT / "install.sh").read_text(), re.M)]) % {"W": SW, "H": SH})
     (work / "bus.conf").write_text(
@@ -3735,6 +3736,29 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
     sc.lat("close_escape", clat)
     sc.check("Escape closes Spotlight layer", bool(gone))
     verify_focus_returns_to_a(ctx, sc, "keyboard focus returns to window A after Spotlight S12")
+
+    # A text file named fake.png must not reach Image{}: the header check falls back to the text preview without Qt decode warnings.
+    ctx.inp.key("super+space")
+    fake_open, _ = ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0)
+    if fake_open:
+        before_fake = ctx.grab(SPOT_BOX)
+        ctx.inp.type("file fake.png", 0)
+        fake_ch, _ = ctx.wait_change(SPOT_BOX, before_fake, 3.0, 150)
+        time.sleep(1.2)
+        steady(ctx, SPOT_BOX, hold=0.6)
+        sc.shot("spotlight-fake-png", SPOT_BOX)
+        fake_log = ctx.log_since(m_log)
+        decode_warns = [ln for ln in fake_log if "Error decoding" in ln or "Failed to get image" in ln or "QML Image" in ln]
+        sc.info["fake_png_decode_warnings"] = decode_warns[:10]
+        sc.check("fake.png shows a text preview without Qt image decode warnings",
+                 bool(fake_ch) and len(decode_warns) == 0, f"changed={fake_ch} warnings={decode_warns[:2]}")
+        for _ in range(4):
+            if ctx.layer("macspot") is None:
+                break
+            ctx.inp.key("Escape")
+            ctx.wait(lambda: ctx.layer("macspot") is None, 0.5)
+    else:
+        sc.check("fake.png shows a text preview without Qt image decode warnings", False, "Spotlight did not reopen")
 
     # 0 PauseAnimation negative duration warnings (R2-BUG-008 regression guard)
     new_lines = ctx.log_since(m_log)

@@ -1,11 +1,13 @@
 import QtQuick
 import QtQuick.Effects
 import Quickshell
+import Quickshell.Io
 import "shared/I18n.js" as I18n
 import "shared/Units.js" as Units
 import "shared/Fonts.js" as Fonts
 import "shared/FileUrl.js" as FileUrl
 import "TvMode.js" as TvMode
+import "Spotlight.js" as Spotlight
 import "shared"
 
 Item {
@@ -160,7 +162,90 @@ Item {
                             readonly property string cardBody: isLiveAi
                                 ? (barCtx.spotContent.streamBodyText.length > 0 ? barCtx.spotContent.streamBodyText : String(item.card.body || ""))
                                 : (isCard ? String(item.card.body || "") : "")
-                            readonly property bool isImage: !!(item && (item.preview || item.fileKind === "image"))
+                            readonly property string imagePath: item && item.filePath ? String(item.filePath) : ""
+                            readonly property bool wantsImage: !!(item && (item.preview || item.fileKind === "image"))
+                            property string imageHeaderPath: ""
+                            property bool imageHeaderDone: false
+                            property bool imageHeaderOk: false
+                            property var imageFallback: null
+                            property string imageFallbackPath: ""
+                            readonly property bool isImage: wantsImage && imageHeaderDone && imageHeaderPath === imagePath && imageHeaderOk
+                            readonly property var previewData: (imageFallback && imageFallbackPath === imagePath) ? imageFallback : barCtx.spPreviewData
+                            readonly property bool truncatedHintVisible: !!(previewData && previewData.truncated === true && previewData.text && previewData.text !== "" && !isImage)
+                            readonly property string truncatedHintText: truncatedHintVisible
+                                ? "Preview shortened \u2014 showing the first " + previewData.text.length + " characters"
+                                : ""
+                            readonly property string previewScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
+                            readonly property string nativePreviewPath: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
+
+                            function probeImageHeader(p, needed) {
+                                if (!needed || !p) {
+                                    spImageHeaderProc.running = false; spImageHeaderProc.probePath = "";
+                                    spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
+                                    imageHeaderPath = ""; imageHeaderDone = false; imageHeaderOk = false;
+                                    imageFallback = null; imageFallbackPath = "";
+                                    return;
+                                }
+                                if (p === imageHeaderPath && (imageHeaderDone || spImageHeaderProc.running)) return;
+                                imageHeaderPath = p; imageHeaderDone = false; imageHeaderOk = false;
+                                imageFallback = null; imageFallbackPath = "";
+                                spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
+                                spImageHeaderProc.running = false; spImageHeaderProc.probePath = "";
+                                spImageHeaderProc.probePath = p;
+                                spImageHeaderProc.running = true;
+                            }
+                            function applyImageHeader(p, hex) {
+                                if (!p || p !== imageHeaderPath || imageHeaderDone) return;
+                                imageHeaderDone = true;
+                                imageHeaderOk = Spotlight.isPicture(hex);
+                                if (!imageHeaderOk) loadImageFallback(p);
+                            }
+                            function loadImageFallback(p) {
+                                if (p !== imageHeaderPath) return;
+                                spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
+                                spImagePreviewProc.probePath = p;
+                                spImagePreviewProc.running = true;
+                            }
+                            function applyImagePreview(p, text) {
+                                if (!p || p !== imageHeaderPath) return;
+                                try {
+                                    var o = JSON.parse(text);
+                                    if (o && typeof o === "object" && !Array.isArray(o)) {
+                                        imageFallback = o;
+                                        imageFallbackPath = p;
+                                    }
+                                } catch (e) {}
+                            }
+
+                            Process {
+                                id: spImageHeaderProc
+                                property string probePath: ""
+                                command: probePath !== "" ? ["od", "-An", "-tx1", "-N16", "--", probePath] : []
+                                stdout: StdioCollector {
+                                    onStreamFinished: spPreviewPane.applyImageHeader(spImageHeaderProc.probePath, text)
+                                }
+                                onExited: (exitCode, exitStatus) => {
+                                    var p = spImageHeaderProc.probePath;
+                                    Qt.callLater(function() {
+                                        if (p !== "" && spPreviewPane.imageHeaderPath === p && !spPreviewPane.imageHeaderDone)
+                                            spPreviewPane.applyImageHeader(p, "");
+                                    });
+                                }
+                            }
+                            Process {
+                                id: spImagePreviewProc
+                                property string probePath: ""
+                                command: probePath !== "" ? (spNativePreviewProbe.loaded ? [spPreviewPane.nativePreviewPath, "preview", probePath]
+                                                                                        : ["python3", "-S", "-B", spPreviewPane.previewScript, "preview", probePath]) : []
+                                stdout: StdioCollector {
+                                    onStreamFinished: spPreviewPane.applyImagePreview(spImagePreviewProc.probePath, text)
+                                }
+                            }
+                            FileView {
+                                id: spNativePreviewProbe
+                                path: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
+                                printErrors: false
+                            }
 
                             Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPalCtx.sep }
 
@@ -217,7 +302,7 @@ Item {
                                     asynchronous: true; smooth: true
                                 }
                                 Rectangle {
-                                    visible: !spPreviewPane.isImage && barCtx.spPreviewData && barCtx.spPreviewData.text && barCtx.spPreviewData.text !== ""
+                                    visible: !spPreviewPane.isImage && spPreviewPane.previewData && spPreviewPane.previewData.text && spPreviewPane.previewData.text !== ""
                                     width: parent.width
                                     height: Math.max(90, parent.height - 68)
                                     radius: 8
@@ -226,10 +311,25 @@ Item {
                                     Text {
                                         anchors.fill: parent; anchors.margins: 8
                                         textFormat: Text.PlainText
-                                        text: (barCtx.spPreviewData && barCtx.spPreviewData.text) ? barCtx.spPreviewData.text : ""
+                                        text: (spPreviewPane.previewData && spPreviewPane.previewData.text) ? spPreviewPane.previewData.text : ""
                                         color: panelPalCtx.fg
                                         font.family: "monospace"; font.pixelSize: 10
                                         wrapMode: Text.WrapAnywhere; elide: Text.ElideRight
+                                    }
+                                    Rectangle {
+                                        visible: spPreviewPane.truncatedHintVisible
+                                        z: 2
+                                        anchors.right: parent.right; anchors.bottom: parent.bottom; anchors.margins: 6
+                                        height: 18; radius: 5; width: spTruncatedLabel.implicitWidth + 10
+                                        color: barCtx.panelDarkMode ? Qt.rgba(0, 0, 0, 0.72) : Qt.rgba(1, 1, 1, 0.9)
+                                        Text {
+                                            id: spTruncatedLabel
+                                            anchors.centerIn: parent
+                                            textFormat: Text.PlainText
+                                            text: spPreviewPane.truncatedHintText
+                                            color: panelPalCtx.fg
+                                            font.family: Fonts.forWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 9
+                                        }
                                     }
                                 }
                                 Text {
@@ -244,7 +344,7 @@ Item {
                                     textFormat: Text.PlainText
                                     text: {
                                         if (!spPreviewPane.item) return "";
-                                        var sz = spPreviewPane.item.sizeBytes ? Units.size(spPreviewPane.item.sizeBytes, Qt.locale().decimalPoint) : (barCtx.spPreviewData && barCtx.spPreviewData.size ? Units.size(barCtx.spPreviewData.size, Qt.locale().decimalPoint) : "");
+                                        var sz = spPreviewPane.item.sizeBytes ? Units.size(spPreviewPane.item.sizeBytes, Qt.locale().decimalPoint) : (spPreviewPane.previewData && spPreviewPane.previewData.size ? Units.size(spPreviewPane.previewData.size, Qt.locale().decimalPoint) : "");
                                         return (sz ? sz + " \u00b7 " : "") + (spPreviewPane.item.filePath || "");
                                     }
                                     color: spotRoot.hintInk
@@ -701,7 +801,10 @@ Item {
                                 // while the file preview is still read, the side pane would only show an empty box: list rows stay narrow until it lands
                                 readonly property bool splitShown: showSplitPreview && previewReady
                                 onSelectedItemChanged: {
-                                    if (selectedItem && selectedItem.filePath) barCtx.requestSpotPreview(selectedItem.filePath);
+                                    var sel = selectedItem;
+                                    var fp = sel && sel.filePath ? String(sel.filePath) : "";
+                                    spPreviewPane.probeImageHeader(fp, !!(sel && (sel.preview || sel.fileKind === "image")));
+                                    if (sel && sel.filePath) barCtx.requestSpotPreview(sel.filePath);
                                     else barCtx.requestSpotPreview("");
                                 }
                                 property int keep: 1                         // last non-empty row count, so the panel shrinks while it fades out

@@ -49,6 +49,10 @@ assert.equal(SP.fileKindFromPath("/tmp/a.png", false), "image");
 assert.equal(SP.fileKindFromPath("/tmp/doc.pdf", false), "pdf");
 assert.equal(SP.fileKindFromPath("/tmp/main.py", false), "text");
 assert.equal(SP.fileKindFromPath("/tmp/dir", true), "dir");
+// A text file with an image extension still looks like an image by name; only the header check decides about Image{}.
+assert.equal(SP.fileKindFromPath("/tmp/fake.png", false), "image");
+assert.equal(SP.isPicture(" 46 41 4b 45 20 50 4e 47 20 74 65 78 74 0a"), false, "text named fake.png is not a picture");
+assert.equal(SP.isPicture(" 89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 48 44 52"), true, "real png renamed to .txt is a picture");
 
 // Quick Look hands a file to the Image only when it starts like a picture (Qt logs a decode warning for anything else)
 const png = " 89 50 4e 47 0d 0a 1a 0a 00 00 00 0d 49 48 44 52\n";
@@ -79,5 +83,11 @@ assert.ok(bar.includes("spotlight-search.py"), "Full-text spotlight-search.py mi
 assert.ok(bar.includes("spPreviewPane"), "Quick Look split preview pane missing");
 assert.ok(bar.includes("spotlightActions"), "Custom Spotlight actions setting missing");
 assert.ok(bar.includes("Spotlight.parseCalculator") && bar.includes("Spotlight.parseQuickAction"), "Spotlight Knowledge Cards / Quick Keys missing");
+const panel = readFileSync(new URL("../MacShell/SpotlightPanel.qml", import.meta.url), "utf8");
+assert.match(panel, /Spotlight\.isPicture\(/, "Spotlight preview must validate image headers with Spotlight.isPicture");
+assert.match(panel, /\["od", "-An", "-tx1", "-N16", "--", probePath\]/, "Spotlight preview must read image magic bytes, not decode blindly");
+assert.match(panel, /readonly property bool isImage: wantsImage && imageHeaderDone && imageHeaderPath === imagePath && imageHeaderOk/,
+    "Image{} may only become visible after the image header probe confirmed a picture");
+assert.match(panel, /previewData && previewData\.truncated === true/, "Spotlight preview must show the truncated hint");
 
 console.log("ok");
