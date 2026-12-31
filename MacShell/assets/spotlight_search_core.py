@@ -215,6 +215,9 @@ TEXT_EXTS = {
     ".csv", ".log", ".org", ".tex",
 }
 
+PREVIEW_DEFAULT_CHARS = 24000      # 2400 silently cut most docs mid-sentence; 24k stays light in TextArea + JSON
+PREVIEW_MAX_CHARS = 65536
+RG_OVERLAP_DELAY_S = 0.006         # start rg inside a longer name walk (fast hit queries never pay the spawn)
 CLIENT_MAX_LINE_BYTES = 1 * 1024 * 1024
 _TRIGRAM_ITEM_BYTES = 4
 _TRIGRAM_KEY_OVERHEAD = 192
@@ -1719,21 +1722,32 @@ def _existing(hits: list[dict]) -> list[dict]:
     return [h for h in hits if os.path.lexists(h["path"])]
 
 
-def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
-                     results: list[dict], seen: set[str], live: _LiveSearch | None = None) -> None:
+def _start_rg_hits(q: str, scan_roots: list[str]):
+    """Spawn rg content search and return (proc, deadline); caller finishes or discards it."""
     rg = _which("rg")
     if not rg:
-        return
-    if live is not None:
-        live.show(_ranked(results, limit))
+        return None
     proc = _spawn_capture(
         [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
          "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
          "--fixed-strings", "--", q] + scan_roots
     )
     if proc is None:
-        return
-    raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0, read_output=True, live=live)
+        return None
+    return proc, time.monotonic() + 2.0
+
+
+def _discard_rg_hits(job) -> None:
+    proc, _deadline = job
+    _collect_capture(proc[0], proc[1], 0.0, read_output=False)
+
+
+def _finish_rg_hits(job, q: str, scan_roots: list[str], limit: int, cap: int,
+                    results: list[dict], seen: set[str], live: _LiveSearch | None = None) -> None:
+    proc, deadline = job
+    # A slow name walk may already have used up the spawn-relative deadline; keep at least a short read window.
+    deadline = max(deadline, time.monotonic() + 0.5)
+    raw = _collect_capture(proc[0], proc[1], deadline, read_output=True, live=live)
     if not raw or len(results) >= limit:
         return
     out = raw.decode("utf-8", errors="replace")
@@ -1765,6 +1779,16 @@ def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
         })
         if len(results) >= cap:
             break
+
+
+def _collect_rg_hits(q: str, scan_roots: list[str], limit: int, cap: int,
+                     results: list[dict], seen: set[str], live: _LiveSearch | None = None) -> None:
+    if live is not None:
+        live.show(_ranked(results, limit))
+    job = _start_rg_hits(q, scan_roots)
+    if job is None:
+        return
+    _finish_rg_hits(job, q, scan_roots, limit, cap, results, seen, live)
 
 
 def _verify_snapshot_text_paths(idx: dict, paths: list[str]) -> None:
@@ -2016,69 +2040,102 @@ def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch |
         stack = [(base, 0) for base in reversed(scan_roots)]
     stack_pop = stack.pop
     stack_extend = stack.extend
-    while stack and len(results) < cap and time.monotonic() <= deadline:
-        if max_entries and seen_entries >= max_entries:
-            break
-        if live is not None and live.interrupted():
-            return []
-        dirpath, depth = stack_pop()
-        dir_hits: list[tuple[str, str, int]] = []
-        file_hits: list[tuple[str, str, int]] = []
-        subdirs: list[tuple[str, int]] = []
-        try:
-            with scandir(dirpath) as it:
-                for entry in it:
-                    seen_entries += 1
-                    if max_entries and seen_entries > max_entries:
-                        break
-                    if time.monotonic() > deadline:
-                        break
-                    name = entry.name
-                    if name[0] == ".":
-                        continue
-                    try:
-                        is_dir_real = entry.is_dir(follow_symlinks=False)
-                    except OSError:
-                        is_dir_real = False
-                    if is_dir_real:
-                        if name in skip_dirs:
+    # Text search runs in its own process; long name walks start it while they are still running: no-hit
+    # queries then cost ~max(walk, rg) instead of walk + rg, and text hits are not starved behind the walk.
+    # Fast walks that fill the result list from names (or finish before RG_OVERLAP_DELAY_S) never spawn rg.
+    can_rg = len(q) >= 3 and len(results) < limit and os.path.isdir(root) and not (build_pending and live is not None)
+    rg_job = None
+    rg_attempted = False
+    walk_start = time.monotonic()
+    monotonic = time.monotonic
+    try:
+        while stack and len(results) < cap and monotonic() <= deadline:
+            if max_entries and seen_entries >= max_entries:
+                break
+            if live is not None and live.interrupted():
+                return []
+            dirpath, depth = stack_pop()
+            dir_hits: list[tuple[str, str, int]] = []
+            file_hits: list[tuple[str, str, int]] = []
+            subdirs: list[tuple[str, int]] = []
+            try:
+                with scandir(dirpath) as it:
+                    for entry in it:
+                        seen_entries += 1
+                        if max_entries and seen_entries > max_entries:
+                            break
+                        if (seen_entries & 255) == 0:
+                            now = monotonic()
+                            if now > deadline:
+                                break
+                            # A long name walk (many files / huge folders) starts rg while it is still running;
+                            # a fast walk that fills the list from names never pays for spawning rg.
+                            if can_rg and not rg_attempted and len(results) < limit and now - walk_start >= RG_OVERLAP_DELAY_S:
+                                rg_attempted = True
+                                rg_job = _start_rg_hits(q, scan_roots)
+                        name = entry.name
+                        if name[0] == ".":
                             continue
-                        if depth < 4:
-                            subdirs.append((entry.path, depth + 1))
-                        if ql in name or ql in (low := name.lower()):
-                            low = name.lower() if ql in name else low
-                            dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
-                    elif ql in name or ql in (low := name.lower()):
-                        is_dir = False
                         try:
-                            if entry.is_symlink():
-                                is_dir = entry.is_dir()
+                            is_dir_real = entry.is_dir(follow_symlinks=False)
                         except OSError:
-                            is_dir = False
-                        if is_dir and name in skip_dirs:
-                            continue
-                        low = name.lower() if ql in name else low
-                        if is_dir:
+                            is_dir_real = False
+                        if is_dir_real:
+                            if name in skip_dirs:
+                                continue
+                            if depth < 4:
+                                subdirs.append((entry.path, depth + 1))
+                        if ql not in name:
+                            if name.islower():
+                                continue
+                            low = name.lower()
+                            if ql not in low:
+                                continue
+                        else:
+                            low = name
+                        if is_dir_real:
                             dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
                         else:
-                            file_hits.append((entry.path, name, 95 if low.startswith(ql) else 75))
-        except OSError:
-            continue
-        for p, _n, sc in dir_hits:
-            add_hit(p, True, "", sc)
-        for p, _n, sc in file_hits:
-            add_hit(p, False, "", sc)
-        if subdirs:
-            stack_extend(reversed(subdirs))
+                            is_dir = False
+                            try:
+                                if entry.is_symlink():
+                                    is_dir = entry.is_dir()
+                            except OSError:
+                                is_dir = False
+                            if is_dir:
+                                if name in skip_dirs:
+                                    continue
+                                dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
+                            else:
+                                file_hits.append((entry.path, name, 95 if low.startswith(ql) else 75))
+            except OSError:
+                continue
+            for p, _n, sc in dir_hits:
+                add_hit(p, True, "", sc)
+            for p, _n, sc in file_hits:
+                add_hit(p, False, "", sc)
+            if subdirs:
+                stack_extend(reversed(subdirs))
 
-    # While the index is being built the client answers again afterwards, with the content hits.
-    if len(q) >= 3 and len(results) < limit and os.path.isdir(root) and not (build_pending and live is not None):
-        _collect_rg_hits(q, scan_roots, limit, cap, results, seen, live)
+        # While the index is being built the client answers again afterwards, with the content hits.
+        job, rg_job = rg_job, None
+        if job is None and can_rg and not rg_attempted and len(results) < limit:
+            job = _start_rg_hits(q, scan_roots)       # short walk: run rg sequentially as before
+        if job is not None:
+            if len(results) < limit:
+                if live is not None:
+                    live.show(_ranked(results, limit))
+                _finish_rg_hits(job, q, scan_roots, limit, cap, results, seen, live)
+            else:
+                _discard_rg_hits(job)
+    finally:
+        if rg_job is not None:
+            _discard_rg_hits(rg_job)
 
     return _ranked(results, limit)
 
 
-def read_preview(path_str: str, max_chars: int = 2400) -> dict:
+def read_preview(path_str: str, max_chars: int = PREVIEW_DEFAULT_CHARS) -> dict:
     p = os.path.expanduser(path_str)
     try:
         os.lstat(p)
@@ -2109,8 +2166,9 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict:
             proc = _spawn_capture([pdftotext, "-f", "1", "-l", "2", real, "-"])
             if proc is not None:
                 raw = _collect_capture(proc[0], proc[1], time.monotonic() + 2.0)
+                decoded = raw.decode("utf-8", errors="replace")
                 return {"ok": True, "kind": "pdf", "size": sz, "mtime": mt,
-                        "text": raw.decode("utf-8", errors="replace")[:max_chars].strip()}
+                        "text": decoded[:max_chars].strip(), "truncated": len(decoded) > max_chars}
         return {"ok": True, "kind": "pdf", "size": sz, "mtime": mt, "text": ""}
 
     if ext in TEXT_EXTS or sz <= 65536:
@@ -2123,8 +2181,15 @@ def read_preview(path_str: str, max_chars: int = 2400) -> dict:
                 raw = os.read(fd, max_chars * 2)
             finally:
                 os.close(fd)
-            if b"\x00" not in raw:
-                return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": raw.decode("utf-8", errors="replace")[:max_chars]}
+            nul = raw.find(b"\x00")
+            if nul < 0:
+                decoded = raw.decode("utf-8", errors="replace")
+                return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": decoded[:max_chars],
+                        "truncated": len(decoded) > max_chars or sz > len(raw)}
+            if nul >= 64 and raw[:nul].strip():
+                # text followed by NUL padding (e.g. a sparse log): preview the text head, mark the rest as cut
+                decoded = raw[:nul].decode("utf-8", errors="replace")
+                return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": decoded[:max_chars], "truncated": True}
         except OSError:
             pass
     return {"ok": True, "kind": "file", "size": sz, "mtime": mt, "text": ""}
@@ -2159,11 +2224,11 @@ def _handle_client_request(req: dict, live: _LiveSearch | None = None) -> tuple[
         return {"id": req_id, "ok": True, "op": "search", "result": search_files(query, root_dir, limit=limit, live=live)}, False
     if op == "preview":
         path_str = str(req.get("path") or "")
-        raw_max = req.get("maxChars", 2400)
+        raw_max = req.get("maxChars", PREVIEW_DEFAULT_CHARS)
         try:
-            max_chars = max(64, min(65536, int(raw_max)))
+            max_chars = max(64, min(PREVIEW_MAX_CHARS, int(raw_max)))
         except (TypeError, ValueError):
-            max_chars = 2400
+            max_chars = PREVIEW_DEFAULT_CHARS
         return {"id": req_id, "ok": True, "op": "preview", "result": read_preview(path_str, max_chars=max_chars)}, False
     return {"id": req_id, "ok": False, "error": f"unknown op: {op}"}, False
 

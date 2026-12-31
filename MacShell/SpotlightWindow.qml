@@ -81,7 +81,7 @@ PanelWindow {
         BarToneProbe {
             barRef: spotWin.barRef
             tex: (spotBackdrop.item as Backdrop) ? (spotBackdrop.item as Backdrop).texture : null
-            probeScreen: screen
+            probeScreen: spotWin.screen
             usable: spotWin.openish && !barRef.backdropDraining
         }
 

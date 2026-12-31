@@ -3,8 +3,9 @@ import QtQuick
 // tone.sh's measurement (brightness after a 3x3 median, spread of the raw pixels, the panel's own rect left
 // out) on a glass backdrop's flattened texture, in the window that draws it (textures cannot cross windows). It reads the
 // area at k x the grid tone.sh's grim grab has (0.1 of the logical size), box-averages that down to the grid and runs the
-// same statistics, so the result matches tone.sh. measure() returns false while the texture is not live; cb gets
-// { v, sd } or null when the grab failed.
+// same statistics, so the result matches tone.sh. measure() returns false while the texture is not live, while a
+// job is pending or while a failed grab backs off (the caller keeps its last tone); cb gets { v, sd }, or null
+// only when a real grab failed.
 // Loaded by URL when something is measured (BarToneProbe.qml, Backdrop.qml).
 Item {
     id: tp
@@ -18,8 +19,10 @@ Item {
     property var next: null
     property string grabUrl: ""             // the running grab's itemgrabber: url (grabImg loads it)
     property real failUntil: 0              // a grab that failed (window not rendering) benches the probe for 10 s
+    property bool grabFailed: false         // last grab failed; cleared by the next successful measurement
     width: 1; height: 1; opacity: 0
     function measure(rect, inner, cb) {
+        // false = not ready, invalid rect, or in backoff: no tone.sh fallback, the caller retries on its next poll.
         if (!ready || rect.width < 1 || rect.height < 1 || Date.now() < failUntil) return false;
         var req = { rect: rect, inner: inner, cb: cb };
         if (job) next = req; else start(req);
@@ -52,8 +55,8 @@ Item {
         job = null; next = null;
         grabUrl = "";
         if (j && j.img !== "") readCv.unloadImage(j.img);
-        if (res) runs++;
-        else failUntil = Date.now() + 10000;
+        if (res) { runs++; grabFailed = false; }
+        else { failUntil = Date.now() + 10000; grabFailed = true; }
         if (n) { if (res && ready) start(n); else n.cb(null); }
         if (j) j.cb(res);
     }

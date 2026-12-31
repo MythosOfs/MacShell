@@ -40,31 +40,46 @@ Scope {
         }
         var req = { args: args, fresh: fresh === true, gen: ++toneGen, key: key };
         if (measureInProcess(req, inner ? Qt.rect(args[5], args[6], args[7], args[8]) : null)) return;
+        fallbackTone(req);
+    }
+    property int toneForks: 0               // tone.sh runs (tests / benchmarks)
+    property real lastToneForkAt: -1e9
+    readonly property int toneFallbackGapMs: 2000
+    // Real fallback only: no probe for this screen at all, or a probe's grab really failed (cb null).
+    // Live polls are rate-limited so a broken/disabled probe cannot spawn grim+magick every 700 ms.
+    function fallbackTone(req) {
+        if (!req.fresh && Date.now() - lastToneForkAt < toneFallbackGapMs) return;
         if (panelToneProc.running) { tonePending = req; return; }
         runPanelTone(req);
     }
-    property int toneForks: 0               // tone.sh runs (tests / benchmarks)
     function measureInProcess(req, inner) {
         var a = req.args, cx = a[1] + a[3] / 2, cy = a[2] + a[4] / 2;
+        var waiting = false;
         for (var i = 0; i < barCtx.toneProbes.length; i++) {
             var p = barCtx.toneProbes[i], s = p ? p.screen : null;
-            if (!p || !p.ready || !s || cx < s.x || cy < s.y || cx >= s.x + s.width || cy >= s.y + s.height) continue;
+            if (!p || !s || cx < s.x || cy < s.y || cx >= s.x + s.width || cy >= s.y + s.height) continue;
+            // The owner turned this probe off for the current panel (e.g. the bar probe while Spotlight is open):
+            // another probe on the screen may still answer, otherwise this is a real no-probe fallback.
+            if (p.usable === false) continue;
+            // Probe exists on this screen but its texture is not live yet: keep the last tone and retry on the next poll.
+            if (!p.ready) { waiting = true; continue; }
             // the probe works in its screen's (= the texture's) coordinates, clamped to the screen like grim would
             var x1 = Math.max(0, a[1] - s.x), y1 = Math.max(0, a[2] - s.y);
             var r = Qt.rect(x1, y1, Math.min(s.width, a[1] - s.x + a[3]) - x1, Math.min(s.height, a[2] - s.y + a[4]) - y1);
             var ir = inner ? Qt.rect(inner.x - s.x, inner.y - s.y, inner.width, inner.height) : null;
             if (!p.measure(r, ir, function (res) {
                 if (req.gen !== toneGen) return;               // a newer area is being measured
-                if (!res) {                                         // the grab failed: measure this area the old way
-                    if (panelToneProc.running) tonePending = req; else runPanelTone(req);
-                    return;
-                }
+                if (!res) { fallbackTone(req); return; }       // real grab failure: rate-limited old-way measurement
                 if (req.fresh) barCtx.toneCache = MenuBar.lruPut(barCtx.toneCache, { key: req.key, v: res.v, sd: res.sd }, 64);
                 barCtx.panelTone = pickTone(barCtx.panelTone, res.v, res.sd, req.fresh);
-            })) continue;
+            })) {
+                waiting = true;                                    // busy or backing off after a failed grab: no fallback
+                continue;
+            }
             tonePending = null;                                     // an older queued tone.sh run is superseded
             return true;
         }
+        if (waiting) { tonePending = null; return true; }     // probe exists but is temporarily unavailable: keep tone
         return false;
     }
     function runPanelTone(req) {
@@ -73,6 +88,7 @@ Scope {
         panelToneProc.key = req.key;
         panelToneProc.command = ["sh", toneScript].concat(req.args.map(String));
         panelToneProc.running = true;
+        lastToneForkAt = Date.now();
         toneForks++;
     }
     // the area around a panel rect (what its glass shows), for measuring while the panel is open

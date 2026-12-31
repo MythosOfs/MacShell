@@ -101,10 +101,11 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     const mkScope = (probes) => {
         const s = {
             Qt, MenuBar: { lruPut: MB.lruPut }, toneProbes: probes, toneGen: 1, tonePending: { stale: true }, toneCache: [], toneForks: 0,
-            panelTone: 0, panelToneProc: { running: false }, picks: [], forks: [],
+            panelTone: 0, panelToneProc: { running: false }, picks: [], forks: [], lastToneForkAt: -1e9, toneFallbackGapMs: 2000,
             pickTone(prev, v, sd, fresh) { s.picks.push({ v, sd, fresh }); return v > 0.5 ? 1 : -1; },
-            runPanelTone(req) { s.forks.push(req); s.toneForks++; }
+            runPanelTone(req) { s.forks.push(req); s.toneForks++; s.lastToneForkAt = Date.now(); }
         };
+        s.fallbackTone = qfn("fallbackTone", s);
         s.measureInProcess = qfn("measureInProcess", s);
         return s;
     };
@@ -129,13 +130,37 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     assert.equal(s.forks.length, 1, "grab failure → tone.sh");
     s.panelToneProc.running = true; calls[0].cb(null);
     assert.equal(s.tonePending, req, "grab failure while tone.sh runs → queued");
-    // no ready probe on that screen / a benched probe / no probes → false (caller runs tone.sh)
-    assert.equal(mkScope([probe({ ready: false })]).measureInProcess(req, null), false);
-    assert.equal(mkScope([probe({ screen: { x: 0, y: 0, width: 1920, height: 1080 } })]).measureInProcess(req, null), false);
-    assert.equal(mkScope([probe({ measure: () => false })]).measureInProcess(req, null), false);
+    // A matching probe that is merely not ready yet, or is busy/backing off, is handled: keep the last tone, no tone.sh.
+    const rightScreen = { x: 0, y: 0, width: 1920, height: 1080 };
+    const reqR = { args: ["region", 200, -20, 400, 300], fresh: true, gen: 1, key: "k2" };
+    let waiting = mkScope([probe({ screen: rightScreen, ready: false })]);
+    let beforeWaiting = waiting.panelTone;
+    assert.equal(waiting.measureInProcess(reqR, null), true, "not-ready probe exists: handled, no fallback");
+    assert.equal(waiting.toneForks, 0);
+    assert.equal(waiting.panelTone, beforeWaiting);
+    let benched = mkScope([probe({ screen: rightScreen, measure: () => false })]);
+    assert.equal(benched.measureInProcess(reqR, null), true, "probe busy/backoff: handled, no fallback");
+    assert.equal(benched.toneForks, 0);
+    let disabled = mkScope([probe({ screen: rightScreen, usable: false })]);
+    assert.equal(disabled.measureInProcess(reqR, null), false, "owner disabled the probe: real fallback");
+    // a disabled bar probe does not mask the Spotlight probe on the same screen
+    let two = mkScope([probe({ screen: rightScreen, usable: false }), probe({ screen: rightScreen })]);
+    assert.equal(two.measureInProcess(reqR, null), true);
+    assert.equal(calls.length, 2);
+    // no probe on that screen / no probes → false (caller runs tone.sh)
+    assert.equal(mkScope([probe({ screen: rightScreen })]).measureInProcess(req, null), false, "req centre 2200 is outside 0..1920");
+    { const outside = mkScope([probe({ screen: rightScreen })]); assert.equal(outside.measureInProcess(req, null), false); assert.equal(outside.toneForks, 0); }
     assert.equal(mkScope([]).measureInProcess(req, null), false);
-    // measureArea tries the probe before the process; every tone.sh run is counted
-    has(body("function measureArea("), /if \(measureInProcess\(req, inner \? Qt\.rect\(args\[5\], args\[6\], args\[7\], args\[8\]\) : null\)\) return;\s*if \(panelToneProc\.running\)/);
+    // live fallback is rate-limited; a fresh open may still run at once
+    let rl = mkScope([]);
+    rl.lastToneForkAt = Date.now();
+    rl.fallbackTone({ args: req.args, fresh: false, gen: 1, key: "k" });
+    assert.equal(rl.toneForks, 0, "live fallback within 2 s is skipped");
+    rl.fallbackTone({ args: req.args, fresh: true, gen: 1, key: "k" });
+    assert.equal(rl.toneForks, 1, "fresh panel open still falls back immediately");
+    // measureArea tries the probe before the rate-limited process fallback; every tone.sh run is counted
+    has(body("function measureArea("), /if \(measureInProcess\(req, inner \? Qt\.rect\(args\[5\], args\[6\], args\[7\], args\[8\]\) : null\)\) return;\s*fallbackTone\(req\);/);
+    has(body("function fallbackTone("), /toneFallbackGapMs/);
     has(body("function runPanelTone("), /toneForks\+\+/);
     // both glass windows register a probe on their backdrop's texture
     has(read("../MacShell/BarToneProbe.qml"), /active: false\s*source: Qt\.resolvedUrl\("ToneProbe\.qml"\)[\s\S]*?function probe\(\) \{ active = true; return item; \}[\s\S]*?Component\.onCompleted: barRef\.toneProbeAdd\(probeLoader\)\s*Component\.onDestruction: barRef\.toneProbeDrop\(probeLoader\)/);

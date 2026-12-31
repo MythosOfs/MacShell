@@ -33,6 +33,20 @@ class SpotlightSearchTests(unittest.TestCase):
             if shutil.which("rg"):
                 self.assertTrue(any("UniqueTokenAlpha123" in h["snippet"] for h in hits_body))
 
+    def test_search_files_overlaps_rg_on_a_long_name_walk(self):
+        if not shutil.which("rg"):
+            self.skipTest("rg missing")
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            docs.mkdir()
+            for i in range(300):
+                (docs / f"plain-{i:03}.txt").write_text("no match here\n", encoding="utf-8")
+            (docs / "zz-late.md").write_text("body UniqueOverlapToken in a file\n", encoding="utf-8")
+            with mock.patch.object(mod, "RG_OVERLAP_DELAY_S", 0.0):
+                hits = mod.search_files("UniqueOverlapToken", d)
+            self.assertTrue(any("UniqueOverlapToken" in h["snippet"] for h in hits),
+                            "content hit from the concurrently started rg must be merged after the walk")
+
     def test_name_scan_stops_listing_below_depth_four(self):
         with tempfile.TemporaryDirectory() as d:
             deep = pathlib.Path(d) / "Documents" / "a" / "b" / "c" / "d"
@@ -99,6 +113,27 @@ class SpotlightSearchTests(unittest.TestCase):
             self.assertTrue(dres["ok"])
             self.assertEqual(dres["kind"], "dir")
             self.assertIn("hello.py", dres["text"])
+
+    def test_read_preview_keeps_more_than_2400_chars_and_marks_truncation(self):
+        with tempfile.TemporaryDirectory() as d:
+            long = pathlib.Path(d) / "long.md"
+            long.write_text("x" * 3000, encoding="utf-8")
+            res = mod.read_preview(str(long))
+            self.assertTrue(res["ok"])
+            self.assertEqual(len(res["text"]), 3000, "a 3000-char file must not be cut at 2400 any more")
+            self.assertFalse(res["truncated"])
+            cut = mod.read_preview(str(long), max_chars=2600)
+            self.assertEqual(len(cut["text"]), 2600)
+            self.assertTrue(cut["truncated"], "a real cut must be marked")
+            big = pathlib.Path(d) / "big.txt"
+            big.write_text("y" * 30000, encoding="utf-8")
+            reply = mod._handle_client_request({"id": 1, "op": "preview", "path": str(big)})[0]
+            self.assertEqual(len(reply["result"]["text"]), mod.PREVIEW_DEFAULT_CHARS)
+            self.assertGreater(len(reply["result"]["text"]), 2400)
+            self.assertTrue(reply["result"]["truncated"])
+            bad = mod._handle_client_request({"id": 2, "op": "preview", "path": str(big), "maxChars": "bad"})[0]
+            self.assertEqual(len(bad["result"]["text"]), mod.PREVIEW_DEFAULT_CHARS,
+                             "malformed maxChars falls back to the new default, not 2400")
 
     def test_read_preview_reads_only_a_head_of_a_huge_log(self):
         import resource
