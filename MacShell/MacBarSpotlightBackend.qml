@@ -622,7 +622,12 @@ Scope {
     function homeQueryEffects(q) {
         if (q === null || q === undefined) return;
         q = String(q);
-        if (barCtx.isScreenshotQuery(q) || (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent && barCtx.spotContent.isAsk(q))) return;
+        if (barCtx.isScreenshotQuery(q)) return;
+        if (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) {
+            var scq = barCtx.spotContent;
+            var explicitAsk = typeof scq.isExplicitAsk === "function" ? scq.isExplicitAsk(q) : scq.isAsk(q);
+            if (explicitAsk) return;
+        }
         if (/^(file|find)\s+/i.test(q)) {
             var fq = q.trim().toLowerCase().replace(/^(file|find)\s+/, "").trim();
             if (fq !== "") barCtx.updateFileSearch(fq);
@@ -637,28 +642,12 @@ Scope {
         return { title: I18n.tr("Ask “") + q.trim() + "”", sub: I18n.tr("Web · Return to open"), glyph: "search", ask: true,
                  run: function () { Quickshell.execDetached(["xdg-open", "https://search.brave.com/search?q=" + encodeURIComponent(q.trim())]); } };
     }
-    function exactHomeHit(q) {
-        var k = String(q || "").trim().toLowerCase();
-        if (k === "") return false;
-        var apps = barCtx.searchApps(q);
-        if (apps && apps.length > 0 && String(apps[0].name || "").trim().toLowerCase() === k) return true;
-        var calc = (typeof Spotlight !== "undefined") ? Spotlight.parseCalculator(q, typeof barCtx.fxRates !== "undefined" ? barCtx.fxRates : null, Qt.locale().decimalPoint) : null;
-        if (calc) return true;
-        if ((typeof Spotlight !== "undefined") && Spotlight.parseQuicklink(q, barCtx.spotlightQuicklinks)) return true;
-        if ((typeof Spotlight !== "undefined") && Spotlight.findSnippet(q, barCtx.spotlightSnippets)) return true;
-        return false;
-    }
     function homeItems(q) {
         var out = [], s = (q || "").trim().toLowerCase();
         if (barCtx.isScreenshotQuery(q)) return screenshotItems(q);
         var sc = (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent : null;
         var naturalAsk = sc && typeof sc.isNaturalAsk === "function" && sc.isNaturalAsk(q);
-        if (sc && (sc.isExplicitAsk(q) || (naturalAsk && !exactHomeHit(q)))) {
-            var askRows = sc.askItems(q);
-            // Natural sentences offer Shell AI first, but keep the web row reachable at the end.
-            if (naturalAsk && !sc.isExplicitAsk(q) && s.length > 0) askRows = askRows.concat([webAskRow(q)]);
-            return askRows;
-        }
+        if (sc && sc.isExplicitAsk(q)) return sc.askItems(q);
         if (/^(file|find)\s+/i.test(q || "")) {
             var fq=s.replace(/^(file|find)\s+/,"").trim();
             if (fq === "") {
@@ -810,8 +799,9 @@ Scope {
         if(s.length>=4 && "bildschirm".indexOf(s)===0 && prefs.length>0){ out.push(prefs.shift()); actCap=6; }
         for(var k=0;k<acts.length&&out.length<actCap;k++)out.push(acts[k]);
         for(var p=0;p<prefs.length&&out.length<6;p++)out.push(prefs[p]);
-        // Natural sentences with an exact app/calculator/file hit keep that hit at #1 and still offer Shell AI + web.
-        if(s.length>0) { out=out.slice(0, naturalAsk ? 6 : 7); if (naturalAsk) out.push(sc.askItems(q)[0]); out.push(webAskRow(q)); }
+        // Natural sentences are additive: normal app/quick-key/window hits stay in place, Shell AI joins before the web row.
+        if (naturalAsk) { out = out.slice(0, 6); out.push(sc.askItems(q)[0]); }
+        if(s.length>0) { out=out.slice(0, 7); out.push(webAskRow(q)); }
         return out.slice(0,8);
     }
     function sendFileSearchQuery(q) {

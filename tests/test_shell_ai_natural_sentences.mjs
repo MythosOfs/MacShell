@@ -107,13 +107,74 @@ for (const needle of [
     "case \"open_folder\":", "case \"adjust_volume\":", "case \"adjust_brightness\":",
     "No tool for that", "That action could not run", "Shell AI could not answer", "msg.openFolder",
 ]) assert.ok(spot.includes(needle), `SpotlightContent.qml missing: ${needle}`);
-for (const needle of ["function exactHomeHit", "naturalAsk", "Web · Return to open", "isNaturalAsk"]) {
+for (const needle of ["naturalAsk", "Web · Return to open", "isNaturalAsk"]) {
     assert.ok(backend.includes(needle), `MacBarSpotlightBackend.qml missing: ${needle}`);
 }
-// Natural multi-word queries keep the web row reachable (no early-return dead end).
-assert.match(backend, /askRows = askRows\.concat\(\[webAskRow\(q\)\]\)/);
-assert.match(backend, /out\.push\(webAskRow\(q\)\)/);
 assert.ok(read("MacShell/SpotlightPanel.qml").includes("Search, or just type a sentence"), "placeholder must not say Search or Ask");
 assert.ok(read("MacShell/SettingsPaneMenuBar.qml").includes("Type a normal sentence in Spotlight"), "settings text must explain natural sentences");
+
+// ── Behavioural homeItems() flow: natural sentences are additive (Quick Keys/app hits stay, web row stays) ──
+function extractFn(src, name) {
+    const i = src.indexOf(`function ${name}(`);
+    assert.ok(i >= 0, `missing function ${name}`);
+    const j = src.indexOf("{", i);
+    let depth = 0;
+    for (let k = j; k < src.length; k++) {
+        if (src[k] === "{") depth++;
+        else if (src[k] === "}" && --depth === 0) return src.slice(i, k + 1);
+    }
+    throw new Error(`unterminated ${name}`);
+}
+const spotlightJs = read("MacShell/Spotlight.js").replace(/^\s*\.pragma\s+library\s*/m, "");
+const SP = new Function(`${spotlightJs}\nreturn { parseCalculator, parseQuickAction, parseQuicklink, findSnippet, parseDurationMs, evalMath };`)();
+function homeRows(q, apps = []) {
+    let lookedUp = "";
+    const barCtx = {
+        isScreenshotQuery: () => false,
+        spotContent: { isExplicitAsk: () => false, isNaturalAsk: isNaturalSentence, askItems: x => [{ title: "Shell AI: " + x, ai: true }], items: () => [] },
+        appItems: () => apps, fxRates: null, spotlightQuicklinks: [], spotlightSnippets: [],
+        hub: { addQuickNote: () => {} }, fileSearchUseClient: false, lookupWord: w => { lookedUp = w; },
+        actionItems: () => [], windowItems: () => [], settingsItems: () => [], recentItems: () => [], fileItems: () => [],
+    };
+    const scope = {
+        barCtx, I18n: { tr: t => t }, Quickshell: { execDetached: () => {} }, Spotlight: SP,
+        Qt: { locale: () => ({ decimalPoint: "." }) }, console,
+        actionItems: () => [], windowItems: () => [], settingsItems: () => [], recentItems: () => [], fileItems: () => [],
+    };
+    scope.sc = barCtx.spotContent;
+    scope.webAskRow = new Function("scope", `with (scope) { return (${extractFn(backend, "webAskRow")}); }`)(scope);
+    const homeItems = new Function("scope", `with (scope) { return (${extractFn(backend, "homeItems")}); }`)(scope);
+    const homeQueryEffects = new Function("scope", `with (scope) { return (${extractFn(backend, "homeQueryEffects")}); }`)(scope);
+    return { rows: homeItems(q), homeQueryEffects, lookedUp: () => lookedUp };
+}
+{
+    // Quick Key "note …" keeps row #1; Shell AI and web stay reachable.
+    const { rows } = homeRows("note buy milk");
+    assert.equal(rows[0].title, "Add Note: buy milk", "Quick Key note must stay #1");
+    assert.ok(rows.some(r => r.ai), "Shell AI row must be offered");
+    assert.ok(rows[rows.length - 1].title.startsWith("Ask “"), "web row must remain the last row");
+}
+{
+    // Natural sentence without exact hits: Shell AI first, web row last.
+    const { rows } = homeRows("mach mal leiser");
+    assert.match(rows[0].title, /^Shell AI: mach mal leiser/, "natural sentence offers Shell AI first");
+    assert.ok(rows[rows.length - 1].title.startsWith("Ask “"), "web row reachable");
+}
+{
+    // Existing app hit stays #1, Shell AI is appended, web remains last.
+    const { rows } = homeRows("visual studio", [{ title: "Visual Studio Code" }]);
+    assert.equal(rows[0].title, "Visual Studio Code", "app hit stays #1");
+    assert.ok(rows.some(r => r.ai), "Shell AI row additive");
+    assert.ok(rows[rows.length - 1].title.startsWith("Ask “"), "web row last");
+}
+{
+    // Dictionary side effect still runs for natural sentences, explicit "?" still skips it.
+    const natural = homeRows("define photosynthesis");
+    natural.homeQueryEffects("define photosynthesis");
+    assert.equal(natural.lookedUp(), "photosynthesis");
+    const explicit = homeRows("? define photosynthesis");
+    explicit.homeQueryEffects("? define photosynthesis");
+    assert.equal(explicit.lookedUp(), "");
+}
 
 console.log("shell ai natural sentences ok");

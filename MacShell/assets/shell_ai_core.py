@@ -483,6 +483,8 @@ def search_folders(query: str, limit: int = 8, max_depth: int = 5, max_dirs: int
                 continue
             keep.append(d)
         dirs[:] = keep if depth < max_depth else []
+        if depth >= max_depth:
+            continue
         for d in keep:
             seen_dirs += 1
             if seen_dirs >= max_dirs:
