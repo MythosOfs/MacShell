@@ -89,5 +89,15 @@ assert.match(panel, /\["od", "-An", "-tx1", "-N16", "--", probePath\]/, "Spotlig
 assert.match(panel, /readonly property bool isImage: wantsImage && imageHeaderDone && imageHeaderPath === imagePath && imageHeaderOk/,
     "Image{} may only become visible after the image header probe confirmed a picture");
 assert.match(panel, /previewData && previewData\.truncated === true/, "Spotlight preview must show the truncated hint");
+assert.match(panel, /property int imageGen: 0/, "M4: preview probes must carry a generation token");
+assert.match(panel, /spImageHeaderProc\.pendingPath = p/, "M4: header probe must queue a newer path instead of restarting in the same turn");
+assert.match(panel, /spImagePreviewProc\.pendingPath = p/, "M4: preview probe must queue a newer path instead of restarting in the same turn");
+assert.match(panel, /spPreviewPane\.startImageHeader\(g, p\)/, "M4: queued header probe restarts from onExited");
+assert.match(panel, /spPreviewPane\.startImagePreview\(g, p\)/, "M4: queued preview probe restarts from onExited");
+assert.doesNotMatch(panel, /\.running = false/, "M4: never stop and restart a Process in the same turn");
+assert.doesNotMatch(panel, /spNativePreviewProbe\.loaded/, "FileView probe must use an explicit bool state, not .loaded");
+assert.match(panel, /onLoaded: spPreviewPane\.nativePreviewAvailable = true/);
+assert.match(panel, /onLoadFailed: spPreviewPane\.nativePreviewAvailable = false/);
+assert.match(panel, /spPreviewPane\.nativePreviewAvailable \? \[spPreviewPane\.nativePreviewPath/, "native helper only when FileView onLoaded confirmed it");
 
 console.log("ok");

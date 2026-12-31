@@ -167,6 +167,8 @@ Item {
                             property string imageHeaderPath: ""
                             property bool imageHeaderDone: false
                             property bool imageHeaderOk: false
+                            property bool nativePreviewAvailable: false
+                            property int imageGen: 0
                             property var imageFallback: null
                             property string imageFallbackPath: ""
                             readonly property bool isImage: wantsImage && imageHeaderDone && imageHeaderPath === imagePath && imageHeaderOk
@@ -179,40 +181,52 @@ Item {
                             readonly property string nativePreviewPath: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
 
                             function probeImageHeader(p, needed) {
-                                if (!needed || !p) {
-                                    spImageHeaderProc.running = false; spImageHeaderProc.probePath = "";
-                                    spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
-                                    imageHeaderPath = ""; imageHeaderDone = false; imageHeaderOk = false;
-                                    imageFallback = null; imageFallbackPath = "";
+                                var clean = needed && p ? String(p) : "";
+                                imageGen++;
+                                imageHeaderPath = clean;
+                                imageHeaderDone = false;
+                                imageHeaderOk = false;
+                                imageFallback = null;
+                                imageFallbackPath = "";
+                                spImageHeaderProc.pendingPath = ""; spImageHeaderProc.pendingGen = 0;
+                                spImagePreviewProc.pendingPath = ""; spImagePreviewProc.pendingGen = 0;
+                                if (clean !== "") startImageHeader(imageGen, clean);
+                            }
+                            function startImageHeader(gen, p) {
+                                if (!p || gen !== imageGen) return;
+                                if (spImageHeaderProc.running) {
+                                    spImageHeaderProc.pendingPath = p;
+                                    spImageHeaderProc.pendingGen = gen;
                                     return;
                                 }
-                                if (p === imageHeaderPath && (imageHeaderDone || spImageHeaderProc.running)) return;
-                                imageHeaderPath = p; imageHeaderDone = false; imageHeaderOk = false;
-                                imageFallback = null; imageFallbackPath = "";
-                                spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
-                                spImageHeaderProc.running = false; spImageHeaderProc.probePath = "";
                                 spImageHeaderProc.probePath = p;
+                                spImageHeaderProc.probeGen = gen;
                                 spImageHeaderProc.running = true;
                             }
-                            function applyImageHeader(p, hex) {
-                                if (!p || p !== imageHeaderPath || imageHeaderDone) return;
+                            function applyImageHeader(gen, hex) {
+                                if (!gen || gen !== imageGen || imageHeaderDone) return;
                                 imageHeaderDone = true;
                                 imageHeaderOk = Spotlight.isPicture(hex);
-                                if (!imageHeaderOk) loadImageFallback(p);
+                                if (!imageHeaderOk) startImagePreview(gen, imageHeaderPath);
                             }
-                            function loadImageFallback(p) {
-                                if (p !== imageHeaderPath) return;
-                                spImagePreviewProc.running = false; spImagePreviewProc.probePath = "";
+                            function startImagePreview(gen, p) {
+                                if (!p || gen !== imageGen) return;
+                                if (spImagePreviewProc.running) {
+                                    spImagePreviewProc.pendingPath = p;
+                                    spImagePreviewProc.pendingGen = gen;
+                                    return;
+                                }
                                 spImagePreviewProc.probePath = p;
+                                spImagePreviewProc.probeGen = gen;
                                 spImagePreviewProc.running = true;
                             }
-                            function applyImagePreview(p, text) {
-                                if (!p || p !== imageHeaderPath) return;
+                            function applyImagePreview(gen, text) {
+                                if (!gen || gen !== imageGen) return;
                                 try {
                                     var o = JSON.parse(text);
                                     if (o && typeof o === "object" && !Array.isArray(o)) {
                                         imageFallback = o;
-                                        imageFallbackPath = p;
+                                        imageFallbackPath = imageHeaderPath;
                                     }
                                 } catch (e) {}
                             }
@@ -220,31 +234,51 @@ Item {
                             Process {
                                 id: spImageHeaderProc
                                 property string probePath: ""
+                                property int probeGen: 0
+                                property string pendingPath: ""
+                                property int pendingGen: 0
                                 command: probePath !== "" ? ["od", "-An", "-tx1", "-N16", "--", probePath] : []
                                 stdout: StdioCollector {
-                                    onStreamFinished: spPreviewPane.applyImageHeader(spImageHeaderProc.probePath, text)
+                                    onStreamFinished: spPreviewPane.applyImageHeader(spImageHeaderProc.probeGen, text)
                                 }
                                 onExited: (exitCode, exitStatus) => {
-                                    var p = spImageHeaderProc.probePath;
+                                    var p = pendingPath, g = pendingGen;
+                                    pendingPath = ""; pendingGen = 0;
+                                    if (p !== "" && g === spPreviewPane.imageGen) {
+                                        Qt.callLater(function() { spPreviewPane.startImageHeader(g, p); });
+                                        return;
+                                    }
+                                    var endedGen = probeGen;
                                     Qt.callLater(function() {
-                                        if (p !== "" && spPreviewPane.imageHeaderPath === p && !spPreviewPane.imageHeaderDone)
-                                            spPreviewPane.applyImageHeader(p, "");
+                                        if (endedGen !== 0 && endedGen === spPreviewPane.imageGen && !spPreviewPane.imageHeaderDone)
+                                            spPreviewPane.applyImageHeader(endedGen, "");
                                     });
                                 }
                             }
                             Process {
                                 id: spImagePreviewProc
                                 property string probePath: ""
-                                command: probePath !== "" ? (spNativePreviewProbe.loaded ? [spPreviewPane.nativePreviewPath, "preview", probePath]
-                                                                                        : ["python3", "-S", "-B", spPreviewPane.previewScript, "preview", probePath]) : []
+                                property int probeGen: 0
+                                property string pendingPath: ""
+                                property int pendingGen: 0
+                                command: probePath !== "" ? (spPreviewPane.nativePreviewAvailable ? [spPreviewPane.nativePreviewPath, "preview", probePath]
+                                                                                                : ["python3", "-S", "-B", spPreviewPane.previewScript, "preview", probePath]) : []
                                 stdout: StdioCollector {
-                                    onStreamFinished: spPreviewPane.applyImagePreview(spImagePreviewProc.probePath, text)
+                                    onStreamFinished: spPreviewPane.applyImagePreview(spImagePreviewProc.probeGen, text)
+                                }
+                                onExited: (exitCode, exitStatus) => {
+                                    var p = pendingPath, g = pendingGen;
+                                    pendingPath = ""; pendingGen = 0;
+                                    if (p !== "" && g === spPreviewPane.imageGen)
+                                        Qt.callLater(function() { spPreviewPane.startImagePreview(g, p); });
                                 }
                             }
                             FileView {
                                 id: spNativePreviewProbe
                                 path: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
                                 printErrors: false
+                                onLoaded: spPreviewPane.nativePreviewAvailable = true
+                                onLoadFailed: spPreviewPane.nativePreviewAvailable = false
                             }
 
                             Rectangle { x: -6; y: 4; width: 1; height: parent.height - 8; color: panelPalCtx.sep }

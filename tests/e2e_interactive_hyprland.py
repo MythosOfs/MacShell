@@ -3747,18 +3747,30 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
         time.sleep(1.2)
         steady(ctx, SPOT_BOX, hold=0.6)
         sc.shot("spotlight-fake-png", SPOT_BOX)
+        fake_img = ctx.grab(SPOT_BOX)
+        crop = fake_img.crop((int(fake_img.width * 0.53), int(fake_img.height * 0.57),
+                              int(fake_img.width * 0.80), int(fake_img.height * 0.76)))
+        ink_rows = 0
+        for yy in range(crop.height):
+            n = sum(1 for xx in range(crop.width) if sum(crop.getpixel((xx, yy))) / 3 > 140)
+            if n > 2:
+                ink_rows += 1
+        helper_path = ctx.W / "home/.local/lib/macshell-ai/macshell-preview"
+        sc.info["fake_png_text_preview_rows"] = ink_rows
+        sc.info["fake_png_native_helper_present"] = helper_path.exists()
         fake_log = ctx.log_since(m_log)
         decode_warns = [ln for ln in fake_log if "Error decoding" in ln or "Failed to get image" in ln or "QML Image" in ln]
         sc.info["fake_png_decode_warnings"] = decode_warns[:10]
-        sc.check("fake.png shows a text preview without Qt image decode warnings",
-                 bool(fake_ch) and len(decode_warns) == 0, f"changed={fake_ch} warnings={decode_warns[:2]}")
+        sc.check("fake.png shows a text preview via Python fallback without Qt image decode warnings",
+                 bool(fake_ch) and len(decode_warns) == 0 and ink_rows >= 8 and not helper_path.exists(),
+                 f"changed={fake_ch} text_rows={ink_rows} helper={helper_path.exists()} warnings={decode_warns[:2]}")
         for _ in range(4):
             if ctx.layer("macspot") is None:
                 break
             ctx.inp.key("Escape")
             ctx.wait(lambda: ctx.layer("macspot") is None, 0.5)
     else:
-        sc.check("fake.png shows a text preview without Qt image decode warnings", False, "Spotlight did not reopen")
+        sc.check("fake.png shows a text preview via Python fallback without Qt image decode warnings", False, "Spotlight did not reopen")
 
     # 0 PauseAnimation negative duration warnings (R2-BUG-008 regression guard)
     new_lines = ctx.log_since(m_log)
