@@ -357,7 +357,7 @@ const body = (src, head) => bracketed(src, head, "{", "}").slice(1, -1);
 const settingsFn = new Function("q", "limit", "hub", "root", "I18n", spotlightBody(barQml, "settingsItems"));
 const actionFn = new Function("q", "root", "openSettings", "sh", "I18n", "prefixOnly", spotlightBody(barQml, "actionItems"));
 const homeFn = new Function("q", "isScreenshotQuery", "screenshotItems", "recentItems", "recentLoading", "fileQuery", "updateFileSearch",
-    "fileItems", "fileSearchPending", "appItems", "conversion", "calcValue", "windowItems", "actionItems", "settingsItems", "Quickshell", "I18n",
+    "fileItems", "fileSearchPending", "appItems", "conversion", "calcValue", "windowItems", "actionItems", "settingsItems", "webAskRow", "Quickshell", "I18n",
     body(homeQml, "function homeItems(q)"));
 const german = (s) => (s in de ? de[s] : s), english = (s) => s;
 
@@ -370,7 +370,8 @@ function search(q, tr) {
     const I18n = { tr };
     const home = homeFn(q, () => false, () => [], () => [], false, "", () => {}, () => [], false, () => [], () => null, () => null, () => [],
         (aq, prefixOnly) => actionFn(aq, root, root.openSettings, root.sh, I18n, prefixOnly),
-        (sq, lim) => settingsFn(sq, lim, hub, root, I18n), { execDetached: () => {} }, I18n);
+        (sq, lim) => settingsFn(sq, lim, hub, root, I18n), (wq) => ({ title: "Ask “" + wq.trim() + "”", sub: "Web · Return to open", glyph: "search", ask: true, run: () => {} }),
+        { execDetached: () => {} }, I18n);
     return home.filter((it) => !it.ask).map((it) => {
         ran.length = 0;
         it.run();

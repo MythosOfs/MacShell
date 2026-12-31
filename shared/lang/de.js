@@ -612,6 +612,7 @@ var strings = {
     "Open quote on Yahoo Finance": "Kurs auf Yahoo Finance öffnen",
     "Ask “": "Fragen: “",
     "Search or Ask · Web · Return to open": "Suchen oder fragen · Web · Eingabetaste öffnet",
+    "Web · Return to open": "Web · Eingabetaste öffnet",
     "Copied %1": "Kopiert: %1",
     "Copied Yesterday, %1": "Kopiert: gestern, %1",
 
@@ -1138,6 +1139,7 @@ var strings = {
     "Spotlight searches the text of Markdown and text notes here (separate with commas)": "Spotlight durchsucht hier Markdown- und Textnotizen (durch Kommas trennen)",
     "Shell AI": "Shell AI",
     "Type ? or Ask in Spotlight. A small local model starts only for a question and unloads after 3 minutes": "Tippe ? oder Ask in Spotlight. Ein kleines lokales Modell startet nur für eine Frage und wird nach 3 Minuten beendet",
+    "Type a normal sentence in Spotlight (e.g. “mach mal leiser”). Prefix with ? to force a question. A small local model starts only when needed and unloads after 3 minutes": "Tippe in Spotlight einen normalen Satz (z. B. „mach mal leiser“). Ein ? vorn stellt eine Frage. Ein kleines lokales Modell startet nur bei Bedarf und wird nach 3 Minuten beendet",
     "No local GGUF models found": "Keine lokalen GGUF-Modelle gefunden",
     "Auto — 1 model found": "Automatisch – 1 Modell gefunden",
     "Auto — %1 models found": "Automatisch – %1 Modelle gefunden",
@@ -1342,7 +1344,12 @@ var strings = {
     "Takes a screenshot of the active window and asks the local Qwen3VL-2B vision model (CPU-only).": "Macht ein Bildschirmfoto des aktiven Fensters und fragt das lokale Vision-Modell Qwen3VL-2B (nur CPU).",
     "Sends the primary selection and the active window title/app to the local model.": "Sendet den markierten Text sowie Titel und App des aktiven Fensters an das lokale Modell.",
     "Shell AI · Local model · Return to ask": "Shell AI · Lokales Modell · Eingabetaste fragt",
-    "Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps, search your notes and start timers.": "Läuft auf diesem Computer. Kann Lautstärke, Helligkeit, „Nicht stören“, Dunkelmodus, WLAN und Bluetooth einstellen, Fenster anordnen und schließen, Spaces wechseln, Medien steuern, Apps öffnen, deine Notizen durchsuchen und Timer starten.",
+    "Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps and folders, search your notes and start timers.": "Läuft auf diesem Computer. Kann Lautstärke, Helligkeit, „Nicht stören“, Dunkelmodus, WLAN und Bluetooth einstellen, Fenster anordnen und schließen, Spaces wechseln, Medien steuern, Apps und Ordner öffnen, deine Notizen durchsuchen und Timer starten.",
+    "Shell AI could not answer": "Shell AI konnte nicht antworten",
+    "Shell AI · Return to run · just type a sentence": "Shell AI · Eingabetaste führt aus · einfach einen Satz tippen",
+    "That action could not run": "Diese Aktion konnte nicht ausgeführt werden",
+    "No tool for that": "Dafür gibt es kein Werkzeug",
+    "Opened folder": "Ordner geöffnet",
     "Return to close · Esc to cancel": "Eingabetaste schließt · Esc bricht ab",
     "Starting the microphone…": "Mikrofon wird gestartet …",
     "Voice input failed": "Spracheingabe fehlgeschlagen",
@@ -1359,6 +1366,7 @@ var strings = {
 
     // SpotlightPanel
     "Search or Ask": "Suchen oder fragen",
+    "Search, or just type a sentence": "Suchen oder einfach einen Satz tippen",
     "Press Return again to confirm": "Zum Bestätigen erneut Eingabetaste drücken",
     "Clipboard": "Zwischenablage",
     "Paste Automatically": "Automatisch einsetzen",
