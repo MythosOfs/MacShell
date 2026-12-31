@@ -16,6 +16,7 @@ var FILLER_TOKEN = /^(?:bitte|please|mal|kurz|eben|gerne|gern)$/i;
 var FILLER_HINT = /\b(?:bitte|please|mal|kurz|eben|gerne|gern)\b/i;
 var TIMER_HINT = /timer/i;
 var FOLDER_HINT = /downloads?|dokumente?|dokumenten?|documents?|bilder|fotos?|pictures?|photos?|desktop|schreibtisch|musik|music|videos?|home|benutzerordner|ordner|folder/i;
+var FOLDER_CONTEXT = /\b(?:mein\w*|ordner|folder)\b/i;
 var SLOT_BLOCKED_WORDS = /\b(?:bitte|please|mal|kurz|eben|gerne|gern|nicht\s+st\u00f6ren|dnd|dunkelmodus|hellmodus|dark\s*mode|light\s*mode|bluetooth|wlan|wi-?fi|lautst\u00e4rke|helligkeit|timer|pause|ordner|folder)\b/i;
 var OPEN_FOLDER_RE = /^(?:(?:\u00f6ffne|oeffne|open|zeig(?:e)?\s+mir|mach(?:e)?\s+(?:mir\s+)?))?\s*(?:(?:meinen|meine|meinem|mein|meiner|den|das|die|my|the)\s+)?(downloads?|dokumente?|dokumenten?|documents?|bilder|fotos?|pictures?|photos?|desktop|schreibtisch|musik|music|videos?|home|benutzerordner)(?:\s*ordner|\s*folder)?(?:\s+auf)?$/i;
 var FOLDER_CANON = ({ downloads: "downloads", download: "downloads", dokumente: "documents", dokumenten: "documents", dokument: "documents", documents: "documents", document: "documents", bilder: "pictures", fotos: "pictures", foto: "pictures", pictures: "pictures", picture: "pictures", photos: "pictures", photo: "pictures", desktop: "desktop", schreibtisch: "desktop", musik: "music", music: "music", videos: "videos", video: "videos", home: "home", benutzerordner: "home" });
@@ -392,7 +393,7 @@ function parse(q) {
     if (m) return m;
 
     // 10b. Standard user folders (before open_app so "öffne meine downloads" is not an app name).
-    if (FOLDER_HINT.test(s)) {
+    if (FOLDER_HINT.test(s) && FOLDER_CONTEXT.test(s)) {
         m = OPEN_FOLDER_RE.exec(s);
         if (m && FOLDER_CANON[m[1].toLowerCase()]) {
             return { tool: "open_folder", args: { name: FOLDER_CANON[m[1].toLowerCase()] } };

@@ -47,6 +47,7 @@ const deterministic = [
     ["mach bitte nicht stören an", { tool: "set_dnd", args: { on: true } }],
     ["öffne meine downloads", { tool: "open_folder", args: { name: "downloads" } }],
     ["mach meinen downloads ordner auf", { tool: "open_folder", args: { name: "downloads" } }],
+    ["öffne Fotos", { tool: "open_app", args: { name: "Fotos" } }],
     ["stell bluetooth aus", { tool: "set_bluetooth", args: { on: false } }],
     ["mach mal dunkler", { tool: "adjust_brightness", args: { delta: -10 } }],
     ["mach mal heller", { tool: "adjust_brightness", args: { delta: 10 } }],
