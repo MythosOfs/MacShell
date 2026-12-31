@@ -169,6 +169,25 @@ function homeRows(q, apps = []) {
     assert.ok(rows[rows.length - 1].title.startsWith("Ask “"), "web row last");
 }
 {
+    // While SpotlightContent is still a loading stub (only isAsk, no isExplicitAsk/isNaturalAsk), homeItems must not throw.
+    const backendStub = backend;
+    const barCtx = {
+        isScreenshotQuery: () => false,
+        spotContent: { isAsk: () => false, askItems: () => [], items: () => [] },
+        appItems: () => [], fxRates: null, spotlightQuicklinks: [], spotlightSnippets: [],
+        actionItems: () => [], windowItems: () => [], settingsItems: () => [],
+    };
+    const scope = {
+        barCtx, I18n: { tr: t => t }, Quickshell: { execDetached: () => {} }, Spotlight: SP,
+        Qt: { locale: () => ({ decimalPoint: "." }) }, console,
+        actionItems: () => [], windowItems: () => [], settingsItems: () => [], recentItems: () => [], fileItems: () => [],
+    };
+    scope.webAskRow = new Function("scope", `with (scope) { return (${extractFn(backendStub, "webAskRow")}); }`)(scope);
+    const homeItems = new Function("scope", `with (scope) { return (${extractFn(backendStub, "homeItems")}); }`)(scope);
+    assert.doesNotThrow(() => homeItems("firefox"));
+    assert.ok(homeItems("firefox").some(r => r.title.startsWith("Ask “")), "normal search stays usable while SpotlightContent loads");
+}
+{
     // Dictionary side effect still runs for natural sentences, explicit "?" still skips it.
     const natural = homeRows("define photosynthesis");
     natural.homeQueryEffects("define photosynthesis");

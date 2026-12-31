@@ -647,7 +647,7 @@ Scope {
         if (barCtx.isScreenshotQuery(q)) return screenshotItems(q);
         var sc = (typeof barCtx.spotContent !== "undefined" && barCtx.spotContent) ? barCtx.spotContent : null;
         var naturalAsk = sc && typeof sc.isNaturalAsk === "function" && sc.isNaturalAsk(q);
-        if (sc && sc.isExplicitAsk(q)) return sc.askItems(q);
+        if (sc && (typeof sc.isExplicitAsk === "function" ? sc.isExplicitAsk(q) : sc.isAsk(q))) return sc.askItems(q);
         if (/^(file|find)\s+/i.test(q || "")) {
             var fq=s.replace(/^(file|find)\s+/,"").trim();
             if (fq === "") {

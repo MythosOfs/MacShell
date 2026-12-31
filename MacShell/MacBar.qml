@@ -2236,6 +2236,8 @@ Scope {
         function semanticItems(q, taken) { return []; }
         function askItems(q) { return []; }
         function isAsk(q) { return false; }
+        function isExplicitAsk(q) { return false; }
+        function isNaturalAsk(q) { return false; }
         readonly property string voiceState: ""
         readonly property bool voiceBusy: false
         function voiceItems() { return []; }
