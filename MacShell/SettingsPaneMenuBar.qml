@@ -642,7 +642,7 @@ Column {
         SettingsControls.SRow {
             t: pal
             title: I18n.tr("Shell AI")
-            subtitle: I18n.tr("Type ? or Ask in Spotlight. A small local model starts only for a question and unloads after 3 minutes")
+            subtitle: I18n.tr("Type a normal sentence in Spotlight (e.g. “mach mal leiser”). Prefix with ? to force a question. A small local model starts only when needed and unloads after 3 minutes")
             SettingsControls.SSwitch {
                 t: pal
                 checked: spotCard.sc ? spotCard.sc.aiEnabled : false

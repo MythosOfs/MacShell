@@ -166,10 +166,12 @@ TINY_BATCH_THREADS = min(8, os.cpu_count() or 8)
 TINY_MAX_TOKENS = 96
 TINY_SYSTEM_PROMPT = (
     "You are a desktop action router. Answer with exactly one to three action lines, or the "
-    "single word chat for a free question. Actions use: set_volume percent=INT, "
-    "set_brightness percent=INT, set_dnd on=true|false, set_appearance mode=dark|light, "
-    "focus_window query=\"...\", open_app name=\"...\", search_files query=\"...\", "
-    "start_timer minutes=NUM[, label=\"...\"], list_reminders. Strings are double-quoted."
+        "single word chat for a free question. Actions use: set_volume percent=INT, "
+        "adjust_volume delta=INT, set_brightness percent=INT, adjust_brightness delta=INT, "
+        "set_dnd on=true|false, set_appearance mode=dark|light, focus_window query=\"...\", "
+        "open_app name=\"...\", open_folder name=downloads|documents|pictures|desktop|music|videos|home, "
+        "search_files query=\"...\", search_folders query=\"...\"[, open=true|false], "
+        "start_timer minutes=NUM[, label=\"...\"], list_reminders. Strings are double-quoted."
 )
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
@@ -182,8 +184,12 @@ class _AskCancelled(Exception):
 TOOLS = {
     "set_volume": {"description": "Set the output volume.",
                    "params": {"percent": ("int", 0, 100)}},
+    "adjust_volume": {"description": "Change the output volume by a relative amount in percent (negative = quieter).",
+                      "params": {"delta": ("int", -100, 100)}},
     "set_brightness": {"description": "Set the screen brightness.",
                        "params": {"percent": ("int", 1, 100)}},
+    "adjust_brightness": {"description": "Change the screen brightness by a relative amount in percent (negative = dimmer).",
+                          "params": {"delta": ("int", -100, 100)}},
     "set_dnd": {"description": "Turn Do Not Disturb on or off.", "params": {"on": ("bool",)}},
     "set_appearance": {"description": "Switch between dark and light mode.",
                        "params": {"mode": ("enum", "dark", "light")}},
@@ -193,6 +199,10 @@ TOOLS = {
     "search_files": {"description": "Search the user's own notes and documents. Only when the user asks to find "
                                     "something in their files or notes, never for general knowledge.",
                      "params": {"query": ("str", 80)}},
+    "open_folder": {"description": "Open one of the user's standard folders (downloads, documents, pictures, desktop, music, videos, home).",
+                    "params": {"name": ("enum", "downloads", "documents", "pictures", "desktop", "music", "videos", "home")}},
+    "search_folders": {"description": "Find directories under the user's home folder by name. Set open=true to open the best match.",
+                       "params": {"query": ("str", 80), "open": ("bool?",)}},
     "start_timer": {"description": "Start a countdown timer.",
                     "params": {"minutes": ("num", 0.1, 1440), "label": ("str?", 60)}},
     "list_reminders": {"description": "Show the most recent saved reminders.", "params": {}},
@@ -206,7 +216,7 @@ TOOLS = {
     "move_to_workspace": {"description": "Move the active window to a workspace by number.",
                           "params": {"number": ("int", 1, 99)}},
     "media_control": {"description": "Control the playing music or video: play/pause, next or previous track.",
-                      "params": {"action": ("enum", "play_pause", "next", "previous")}},
+                      "params": {"action": ("enum", "play_pause", "play", "pause", "next", "previous")}},
     "set_wifi": {"description": "Turn Wi-Fi on or off.", "params": {"on": ("bool",)}},
     "set_bluetooth": {"description": "Turn Bluetooth on or off.", "params": {"on": ("bool",)}},
 }
@@ -366,10 +376,13 @@ def server_fast_path(question: str) -> dict | None:
     if not s:
         return None
     rx = _fast_path_res()
-    if rx["question_head"].match(s) or rx["multi_clause"].search(s):
-        return None
     s = rx["polite_tail"].sub("", rx["polite_lead"].sub("", s)).strip()
     if not s:
+        return None
+    folder = _server_folder_query(s)
+    if folder is not None:
+        return validate_action("search_folders", folder)
+    if rx["question_head"].match(s) or rx["multi_clause"].search(s):
         return None
     if rx["reminders_de"].match(s) or rx["reminders_en"].match(s):
         return {"tool": "list_reminders", "args": {}}
@@ -406,18 +419,260 @@ def _fold(s: str) -> str:
     return " ".join(s.casefold().split())
 
 
-def slots_verbatim(question: str, actions: list[dict]) -> bool:
-    """Every string slot the tiny router filled is copied from the question (case and spacing aside).
+def _diag(event: str, **fields) -> None:
+    """Append a small structured diagnostic record (no raw user text or slot values)."""
+    try:
+        base = _Path(os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")) / "macshell"
+        base.mkdir(parents=True, exist_ok=True)
+        rec = {"ts": round(float(_c("time").time()), 3), "event": event}
+        rec.update(fields)
+        line = _json().dumps(rec, ensure_ascii=False, sort_keys=True) + "\n"
+        fd = _open_secure_file(base / "shell-ai-diag.log", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+        try:
+            os.write(fd, line.encode("utf-8", "replace"))
+        finally:
+            os.close(fd)
+    except Exception:
+        pass
 
-    The router sometimes invents a slot ("notizen über docker" -> query="docker desktop"); the chat model,
-    which sees the whole question, then answers instead of running the made-up action."""
+
+def _server_folder_query(s: str) -> dict | None:
+    """Recognise 'such den ordner X', 'wo ist der ordner X', 'öffne den ordner X'."""
+    r = _re()
+    pats = (
+        (r"^(?:such(?:e)?|find(?:e)?)\s+(?:mal\s+|bitte\s+)?(?:nach\s+)?(?:dem\s+|den\s+|der\s+|die\s+|das\s+)?ordner\s+(.+)$", False),
+        (r"^wo\s+ist\s+(?:der\s+|die\s+|das\s+|den\s+)?ordner\s+(.+)$", False),
+        (r"^(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?)\s+(?:mal\s+)?(?:den\s+|die\s+|das\s+|my\s+|the\s+)?ordner\s+(.+)$", True),
+    )
+    for pat, is_open in pats:
+        m = r.match(pat, s, r.IGNORECASE)
+        if not m:
+            continue
+        q = m.group(1).strip().strip("\"'„“”")
+        q = r.sub(r"\s+(?:bitte|mal|please)$", "", q, flags=r.IGNORECASE).strip()
+        if not q or len(q) > 80 or r.search(r"[?!:;\"<>\\|\x00-\x1f\x7f]|(?:^|\s)(?:und|and|oder|or)(?:\s|$)", q, r.IGNORECASE):
+            return None
+        args = {"query": q}
+        if is_open:
+            args["open"] = True
+        return args
+    return None
+
+
+_FOLDER_IGNORE = {".git", ".cache", "node_modules", "__pycache__", ".npm", ".cargo", ".rustup",
+                  ".venv", "venv", "snap", ".steam", ".wine", "Trash", ".local", ".config", ".mozilla"}
+
+
+def search_folders(query: str, limit: int = 8, max_depth: int = 5, max_dirs: int = 12000) -> list[str]:
+    """Bounded directory-name search under $HOME (depth/ignore limits, no symlink traversal)."""
+    q = _fold(clean_text(str(query or ""), 80))
+    if not q:
+        return []
+    home = os.path.abspath(os.path.expanduser("~"))
+    r = _re()
+    hits = []
+    seen_dirs = 0
+    for root, dirs, _files in os.walk(home, topdown=True, followlinks=False):
+        if seen_dirs >= max_dirs:
+            break
+        rel = os.path.relpath(root, home)
+        depth = 0 if rel == "." else rel.count(os.sep) + 1
+        keep = []
+        for d in dirs:
+            if d in _FOLDER_IGNORE or d.startswith("."):
+                continue
+            keep.append(d)
+        dirs[:] = keep if depth < max_depth else []
+        for d in keep:
+            seen_dirs += 1
+            if seen_dirs >= max_dirs:
+                break
+            low = d.casefold()
+            if q not in low:
+                continue
+            score = 0 if low == q else (1 if low.startswith(q) else 2)
+            p = os.path.join(root, d)
+            if p == home or not p.startswith(home + os.sep):
+                continue
+            hits.append((score, p.count(os.sep), p))
+    hits.sort()
+    return [p for _s, _d, p in hits[:limit]]
+
+
+_NUM_WORD_VALUES = {
+    "null": 0, "zero": 0, "eins": 1, "ein": 1, "eine": 1, "einen": 1, "einem": 1, "einer": 1, "one": 1,
+    "zwei": 2, "two": 2, "drei": 3, "three": 3, "vier": 4, "four": 4, "fünf": 5, "fuenf": 5, "five": 5,
+    "sechs": 6, "six": 6, "sieben": 7, "seven": 7, "acht": 8, "eight": 8, "neun": 9, "nine": 9,
+    "zehn": 10, "ten": 10, "elf": 11, "eleven": 11, "zwölf": 12, "zwoelf": 12, "twelve": 12,
+    "zwanzig": 20, "twenty": 20, "dreißig": 30, "dreissig": 30, "thirty": 30,
+    "vierzig": 40, "forty": 40, "fünfzig": 50, "fuenfzig": 50, "fifty": 50,
+    "sechzig": 60, "sixty": 60, "siebzig": 70, "seventy": 70,
+    "achtzig": 80, "eighty": 80, "neunzig": 90, "ninety": 90, "hundert": 100, "hundred": 100,
+}
+
+
+def _token_number(tok: str):
+    t = str(tok or "").strip().casefold()
+    if not t:
+        return None
+    try:
+        return float(t.replace(",", "."))
+    except ValueError:
+        return _NUM_WORD_VALUES.get(t)
+
+
+def _question_numbers(question: str) -> set:
+    r = _re()
     q = _fold(question)
+    vals = set()
+    for m in r.finditer(r"(?<![\w.,])(\d+(?:[.,]\d+)?)(?![\w.,])", q):
+        v = _token_number(m.group(1))
+        if v is not None:
+            vals.add(v)
+    for tok in r.findall(r"[a-zäöüß]+", q):
+        if tok in _NUM_WORD_VALUES:
+            vals.add(float(_NUM_WORD_VALUES[tok]))
+    for m in r.finditer(r"\b([a-zäöüß]+)und([a-zäöüß]+)\b", q):
+        a = _NUM_WORD_VALUES.get(m.group(1))
+        b = _NUM_WORD_VALUES.get(m.group(2))
+        if a and 1 <= a <= 9 and b in (20, 30, 40, 50, 60, 70, 80, 90):
+            vals.add(float(a + b))
+    if r.search(r"\b(?:anderthalb|eineinhalb)\b", q):
+        vals.add(1.5)
+    return vals
+
+
+def _question_durations(question: str) -> set:
+    """Minute values mentioned as durations (digits or German/English number words)."""
+    r = _re()
+    q = _fold(question)
+    vals = set()
+    if r.search(r"\b(?:anderthalb|eineinhalb)\s*(?:stunden?|std\.?|hours?)\b", q):
+        vals.add(90.0)
+    if r.search(r"\b(?:eine\s+)?halbe\s+stunde\b|\bhalf\s+an?\s+hour\b", q):
+        vals.add(30.0)
+    tok = r"(\d+(?:[.,]\d+)?|[a-zäöüß]+)"
+    for m in r.finditer(tok + r"\s*(stunden?|std\.?|h|hours?|hour)\b", q):
+        v = _token_number(m.group(1))
+        if v is not None:
+            vals.add(v * 60)
+    for m in r.finditer(tok + r"\s*(minuten?|mins?\.?|minutes?|m)\b", q):
+        v = _token_number(m.group(1))
+        if v is not None:
+            vals.add(v)
+    for m in r.finditer(tok + r"\s*(sekunden?|secs?\.?|seconds?|s)\b", q):
+        v = _token_number(m.group(1))
+        if v is not None:
+            vals.add(v / 60.0)
+    return vals
+
+
+def _num_matches(vals: set, value) -> bool:
+    try:
+        fv = float(value)
+    except (TypeError, ValueError):
+        return False
+    return any(abs(v - fv) <= max(1e-6, abs(fv) * 1e-3) for v in vals)
+
+
+def _bool_evidenced(question: str, tool: str, value) -> bool:
+    r = _re()
+    q = _fold(question)
+    if tool == "set_mute":
+        if value is True:
+            return bool(r.search(r"\b(?:stumm|lautlos|mute|leise|ton\s+aus)\b", q))
+        return bool(r.search(r"\b(?:unmute|entstummen|ton\s+an)\b", q))
+    if value is True:
+        return bool(r.search(r"\b(?:an|ein|on|aktivieren|aktiviere|enable|einschalten|einschalte|start|starte|öffne|oeffne|open)\b", q))
+    return bool(r.search(r"\b(?:aus|off|deaktivieren|deaktiviere|disable|ausschalten|ausschalte|abschalten|stop|stoppe|beenden|beende|schließen|schliesse)\b", q))
+
+
+_ENUM_CUES = {
+    ("set_appearance", "dark"): r"dunkel|dark|nacht|night",
+    ("set_appearance", "light"): r"hell|light|tag|day",
+    ("arrange_window", "left"): r"links|left|linke",
+    ("arrange_window", "right"): r"rechts|right|rechte",
+    ("arrange_window", "top"): r"oben|top|obere",
+    ("arrange_window", "bottom"): r"unten|bottom|untere",
+    ("arrange_window", "center"): r"zentr|center|mitte",
+    ("arrange_window", "maximize"): r"maxim|groß|gross|größer|full",
+    ("arrange_window", "restore"): r"wiederherstell|restore",
+    ("arrange_window", "fullscreen"): r"vollbild|full[ -]?screen",
+    ("arrange_window", "float"): r"float|schwebend",
+    ("media_control", "play_pause"): r"play|pause|wiedergabe|abspiel|weiter",
+    ("media_control", "play"): r"play|abspiel|weiterspiel|weiter",
+    ("media_control", "pause"): r"pause|pausier|stopp|anhalten|aus$",
+    ("media_control", "next"): r"nächste|naechste|next|skip|überspring|ueberspring|weiter",
+    ("media_control", "previous"): r"vorherig|previous|zurück|zurueck|vorige",
+    ("open_folder", "downloads"): r"download|herunterlad",
+    ("open_folder", "documents"): r"dokument|document",
+    ("open_folder", "pictures"): r"bild|foto|picture|photo",
+    ("open_folder", "desktop"): r"desktop|schreibtisch",
+    ("open_folder", "music"): r"musik|music",
+    ("open_folder", "videos"): r"video",
+    ("open_folder", "home"): r"home|benutzerordner|zuhause",
+}
+
+
+def _enum_evidenced(question: str, tool: str, value) -> bool:
+    r = _re()
+    q = _fold(question)
+    pat = _ENUM_CUES.get((tool, value))
+    if pat:
+        return bool(r.search(pat, q))
+    return bool(r.search(r"(?<!\w)" + r.escape(str(value).casefold()) + r"(?!\w)", q))
+
+
+def _slots_verbatim_violations(question: str, actions: list[dict]) -> list[str]:
+    r = _re()
+    q = _fold(question)
+    violations = []
+    numbers = None
+    durations = None
     for action in actions:
-        params = TOOLS.get(action.get("tool"), {}).get("params", {})
+        if not isinstance(action, dict):
+            violations.append("?:invalid")
+            continue
+        tool = action.get("tool")
+        if not isinstance(tool, str) or tool not in TOOLS:
+            violations.append(f"{tool}:unknown")
+            continue
+        params = TOOLS.get(tool, {}).get("params", {})
         for name, value in (action.get("args") or {}).items():
-            if params.get(name, ("",))[0].startswith("str") and isinstance(value, str) and _fold(value) not in q:
-                return False
-    return True
+            kind = params.get(name, ("",))[0]
+            base = kind.rstrip("?")
+            if base.startswith("str"):
+                if isinstance(value, str) and _fold(value) not in q:
+                    violations.append(f"{tool}.{name}")
+            elif base in ("int", "num"):
+                if tool in ("adjust_volume", "adjust_brightness") and name == "delta" and value in (-10, 10):
+                    continue
+                if tool == "set_volume" and name == "percent" and value == 10 and r.search(r"\b(?:leise|ruhig|lautlos|stumm)\b", q):
+                    continue
+                if numbers is None:
+                    numbers = _question_numbers(question)
+                ok = _num_matches(numbers, value)
+                if not ok and tool == "start_timer" and name == "minutes":
+                    if durations is None:
+                        durations = _question_durations(question)
+                    ok = _num_matches(durations, value)
+                if not ok:
+                    violations.append(f"{tool}.{name}")
+            elif base == "bool":
+                if not _bool_evidenced(question, tool, value):
+                    violations.append(f"{tool}.{name}")
+            elif base == "enum":
+                if not _enum_evidenced(question, tool, value):
+                    violations.append(f"{tool}.{name}")
+    return violations
+
+
+def slots_verbatim(question: str, actions: list[dict]) -> bool:
+    """Every slot the tiny router filled must be supported by the question's own words/numbers.
+
+    Strings must be copied from the question, numbers/booleans/enums must have a matching cue in the
+    question (relative ±10 volume/brightness defaults are allowed). Invented actions fall back to chat."""
+    return not _slots_verbatim_violations(question, actions)
 
 def clean_text(s: str, limit: int) -> str:
     out = []
@@ -460,13 +715,14 @@ def openai_tools() -> list[dict]:
         props, required = {}, []
         for p, t in spec["params"].items():
             kind = t[0]
-            if kind == "int":
+            base = kind.rstrip("?")
+            if base == "int":
                 props[p] = {"type": "integer", "minimum": t[1], "maximum": t[2]}
-            elif kind == "num":
+            elif base == "num":
                 props[p] = {"type": "number", "minimum": t[1], "maximum": t[2]}
-            elif kind == "bool":
+            elif base == "bool":
                 props[p] = {"type": "boolean"}
-            elif kind == "enum":
+            elif base == "enum":
                 props[p] = {"type": "string", "enum": list(t[1:])}
             else:
                 props[p] = {"type": "string", "maxLength": t[1]}
@@ -496,20 +752,21 @@ def validate_action(name, args) -> dict | None:
     out = {}
     for p, t in spec.items():
         kind, v = t[0], args.get(p)
+        base = kind.rstrip("?")
         if v is None:
             if kind.endswith("?"):
                 continue
             return None
-        if kind in ("int", "num"):
+        if base in ("int", "num"):
             if isinstance(v, bool) or not isinstance(v, (int, float)) or v != v:
                 return None
             v = max(t[1], min(t[2], v))
-            out[p] = int(round(v)) if kind == "int" else float(v)
-        elif kind == "bool":
+            out[p] = int(round(v)) if base == "int" else float(v)
+        elif base == "bool":
             if not isinstance(v, bool):
                 return None
             out[p] = v
-        elif kind == "enum":
+        elif base == "enum":
             if v not in t[1:]:
                 return None
             out[p] = v
@@ -2354,9 +2611,17 @@ class Daemon(LlamaSlot):
             parsed = {"kind": "chat"}
         except WireError:
             parsed = {"kind": "chat"}
-        if parsed["kind"] == "actions" and not slots_verbatim(question, parsed["actions"]):
-            parsed = {"kind": "chat"} # a slot the router made up is not the user's words
+        rejected = False
+        if parsed["kind"] == "actions":
+            violations = _slots_verbatim_violations(question, parsed["actions"])
+            if violations:
+                rejected = True
+                _diag("action_rejected", reason="slots_verbatim",
+                      tools=sorted({str(a.get("tool")) for a in parsed["actions"] if isinstance(a, dict)}),
+                      slots=violations)
+                parsed = {"kind": "chat"} # a slot the router made up is not the user's words
         if parsed["kind"] == "chat":
+            _diag("chat_fallback", reason="slots_verbatim" if rejected else "router_chat")
             if cancel is not None and cancel.is_set():
                 return {"ok": False, "error": "cancelled", "answer": ""}
             # Free question: hand it to the chat model (same fallback as today's single-model path).
@@ -2499,7 +2764,10 @@ class Daemon(LlamaSlot):
             res = self.finish({"actions": [fast], "answer": ""})
             res["fastPath"] = True
             return res
-        err_reply, backend = self._prepare_backend(force_chat=_h("router_untrained")(question))
+        force_chat = _h("router_untrained")(question)
+        if force_chat:
+            _diag("chat_fallback", reason="router_untrained")
+        err_reply, backend = self._prepare_backend(force_chat=force_chat)
         if err_reply or not backend:
             return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
         host, port, key = backend
@@ -2527,6 +2795,20 @@ class Daemon(LlamaSlot):
                 result["files"] = [h["action"]["path"] for h in hits[:5]]
             elif action["tool"] == "list_reminders":
                 result["answer"] = recent_reminders()
+            elif action["tool"] == "search_folders":
+                query = action["args"]["query"]
+                hits = search_folders(query)
+                if hits:
+                    lines = [f"• {h}" for h in hits[:5]]
+                    result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
+                        f"Ordner „{query}“:\n" + "\n".join(lines))
+                    result["folders"] = hits
+                    if action["args"].get("open") is True:
+                        result["openFolder"] = hits[0]
+                else:
+                    result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
+                        f"Kein Ordner „{query}“ gefunden")
+                    result["folders"] = []
             else:
                 desktop.append(action)          # desktop actions run in the shell, through its own functions
         result["actions"] = desktop

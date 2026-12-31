@@ -243,3 +243,11 @@
 {"id":"wif-002","lang":"en","category":"set_wifi","input":"turn the wifi on","expect":{"actions":[{"tool":"set_wifi","args":{"on":true}}]}}
 {"id":"blt-001","lang":"de","category":"set_bluetooth","input":"mach bluetooth an","expect":{"actions":[{"tool":"set_bluetooth","args":{"on":true}}]}}
 {"id":"blt-002","lang":"en","category":"set_bluetooth","input":"switch bluetooth off","expect":{"actions":[{"tool":"set_bluetooth","args":{"on":false}}]}}
+{"id":"adjvol-001","lang":"de","category":"adjust_volume","input":"mach mal leiser","expect":{"actions":[{"tool":"adjust_volume","args":{"delta":-10}}]}}
+{"id":"adjvol-002","lang":"de","category":"adjust_volume","input":"mach es lauter","expect":{"actions":[{"tool":"adjust_volume","args":{"delta":10}}]}}
+{"id":"adjbri-001","lang":"de","category":"adjust_brightness","input":"mach dunkler","expect":{"actions":[{"tool":"adjust_brightness","args":{"delta":-10}}]}}
+{"id":"adjbri-002","lang":"en","category":"adjust_brightness","input":"make the screen brighter","expect":{"actions":[{"tool":"adjust_brightness","args":{"delta":10}}]}}
+{"id":"opnfold-001","lang":"de","category":"open_folder","input":"öffne meine downloads","expect":{"actions":[{"tool":"open_folder","args":{"name":"downloads"}}]}}
+{"id":"opnfold-002","lang":"en","category":"open_folder","input":"open my documents folder","expect":{"actions":[{"tool":"open_folder","args":{"name":"documents"}}]}}
+{"id":"srchfold-001","lang":"de","category":"search_folders","input":"such den ordner projekte","expect":{"actions":[{"tool":"search_folders","args":{"query":"projekte"}}]}}
+{"id":"srchfold-002","lang":"de","category":"search_folders","input":"öffne den ordner fotos","expect":{"actions":[{"tool":"search_folders","args":{"query":"fotos","open":true}}]}}

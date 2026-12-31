@@ -26,6 +26,7 @@ Scope {
     readonly property var reSemanticSpaces: /\s+/
     readonly property var reSemanticTilde: /^~\s+/
     readonly property var reControlChars: /[\x00-\x1f\x7f]/g
+    readonly property var reBadPathChars: /[\x00-\x1f\x7f]/
     readonly property var reDirsSplit: /[,\r\n]+/
 
     // ── app content: assets/spotlight-providers.py (persistent NDJSON client, 0 forks/keystroke) ──
@@ -523,7 +524,7 @@ Scope {
     property double crashBackoffMs: 500
 
     // "?" always opens the Ask card; "ask …", "@screen …" and "@sel …" only while Shell AI is on.
-    function isAsk(q) {
+    function isExplicitAsk(q) {
         var s = String(q || "").trim();
         var reCtx = (typeof reContextMode !== "undefined") ? reContextMode : new RegExp("^@(screen|sel)\\b", "i");
         if (reCtx.test(s)) return sc.aiEnabled;
@@ -531,6 +532,13 @@ Scope {
         var reOn = (typeof reAskOn !== "undefined") ? reAskOn : new RegExp("^(?:\\?\\s*|ask\\s+)\\S", "i");
         var reOff = (typeof reAskOff !== "undefined") ? reAskOff : new RegExp("^\\?\\s*\\S");
         return (sc.aiEnabled ? reOn : reOff).test(s);
+    }
+    // Natural sentences (no "?" / "ask") become Shell AI candidates while Shell AI is on.
+    function isNaturalAsk(q) {
+        return sc.aiEnabled && typeof FastPath !== "undefined" && FastPath.isNaturalSentence(q);
+    }
+    function isAsk(q) {
+        return sc.isExplicitAsk(q) || sc.isNaturalAsk(q);
     }
     function contextMode(q) {
         var re = (typeof reContextMode !== "undefined") ? reContextMode : new RegExp("^@(screen|sel)\\b", "i");
@@ -541,7 +549,8 @@ Scope {
         var re = (typeof sc !== "undefined" && sc && sc.rePrewarm) ? sc.rePrewarm
             : ((typeof rePrewarm !== "undefined") ? rePrewarm : new RegExp("^(?:\\?\\s*\\S|\\?\\s+|ask\\s+|@screen\\b|@sel\\b)", "i"));
         var ws = (typeof reLeadingWs !== "undefined") ? reLeadingWs : new RegExp("^\\s+");
-        return sc.aiEnabled && re.test(String(q || "").replace(ws, ""));
+        return sc.aiEnabled && (re.test(String(q || "").replace(ws, ""))
+            || (typeof FastPath !== "undefined" && FastPath.isNaturalSentence(q)));
     }
     function maybePrewarm(q) { if (isPrewarmTrigger(q)) prewarm(); }
     function question(q) {
@@ -721,13 +730,29 @@ Scope {
         }
     }
 
+    function safeHomePath(p) {
+        var home = String(Quickshell.env("HOME") || "");
+        var s = String(p || "");
+        if (home === "" || s.indexOf(home + "/") !== 0 || reBadPathChars.test(s)) return "";
+        return s;
+    }
     // Run every action the reply carries (the tiny router can return up to three), in order.
     function msgRunActions(msg) {
         var out = [], acts = (msg && Array.isArray(msg.actions)) ? msg.actions : (msg && msg.action ? [msg.action] : []);
+        if (msg && typeof msg.openFolder === "string") {
+            var of = safeHomePath(msg.openFolder);
+            if (of !== "") Quickshell.execDetached(["xdg-open", of]);
+        }
         for (var i = 0; i < acts.length; i++) {
             var f = runAction(acts[i]);
             if (f) out.push(f);
         }
+        if (out.length === 0 && acts.length > 0) {
+            var onlyClose = true;
+            for (var j = 0; j < acts.length; j++) if (!acts[j] || acts[j].tool !== "close_window") onlyClose = false;
+            if (!onlyClose) { ran = []; return I18n.tr("That action could not run"); }
+        }
+        if (out.length === 0 && acts.length === 0 && !(msg && msg.answer)) { ran = []; return I18n.tr("Shell AI could not answer"); }
         ran = out;
         return out.join(" · ");
     }
@@ -755,7 +780,7 @@ Scope {
             sub = I18n.tr("Shell AI · " + (mode === "screen" ? "Analysing the active window…" : mode === "sel" ? "Reading the selection…" : "Thinking…"));
             body = I18n.tr("Thinking…");
         } else if (answered) {
-            title = String(reply.answer || feedback || I18n.tr("Done")).split("\n")[0];
+            title = String(reply.answer || feedback || I18n.tr("Shell AI could not answer")).split("\n")[0];
             sub = I18n.tr("Shell AI") + (mode ? " · " + (mode === "screen" ? I18n.tr("Screen") : I18n.tr("Selection")) : "")
                   + (feedback ? " · " + feedback : "");
             body = String(reply.answer || "") + (feedback ? (reply.answer ? "\n\n" : "") + feedback : "");
@@ -767,9 +792,9 @@ Scope {
                 ? "Takes a screenshot of the active window and asks the local Qwen3VL-2B vision model (CPU-only)."
                 : "Sends the primary selection and the active window title/app to the local model.");
         } else {
-            title = qq ? I18n.tr("Ask Shell AI") + ": " + qq : I18n.tr("Ask a question or say what to do");
-            sub = I18n.tr("Shell AI · Local model · Return to ask");
-            body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps, search your notes and start timers.");
+            title = qq ? I18n.tr("Shell AI") + ": " + qq : I18n.tr("Ask a question or say what to do");
+            sub = I18n.tr("Shell AI · Return to run · just type a sentence");
+            body = I18n.tr("Runs on this computer. Can set volume, brightness, Do Not Disturb, dark mode, Wi-Fi and Bluetooth, arrange and close windows, switch workspaces, control media, open apps and folders, search your notes and start timers.");
         }
         var closing = answered && confirming;
         if (closing) {
@@ -1014,41 +1039,42 @@ Scope {
 
     // The model only ever reaches these fixed shell functions; every argument is checked again here.
     function runAction(a) {
-        if (!a || typeof a.tool !== "string" || !a.args || typeof a.args !== "object" || !bar) return "";
+        if (!a || typeof a.tool !== "string") return I18n.tr("No tool for that");
+        if (!a.args || typeof a.args !== "object" || !bar) return I18n.tr("That action could not run");
         var g = a.args, v;
         switch (a.tool) {
         case "set_volume":
-            v = clampNum(g.percent, 0, 100); if (v === null) return "";
+            v = clampNum(g.percent, 0, 100); if (v === null) return I18n.tr("That action could not run");
             bar.setVolume(v / 100); return "✓ " + I18n.tr("Volume") + " " + Math.round(v) + " %";
         case "adjust_volume": {
-            v = clampNum(g.delta, -100, 100); if (v === null) return "";
+            v = clampNum(g.delta, -100, 100); if (v === null) return I18n.tr("That action could not run");
             var curV = Number(bar.volume); if (!isFinite(curV)) curV = 0.5;
             var nextV = Math.max(0, Math.min(1, curV + v / 100));
             bar.setVolume(nextV); return "✓ " + I18n.tr("Volume") + " " + Math.round(nextV * 100) + " %";
         }
         case "set_mute":
-            if (typeof g.muted !== "boolean") return "";
+            if (typeof g.muted !== "boolean") return I18n.tr("That action could not run");
             if (bar.muted !== g.muted) bar.toggleMute();
             return "✓ " + I18n.tr("Volume") + " " + (g.muted ? I18n.tr("Off") : Math.round((Number(bar.volume) || 0) * 100) + " %");
         case "set_brightness":
-            v = clampNum(g.percent, 1, 100); if (v === null) return "";
+            v = clampNum(g.percent, 1, 100); if (v === null) return I18n.tr("That action could not run");
             bar.setBrightness(v / 100); return "✓ " + I18n.tr("Brightness") + " " + Math.round(v) + " %";
         case "adjust_brightness": {
-            v = clampNum(g.delta, -100, 100); if (v === null) return "";
+            v = clampNum(g.delta, -100, 100); if (v === null) return I18n.tr("That action could not run");
             var curB = Number(bar.brightness); if (!isFinite(curB)) curB = 0.5;
             var nextB = Math.max(0.01, Math.min(1, curB + v / 100));
             bar.setBrightness(nextB); return "✓ " + I18n.tr("Brightness") + " " + Math.round(nextB * 100) + " %";
         }
         case "set_bluetooth":
-            if (typeof g.on !== "boolean") return "";
+            if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             if (bar.btOn !== g.on) bar.toggleBt();
             return "✓ " + I18n.tr("Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_wifi":
-            if (typeof g.on !== "boolean") return "";
+            if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             if (bar.wifiOn !== g.on) bar.toggleWifi();
             return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_dnd":
-            if (typeof g.on !== "boolean") return "";
+            if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             // turning DND off must not cancel a non-DND focus mode (Work, Sleep, etc.).
             if (g.on) {
                 bar.setFocusMode("dnd", false);
@@ -1059,7 +1085,7 @@ Scope {
             }
             return "✓ " + I18n.tr("Do Not Disturb") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_appearance":
-            if (g.mode !== "dark" && g.mode !== "light") return "";
+            if (g.mode !== "dark" && g.mode !== "light") return I18n.tr("That action could not run");
             bar.setAppearance(g.mode); return "✓ " + (g.mode === "dark" ? I18n.tr("Dark Mode") : I18n.tr("Light Mode"));
         case "close_window": {
             // nothing closes here: the card names the window and Return confirms (confirmClose)
@@ -1071,7 +1097,7 @@ Scope {
         case "arrange_window": {
             var layouts = { left: "Left", right: "Right", top: "Top", bottom: "Bottom", center: "Center", maximize: "Maximize",
                             restore: "Restore", fullscreen: "Full Screen", float: "Floating" };
-            if (typeof layouts[g.layout] !== "string") return "";
+            if (typeof layouts[g.layout] !== "string") return I18n.tr("That action could not run");
             var aw = activeWindow(); if (!aw) return I18n.tr("No active window");
             if (g.layout === "fullscreen") Hyprland.dispatch('hl.dsp.window.fullscreen({ mode = "fullscreen", action = "toggle", window = "address:' + aw.addr + '" })');
             else if (g.layout === "float") Hyprland.dispatch('hl.dsp.window.float({ action = "toggle", window = "address:' + aw.addr + '" })');
@@ -1082,17 +1108,17 @@ Scope {
             return "✓ " + I18n.tr(layouts[g.layout]) + ": " + aw.title;
         }
         case "switch_workspace":
-            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return "";
+            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return I18n.tr("That action could not run");
             Hyprland.dispatch('hl.dsp.focus({ workspace = "' + v + '" })');
             return "✓ " + I18n.tr("Workspace") + " " + v;
         case "move_to_workspace": {
-            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return "";
+            v = clampNum(g.number, 1, 99); if (v === null || v !== g.number || v % 1 !== 0) return I18n.tr("That action could not run");
             var mw = activeWindow(); if (!mw) return I18n.tr("No active window");
             Hyprland.dispatch('hl.dsp.window.move({ workspace = "' + v + '", follow = false, window = "address:' + mw.addr + '" })');
             return "✓ " + mw.title + " → " + I18n.tr("Workspace") + " " + v;
         }
         case "media_control": {
-            if (["play_pause", "play", "pause", "next", "previous"].indexOf(g.action) < 0) return "";
+            if (["play_pause", "play", "pause", "next", "previous"].indexOf(g.action) < 0) return I18n.tr("That action could not run");
             var pl = bar.player; if (!pl) return I18n.tr("Nothing is playing");
             if (g.action === "next") { if (!pl.canGoNext) return I18n.tr("The player cannot skip"); pl.next(); return "✓ " + I18n.tr("Next"); }
             if (g.action === "previous") { if (!pl.canGoPrevious) return I18n.tr("The player cannot skip"); pl.previous(); return "✓ " + I18n.tr("Previous"); }
@@ -1101,7 +1127,7 @@ Scope {
             return "✓ " + (play ? I18n.tr("Play") : I18n.tr("Pause"));
         }
         case "focus_window": {
-            var fq = String(g.query || "").toLowerCase().trim(); if (!fq) return "";
+            var fq = String(g.query || "").toLowerCase().trim(); if (!fq) return I18n.tr("That action could not run");
             var ts = Hyprland.toplevels.values;
             for (var i = 0; i < ts.length; i++) {
                 var o = ts[i].lastIpcObject || {}, title = String(o.title || ts[i].title || ""), cls = String(o["class"] || ts[i].appId || "");
@@ -1118,14 +1144,22 @@ Scope {
             if (app === "settings") { bar.openSettings(""); return "✓ " + I18n.tr("Opened") + " " + I18n.tr("System Settings"); }
             bar.launchApp(app); return "✓ " + I18n.tr("Opened") + " " + app.name;
         }
+        case "open_folder": {
+            var folderKeys = { downloads: "DOWNLOAD", documents: "DOCUMENTS", pictures: "PICTURES", desktop: "DESKTOP", music: "MUSIC", videos: "VIDEOS", home: "HOME" };
+            var fk = folderKeys[g.name]; if (!fk) return I18n.tr("That action could not run");
+            var fallback = { DOWNLOAD: "Downloads", DOCUMENTS: "Documents", PICTURES: "Pictures", DESKTOP: "Desktop", MUSIC: "Music", VIDEOS: "Videos" }[fk];
+            if (fk === "HOME") Quickshell.execDetached(["xdg-open", Quickshell.env("HOME") || "."]);
+            else Quickshell.execDetached(["sh", "-c", 'd="$(xdg-user-dir "$1" 2>/dev/null)"; [ -d "$d" ] || d="$HOME/$2"; [ -d "$d" ] || d="$HOME"; exec xdg-open "$d"', "sh", fk, fallback]);
+            return "✓ " + I18n.tr("Opened folder") + " " + g.name;
+        }
         case "start_timer": {
-            v = clampNum(g.minutes, 0.1, 1440); if (v === null || !bar.hub || !bar.hub.clock) return "";
+            v = clampNum(g.minutes, 0.1, 1440); if (v === null || !bar.hub || !bar.hub.clock) return I18n.tr("That action could not run");
             var lbl = typeof g.label === "string" ? g.label.replace(reControlChars, " ").slice(0, 60) : "";
             bar.hub.clock.startTimer(Math.round(v * 60000), lbl);
             return "✓ " + I18n.tr("Timer") + " " + (v < 1 ? Math.round(v * 60) + " s" : Math.round(v * 10) / 10 + " min") + (lbl ? " — " + lbl : "");
         }
         }
-        return "";
+        return I18n.tr("No tool for that");
     }
 
     // ── settings (System Settings → Menu Bar) ──

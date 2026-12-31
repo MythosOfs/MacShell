@@ -319,7 +319,7 @@ var INDEX = [
     {"p":"menubar","t":"Paste after choosing","s":"Insert the chosen clipboard entry or emoji into the focused app (Shift+Return only copies)"},
     {"p":"menubar","t":"Spotlight"},
     {"p":"menubar","t":"Note folders","s":"Spotlight searches the text of Markdown and text notes here (separate with commas)"},
-    {"p":"menubar","t":"Shell AI","s":"Type ? or Ask in Spotlight. A small local model starts only for a question and unloads after 3 minutes"},
+    {"p":"menubar","t":"Shell AI","s":"Type a normal sentence in Spotlight (e.g. “mach mal leiser”). Prefix with ? to force a question. A small local model starts only when needed and unloads after 3 minutes"},
     {"p":"menubar","t":"Model"},
     {"p":"menubar","t":"Model file","s":"A GGUF file, 1.5–4B parameters"},
     {"p":"menubar","t":"Local endpoint","s":"Optional: an OpenAI-compatible server on this computer instead of the model file"},

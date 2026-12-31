@@ -116,22 +116,23 @@ def _validate(name: str, args: dict[str, Val]) -> dict:
     out: dict = {}
     for p, t in spec.items():
         kind = t[0]
+        base = kind.rstrip("?")
         optional = kind.endswith("?")
         if p not in args:
             if optional:
                 continue
             raise WireError(f"missing required arg {p!r}")
         v = args[p]
-        if kind in ("int", "num"):
+        if base in ("int", "num"):
             if v.kind != "num" or isinstance(v.value, bool):
                 raise WireError(f"{p} must be numeric")
             x = max(t[1], min(t[2], v.value))
-            out[p] = int(round(x)) if kind == "int" else float(x)
-        elif kind == "bool":
+            out[p] = int(round(x)) if base == "int" else float(x)
+        elif base == "bool":
             if v.kind != "bool":
                 raise WireError(f"{p} must be true/false")
             out[p] = v.value
-        elif kind == "enum":
+        elif base == "enum":
             if v.kind not in ("bare", "str") or v.value not in t[1:]:
                 raise WireError(f"{p} must be one of {list(t[1:])}")
             out[p] = v.value
@@ -253,7 +254,7 @@ def serialize(expect: dict) -> str:
                     continue
                 raise WireError(f"missing required arg {p!r}")
             v = args[p]
-            kind = t[0]
+            kind = t[0].rstrip("?")
             if kind == "bool":
                 s = "true" if v else "false"
             elif kind in ("int", "num"):

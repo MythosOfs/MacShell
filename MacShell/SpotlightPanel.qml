@@ -567,7 +567,7 @@ Item {
                                         animateWidth: false
                                         duration: 460
                                         blurMax: 48
-                                        text: I18n.tr(spTag.visible ? "Search" : "Search or Ask")
+                                        text: I18n.tr(spTag.visible ? "Search" : "Search, or just type a sentence")
                                         color: spotRoot.hintInk
                                         font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 17
                                         elide: Text.ElideRight

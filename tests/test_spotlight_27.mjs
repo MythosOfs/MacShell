@@ -60,7 +60,7 @@ for (const [needle, what] of [
     ['else if (spMode !== "home") spSetMode("home");', "Esc leaves a mode"],
     ['spMode === "files" ? barRef.homeItems("file " + spQuery)', "Files mode = the file search"],
     ["id: spTag", "mode tag in the pill for Files / Actions"],
-    ['I18n.tr(spTag.visible ? "Search" : "Search or Ask")', "plain placeholder"],
+    ['I18n.tr(spTag.visible ? "Search" : "Search, or just type a sentence")', "plain placeholder"],
 ]) assert.ok(bar.includes(needle), `${what} missing (${needle})`);
 // the five round quick-mode buttons are gone, the pill spans the centred 640 px box (no hidden right-hand width)
 assert.ok(!bar.includes('{ k: "appstore", id: "apps"'), "round quick-mode buttons are back");

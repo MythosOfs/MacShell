@@ -163,7 +163,7 @@ for (const [layout, call] of [
         ["arrange_window", { layout: 'left" })' }], ["arrange_window", { layout: "constructor" }], ["arrange_window", {}],
         ["switch_workspace", { number: "3" }], ["switch_workspace", { number: 0 }], ["switch_workspace", { number: 100 }], ["switch_workspace", { number: 1.5 }],
         ["move_to_workspace", { number: NaN }], ["media_control", { action: "stop" }], ["set_wifi", { on: "false" }], ["set_bluetooth", {}],
-    ]) assert.equal(act(s, tool, args), "", `${tool} ${JSON.stringify(args)}`);
+    ]) assert.match(act(s, tool, args), /could not run/, `${tool} ${JSON.stringify(args)}`);
     assert.deepEqual(s.log, []);
 }
 
