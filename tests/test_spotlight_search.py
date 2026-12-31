@@ -47,6 +47,15 @@ class SpotlightSearchTests(unittest.TestCase):
             self.assertTrue(any("UniqueOverlapToken" in h["snippet"] for h in hits),
                             "content hit from the concurrently started rg must be merged after the walk")
 
+    def test_literal_match_keeps_case_insensitive_prefix_score(self):
+        with tempfile.TemporaryDirectory() as d:
+            docs = pathlib.Path(d) / "Documents"
+            docs.mkdir()
+            (docs / "Mac macOS.txt").write_text("notes\n", encoding="utf-8")
+            hits = mod.search_files("mac", d)
+            hit = next(h for h in hits if h["path"].endswith("Mac macOS.txt"))
+            self.assertEqual(hit["score"], 95, "prefix boost must be case-insensitive like main")
+
     def test_name_scan_stops_listing_below_depth_four(self):
         with tempfile.TemporaryDirectory() as d:
             deep = pathlib.Path(d) / "Documents" / "a" / "b" / "c" / "d"

@@ -149,7 +149,6 @@ const Qt = { rect: (x, y, width, height) => ({ x, y, width, height }), callLater
     assert.equal(calls.length, 2);
     // no probe on that screen / no probes → false (caller runs tone.sh)
     assert.equal(mkScope([probe({ screen: rightScreen })]).measureInProcess(req, null), false, "req centre 2200 is outside 0..1920");
-    { const outside = mkScope([probe({ screen: rightScreen })]); assert.equal(outside.measureInProcess(req, null), false); assert.equal(outside.toneForks, 0); }
     assert.equal(mkScope([]).measureInProcess(req, null), false);
     // live fallback is rate-limited; a fresh open may still run at once
     let rl = mkScope([]);

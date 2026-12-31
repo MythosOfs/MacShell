@@ -217,7 +217,7 @@ TEXT_EXTS = {
 
 PREVIEW_DEFAULT_CHARS = 24000      # 2400 silently cut most docs mid-sentence; 24k stays light in TextArea + JSON
 PREVIEW_MAX_CHARS = 65536
-RG_OVERLAP_DELAY_S = 0.006         # start rg inside a longer name walk (fast hit queries never pay the spawn)
+RG_OVERLAP_DELAY_S = 0.010         # start rg inside a longer name walk (fast hit queries never pay the spawn)
 CLIENT_MAX_LINE_BYTES = 1 * 1024 * 1024
 _TRIGRAM_ITEM_BYTES = 4
 _TRIGRAM_KEY_OVERHEAD = 192
@@ -2085,14 +2085,14 @@ def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch |
                                 continue
                             if depth < 4:
                                 subdirs.append((entry.path, depth + 1))
-                        if ql not in name:
-                            if name.islower():
-                                continue
+                        if ql in name:
+                            low = name.lower()          # prefix boost stays case-insensitive even when the literal substring matched
+                        elif name.islower():
+                            continue                    # lowercase name: lower(name) == name, so an absent query cannot match
+                        else:
                             low = name.lower()
                             if ql not in low:
                                 continue
-                        else:
-                            low = name
                         if is_dir_real:
                             dir_hits.append((entry.path, name, 100 if low.startswith(ql) else 80))
                         else:
@@ -2187,9 +2187,10 @@ def read_preview(path_str: str, max_chars: int = PREVIEW_DEFAULT_CHARS) -> dict:
                 return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": decoded[:max_chars],
                         "truncated": len(decoded) > max_chars or sz > len(raw)}
             if nul >= 64 and raw[:nul].strip():
-                # text followed by NUL padding (e.g. a sparse log): preview the text head, mark the rest as cut
+                # text followed by NUL padding (e.g. a sparse log): preview the text head before the padding
                 decoded = raw[:nul].decode("utf-8", errors="replace")
-                return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": decoded[:max_chars], "truncated": True}
+                return {"ok": True, "kind": "text", "size": sz, "mtime": mt, "text": decoded[:max_chars],
+                        "truncated": len(decoded) > max_chars or sz > len(raw)}
         except OSError:
             pass
     return {"ok": True, "kind": "file", "size": sz, "mtime": mt, "text": ""}

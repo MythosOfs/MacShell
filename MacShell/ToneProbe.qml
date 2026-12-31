@@ -19,7 +19,6 @@ Item {
     property var next: null
     property string grabUrl: ""             // the running grab's itemgrabber: url (grabImg loads it)
     property real failUntil: 0              // a grab that failed (window not rendering) benches the probe for 10 s
-    property bool grabFailed: false         // last grab failed; cleared by the next successful measurement
     width: 1; height: 1; opacity: 0
     function measure(rect, inner, cb) {
         // false = not ready, invalid rect, or in backoff: no tone.sh fallback, the caller retries on its next poll.
@@ -55,8 +54,8 @@ Item {
         job = null; next = null;
         grabUrl = "";
         if (j && j.img !== "") readCv.unloadImage(j.img);
-        if (res) { runs++; grabFailed = false; }
-        else { failUntil = Date.now() + 10000; grabFailed = true; }
+        if (res) runs++;
+        else failUntil = Date.now() + 10000;
         if (n) { if (res && ready) start(n); else n.cb(null); }
         if (j) j.cb(res);
     }
