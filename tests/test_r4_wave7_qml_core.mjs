@@ -98,7 +98,7 @@ function transformPanels(src) {
     return out.join("\n");
 }
 
-function runHeadlessShell(dirTag, copyFiles, harness) {
+function runHeadlessShell(dirTag, copyFiles, harness, prepare) {
     assert.ok(HAS_QS, "qs (Quickshell) not installed");
     const td = mkdtempSync(join(tmpdir(), `r4w7-${dirTag}-`));
     try {
@@ -109,6 +109,7 @@ function runHeadlessShell(dirTag, copyFiles, harness) {
         for (const d of [home, cfg, proj, join(home, ".cache"), join(home, ".local/state")])
             mkdirSync(d, { recursive: true });
         mkdirSync(run, { recursive: true, mode: 0o700 });
+        if (prepare) prepare({ home, td });
         cpSync(join(ROOT, "MacShell"), proj, { recursive: true, dereference: true });
         for (const copyFile of copyFiles)
             writeFileSync(join(proj, copyFile), transformPanels(read(`MacShell/${copyFile}`)));
@@ -141,6 +142,16 @@ function runHeadlessShell(dirTag, copyFiles, harness) {
 // ── 3. R4-BUG-040/041: CaptureSuite hover reset on dismiss + Esc cancels countdown ──
 // ── 4. QuickLook 100x open/close with previewData without text -> 0 undefined->bool warnings ──
 {
+    {
+        const ql = read("MacShell/QuickLook.qml");
+        assert.match(ql, /path: Quickshell\.env\("HOME"\) \+ "\/\.local\/lib\/macshell-ai\/macshell-preview"/,
+            "QuickLook must probe the default native helper with a literal config path");
+        assert.match(ql, /root\.nativePreview \? \[root\.nativePreviewPath, "preview", targetPath\]/,
+            "QuickLook must run the native helper when present");
+        assert.match(ql, /\["python3", "-S", "-B", root\.previewScript, "preview", targetPath\]/,
+            "QuickLook must keep the Python fallback");
+        assert.match(ql, /root\.truncatedHintVisible/, "QuickLook must expose the truncated hint visibility");
+    }
     if (HAS_QS) {
         const harness = `import QtQuick
 import Quickshell
@@ -190,13 +201,17 @@ ShellRoot {
             if (shell.steps === 0) {
                 ql.filePath = "/tmp/r4w7-quicklook.txt";
                 ql.fileKind = "text";
-                ql.previewData = { ok: true, kind: "text" };
+                ql.previewData = { ok: true, kind: "text", text: "hello", truncated: true };
                 ql.open = true;
+                console.log("QL_TRUNC_VISIBLE " + ql.truncatedHintVisible);
+                console.log("QL_TRUNC_TEXT " + ql.truncatedHintText);
                 shell.steps = 1;
                 qlTimer.interval = 5;
                 return;
             }
             if (shell.steps === 1) {
+                ql.previewData = { ok: true, kind: "text", text: "hello", truncated: false };
+                console.log("QL_TRUNC_HIDDEN " + ql.truncatedHintVisible);
                 shell.steps = 2;
                 qlTimer.interval = 1;
                 return;
@@ -224,6 +239,9 @@ ShellRoot {
         assert.match(r.out, /CS_KEY true 0/, `Esc must cancel countdown to 0:\n${r.out}`);
         assert.match(r.out, /CS_DONE \{"hover":false,"countdown":0\}/, `unexpected final state:\n${r.out}`);
         assert.match(r.out, /QL_DONE 100/, `missing completion marker:\n${r.out}`);
+        assert.match(r.out, /QL_TRUNC_VISIBLE true/, `truncated preview must show the hint:\n${r.out}`);
+        assert.match(r.out, /QL_TRUNC_TEXT Preview shortened — showing the first 5 characters/, `unexpected truncated hint text:\n${r.out}`);
+        assert.match(r.out, /QL_TRUNC_HIDDEN false/, `non-truncated preview must hide the hint:\n${r.out}`);
         const warnings = (r.out.match(/Unable to assign/g) || []).length;
         const stderrWarnings = (r.stderr.match(/Unable to assign/g) || []).length;
         assert.equal(warnings, 0, `QuickLook emitted ${warnings} "Unable to assign" warning(s):\n${r.out.slice(-4000)}`);
@@ -231,6 +249,50 @@ ShellRoot {
     } else {
         console.log("test_r4_wave7_qml_core: qs missing, skipping capture/quicklook headless tests");
     }
+}
+
+// ── 5. QuickLook uses the native helper when present and shows the truncated hint for long text ──
+if (HAS_QS) {
+    const sample = "/tmp/r4w7-long-preview.txt";
+    const harness = `import QtQuick
+import Quickshell
+ShellRoot {
+    id: shell
+    QuickLook { id: ql }
+    property int ticks: 0
+    Timer {
+        interval: 50; running: true; repeat: true
+        onTriggered: {
+            if (shell.ticks === 0) {
+                ql.openPath("${sample}");
+                shell.ticks = 1;
+                return;
+            }
+            if (ql.previewData && ql.previewData.kind === "text" && !ql.loading) {
+                console.log("QL_NATIVE " + ql.nativePreview);
+                console.log("QL_LONG_TRUNC " + ql.previewData.truncated + " " + ql.truncatedHintVisible);
+                console.log("QL_LONG_TEXT " + ql.truncatedHintText);
+                Qt.quit();
+            }
+            if (shell.ticks++ > 100) { console.log("TIMEOUT"); Qt.quit(); }
+        }
+    }
+}
+`;
+    const r = runHeadlessShell("native-ql", ["QuickLook.qml"], harness, ({ home }) => {
+        const helperDir = join(home, ".local/lib/macshell-ai");
+        mkdirSync(helperDir, { recursive: true });
+        const helper = join(helperDir, "macshell-preview");
+        const marker = join(home, "helper-args.txt");
+        writeFileSync(helper, `#!/bin/sh\nprintf '%s\\n' "$@" > "${marker}"\nprintf '%s' '{"ok":true,"kind":"text","size":30001,"mtime":1.0,"text":"hello","truncated":true}'\n`);
+        spawnSync("chmod", ["755", helper]);
+    });
+    assert.equal(r.status, 0, `headless native QuickLook qs -p failed (rc=${r.status}, sig=${r.signal}):\n${r.out}`);
+    assert.match(r.out, /QL_NATIVE true/, `QuickLook did not detect the native helper:\n${r.out}`);
+    assert.match(r.out, /QL_LONG_TRUNC true true/, `QuickLook did not surface truncated preview data:\n${r.out}`);
+    assert.match(r.out, /QL_LONG_TEXT Preview shortened — showing the first 5 characters/, `missing truncated hint:\n${r.out}`);
+} else {
+    console.log("test_r4_wave7_qml_core: qs missing, skipping native QuickLook headless test");
 }
 
 console.log("test_r4_wave7_qml_core: ok");

@@ -1157,6 +1157,7 @@ build_optional_helpers() { # build_optional_helpers <source-root>
     [ "$SKIP_DEPS" = 1 ] && return 0
     build_optional_helper "$root/scripts/build-vec-accel.sh" "CPU vector helper (libvec_accel)"
     build_optional_helper "$root/scripts/build-libtranscribe.sh" "native transcription library (libtranscribe)"
+    build_optional_helper "$root/scripts/build-preview-helper.sh" "native Quick Look preview helper (macshell-preview)"
     return 0
 }
 

@@ -20,6 +20,14 @@ Scope {
     readonly property color accent: dock ? dock.accent : "#0A84FF"
     readonly property string fam: dock ? dock.fontFamily : "Open Runde"
     readonly property string previewScript: decodeURIComponent(String(Qt.resolvedUrl("assets/spotlight-search.py")).replace(/^file:\/\//, ""))
+    readonly property string nativePreviewPath: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
+    property bool nativePreview: false
+    readonly property bool truncatedHintVisible: !!(root.previewData && root.previewData.truncated === true
+                                                     && root.fileKind !== "image"
+                                                     && root.previewData.text && root.previewData.text !== "")
+    readonly property string truncatedHintText: root.truncatedHintVisible
+        ? "Preview shortened \u2014 showing the first " + root.previewData.text.length + " characters"
+        : ""
 
     property bool open: false
     property string filePath: ""
@@ -46,6 +54,13 @@ Scope {
     Connections {
         target: Quickshell
         function onScreensChanged() { if (Quickshell.screens.indexOf(root.openScreen) < 0) root.openScreen = root.focusedScreen(); }
+    }
+    FileView {
+        id: nativePreviewProbe
+        path: Quickshell.env("HOME") + "/.local/lib/macshell-ai/macshell-preview"
+        printErrors: false
+        onLoaded: root.nativePreview = true
+        onLoadFailed: root.nativePreview = false
     }
     function stopQl() {
         qlToken++;
@@ -133,7 +148,8 @@ Scope {
             property int token: 0
             property string targetPath: ""
             command: root.fileKind === "image" ? ["od", "-An", "-tx1", "-N16", "--", targetPath]
-                                               : ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
+                                               : root.nativePreview ? [root.nativePreviewPath, "preview", targetPath]
+                                                                    : ["python3", "-S", "-B", root.previewScript, "preview", targetPath]
             stdout: StdioCollector {
                 onStreamFinished: root.handleQlStream(qlJob.token, text)
             }
@@ -317,6 +333,29 @@ Scope {
                                 color: root.darkMode ? Qt.rgba(1, 1, 1, 0.45) : Qt.rgba(0, 0, 0, 0.45)
                                 font.pixelSize: 12
                             }
+                        }
+                    }
+                    Rectangle {
+                        visible: root.truncatedHintVisible
+                        z: 10
+                        anchors.right: parent.right
+                        anchors.bottom: qlFooter.top
+                        anchors.rightMargin: 10
+                        anchors.bottomMargin: 10
+                        height: 24
+                        width: qlTruncatedLabel.implicitWidth + 18
+                        radius: 7
+                        color: root.darkMode ? Qt.rgba(0.08, 0.08, 0.09, 0.88) : Qt.rgba(0.98, 0.98, 0.99, 0.94)
+                        border.width: 1
+                        border.color: root.darkMode ? Qt.rgba(1, 1, 1, 0.18) : Qt.rgba(0, 0, 0, 0.12)
+                        Text {
+                            id: qlTruncatedLabel
+                            anchors.centerIn: parent
+                            text: root.truncatedHintText
+                            textFormat: Text.PlainText
+                            color: root.darkMode ? Qt.rgba(1, 1, 1, 0.88) : Qt.rgba(0, 0, 0, 0.78)
+                            font.family: Fonts.forWeight(Font.Normal, root.fam)
+                            font.pixelSize: 11
                         }
                     }
 
