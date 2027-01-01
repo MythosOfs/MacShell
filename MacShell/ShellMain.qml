@@ -60,8 +60,10 @@ ShellRoot {
                 + '|| [ ! -d "$s/Trash/files" ] || [ ! -d "$s/Trash/info" ]; then '
                 + 'mkdir -p -- "$c/macdock" "$c/macbar" "$c/macwidgets" "$c/macshell" "$k/macbar/clip" '
                 + '"$k/macshell/desktop-folders" "$k/macshell/glass" "$k/macshell/glass-wall" "$d/Desktop" '
-                + '"$d/Pictures/Screenshots" "$s/Trash/files" "$s/Trash/info"; fi',
+                + '"$d/Pictures/Screenshots" "$s/Trash/files" "$s/Trash/info"; fi; '
+                + ': >> "$k/macshell/quicklook-request"',
                 "sh", Quickshell.env("HOME")]
+            onExited: { qlReqFile.watchChanges = true; qlReqFile.reload(); }
         }
         readonly property string boldFontFamily: uiBoldFontLoader.status === FontLoader.Ready ? uiBoldFontLoader.name : "Open Runde Semibold"
 
@@ -960,6 +962,7 @@ ShellRoot {
     Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
     // Super+X (assets/quicklook-clipboard.sh) writes its request here instead of spawning `qs ipc call` per key press.
     // Requests carry their epoch ms: one written before this shell started (or left over from a restart) is ignored.
+    // The watch is armed after bootDirs created the file: QFileSystemWatcher cannot watch a path that does not exist.
     readonly property double qlStartMs: Date.now()
     function handleQuickLookRequest(t) {
         var s = String(t || "").replace(/[\r\n]+$/, "");
@@ -973,7 +976,7 @@ ShellRoot {
     FileView {
         id: qlReqFile
         path: Quickshell.env("HOME") + "/.cache/macshell/quicklook-request"
-        watchChanges: true
+        watchChanges: false
         printErrors: false
         onFileChanged: reload()
         onLoaded: shellRoot.handleQuickLookRequest(text())

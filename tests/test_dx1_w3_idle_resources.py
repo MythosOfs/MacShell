@@ -192,16 +192,18 @@ class ClipboardSingleWatcher(unittest.TestCase):
             types = d / "types"
             (d / "wl-paste").write_text(
                 "#!/bin/sh\ncase \"$*\" in\n"
-                " *--watch*) shift; n=0; for st in data data data data data clear; do n=$((n+1));\n"
+                " *--watch*) shift; n=0; for st in data data data data data data clear; do n=$((n+1));\n"
                 "   case $n in\n"
-                "     1) printf 'text/plain\\nimage/png\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=text/plain \"$@\";;\n"
-                "     2) printf 'image/png\\ntext/plain\\n' > '" + str(types) + "'; printf IMG | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=image/png \"$@\";;\n"
-                "     3) printf 'image/png\\n' > '" + str(types) + "'; printf IMG | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=image/png \"$@\";;\n"
-                "     4) printf 'text/plain\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=text/plain \"$@\";;\n"
-                "     5) printf 'text/plain\\n' > '" + str(types) + "'; printf TXT | env CLIPBOARD_STATE=$st 'CLIPBOARD_TYPE=text/plain;charset=utf-8' \"$@\";;\n"
-                "     6) : > '" + str(types) + "'; printf '' | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     1) printf 'text/plain\\nimage/png\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     2) printf 'image/png\\ntext/html\\n' > '" + str(types) + "'; printf IMG | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     3) printf 'image/jpeg\\n' > '" + str(types) + "'; printf JPEG | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     4) printf 'text/plain\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     5) printf 'text/plain;charset=utf-8\\ntext/plain\\ntext/html\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     6) printf 'text/html\\n' > '" + str(types) + "'; printf HTML | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "     7) : > '" + str(types) + "'; : | CLIPBOARD_STATE=$st \"$@\";;\n"
                 "   esac; done;;\n"
                 " *--list-types*) cat '" + str(types) + "' 2>/dev/null;;\n"
+                " *'--type text/html'*) printf HTML;;\n"
                 " *'--type text'*) printf TXT;;\n"
                 " *'--type image'*) printf IMG;;\nesac\n")
             (d / "wl-paste").chmod(0o755)
@@ -211,15 +213,16 @@ class ClipboardSingleWatcher(unittest.TestCase):
                                  capture_output=True, text=True, timeout=20)
             return out.stdout, log.read_text()
 
-    def test_stores_text_and_image_and_passes_clear_once(self):
-        toast, stored = self.run_watcher('printf "%s|%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" "$CLIPBOARD_TYPE" >> "LOG"')
-        self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
-        self.assertEqual(stored, "TXT|data|text/plain\nIMG|data|image/png\nIMG|data|image/png\nTXT|data|text/plain\n"
-                                 "IMG|data|image/png\nTXT|data|text/plain\nTXT|data|text/plain;charset=utf-8\n|clear|\n")
+    def test_stores_each_offer_once_with_exported_type_and_passes_clear_once(self):
+        # wl-paste 2.3.0 sets CLIPBOARD_STATE only; printenv checks the store process sees the exported type.
+        toast, stored = self.run_watcher('printf "%s|%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" "$(printenv CLIPBOARD_TYPE)" >> "LOG"')
+        self.assertEqual(toast, "text/plain\nimage/png\nimage/jpeg\ntext/plain\ntext/plain;charset=utf-8\ntext/html\n\n")
+        self.assertEqual(stored, "TXT|data|text/plain\nIMG|data|image/png\nHTML|data|text/html\nIMG|data|image/png\n"
+                                 "JPEG|data|image/jpeg\nTXT|data|text/plain\nTXT|data|text/plain;charset=utf-8\nHTML|data|text/html\n|clear|\n")
 
     def test_toast_only_without_store_command(self):
         toast, stored = self.run_watcher("")
-        self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
+        self.assertEqual(toast, "text/plain\nimage/png\nimage/jpeg\ntext/plain\ntext/plain;charset=utf-8\ntext/html\n\n")
         self.assertEqual(stored, "")
 
     def run_probe(self, d):

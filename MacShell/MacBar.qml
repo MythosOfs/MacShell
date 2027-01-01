@@ -2483,17 +2483,21 @@ Scope {
             }
         }
     }
-    // One wl-paste watcher for every clipboard offer. wl-paste --watch delivers the chosen offer data on stdin and its
-    // MIME type in CLIPBOARD_TYPE, so each offer spawns one handler: it prints that type for the copy toast, stores that
-    // data with $1 and, when the offer also carries the other kind (text + image), fetches that one once too. A cleared
-    // or sensitive selection reaches the store once with CLIPBOARD_STATE set and no input. It dies with the shell (parent-death signal via util-linux
+    // One wl-paste watcher for every clipboard offer. wl-paste --watch delivers the chosen offer data on stdin and sets
+    // CLIPBOARD_STATE (it does not report the MIME type), so each offer asks --list-types once: the first type labels the
+    // copy toast and the offer is stored from stdin exactly once. When the offer carries both text and image, stdin is
+    // drained and both kinds are fetched once each. A cleared or sensitive selection reaches the store once with
+    // CLIPBOARD_STATE set and no input. It dies with the shell (parent-death signal via util-linux
     // setpriv): when qs was killed or crashed it stayed behind as an orphan. Without setpriv it starts as before.
-    readonly property string clipWatchCmd: "w='s=; [ \"$CLIPBOARD_STATE\" = data ] && s=\"$CLIPBOARD_TYPE\"; echo \"$s\"; "
+    readonly property string clipWatchCmd: "w='s=; t=; tx=; im=; if [ \"$CLIPBOARD_STATE\" = data ]; then t=$(wl-paste --list-types 2>/dev/null); "
+        + "IFS= read -r s <<< \"$t\"; while IFS= read -r l; do case \"$l\" in image/*) [ -z \"$im\" ] && im=\"$l\";; "
+        + "text/*|*TEXT*|*STRING*) [ -z \"$tx\" ] && tx=\"$l\";; esac; done <<< \"$t\"; fi; echo \"$s\"; "
         + "if [ -z \"$1\" ]; then while IFS= read -r -d \"\" _; do :; done; exit 0; fi; "
         + "if [ \"$CLIPBOARD_STATE\" != data ]; then while IFS= read -r -d \"\" _; do :; done; eval \"$1\" </dev/null >/dev/null; exit 0; fi; "
-        + "eval \"$1\" >/dev/null; t=$(wl-paste --list-types); "
-        + "case \"$s\" in text/*|*TEXT*|*STRING*) case \"$t\" in *image/*) wl-paste --type image | CLIPBOARD_TYPE=image/png eval \"$1\" >/dev/null;; esac;; "
-        + "*) case \"$t\" in *text/*|*TEXT*|*STRING*) wl-paste --type text | CLIPBOARD_TYPE=text/plain eval \"$1\" >/dev/null;; esac;; esac'; "
+        + "if [ -n \"$tx\" ] && [ -n \"$im\" ]; then while IFS= read -r -d \"\" _; do :; done; "
+        + "export CLIPBOARD_TYPE=\"$tx\"; wl-paste --type \"$tx\" | eval \"$1\" >/dev/null; "
+        + "export CLIPBOARD_TYPE=\"$im\"; wl-paste --type \"$im\" | eval \"$1\" >/dev/null; exit 0; fi; "
+        + "export CLIPBOARD_TYPE=\"$s\"; eval \"$1\" >/dev/null'; "
         + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch bash -c \"$w\" bash \"$1\"; "
         + "exec wl-paste --watch bash -c \"$w\" bash \"$1\""
 
