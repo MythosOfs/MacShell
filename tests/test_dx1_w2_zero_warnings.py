@@ -79,7 +79,10 @@ class StructureTests(unittest.TestCase):
         self.assertIn("error === FileViewError.FileNotFound", s)
         self.assertNotIn("mkCfg", s)
         boot = (ROOT / "MacShell" / "ShellMain.qml").read_text()
-        self.assertIn('"$c/macwidgets"', boot)
+        for d in ("macdock", "macbar", "macwidgets", "macshell"):
+            self.assertIn(f'"$c/{d}"', boot)
+        for d in ("macbar/clip", "macshell/desktop-folders", "macshell/glass", "macshell/glass-wall"):
+            self.assertIn(f'"$k/{d}"', boot)
         # seeded flags are only set after a successful save, so a failed first write can be retried
         self.assertIn("root._notesSeeded = true", s)
         self.assertIn("root._remSeeded = true", s)

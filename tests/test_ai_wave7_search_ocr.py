@@ -437,6 +437,29 @@ class ScreenshotDaemonTest(Base):
         idle_pid = peer_pid(idle_sock)
         self.assertTrue(self.wait_gone(idle_sock, idle_pid, timeout=5))
 
+    def test_persistent_client_owns_daemon_lifetime(self):
+        extra = {"MACSHELL_SCREENSHOT_DAEMON_IDLE": "20", "MACSHELL_SCREENSHOT_VISION_PORT": "0"}
+        env = {**os.environ, **self.env, **extra}
+        # a short-lived CLI search leaves its daemon running for the next caller
+        self.cli(SHOT, ["search", "--", "quartz 7425"], extra)
+        first = peer_pid(self.sock)
+        time.sleep(0.3)
+        self.assertTrue(pid_alive(first))
+        sock_call(self.sock, {"op": "stop"})
+        self.assertTrue(self.wait_gone(self.sock, first))
+        # the long-lived QML client owns the daemon: stdin EOF (shell exit) ends both
+        client = subprocess.Popen([sys.executable, "-B", str(SHOT), "client"], env=env, stdin=subprocess.PIPE,
+                                  stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
+        self.addCleanup(lambda: (client.kill(), client.wait()))
+        self.assertEqual(json.loads(client.stdout.readline())["type"], "ready")
+        client.stdin.write('{"id":1,"op":"search","query":"quartz 7425"}\n')
+        client.stdin.flush()
+        reply = json.loads(client.stdout.readline())
+        self.assertTrue(reply["ok"])
+        owned = peer_pid(self.sock)
+        client.stdin.close()
+        self.assertEqual(client.wait(timeout=10), 0)
+        self.assertTrue(self.wait_gone(self.sock, owned, timeout=5))
 
 
 FAKE_EMBED_LLAMA = r'''
