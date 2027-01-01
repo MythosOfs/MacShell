@@ -1158,6 +1158,7 @@ build_optional_helpers() { # build_optional_helpers <source-root>
     build_optional_helper "$root/scripts/build-vec-accel.sh" "CPU vector helper (libvec_accel)"
     build_optional_helper "$root/scripts/build-libtranscribe.sh" "native transcription library (libtranscribe)"
     build_optional_helper "$root/scripts/build-preview-helper.sh" "native Quick Look preview helper (macshell-preview)"
+    build_optional_helper "$root/scripts/build-spotlight-walk.sh" "native Spotlight walk helper (libspotlight_walk)"
     return 0
 }
 

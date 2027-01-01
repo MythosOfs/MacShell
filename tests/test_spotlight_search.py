@@ -103,6 +103,96 @@ class SpotlightSearchTests(unittest.TestCase):
             names = {os.path.relpath(h["path"], docs) for h in mod.search_files("zqxcap-in", d)}
         self.assertEqual(names, {os.path.join("ok", "zqxcap-in.txt")})
 
+    def test_native_walk_matches_python_walk_and_falls_back_cleanly(self):
+        with tempfile.TemporaryDirectory(prefix="msh-walklib-", dir="/tmp") as td:
+            prefix = pathlib.Path(td) / "lib"
+            script = ROOT / "scripts" / "build-spotlight-walk.sh"
+            res = subprocess.run(["bash", str(script), "--prefix", str(prefix)], capture_output=True, text=True)
+            if res.returncode != 0:
+                self.skipTest("C compiler unavailable for spotlight walk helper")
+            lib = prefix / "libspotlight_walk.so"
+            root = pathlib.Path(td) / "tree"
+            for i in range(600):
+                d = root / f"d{i % 7}" / f"s{i % 5}"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / ("zqxnative-%03d.txt" % i if i % 50 == 0 else "plain-%03d.txt" % i)).write_text(
+                    "body text\n" if i != 7 else "UniqueWalkNeedle here\n", encoding="utf-8")
+            (root / "build").mkdir()
+            (root / "build" / "zqxnative-skip.txt").write_text("x", encoding="utf-8")
+            (root / "node_modules").mkdir()
+            (root / "node_modules" / "zqxnative-mod.txt").write_text("x", encoding="utf-8")
+            (root / "zqxnative-link").symlink_to(root / "build", target_is_directory=True)
+            (root / ".zqxnative-hidden.txt").write_text("x", encoding="utf-8")
+            deep = root / "a" / "b" / "c" / "d" / "e"
+            deep.mkdir(parents=True)
+            (root / "a" / "b" / "c" / "d" / "zqxnative-d4.txt").write_text("", encoding="utf-8")
+            (deep / "zqxnative-d5.txt").write_text("", encoding="utf-8")
+            queries = ("zqxnative", "UniqueWalkNeedle", "zzqx")
+            env = {"MACSHELL_SPOTLIGHT_WALK_LIB": str(lib)}
+            try:
+                with mock.patch.dict(os.environ, env, clear=False), \
+                        mock.patch.object(mod, "WALK_PROBE_LIMIT", 32):
+                    mod._walk_accel_reset()
+                    self.assertIsNotNone(mod._walk_accel(), "native walk helper must load from override path")
+                    native = {q: mod.search_files(q, str(root)) for q in queries}
+                with mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_WALK_LIB": str(pathlib.Path(td) / "missing.so")},
+                                     clear=False), \
+                        mock.patch.object(mod, "WALK_PROBE_LIMIT", 32):
+                    mod._walk_accel_reset()
+                    self.assertIsNone(mod._walk_accel(), "missing helper must fall back to Python")
+                    pure = {q: mod.search_files(q, str(root)) for q in queries}
+                self.assertEqual(native, pure)
+                names = {os.path.basename(h["path"]) for h in native["zqxnative"]}
+                self.assertIn("zqxnative-000.txt", names)
+                self.assertIn("zqxnative-d4.txt", names)
+                self.assertIn("zqxnative-link", names)
+                self.assertNotIn("zqxnative-d5.txt", names)
+                self.assertNotIn("zqxnative-skip.txt", names)
+                self.assertNotIn("zqxnative-mod.txt", names)
+                self.assertNotIn(".zqxnative-hidden.txt", names)
+                self.assertTrue(any("UniqueWalkNeedle" in h["snippet"] for h in native["UniqueWalkNeedle"]))
+            finally:
+                mod._walk_accel_reset()
+
+    def test_native_walk_honors_scan_roots_and_depth_reset(self):
+        with tempfile.TemporaryDirectory(prefix="msh-walkroots-", dir="/tmp") as td:
+            prefix = pathlib.Path(td) / "lib"
+            script = ROOT / "scripts" / "build-spotlight-walk.sh"
+            res = subprocess.run(["bash", str(script), "--prefix", str(prefix)], capture_output=True, text=True)
+            if res.returncode != 0:
+                self.skipTest("C compiler unavailable for spotlight walk helper")
+            lib = prefix / "libspotlight_walk.so"
+            root = pathlib.Path(td) / "home"
+            docs = root / "Documents"
+            for i in range(200):
+                d = docs / f"d{i % 4}"
+                d.mkdir(parents=True, exist_ok=True)
+                (d / f"plain-{i:03}.txt").write_text("x\n", encoding="utf-8")
+            deep = docs / "a" / "b" / "c" / "d"
+            deep.mkdir(parents=True)
+            (deep / "zqxdocs-deep4.txt").write_text("", encoding="utf-8")
+            outside = root / "Musik" / "x"
+            outside.mkdir(parents=True)
+            (outside / "zqxdocs-outside.txt").write_text("body UniqueDocsNeedle\n", encoding="utf-8")
+            queries = ("zqxdocs", "UniqueDocsNeedle")
+            try:
+                with mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_WALK_LIB": str(lib)}, clear=False), \
+                        mock.patch.object(mod, "WALK_PROBE_LIMIT", 32):
+                    mod._walk_accel_reset()
+                    self.assertIsNotNone(mod._walk_accel())
+                    native = {q: mod.search_files(q, str(root)) for q in queries}
+                with mock.patch.dict(os.environ, {"MACSHELL_SPOTLIGHT_WALK_LIB": str(pathlib.Path(td) / "missing.so")},
+                                     clear=False), \
+                        mock.patch.object(mod, "WALK_PROBE_LIMIT", 32):
+                    mod._walk_accel_reset()
+                    pure = {q: mod.search_files(q, str(root)) for q in queries}
+                self.assertEqual(native, pure)
+                self.assertTrue(any(h["path"].endswith("zqxdocs-deep4.txt") for h in native["zqxdocs"]))
+                self.assertFalse(any("zqxdocs-outside.txt" in h["path"] for h in native["zqxdocs"]))
+                self.assertFalse(any("UniqueDocsNeedle" in h["snippet"] for h in native["UniqueDocsNeedle"]))
+            finally:
+                mod._walk_accel_reset()
+
     def test_output_is_the_same_text_json_dumps_wrote(self):
         import json
         rows = [{"path": "/tmp/ä \"q\" \\ \n\t\x01 \U0001f600 \udcff", "isDir": False, "snippet": "L3: x", "size": 0,

@@ -218,10 +218,101 @@ TEXT_EXTS = {
 PREVIEW_DEFAULT_CHARS = 24000      # 2400 silently cut most docs mid-sentence; 24k stays light in TextArea + JSON
 PREVIEW_MAX_CHARS = 65536
 RG_OVERLAP_DELAY_S = 0.010         # start rg inside a longer name walk (fast hit queries never pay the spawn)
+WALK_PROBE_LIMIT = 128             # smaller trees use the pure-Python walk; larger ones probe then walk natively
+WALK_FIND_MAX_NODES = 250000
+WALK_RECORD_BYTES = 256 * 1024
+_WALK_ACCEL = {"checked": False, "entry": None}
+_WALK_ACCEL_LOCK = threading.Lock()
 CLIENT_MAX_LINE_BYTES = 1 * 1024 * 1024
 _TRIGRAM_ITEM_BYTES = 4
 _TRIGRAM_KEY_OVERHEAD = 192
 _FILE_ENTRY_OVERHEAD = 160
+
+
+def _walk_accel_reset() -> None:
+    with _WALK_ACCEL_LOCK:
+        _WALK_ACCEL.update(checked=False, entry=None)
+
+
+def _walk_accel():
+    """Optional libspotlight_walk.so: (ctypes, find_fn, probe_fn, skip_array, nskip); None falls back to Python."""
+    if _WALK_ACCEL["checked"]:
+        return _WALK_ACCEL["entry"]
+    with _WALK_ACCEL_LOCK:
+        if _WALK_ACCEL["checked"]:
+            return _WALK_ACCEL["entry"]
+        entry = None
+        try:
+            import ctypes
+            candidates = []
+            if "MACSHELL_SPOTLIGHT_WALK_LIB" in os.environ:
+                override = (os.environ.get("MACSHELL_SPOTLIGHT_WALK_LIB") or "").strip()
+                if override:
+                    candidates.append(os.path.expanduser(override))
+            else:
+                candidates.append(os.path.expanduser("~/.local/lib/macshell-ai/libspotlight_walk.so"))
+                candidates.append(os.path.join(os.path.dirname(os.path.abspath(__file__)), "libspotlight_walk.so"))
+            skip = tuple(sorted(SKIP_DIRS))
+            skip_arr = (ctypes.c_char_p * len(skip))(*[s.encode("utf-8") for s in skip])
+            for path in candidates:
+                if not path or not os.path.isfile(path):
+                    continue
+                try:
+                    lib = ctypes.CDLL(path)
+                    find_fn = lib.spotlight_walk_find
+                    find_fn.restype = ctypes.c_int
+                    find_fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_char_p,
+                                        ctypes.c_size_t, ctypes.c_size_t, ctypes.c_longlong, ctypes.c_void_p,
+                                        ctypes.c_size_t, ctypes.POINTER(ctypes.c_size_t)]
+                    probe_fn = lib.spotlight_walk_probe
+                    probe_fn.restype = ctypes.c_size_t
+                    probe_fn.argtypes = [ctypes.c_char_p, ctypes.c_void_p, ctypes.c_int, ctypes.c_size_t]
+                except (OSError, AttributeError):
+                    continue
+                entry = (ctypes, find_fn, probe_fn, skip_arr, len(skip))
+                break
+        except ImportError:
+            entry = None
+        _WALK_ACCEL.update(checked=True, entry=entry)
+        return entry
+
+
+def _walk_accel_probe(entry, roots: list[str]) -> int:
+    ctypes, _find, probe_fn, skip_arr, nskip = entry
+    total = 0
+    for base in roots:
+        limit = WALK_PROBE_LIMIT - total
+        if limit <= 0:
+            return WALK_PROBE_LIMIT
+        total += int(probe_fn(os.fsencode(base), skip_arr, nskip, limit))
+    return total
+
+
+def _walk_accel_records(entry, roots: list[str], ql: str, cap: int, deadline: float):
+    ctypes, find_fn, _probe, skip_arr, nskip = entry
+    buf = ctypes.create_string_buffer(WALK_RECORD_BYTES)
+    records: list[tuple[str, str]] = []
+    needle = ql.encode("ascii")
+    deadline_ns = int(deadline * 1e9)
+    for base in roots:
+        if len(records) >= cap:
+            break
+        out_len = ctypes.c_size_t(0)
+        n = find_fn(os.fsencode(base), skip_arr, nskip, needle, cap - len(records), WALK_FIND_MAX_NODES,
+                    deadline_ns, buf, WALK_RECORD_BYTES, ctypes.byref(out_len))
+        if n < 0:
+            return None
+        data = buf.raw[:out_len.value]
+        pos = 0
+        end_data = len(data)
+        while pos < end_data:
+            kind = chr(data[pos])
+            nul = data.find(b"\0", pos + 1)
+            if nul < 0:
+                return None
+            records.append((kind, os.fsdecode(data[pos + 1:nul])))
+            pos = nul + 1
+    return records
 
 
 def _total_ram_bytes(text_bytes: int, posting_count: int, num_trigrams: int) -> int:
@@ -1730,6 +1821,7 @@ def _start_rg_hits(q: str, scan_roots: list[str]):
     proc = _spawn_capture(
         [rg, "--no-heading", "--with-filename", "--line-number", "--ignore-case", "--null",
          "--max-count", "1", "--max-filesize", "512K", "--max-depth", "4",
+         "--threads", str(max(2, min(16, os.cpu_count() or 2))), "--no-mmap",
          "--fixed-strings", "--", q] + scan_roots
     )
     if proc is None:
@@ -2030,6 +2122,57 @@ def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch |
     deadline = time.monotonic() + (FALLBACK_BUILD_DEADLINE if build_pending else 1.5)
     max_entries = FALLBACK_BUILD_MAX_ENTRIES if build_pending else 0
     seen_entries = 0
+    can_rg = len(q) >= 3 and len(results) < limit and os.path.isdir(root) and not (build_pending and live is not None)
+    if capped_idx is None and max_entries == 0 and live is None and ql.isascii():
+        accel = _walk_accel()
+        if accel is not None and _walk_accel_probe(accel, scan_roots) >= WALK_PROBE_LIMIT:
+            # Large fallback tree: run rg from t=0 in parallel with the native walk, so a query costs
+            # max(walk, rg) instead of walk + rg.
+            job = _start_rg_hits(q, scan_roots) if can_rg else None
+            records = _walk_accel_records(accel, scan_roots, ql, cap, deadline)
+            if records is None:
+                if job is not None:
+                    _discard_rg_hits(job)
+                    job = None
+            else:
+                try:
+                    for kind, p in records:
+                        if len(results) >= cap:
+                            break
+                        name = p.rsplit("/", 1)[-1]
+                        if ql in name:
+                            low = name.lower()
+                        elif name.islower():
+                            continue
+                        else:
+                            low = name.lower()
+                            if ql not in low:
+                                continue
+                        if kind == "d":
+                            add_hit(p, True, "", 100 if low.startswith(ql) else 80)
+                        elif kind == "s":
+                            try:
+                                is_dir = os.path.isdir(p)
+                            except OSError:
+                                is_dir = False
+                            if is_dir:
+                                if name in skip_dirs:
+                                    continue
+                                add_hit(p, True, "", 100 if low.startswith(ql) else 80)
+                            else:
+                                add_hit(p, False, "", 95 if low.startswith(ql) else 75)
+                        else:
+                            add_hit(p, False, "", 95 if low.startswith(ql) else 75)
+                    if job is not None:
+                        if len(results) < limit:
+                            _finish_rg_hits(job, limit, cap, results, seen, live)
+                        else:
+                            _discard_rg_hits(job)
+                        job = None
+                finally:
+                    if job is not None:
+                        _discard_rg_hits(job)
+                return _ranked(results, limit)
     if capped_idx is not None:
         results.extend(hits)
         seen.update(h["path"] for h in hits)
@@ -2043,7 +2186,6 @@ def search_files(query: str, root_dir: str, limit: int = 40, live: _LiveSearch |
     # Text search runs in its own process; long name walks start it while they are still running: no-hit
     # queries then cost ~max(walk, rg) instead of walk + rg, and text hits are not starved behind the walk.
     # Fast walks that fill the result list from names (or finish before RG_OVERLAP_DELAY_S) never spawn rg.
-    can_rg = len(q) >= 3 and len(results) < limit and os.path.isdir(root) and not (build_pending and live is not None)
     rg_job = None
     rg_attempted = False
     walk_start = time.monotonic()
