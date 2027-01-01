@@ -476,6 +476,7 @@ def prepare(work: Path, src: Path, cgroup: str, wallpapers: list[str], gradient:
     (docs / "term-alpha-notes.txt").write_text("Terminal alpha notes for Spotlight preview verification.\nLine two alpha.\n")
     (docs / "term-beta-report.txt").write_text("Terminal beta quarterly report for Spotlight preview diff.\nLine two beta.\n")
     (docs / "fake.png").write_text("FAKE PNG: plain text preview, not a picture\nsecond preview line\n")
+    Image.effect_mandelbrot((900, 600), (-2.2, -1.2, 1.0, 1.2), 60).convert("RGB").save(docs / "real.png")
     write_stubs(work, cgroup)
     (work / "hypr.lua").write_text("\n".join([HYPR_LUA, *re.findall(r"^hl\.window_rule.*macshell-(?:preview|text)\".*$", (ROOT / "install.sh").read_text(), re.M)]) % {"W": SW, "H": SH})
     (work / "bus.conf").write_text(
@@ -3747,6 +3748,18 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
         time.sleep(1.2)
         steady(ctx, SPOT_BOX, hold=0.6)
         sc.shot("spotlight-fake-png", SPOT_BOX)
+        # Hover preview (shotPeek) must also validate the header: hovering fake.png must not reach Image{}.
+        peek_box = (SPOT_BOX[0] + 850, SPOT_BOX[1] + 100, 620, 760)
+        fake_peek_before = ctx.grab(peek_box)
+        ctx.inp.move(SPOT_BOX[0] + 360, SPOT_BOX[1] + 453)
+        time.sleep(0.1)
+        ctx.inp.move(SPOT_BOX[0] + 372, SPOT_BOX[1] + 459)
+        time.sleep(0.1)
+        ctx.inp.move(SPOT_BOX[0] + 384, SPOT_BOX[1] + 465)
+        time.sleep(0.95)
+        fake_peek_after = ctx.grab(peek_box)
+        fake_peek_diff = ctx.diff(fake_peek_before, fake_peek_after)
+        sc.info["fake_png_hover_peek_diff"] = fake_peek_diff
         fake_img = ctx.grab(SPOT_BOX)
         crop = fake_img.crop((int(fake_img.width * 0.53), int(fake_img.height * 0.57),
                               int(fake_img.width * 0.80), int(fake_img.height * 0.76)))
@@ -3764,6 +3777,35 @@ def s12_spotlight_live_typing(ctx: Ctx, sc: Scenario):
         sc.check("fake.png shows a text preview via Python fallback without Qt image decode warnings",
                  bool(fake_ch) and len(decode_warns) == 0 and ink_rows >= 8 and not helper_path.exists(),
                  f"changed={fake_ch} text_rows={ink_rows} helper={helper_path.exists()} warnings={decode_warns[:2]}")
+        sc.check("hovering over fake.png shows no hover peek and no Qt image decode warnings",
+                 fake_peek_diff == 0 and len(decode_warns) == 0,
+                 f"diff={fake_peek_diff} warnings={decode_warns[:2]}")
+        # A real image hover still opens the peek preview after the header probe.
+        for _ in range(3):
+            if ctx.layer("macspot") is None:
+                break
+            ctx.inp.key("Escape")
+            ctx.wait(lambda: ctx.layer("macspot") is None, 0.5)
+        ctx.inp.key("super+space")
+        ctx.wait(lambda: ctx.layer("macspot") is not None, 3.0)
+        steady(ctx, SPOT_BOX)
+        ctx.inp.type("file real.png", 0)
+        time.sleep(1.2)
+        steady(ctx, SPOT_BOX, hold=0.4)
+        sc.shot("spotlight-real-png", SPOT_BOX)
+        real_before = ctx.grab(peek_box)
+        ctx.inp.move(SPOT_BOX[0] + 360, SPOT_BOX[1] + 453)
+        time.sleep(0.1)
+        ctx.inp.move(SPOT_BOX[0] + 372, SPOT_BOX[1] + 459)
+        time.sleep(0.1)
+        ctx.inp.move(SPOT_BOX[0] + 384, SPOT_BOX[1] + 465)
+        time.sleep(0.95)
+        real_after = ctx.grab(peek_box)
+        real_diff = ctx.diff(real_before, real_after)
+        sc.info["real_png_hover_peek_diff"] = real_diff
+        sc.shot("spotlight-real-png-hover", peek_box)
+        sc.check("hovering over a real image opens the shotPeek preview", real_diff > 300, f"diff={real_diff}")
+        ctx.move_neutral()
         for _ in range(4):
             if ctx.layer("macspot") is None:
                 break

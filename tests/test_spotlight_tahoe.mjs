@@ -99,5 +99,12 @@ assert.doesNotMatch(panel, /spNativePreviewProbe\.loaded/, "FileView probe must 
 assert.match(panel, /onLoaded: spPreviewPane\.nativePreviewAvailable = true/);
 assert.match(panel, /onLoadFailed: spPreviewPane\.nativePreviewAvailable = false/);
 assert.match(panel, /spPreviewPane\.nativePreviewAvailable \? \[spPreviewPane\.nativePreviewPath/, "native helper only when FileView onLoaded confirmed it");
+assert.match(panel, /id: peekHeaderProc[\s\S]*?\["od", "-An", "-tx1", "-N16", "--", probePath\]/,
+    "shotPeek hover preview must read image magic bytes with od before Image{} loads");
+assert.match(panel, /function applyPeekHeader\(gen, hex\)[\s\S]*?Spotlight\.isPicture\(hex\)[\s\S]*?src = want/,
+    "shotPeek must load the hover image only when the header probe confirmed a picture");
+assert.match(panel, /function dismiss\(\) \{[\s\S]*?probeGen\+\+;/, "shotPeek probes carry a generation token");
+assert.match(panel, /source: shotPeek\.src !== "" \? FileUrl\.fromPath\(shotPeek\.src\) : ""/,
+    "shotPeek Image{} must stay empty until the header check passed");
 
 console.log("ok");

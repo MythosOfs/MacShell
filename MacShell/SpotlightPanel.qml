@@ -422,7 +422,61 @@ Item {
                             property point parked: Qt.point(0, 0)
                             property bool hasParked: false
                             property rect anchorR: Qt.rect(0, 0, 0, 0)
+                            property int probeGen: 0
                             readonly property int edge: 16
+                            function probePathFor(url) {
+                                if (!url) return "";
+                                if (url.charAt(0) === "/") return url;
+                                if (url.indexOf("file://") !== 0) return "";
+                                var p = url.slice(7).replace(/[?#].*$/, "");
+                                try { return decodeURIComponent(p); } catch (e) { return ""; }
+                            }
+                            function requestPeek(url) {
+                                probeGen++;
+                                peekHeaderProc.pendingPath = ""; peekHeaderProc.pendingGen = 0;
+                                var p = probePathFor(url);
+                                if (p !== "") startPeekProbe(probeGen, p);
+                            }
+                            function startPeekProbe(gen, url) {
+                                if (!url || gen !== probeGen) return;
+                                if (peekHeaderProc.running) {
+                                    peekHeaderProc.pendingPath = url;
+                                    peekHeaderProc.pendingGen = gen;
+                                    return;
+                                }
+                                peekHeaderProc.probePath = url;
+                                peekHeaderProc.probeGen = gen;
+                                peekHeaderProc.running = true;
+                            }
+                            function applyPeekHeader(gen, hex) {
+                                if (!gen || gen !== probeGen || src !== "" || want === "") return;
+                                if (Spotlight.isPicture(hex)) src = want;
+                                else dismiss();
+                            }
+                            Process {
+                                id: peekHeaderProc
+                                property string probePath: ""
+                                property int probeGen: 0
+                                property string pendingPath: ""
+                                property int pendingGen: 0
+                                command: probePath !== "" ? ["od", "-An", "-tx1", "-N16", "--", probePath] : []
+                                stdout: StdioCollector {
+                                    onStreamFinished: shotPeek.applyPeekHeader(peekHeaderProc.probeGen, text)
+                                }
+                                onExited: (exitCode, exitStatus) => {
+                                    var p = pendingPath, g = pendingGen;
+                                    pendingPath = ""; pendingGen = 0;
+                                    if (p !== "" && g === shotPeek.probeGen) {
+                                        Qt.callLater(function() { shotPeek.startPeekProbe(g, p); });
+                                        return;
+                                    }
+                                    var endedGen = probeGen;
+                                    Qt.callLater(function() {
+                                        if (endedGen !== 0 && endedGen === shotPeek.probeGen && shotPeek.want !== "")
+                                            shotPeek.applyPeekHeader(endedGen, "");
+                                    });
+                                }
+                            }
                             function hover(row, p) {
                                 if (parking) { parking = false; hasParked = true; parked = p; return; }
                                 if (hasParked) {
@@ -438,7 +492,11 @@ Item {
                             }
                             function leave(row) { if (owner === row) dismiss(); }
                             function park() { parking = true; hasParked = false; dismiss(); }
-                            function dismiss() { peekDelay.stop(); owner = null; want = ""; src = ""; }
+                            function dismiss() {
+                                peekDelay.stop(); owner = null; want = ""; src = "";
+                                probeGen++;
+                                peekHeaderProc.pendingPath = ""; peekHeaderProc.pendingGen = 0;
+                            }
                             onOwnerChanged: if (!owner && src !== "") dismiss()      // its row was rebuilt or removed
                             Timer {
                                 id: peekDelay
@@ -448,8 +506,8 @@ Item {
                                     if (!o) return;
                                     var r = o.mapToItem(spotRoot, 0, 0, o.width, o.height);
                                     var pr = resPanel.mapToItem(spotRoot, 0, 0, resPanel.width, resPanel.height);
-                                    shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, r.height);
-                                    shotPeek.src = shotPeek.want;
+                                    shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, pr.height);
+                                    shotPeek.requestPeek(shotPeek.want);
                                 }
                             }
                             Connections {
@@ -483,7 +541,7 @@ Item {
                             Image {
                                 id: peekImg
                                 anchors.fill: parent; anchors.margins: 8
-                                source: FileUrl.fromPath(shotPeek.src)
+                                source: shotPeek.src !== "" ? FileUrl.fromPath(shotPeek.src) : ""
                                 sourceSize: Qt.size(Math.max(1, Math.ceil(960 * Math.max(1, Screen.devicePixelRatio))),
                                                     Math.max(1, Math.ceil(720 * Math.max(1, Screen.devicePixelRatio))))
                                 fillMode: Image.PreserveAspectFit
