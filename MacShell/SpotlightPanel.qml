@@ -506,7 +506,7 @@ Item {
                                     if (!o) return;
                                     var r = o.mapToItem(spotRoot, 0, 0, o.width, o.height);
                                     var pr = resPanel.mapToItem(spotRoot, 0, 0, resPanel.width, resPanel.height);
-                                    shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, pr.height);
+                                    shotPeek.anchorR = Qt.rect(pr.x, r.y, pr.width, r.height);
                                     shotPeek.requestPeek(shotPeek.want);
                                 }
                             }
