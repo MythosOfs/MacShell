@@ -11,12 +11,14 @@ import time
 
 # Defer heavy stdlib imports until first use.
 _LAZY_MODS = {
+    "ctypes": "ctypes",
     "errno": "errno",
     "fcntl": "fcntl",
     "json": "json",
     "math": "math",
     "re": "re",
     "shutil": "shutil",
+    "signal": "signal",
     "sqlite3": "sqlite3",
     "subprocess": "subprocess",
     "threading": "threading",
@@ -2312,7 +2314,7 @@ def _reap_spawned_daemons() -> None:
 def _set_pdeathsig() -> None:
     try:
         _mod("ctypes").CDLL(None, use_errno=True).prctl(1, _mod("signal").SIGTERM)
-    except OSError:
+    except (OSError, AttributeError):
         pass
 
 
