@@ -184,17 +184,26 @@ class ClipboardSingleWatcher(unittest.TestCase):
         self.assertEqual(len(re.findall(r"wl-paste --watch", code)), 2)
 
     def run_watcher(self, store):
-        """Fake wl-paste: --watch fires the handler for text, image, text, image offers and a clear with CLIPBOARD_TYPE."""
+        """Fake wl-paste: --watch fires the handler for mixed text+image offers, single-kind offers, a charset type and a clear."""
         with tempfile.TemporaryDirectory() as d:
             d = Path(d)
             log = d / "log"
             log.write_text("")
+            types = d / "types"
             (d / "wl-paste").write_text(
                 "#!/bin/sh\ncase \"$*\" in\n"
-                " *--watch*) shift; n=0; for st in data data data data clear; do n=$((n+1));\n"
-                "   case $n in 1|3) printf TXT | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=text/plain \"$@\";;\n"
-                "     2|4) printf IMG | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=image/png \"$@\";;\n"
-                "     5) printf '' | CLIPBOARD_STATE=$st \"$@\";; esac; done;;\nesac\n")
+                " *--watch*) shift; n=0; for st in data data data data data clear; do n=$((n+1));\n"
+                "   case $n in\n"
+                "     1) printf 'text/plain\\nimage/png\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=text/plain \"$@\";;\n"
+                "     2) printf 'image/png\\ntext/plain\\n' > '" + str(types) + "'; printf IMG | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=image/png \"$@\";;\n"
+                "     3) printf 'image/png\\n' > '" + str(types) + "'; printf IMG | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=image/png \"$@\";;\n"
+                "     4) printf 'text/plain\\n' > '" + str(types) + "'; printf TXT | CLIPBOARD_STATE=$st CLIPBOARD_TYPE=text/plain \"$@\";;\n"
+                "     5) printf 'text/plain\\n' > '" + str(types) + "'; printf TXT | env CLIPBOARD_STATE=$st 'CLIPBOARD_TYPE=text/plain;charset=utf-8' \"$@\";;\n"
+                "     6) : > '" + str(types) + "'; printf '' | CLIPBOARD_STATE=$st \"$@\";;\n"
+                "   esac; done;;\n"
+                " *--list-types*) cat '" + str(types) + "' 2>/dev/null;;\n"
+                " *'--type text'*) printf TXT;;\n"
+                " *'--type image'*) printf IMG;;\nesac\n")
             (d / "wl-paste").chmod(0o755)
             env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}"}
             cmd = store.replace("LOG", str(log))
@@ -204,12 +213,12 @@ class ClipboardSingleWatcher(unittest.TestCase):
 
     def test_stores_text_and_image_and_passes_clear_once(self):
         toast, stored = self.run_watcher('printf "%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" >> "LOG"')
-        self.assertEqual(toast, "text/plain\nimage/png\ntext/plain\nimage/png\n\n")
-        self.assertEqual(stored, "TXT|data\nIMG|data\nTXT|data\nIMG|data\n|clear\n")
+        self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
+        self.assertEqual(stored, "TXT|data\nIMG|data\nIMG|data\nTXT|data\nIMG|data\nTXT|data\nTXT|data\n|clear\n")
 
     def test_toast_only_without_store_command(self):
         toast, stored = self.run_watcher("")
-        self.assertEqual(toast, "text/plain\nimage/png\ntext/plain\nimage/png\n\n")
+        self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
         self.assertEqual(stored, "")
 
     def run_probe(self, d, pids):

@@ -2483,14 +2483,17 @@ Scope {
             }
         }
     }
-    // One wl-paste watcher for every clipboard offer. wl-paste --watch already delivers the chosen offer data on stdin
-    // and its MIME type in CLIPBOARD_TYPE, so each offer only spawns this one handler: it prints that type for the copy
-    // toast and, with a store command in $1, runs it in the same shell with that stdin; a cleared or sensitive selection
-    // reaches the store once with CLIPBOARD_STATE set and no input. It dies with the shell (parent-death signal via util-linux
+    // One wl-paste watcher for every clipboard offer. wl-paste --watch delivers the chosen offer data on stdin and its
+    // MIME type in CLIPBOARD_TYPE, so each offer spawns one handler: it prints that type for the copy toast, stores that
+    // data with $1 and, when the offer also carries the other kind (text + image), fetches that one once too. A cleared
+    // or sensitive selection reaches the store once with CLIPBOARD_STATE set and no input. It dies with the shell (parent-death signal via util-linux
     // setpriv): when qs was killed or crashed it stayed behind as an orphan. Without setpriv it starts as before.
     readonly property string clipWatchCmd: "w='s=; [ \"$CLIPBOARD_STATE\" = data ] && s=\"$CLIPBOARD_TYPE\"; echo \"$s\"; "
-        + "if [ -n \"$1\" ]; then if [ \"$CLIPBOARD_STATE\" = data ]; then eval \"$1\" >/dev/null; else eval \"$1\" </dev/null >/dev/null; fi; fi; "
-        + "while IFS= read -r -d \"\" _; do :; done'; "
+        + "if [ -z \"$1\" ]; then while IFS= read -r -d \"\" _; do :; done; exit 0; fi; "
+        + "if [ \"$CLIPBOARD_STATE\" != data ]; then while IFS= read -r -d \"\" _; do :; done; eval \"$1\" </dev/null >/dev/null; exit 0; fi; "
+        + "eval \"$1\" >/dev/null; t=$(wl-paste --list-types); "
+        + "case \"$s\" in text/*|*TEXT*|*STRING*) case \"$t\" in *image/*) wl-paste --type image | eval \"$1\" >/dev/null;; esac;; "
+        + "*) case \"$t\" in *text/*|*TEXT*|*STRING*) wl-paste --type text | eval \"$1\" >/dev/null;; esac;; esac'; "
         + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch bash -c \"$w\" bash \"$1\"; "
         + "exec wl-paste --watch bash -c \"$w\" bash \"$1\""
 
@@ -2499,7 +2502,7 @@ Scope {
     // Ghostty is the active window and the offer has text but none of wl-copy's X11 atoms (Ghostty offers only
     // text/plain;charset=utf-8, text/plain and text/html), so MacShell's own wl-copy writes and screenshots stay quiet.
     function copyOffered(types) {
-        if (activeAppId !== "com.mitchellh.ghostty" || types !== "text/plain") return;
+        if (activeAppId !== "com.mitchellh.ghostty" || !/^text\/plain(;|$)/.test(types)) return;
         // Ghostty offers only text/plain; our own wl-copy also offers the X11 atoms, which wl-paste --watch does not report
         copyAtomProbe.running = true;
     }
