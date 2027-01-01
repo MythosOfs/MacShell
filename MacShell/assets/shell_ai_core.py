@@ -171,7 +171,12 @@ TINY_SYSTEM_PROMPT = (
         "set_dnd on=true|false, set_appearance mode=dark|light, focus_window query=\"...\", "
         "open_app name=\"...\", open_folder name=downloads|documents|pictures|desktop|music|videos|home, "
         "search_files query=\"...\", search_folders query=\"...\"[, open=true|false], "
-        "start_timer minutes=NUM[, label=\"...\"], list_reminders. Strings are double-quoted."
+        "start_timer minutes=NUM[, label=\"...\"], list_reminders, "
+        "close_window[, query=\"...\"], "
+        "arrange_window layout=left|right|top|bottom|center|maximize|restore|fullscreen|float, "
+        "switch_workspace number=INT, move_to_workspace number=INT, "
+        "media_control action=play_pause|play|pause|next|previous, "
+        "set_wifi on=true|false, set_bluetooth on=true|false. Strings are double-quoted."
 )
 
 DISABLED_REPLY = {"ok": False, "error": "disabled",
@@ -412,7 +417,13 @@ _ROUTER_UNTRAINED = (
 
 
 def router_untrained(question: str) -> bool:
-    return bool(_re().search(_ROUTER_UNTRAINED, question, _re().IGNORECASE))
+    if not _re().search(_ROUTER_UNTRAINED, question, _re().IGNORECASE):
+        return False
+    try:
+        model = resolve_tiny_model(load_config().get("aiTinyModel", ""))
+    except Exception:
+        return True
+    return "phase2d" in os.path.basename(model).casefold()
 
 
 def _fold(s: str) -> str:
@@ -584,14 +595,18 @@ def _bool_evidenced(question: str, tool: str, value) -> bool:
         if value is True:
             return bool(r.search(r"\b(?:stumm|lautlos|mute|leise|ton\s+aus)\b", q))
         return bool(r.search(r"\b(?:unmute|entstummen|ton\s+an)\b", q))
+    if tool == "search_folders" and value is True:
+        return bool(r.search(
+            r"\b(?:an|ein|on|aktivieren|aktiviere|enable|einschalten|einschalte|start|starte|öffne|oeffne|open|"
+            r"zeig(?:e)?|show|geh\s+in|auf)\b", q))
     if value is True:
         return bool(r.search(r"\b(?:an|ein|on|aktivieren|aktiviere|enable|einschalten|einschalte|start|starte|öffne|oeffne|open)\b", q))
-    return bool(r.search(r"\b(?:aus|off|deaktivieren|deaktiviere|disable|ausschalten|ausschalte|abschalten|stop|stoppe|beenden|beende|schließen|schliesse)\b", q))
+    return bool(r.search(r"\b(?:aus|off|deaktivieren|deaktiviere|disable|deactivate|ausschalten|ausschalte|abschalten|stop|stoppe|beenden|beende|schließen|schliesse)\b", q))
 
 
 _ENUM_CUES = {
-    ("set_appearance", "dark"): r"dunkel|dark|nacht|night",
-    ("set_appearance", "light"): r"hell|light|tag|day",
+    ("set_appearance", "dark"): r"dunk\w*|dark|nacht|night",
+    ("set_appearance", "light"): r"hell|light|tag|day|dark\s*mode\s*(?:aus|off)|(?:turn\s+off|disable|deactivate|switch\s+off)\s+dark\s*mode|disable\s+darkmode|dunk\w*\s+modus\s+aus|dunkelmodus\s+aus",
     ("arrange_window", "left"): r"links|left|linke",
     ("arrange_window", "right"): r"rechts|right|rechte",
     ("arrange_window", "top"): r"oben|top|obere",
@@ -602,7 +617,7 @@ _ENUM_CUES = {
     ("arrange_window", "fullscreen"): r"vollbild|full[ -]?screen",
     ("arrange_window", "float"): r"float|schwebend",
     ("media_control", "play_pause"): r"play|pause|wiedergabe|abspiel|weiter",
-    ("media_control", "play"): r"play|abspiel|weiterspiel|weiter",
+    ("media_control", "play"): r"play|abspiel|weiterspiel|weiter|(?:musik|music|song|lied|track|video)\s+(?:(?:mal|bitte|wieder)\s+)*an\b|resume|fortsetzen|lass\s+.*\s*laufen",
     ("media_control", "pause"): r"pause|pausier|stopp|anhalten|aus$",
     ("media_control", "next"): r"nächste|naechste|next|skip|überspring|ueberspring|weiter",
     ("media_control", "previous"): r"vorherig|previous|zurück|zurueck|vorige",
