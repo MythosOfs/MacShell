@@ -99,7 +99,7 @@ class SearchSnapshotV4Tests(unittest.TestCase):
         self.assertTrue(snap.exists())
         raw = snap.read_bytes()
         self.assertEqual(raw[:8], self.ss._SNAP_MAGIC)
-        self.assertEqual(int.from_bytes(raw[8:12], "little"), self.ss._SNAP_VERSION)
+        self.assertEqual(int.from_bytes(raw[8:12], "little"), 5)
         samples = []
         for round_i in range(5):
             p = files[round_i]
