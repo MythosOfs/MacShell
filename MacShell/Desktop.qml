@@ -166,14 +166,13 @@ Scope {
     Process {
         // Only resolve the Desktop folder when the desktop icons are actually shown; the watchers below are gated the same way.
         running: root.enabled
-        command: ["xdg-user-dir", "DESKTOP"]
+        command: ["sh", "-c", "command -v xdg-user-dir >/dev/null 2>&1 && exec xdg-user-dir DESKTOP; printf '%s' \"$HOME/Desktop\""]
         stdout: StdioCollector {
             onStreamFinished: {
                 var t = text.trim();
                 root.xdgDesktop = t !== "" ? t : root.home + "/Desktop";
             }
         }
-        onExited: (code, status) => { if (root.xdgDesktop === "") root.xdgDesktop = root.home + "/Desktop"; }
     }
 
     function positionKey(screenName, name) { return screenName + "::" + name; }
@@ -594,7 +593,7 @@ Scope {
         scanSeq++;
         lsProc.seq = scanSeq;
         lsProc.command = ["sh", "-c",
-            "cd \"$1\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
+            "d=\"$1\"; [ -d \"$d\" ] || mkdir -p -- \"$d\"; cd \"$d\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
         lsProc.running = true;
     }
     property string lastScanText: ""

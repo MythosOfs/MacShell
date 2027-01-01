@@ -2047,7 +2047,7 @@ Scope {
         command: ["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; p=$(cat \"$run/macbar-recorder.pid\" 2>/dev/null); "
             + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$(cat \"/proc/$p/comm\" 2>/dev/null)\" = wf-recorder ] && kill -INT \"$p\";; esac; sh \"$1\" --cleanup; exit 0", "sh", root.recordScript]
     }
-    Timer { interval: 6000; running: true; onTriggered: recStartupCleanup.running = true }
+    Timer { interval: 6000; running: true; onTriggered: if (!root.recording && !root.recRun && !root.recQueued) recStartupCleanup.running = true }
     property bool txClientFallback: false
     property bool txClientReady: false
     property bool txClientGotLine: false
@@ -2447,8 +2447,9 @@ Scope {
 
     function clipStart() {
         if (clipHistory && barEnabled && settingsReady) {
-            if (!clipProbe.running && clipState === "unknown") clipProbe.running = true;
-            if (clipState === "unknown") return;
+            clipState = "unknown";
+            if (!clipProbe.running) clipProbe.running = true;
+            return;
         }
         clipWatchSync();
     }
@@ -2473,7 +2474,7 @@ Scope {
             + "ext=0; for d in /proc/[0-9]*; do "
             + "nm=; read -r nm 2>/dev/null < \"$d/comm\" || continue; [ \"$nm\" = wl-paste ] || continue; "
             + "p=${d##*/}; pp=; read -r _ _ _ pp _ 2>/dev/null < \"$d/stat\"; [ \"$pp\" = \"$PPID\" ] && continue; "
-            + "cmd=; read -r cmd 2>/dev/null < \"$d/cmdline\"; case \"$cmd\" in *cliphist*) ext=1;; esac; done; "
+            + "cmd=$(tr '\\0' ' ' 2>/dev/null < \"$d/cmdline\"); case \"$cmd\" in *cliphist*) ext=1;; esac; done; "
             + "if [ $ext = 1 ]; then echo external; else echo ok; fi"]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -3575,7 +3576,9 @@ Scope {
     Timer { interval: 60000; repeat: true; running: root.wpHasPair && root.wallpaperAppearance === "dynamic" && !root.gaming; onTriggered: root.wpApplyAppearance() }
     // at start: scan the folder, then pick up a pair for the wallpaper already in use
     Timer { interval: 1500; running: true; onTriggered: if (/[-_ ](light|dark)\.[a-z0-9]+$/i.test(root.wallpaperPath)) root.wpRefresh() }
+    property string wpPendingSet: ""
     onWpDirListChanged: {
+        if (wpPendingSet !== "") { var pending = wpPendingSet; wpPendingSet = ""; wpApply(pending); return; }
         if (wpHasPair) return;
         var p = wpPairOf(wallpaperPath);
         if (p) { wpPairLight = p.light; wpPairDark = p.dark; wpApplyAppearance(); }
@@ -3693,7 +3696,11 @@ Scope {
         target: "wallpapers"
         function toggle(): void { root.wpToggle(); }
         // qs -c MacShell ipc call wallpapers appearance auto|light|dark|dynamic
-        function set(path: string): void { root.wpApply(path); }
+        function set(path: string): void {
+            if (root.wpDirList.length > 0) { root.wpApply(path); return; }
+            root.wpPendingSet = path;
+            root.wpRefresh();
+        }
         function appearance(mode: string): void { if (["auto", "light", "dark", "dynamic"].indexOf(mode) >= 0) root.wallpaperAppearance = mode; }
         function open(): void { if (!root.wpOpen) root.wpToggle(); }
         function close(): void { root.wpOpen = false; }

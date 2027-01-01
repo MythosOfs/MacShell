@@ -44,7 +44,7 @@ Scope {
         copyW = w;
         lookupProc.paths = paths;
         lookupProc.w = w;
-        lookupProc.command = ["sh", script, "lookup", String(w)].concat(paths);
+        lookupProc.command = ["timeout", "5", "sh", script, "lookup", String(w)].concat(paths);
         lookupProc.running = true;
     }
     Process {

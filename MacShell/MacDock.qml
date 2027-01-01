@@ -1230,8 +1230,22 @@ Scope {
         stdout: StdioCollector {
             onStreamFinished: {
                 var pair = BatchSplit.split(text);
-                root.monData = pair && Array.isArray(pair[0]) ? pair[0] : [];
-                root.computeBusy(pair && Array.isArray(pair[1]) ? pair[1] : []);
+                if (!pair) { busyLegacy.running = true; return; }
+                root.monData = Array.isArray(pair[0]) ? pair[0] : [];
+                root.computeBusy(Array.isArray(pair[1]) ? pair[1] : []);
+                if (root.refreshPending) { root.refreshPending = false; busyProc.running = true; }
+            }
+        }
+    }
+    Process {
+        id: busyLegacy
+        command: ["sh", "-c", "printf '{\"m\":'; hyprctl -j monitors; printf ',\"c\":'; hyprctl -j clients; printf '}'"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                var o = null;
+                try { o = JSON.parse(text); } catch (err) {}
+                root.monData = o && Array.isArray(o.m) ? o.m : [];
+                root.computeBusy(o && Array.isArray(o.c) ? o.c : []);
                 if (root.refreshPending) { root.refreshPending = false; busyProc.running = true; }
             }
         }

@@ -11,9 +11,7 @@ cache="$run/macshell-ddc-displays"
 
 bl_line() {
     command -v brightnessctl >/dev/null 2>&1 || return 0
-    l=$(brightnessctl -m -c backlight 2>/dev/null)
-    printf '%s' "${l%%
-*}"
+    brightnessctl -m -c backlight 2>/dev/null | { IFS= read -r l; printf '%s' "$l"; }
 }
 has_bl() { [ -n "$(bl_line)" ]; }
 has_ddc() { command -v ddcutil >/dev/null 2>&1; }
