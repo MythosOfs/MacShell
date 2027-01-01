@@ -348,7 +348,7 @@ Item {
                                         text: (spPreviewPane.previewData && spPreviewPane.previewData.text) ? spPreviewPane.previewData.text : ""
                                         color: panelPalCtx.fg
                                         font.family: "monospace"; font.pixelSize: 10
-                                        wrapMode: Text.WrapAnywhere; elide: Text.ElideRight
+                                        wrapMode: Text.WrapAtWordBoundaryOrAnywhere; elide: Text.ElideRight
                                     }
                                     Rectangle {
                                         visible: spPreviewPane.truncatedHintVisible

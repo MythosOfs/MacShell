@@ -18,6 +18,10 @@ const hits = [
     ["etwas leiser", { tool: "adjust_volume", args: { delta: -10 } }],
     ["turn volume up", { tool: "adjust_volume", args: { delta: 10 } }],
     ["volume down", { tool: "adjust_volume", args: { delta: -10 } }],
+    ["mach die lautstärke leiser", { tool: "adjust_volume", args: { delta: -10 } }],
+    ["mach die lautstärke lauter", { tool: "adjust_volume", args: { delta: 10 } }],
+    ["dreh den ton runter", { tool: "adjust_volume", args: { delta: -10 } }],
+    ["mach den ton hoch", { tool: "adjust_volume", args: { delta: 10 } }],
 
     ["stumm", { tool: "set_mute", args: { muted: true } }],
     ["ton aus", { tool: "set_mute", args: { muted: true } }],
@@ -30,6 +34,11 @@ const hits = [
     ["mach heller", { tool: "adjust_brightness", args: { delta: 10 } }],
     ["dunkler", { tool: "adjust_brightness", args: { delta: -10 } }],
     ["brightness down", { tool: "adjust_brightness", args: { delta: -10 } }],
+    ["mach die helligkeit dunkler", { tool: "adjust_brightness", args: { delta: -10 } }],
+    ["mach die helligkeit heller", { tool: "adjust_brightness", args: { delta: 10 } }],
+    ["mach die helligkeit runter", { tool: "adjust_brightness", args: { delta: -10 } }],
+    ["mach die helligkeit hoch", { tool: "adjust_brightness", args: { delta: 10 } }],
+    ["mach den bildschirm dunkler", { tool: "adjust_brightness", args: { delta: -10 } }],
 
     ["dark mode", { tool: "set_appearance", args: { mode: "dark" } }],
     ["Dunkelmodus an", { tool: "set_appearance", args: { mode: "dark" } }],
@@ -90,6 +99,14 @@ const hits = [
     ["Nächstes Lied bitte", { tool: "media_control", args: { action: "next" } }],
     ["skip this song", { tool: "media_control", args: { action: "next" } }],
     ["previous track", { tool: "media_control", args: { action: "previous" } }],
+    ["geh zum nächsten lied", { tool: "media_control", args: { action: "next" } }],
+    ["geh zum nächsten song", { tool: "media_control", args: { action: "next" } }],
+    ["wechsle zum nächsten lied", { tool: "media_control", args: { action: "next" } }],
+    ["geh zum vorherigen lied", { tool: "media_control", args: { action: "previous" } }],
+    ["geh zum vorherigen song", { tool: "media_control", args: { action: "previous" } }],
+    ["wechsel zum vorherigen lied", { tool: "media_control", args: { action: "previous" } }],
+    ["mach das nächste lied an", { tool: "media_control", args: { action: "next" } }],
+    ["mach die musik an", { tool: "media_control", args: { action: "play" } }],
 ];
 
 for (const [q, expected] of hits) {

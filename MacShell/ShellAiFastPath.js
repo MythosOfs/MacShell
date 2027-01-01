@@ -35,8 +35,8 @@ var APPEARANCE_OFF_RE = /^(?:deaktiviere|disable|turn\s+off)\s+(?:den\s+|das\s+|
 var APPEARANCE_RE = /^(?:(?:aktiviere|schalte|wechsle\s+(?:zu|in)|wechsel\s+(?:zu|in)|mach(?:e)?|setz(?:e)?|enable|switch\s+to|turn\s+on|set)\s+)?(?:den\s+|das\s+|the\s+)?(dark\s*mode|dunkelmodus|dunkle[rsn]?\s+(?:modus|design|theme)|light\s*mode|hellmodus|helle[rsn]?\s+(?:modus|design|theme))(?:\s+(an|ein|aktivieren|einschalten|on|aus|deaktivieren|ausschalten|off))?$/i;
 var APP_WORD_SUFFIX = /(?:\s*-\s*|\s+)(?:fenster|window|app|anwendung|application)$/i;
 var BRIGHTNESS_ABS_RE = /^(?:(?:stell(?:e)?|setz(?:e)?|mach(?:e)?|set)\s+)?(?:die\s+|the\s+)?(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:auf\s+|to\s+)?(\d{1,3})\s*(?:%|prozent|percent)?(?:\s+(?:stellen|setzen))?$/i;
-var BRIGHTNESS_DOWN_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?)\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?dunkler(?:\s+machen)?|(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:runter|niedriger|down|-)|(?:turn\s+)?brightness\s+down|dimmer)$/i;
-var BRIGHTNESS_UP_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?)\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?heller(?:\s+machen)?|(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:höher|rauf|hoch|up|\+)|(?:turn\s+)?brightness\s+up|brighter)$/i;
+var BRIGHTNESS_DOWN_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|die\s+helligkeit\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?dunkler(?:\s+machen)?|(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+(?:die\s+|den\s+)?)?(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:runter|niedriger|dunkler|down|-)|(?:turn\s+)?brightness\s+down|dimmer)$/i;
+var BRIGHTNESS_UP_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+)?(?:den\s+bildschirm\s+|das\s+display\s+|die\s+helligkeit\s+|es\s+)?(?:etwas\s+|ein\s+bisschen\s+)?heller(?:\s+machen)?|(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+(?:die\s+|den\s+)?)?(?:bildschirm-?|screen\s+)?(?:helligkeit|brightness)\s+(?:höher|rauf|hoch|heller|up|\+)|(?:turn\s+)?brightness\s+up|brighter)$/i;
 var BT_PREFIX_RE = /^(?:(?:schalte|stell(?:e)?|mach(?:e)?|turn)\s+)?(?:das\s+|the\s+)?(?:bluetooth|bt)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
 var BT_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:das\s+|the\s+)?(?:bluetooth|bt)$/i;
 var CLAUSE_BREAK = /(?:,|\s+(?:und|and)\s+)/i;
@@ -79,8 +79,8 @@ var TRAILING_PUNCT = /[.!]+$/;
 var UNMUTE_RE = /^(?:unmute(?:\s+(?:audio|sound|volume))?|entstummen|ton\s+an|stumm(?:schaltung)?\s+(?:aus|aufheben)|mach\s+(?:den\s+)?ton\s+an)$/i;
 var VERB_ON_RE = /^(?:aktiviere|einschalten|enable|turn\s+on)$/i;
 var VOLUME_ABS_RE = /^(?:(?:stell(?:e)?|setz(?:e)?|mach(?:e)?|set)\s+)?(?:die\s+|den\s+|the\s+)?(?:lautstärke|ton|audio|volume|vol)\s+(?:auf\s+|to\s+)?(\d{1,3})\s*(?:%|prozent|percent)?(?:\s+(?:stellen|setzen))?$/i;
-var VOLUME_DOWN_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?)\s+)?(?:es\s+|den\s+ton\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?leiser(?:\s+machen)?|(?:lautstärke|ton|volume|vol)\s+(?:runter|niedriger|leiser|down|-)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:down|quieter|lower|softer)|quieter|volume\s+down)$/i;
-var VOLUME_UP_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?)\s+)?(?:es\s+|den\s+ton\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?lauter(?:\s+machen)?|(?:lautstärke|ton|volume|vol)\s+(?:höher|rauf|hoch|lauter|up|\+)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:up|louder|higher)|louder|volume\s+up)$/i;
+var VOLUME_DOWN_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+)?(?:es\s+|den\s+ton\s+|die\s+lautstärke\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?leiser(?:\s+machen)?|(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+(?:die\s+|den\s+)?)?(?:lautstärke|ton|volume|vol)\s+(?:runter|niedriger|leiser|down|-)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:down|quieter|lower|softer)|quieter|volume\s+down)$/i;
+var VOLUME_UP_RE = /^(?:(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+)?(?:es\s+|den\s+ton\s+|die\s+lautstärke\s+)?(?:etwas\s+|ein\s+bisschen\s+|bisschen\s+)?lauter(?:\s+machen)?|(?:(?:mach(?:e)?|schalte?|stell(?:e)?|dreh(?:e)?)\s+(?:die\s+|den\s+)?)?(?:lautstärke|ton|volume|vol)\s+(?:höher|rauf|hoch|lauter|up|\+)|(?:turn\s+)?(?:the\s+)?(?:volume|sound)\s+(?:up|louder|higher)|louder|volume\s+up)$/i;
 var WIFI_PREFIX_RE = /^(?:(?:schalte|stell(?:e)?|mach(?:e)?|turn)\s+)?(?:das\s+|the\s+)?(?:w-?lan|wi-?fi)\s+(an|ein|einschalten|aktivieren|on|aus|ausschalten|deaktivieren|off)$/i;
 var WIFI_VERB_RE = /^(aktiviere|einschalten|enable|turn\s+on|deaktiviere|ausschalten|disable|turn\s+off)\s+(?:das\s+|the\s+)?(?:w-?lan|wi-?fi)$/i;
 
@@ -110,9 +110,9 @@ var NUMBER_WORDS = ({ eins: 1, one: 1, zwei: 2, two: 2, drei: 3, three: 3, vier:
                       sieben: 7, seven: 7, acht: 8, eight: 8, neun: 9, nine: 9, zehn: 10, ten: 10 });
 var MEDIA_RES = [
     ["pause", rx("pause|pausieren|(?:mach(?:e)?\\s+)?pause(?:\\s+mit\\s+" + SOUND + ")?|(?:pausiere|pause|stopp?(?:e)?)\\s+" + SOUND + "|(?:mach(?:e)?|schalte?)\\s+" + SOUND + "\\s+(?:aus|ausschalten|stop+en?|anhalten)|" + SOUND + "\\s+(?:pause|pausieren|stopp(?:en)?|anhalten)")],
-    ["play", rx("play|resume|weiterspielen|(?:resume|play)\\s+" + SOUND + "|spiel(?:e)?\\s+" + SOUND + "(?:\\s+(?:ab|weiter))?|" + SOUND + "\\s+(?:fortsetzen|abspielen|weiterspielen)")],
-    ["next", rx("(?:(?:spiel(?:e)?|play|skip\\s+to)\\s+)?(?:(?:das|den|der|the)\\s+)?(?:n\u00e4chste[rsn]?|next)\\s+" + TRACK + "|skip(?:\\s+(?:the|this)\\s+" + TRACK + ")?|(?:das\\s+)?" + TRACK + "\\s+\u00fcberspringen")],
-    ["previous", rx("(?:(?:spiel(?:e)?|play|go\\s+back\\s+to)\\s+)?(?:(?:das|den|der|the)\\s+)?(?:vorherige[rsn]?|previous)\\s+" + TRACK)]
+    ["play", rx("play|resume|weiterspielen|(?:resume|play)\\s+" + SOUND + "|spiel(?:e)?\\s+" + SOUND + "(?:\\s+(?:ab|weiter))?|" + SOUND + "\\s+(?:fortsetzen|abspielen|weiterspielen)|(?:mach(?:e)?|schalte?)\\s+" + SOUND + "\\s+(?:an|ein)")],
+    ["next", rx("(?:(?:spiel(?:e)?|play|skip\\s+to|geh(?:e)?|spring(?:e)?|wechsle|wechsele|wechsel(?:n)?|mach(?:e)?|start(?:e)?)\\s+(?:(?:zu[mr]?|auf|in|to)\\s+)?)?(?:(?:das|den|der|the)\\s+)?(?:n\u00e4chste[rsn]?|next)\\s+" + TRACK + "(?:\\s+(?:an|ab|starten|spielen))?|skip(?:\\s+(?:the|this)\\s+" + TRACK + ")?|(?:das\\s+)?" + TRACK + "\\s+\u00fcberspringen")],
+    ["previous", rx("(?:(?:spiel(?:e)?|play|go\\s+back\\s+to|geh(?:e)?|spring(?:e)?|wechsle|wechsele|wechsel(?:n)?|mach(?:e)?|start(?:e)?)\\s+(?:(?:zu[mr]?|auf|in|to)\\s+)?)?(?:(?:das|den|der|the)\\s+)?(?:vorherige[rsn]?|previous)\\s+" + TRACK + "(?:\\s+(?:an|ab|starten|spielen))?")]
 ];
 
 // Every phrase above holds one of these stems: anything else skips the whole block.

@@ -237,6 +237,11 @@ const settings = Object.values(loadSources()).join("\n");
     for (const o of ops) assert.ok(o >= 0.58, `disabled tint opacity ${o}`);
 }
 
+// ── V15: the Spotlight text preview wraps at word boundaries, long tokens still break ──
+{
+    assert.match(spot, /font\.family: "monospace"; font\.pixelSize: 10\s+wrapMode: Text\.WrapAtWordBoundaryOrAnywhere/, "preview words are not split mid-word");
+}
+
 // ── hygiene: no ticket / wave markers in the touched production files ──
 for (const [name, src] of Object.entries({ ccButton, cc, notif, notifBody, spot, settings }))
     assert.doesNotMatch(src, /\/\/.*(\b(DX1|W4|V1[0-4]|V[2-9])\b|Item 593|\bwave\b)/i, `${name} carries no wave/ticket comments`);

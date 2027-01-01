@@ -103,6 +103,7 @@ assert.match(say("öffne gibtsnicht"), /No app named/);
 assert.notEqual(say("öffne das Programm"), "macshell-text");
 
 // not an app request
-for (const p of ["Was ist ein Bildbetrachter?", "warum kann ich die Vorschau nicht öffnen?", "erkläre mir den Editor", "schließe den Editor und öffne Vorschau", "mach Musik an", "starte Musik", "Datei öffnen", "das Programm öffnen"])
+for (const p of ["Was ist ein Bildbetrachter?", "warum kann ich die Vorschau nicht öffnen?", "erkläre mir den Editor", "schließe den Editor und öffne Vorschau", "starte Musik", "Datei öffnen", "das Programm öffnen"])
     assert.equal(say(p), "LLM", `"${p}"`);
+expect(["mach Musik an", "mach die Musik an"], "Nothing is playing");
 console.log("test_shell_ai_open_app: ok");
