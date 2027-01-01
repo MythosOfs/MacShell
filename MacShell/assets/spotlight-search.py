@@ -17,6 +17,78 @@ _CORE_MOD = None
 _CORE_LOCK = None
 
 
+def _core_cache_path(st):
+    base = os.environ.get("XDG_CACHE_HOME") or os.path.join(os.path.expanduser("~"), ".cache")
+    directory = os.path.join(base, "macshell", "spotlight")
+    key = "%s-%s-%s" % (os.path.basename(_CORE_PATH), getattr(st, "st_mtime_ns", 0), getattr(st, "st_size", 0))
+    return directory, os.path.join(directory, "core-" + key + ".pyc")
+
+
+def _read_core_source() -> bytes:
+    fd = os.open(_CORE_PATH, os.O_RDONLY | os.O_CLOEXEC)
+    try:
+        chunks = []
+        while True:
+            chunk = os.read(fd, 65536)
+            if not chunk:
+                break
+            chunks.append(chunk)
+        return b"".join(chunks)
+    finally:
+        os.close(fd)
+
+
+def _load_core_code(st):
+    import marshal
+    header = (b"MSCORE1\0" + str(sys.hexversion).encode() + b"\0" +
+              str(getattr(st, "st_mtime_ns", 0)).encode() + b"\0" + str(st.st_size).encode() + b"\0")
+    try:
+        directory, path = _core_cache_path(st)
+        fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC)
+        try:
+            if os.fstat(fd).st_uid == os.getuid():
+                raw = os.read(fd, 16 * 1024 * 1024)
+            else:
+                raw = b""
+        finally:
+            os.close(fd)
+        if raw.startswith(header):
+            code = marshal.loads(raw[len(header):])
+            if code is not None:
+                return code
+    except Exception:
+        pass
+    code = compile(_read_core_source(), _CORE_PATH, "exec")
+    try:
+        directory, path = _core_cache_path(st)
+        os.makedirs(directory, mode=0o700, exist_ok=True)
+        if os.stat(directory).st_mode & 0o077:
+            os.chmod(directory, 0o700)
+        import tempfile
+        fd, tmp_path = tempfile.mkstemp(prefix=".core-", dir=directory)
+        try:
+            try:
+                os.fchmod(fd, 0o600)
+                with os.fdopen(fd, "wb") as fh:
+                    fd = -1
+                    fh.write(header)
+                    fh.write(marshal.dumps(code))
+            finally:
+                if fd >= 0:
+                    os.close(fd)
+            os.replace(tmp_path, path)
+            tmp_path = None
+        finally:
+            if tmp_path is not None:
+                try:
+                    os.unlink(tmp_path)
+                except OSError:
+                    pass
+    except Exception:
+        pass
+    return code
+
+
 def _load_core_mod_locked():
     global _CORE_MOD
     if _CORE_MOD is None:
@@ -28,7 +100,15 @@ def _load_core_mod_locked():
         old = sys.dont_write_bytecode
         sys.dont_write_bytecode = True
         try:
-            spec.loader.exec_module(mod)
+            try:
+                st = os.stat(_CORE_PATH)
+            except OSError:
+                st = None
+            if st is not None:
+                code = _load_core_code(st)
+                exec(code, mod.__dict__)
+            else:
+                spec.loader.exec_module(mod)
         finally:
             sys.dont_write_bytecode = old
         _CORE_MOD = mod

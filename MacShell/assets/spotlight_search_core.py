@@ -382,6 +382,17 @@ def _index_ram_bytes(idx: dict) -> int:
     )
 
 
+def _persist_entry_trigrams_locked(idx: dict) -> None:
+    if not idx.pop("_persist_entry_trigrams", False):
+        return
+    if (idx.get("over_entry_cap") or idx.get("over_text_cap") or
+            idx.get("free_entry_slots") or idx.get("free_text_slots")):
+        return
+    root = idx.get("root")
+    if root:
+        _save_search_snapshot(root, idx)
+
+
 def _reindex_entry_name(idx: dict, eidx: int, old_name: str, new_name: str) -> None:
     entry_trigrams = idx.get("entry_trigrams")
     if entry_trigrams is None or old_name == new_name:
@@ -426,6 +437,7 @@ def _entry_trigram_index(idx: dict) -> dict[str, array]:
         idx["entry_trigrams"] = entry_trigrams
         idx["entry_posting_count"] = count
         idx["ram_bytes"] = _index_ram_bytes(idx)
+        _persist_entry_trigrams_locked(idx)
         return entry_trigrams
 
 
@@ -462,6 +474,7 @@ def _warm_entry_trigrams_run(idx: dict, stop_ev: threading.Event, gate: threadin
                 idx["entry_trigrams"] = trigrams
                 idx["entry_posting_count"] = count
                 idx["ram_bytes"] = _index_ram_bytes(idx)
+                _persist_entry_trigrams_locked(idx)
                 return
     finally:
         done_ev.set()
@@ -835,7 +848,7 @@ def _root_upsert_path(idx: dict, path: str) -> bool:
 
 
 _SNAP_MAGIC = b"MSAISRCH"
-_SNAP_VERSION = 4
+_SNAP_VERSION = 5
 _SNAP_HEADER = struct.Struct("<8sIIQ")
 _SNAP_DIRS_MAGIC = b"MDIR"
 _SNAP_DIRS_TRAILER = struct.Struct("<4sI")
@@ -964,7 +977,20 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
             raw_bucket = tmp.tobytes()
         trigrams_list.append((key, raw_bucket))
     trigrams = tuple(trigrams_list)
-    entries = tuple(e for e in idx["entries"] if e is not None)
+    entry_trigrams = None
+    raw_entries = idx["entries"]
+    if idx.get("entry_trigrams") is not None and not any(e is None for e in raw_entries):
+        et_list: list[tuple[str, bytes]] = []
+        for key, bucket in idx["entry_trigrams"].items():
+            raw_bucket = bucket.tobytes()
+            if sys.byteorder != "little":
+                tmp = array("I")
+                tmp.frombytes(raw_bucket)
+                tmp.byteswap()
+                raw_bucket = tmp.tobytes()
+            et_list.append((key, raw_bucket))
+        entry_trigrams = tuple(et_list)
+    entries = tuple(e for e in raw_entries if e is not None)
     text_files = tuple(e for e in idx["text_files"] if e is not None)
     flags = (1 if idx["over_entry_cap"] else 0) | (2 if idx["over_text_cap"] else 0) | (4 if idx.get("text_capped") else 0)
     obj = (
@@ -974,6 +1000,7 @@ def _save_search_snapshot(root: str, idx: dict) -> None:
         entries,
         text_files,
         trigrams,
+        entry_trigrams,
         idx["text_bytes"],
         idx["posting_count"],
         idx["ram_bytes"],
@@ -1241,7 +1268,7 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             if dirty_count > _SNAP_MAX_DIRTY_DIRS:
                 return None
             obj = marshal.loads(payload)
-            if not isinstance(obj, tuple) or len(obj) != 10:
+            if not isinstance(obj, tuple) or len(obj) != 11:
                 raise ValueError("snapshot root tuple invalid")
             (
                 stored_root,
@@ -1250,6 +1277,7 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
                 entries,
                 text_files,
                 stored_trigrams,
+                stored_entry_trigrams,
                 text_bytes,
                 posting_count,
                 ram_bytes,
@@ -1274,6 +1302,14 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
             entry_paths = _check_snapshot_columns(entries, 6, _SNAP_ENTRY_TYPES, "entry")[0]
             text_cols = _check_snapshot_columns(text_files, 6, _SNAP_TEXT_TYPES, "text")
             trigrams = _decode_snapshot_trigrams(stored_trigrams, len(text_files))
+            if stored_entry_trigrams is None:
+                entry_trigrams = None
+                entry_posting_count = 0
+            else:
+                if not isinstance(stored_entry_trigrams, tuple):
+                    raise ValueError("snapshot entry trigram container invalid")
+                entry_trigrams = _decode_snapshot_trigrams(stored_entry_trigrams, len(entries))
+                entry_posting_count = sum(len(bucket) for bucket in entry_trigrams.values())
             entry_by_path = dict(zip(entry_paths, range(len(entry_paths))))
             text_by_path = dict(zip(text_cols[0], range(len(text_files))))
             if len(entry_by_path) != len(entries) or len(text_by_path) != len(text_files):
@@ -1306,8 +1342,8 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         # Directory mtimes are checked above; per-file mtime/size of the restored text rows
         # is verified in the background after the inotify watches are attached.
         "unverified_text": text_cols[0],
-        "entry_trigrams": None,
-        "entry_posting_count": 0,
+        "entry_trigrams": entry_trigrams,
+        "entry_posting_count": entry_posting_count,
         "entry_version": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
@@ -1320,6 +1356,8 @@ def _read_search_snapshot(root: str, scan_roots: list[str]) -> dict | None:
         "inotify_ok": False,
         "last_check": time.monotonic(),
     }
+    if stored_entry_trigrams is None:
+        idx["_persist_entry_trigrams"] = True
     if dirty_dirs:
         if not _apply_search_delta(idx, dirty_dirs):
             return None
@@ -1528,6 +1566,13 @@ def _build_root_index(root: str) -> dict:
         ram_bytes = 0
     else:
         ram_bytes = _total_ram_bytes(text_bytes, posting_count, len(trigrams))
+    entry_trigrams = None
+    entry_posting_count = 0
+    if not over_entry_cap and not over_text_cap:
+        entry_trigrams = {}
+        for eidx, item in enumerate(entries):
+            if item is not None:
+                entry_posting_count += _index_name_trigrams(entry_trigrams, item[5], eidx)
     if inotify_fd >= 0 and (over_entry_cap or not wd_to_dir):
         try:
             os.close(inotify_fd)
@@ -1547,8 +1592,8 @@ def _build_root_index(root: str) -> dict:
         "text_by_path": text_by_path,
         "free_text_slots": [],
         "trigrams": trigrams,
-        "entry_trigrams": None,
-        "entry_posting_count": 0,
+        "entry_trigrams": entry_trigrams,
+        "entry_posting_count": entry_posting_count,
         "entry_version": 0,
         "text_bytes": text_bytes,
         "posting_count": posting_count,
@@ -1562,6 +1607,8 @@ def _build_root_index(root: str) -> dict:
         "inotify_ok": inotify_ok,
         "last_check": time.monotonic(),
     }
+    if entry_trigrams is not None:
+        _idx["ram_bytes"] = _index_ram_bytes(_idx)
     if not over_entry_cap and not over_text_cap:
         _save_search_snapshot(root, _idx)
     _idx["fresh_build"] = True

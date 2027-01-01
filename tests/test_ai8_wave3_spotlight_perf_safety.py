@@ -289,17 +289,17 @@ class NameQueryTests(unittest.TestCase):
             root = str(pathlib.Path(td).resolve())
             idx = ss._build_root_index(root)
             self.addCleanup(ss._close_root_inotify, idx)
-            self.assertIsNone(idx["entry_trigrams"])
+            self.assertIsNotNone(idx["entry_trigrams"])
             gamma = docs / "gamma_notes.md"
             gamma.write_text("gamma body\n", encoding="utf-8")
             self.assertTrue(ss._root_upsert_path(idx, str(gamma.resolve())))
+            self.assertIn("gam", idx["entry_trigrams"])
             self.assertTrue(ss._search_indexed(idx, "g", "g", 5))
-            self.assertIsNone(idx["entry_trigrams"], "only a 3+ char name query may build the index")
             ram_before = idx["ram_bytes"]
             self.assertTrue(ss._search_indexed(idx, "rep", "rep", 5))
             self.assertGreater(idx["entry_posting_count"], 0)
             self.assertEqual(idx["ram_bytes"], ss._index_ram_bytes(idx))
-            self.assertGreater(idx["ram_bytes"], ram_before)
+            self.assertEqual(idx["ram_bytes"], ram_before)
             self.assertTrue(ss._search_indexed(idx, "report", "report", 5))
             self.assertTrue(ss._search_indexed(idx, "alpha_rep", "alpha_rep", 5))
 
@@ -353,7 +353,7 @@ class SearchSnapshotStalenessTests(unittest.TestCase):
                 ss._close_root_inotify(warm)
                 self.assertIn("unverified_text", warm, "second build must come from the snapshot")
                 self.assertEqual(len(warm["text_by_path"]), 2100)
-                self.assertIsNone(warm["entry_trigrams"])
+                self.assertIsNotNone(warm["entry_trigrams"])
 
                 # In-place edit and a deletion with the directory mtime put back: only the
                 # per-file check can see either change.
