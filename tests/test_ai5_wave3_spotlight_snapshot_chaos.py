@@ -508,6 +508,37 @@ class ProviderDaemonChaosTests(unittest.TestCase):
                         proc.kill()
                         proc.wait(timeout=3)
 
+    def test_warm_request_does_not_block_the_next_search(self):
+        with tempfile.TemporaryDirectory(prefix="msh-ai5w3-warm-", dir="/tmp") as td:
+            env = {
+                "PATH": "/usr/bin:/bin",
+                "HOME": td,
+                "XDG_CONFIG_HOME": td,
+                "XDG_RUNTIME_DIR": td,
+                "XDG_CACHE_HOME": td,
+                "MACSHELL_SPOTLIGHT_CLIENT_IDLE": "5",
+                "MACSHELL_SPOTLIGHT_DAEMON_IDLE": "0.5",
+            }
+            proc = subprocess.Popen(
+                [sys.executable, "-S", "-I", "-B", str(PROVIDERS_PY), "client"],
+                stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=env,
+            )
+            try:
+                self.assertEqual(json.loads(proc.stdout.readline()), {"type": "ready"})
+                proc.stdin.write(b'{"id":0,"op":"warm"}\n{"id":1,"op":"search","query":"kit"}\n')
+                proc.stdin.flush()
+                replies = [json.loads(proc.stdout.readline()) for _ in range(2)]
+                self.assertTrue(replies[0].get("warm"), replies)
+                search = next(r for r in replies if r.get("id") == 1)
+                self.assertTrue(search["ok"], search)
+                self.assertIsInstance(search["result"], list)
+            finally:
+                if proc.stdin is not None:
+                    proc.stdin.close()
+                if proc.poll() is None:
+                    proc.kill()
+                    proc.wait(timeout=3)
+
 
 if __name__ == "__main__":
     unittest.main()

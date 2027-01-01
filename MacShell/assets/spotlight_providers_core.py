@@ -2986,12 +2986,13 @@ def client_loop(*, already_ready: bool = False) -> int:
                 if op_low == "search" and i in superseded_searches:
                     continue
                 if op_low == "warm":
-                    try:
-                        call_daemon_raw({"op": "search", "query": "warm", "budget": 0.05})
-                        warmed = True
-                    except Exception:
-                        warmed = False
-                    emit({"id": req_id, "warm": True, "ok": True, "result": {"warm": warmed}})
+                    def _warm_daemon() -> None:
+                        try:
+                            _daemon_call({"op": "search", "query": "warm", "budget": 0.05}, timeout=5.0)
+                        except Exception:
+                            pass
+                    threading.Thread(target=_warm_daemon, name="spotlight-client-warm", daemon=True).start()
+                    emit({"id": req_id, "warm": True, "ok": True, "result": {"warm": True}})
                 elif op_low == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})
                 elif op_low == "stop":
