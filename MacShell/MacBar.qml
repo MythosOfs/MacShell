@@ -2492,8 +2492,8 @@ Scope {
         + "if [ -z \"$1\" ]; then while IFS= read -r -d \"\" _; do :; done; exit 0; fi; "
         + "if [ \"$CLIPBOARD_STATE\" != data ]; then while IFS= read -r -d \"\" _; do :; done; eval \"$1\" </dev/null >/dev/null; exit 0; fi; "
         + "eval \"$1\" >/dev/null; t=$(wl-paste --list-types); "
-        + "case \"$s\" in text/*|*TEXT*|*STRING*) case \"$t\" in *image/*) wl-paste --type image | eval \"$1\" >/dev/null;; esac;; "
-        + "*) case \"$t\" in *text/*|*TEXT*|*STRING*) wl-paste --type text | eval \"$1\" >/dev/null;; esac;; esac'; "
+        + "case \"$s\" in text/*|*TEXT*|*STRING*) case \"$t\" in *image/*) wl-paste --type image | CLIPBOARD_TYPE=image/png eval \"$1\" >/dev/null;; esac;; "
+        + "*) case \"$t\" in *text/*|*TEXT*|*STRING*) wl-paste --type text | CLIPBOARD_TYPE=text/plain eval \"$1\" >/dev/null;; esac;; esac'; "
         + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch bash -c \"$w\" bash \"$1\"; "
         + "exec wl-paste --watch bash -c \"$w\" bash \"$1\""
 

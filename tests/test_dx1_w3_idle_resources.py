@@ -212,9 +212,10 @@ class ClipboardSingleWatcher(unittest.TestCase):
             return out.stdout, log.read_text()
 
     def test_stores_text_and_image_and_passes_clear_once(self):
-        toast, stored = self.run_watcher('printf "%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" >> "LOG"')
+        toast, stored = self.run_watcher('printf "%s|%s|%s\\n" "$(cat)" "$CLIPBOARD_STATE" "$CLIPBOARD_TYPE" >> "LOG"')
         self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
-        self.assertEqual(stored, "TXT|data\nIMG|data\nIMG|data\nTXT|data\nIMG|data\nTXT|data\nTXT|data\n|clear\n")
+        self.assertEqual(stored, "TXT|data|text/plain\nIMG|data|image/png\nIMG|data|image/png\nTXT|data|text/plain\n"
+                                 "IMG|data|image/png\nTXT|data|text/plain\nTXT|data|text/plain;charset=utf-8\n|clear|\n")
 
     def test_toast_only_without_store_command(self):
         toast, stored = self.run_watcher("")
