@@ -40,6 +40,7 @@ Scope {
     property string failedFor: ""     // last query whose provider run crashed (avoids binding-driven crash loops)
     property bool providerClientReady: false
     property bool providerStopping: false
+    property bool providerWarmed: false
     property int providerReqSeq: 0
     property int providerActiveReqId: 0
     property string providerPendingQuery: ""
@@ -130,8 +131,13 @@ Scope {
             var pq = sc.providerPendingQuery || sc.query;
             sc.providerPendingQuery = "";
             if (pq.length >= 2) sc.sendProviderQuery(pq);
+            else if (sc.panelOpen && !sc.providerWarmed) {
+                sc.providerWarmed = true;
+                try { providerProc.write(JSON.stringify({ id: 0, op: "warm", warm: true }) + "\n"); } catch (e) {}
+            }
             return;
         }
+        if (msg.warm === true) return;
         if (msg.id !== undefined && Number(msg.id) !== sc.providerActiveReqId) return;
         if (sc.query.length < 2) return;
         if (msg.ok === true && Array.isArray(msg.result)) {
@@ -159,6 +165,7 @@ Scope {
             sc.providerStopping = false;
             sc.providerClientReady = false;
             sc.providerPendingQuery = "";
+            sc.providerWarmed = false;
             if (wasStopping) {
                 sc.providerFailed = false;
                 return;
@@ -394,6 +401,7 @@ Scope {
             sc.providerStopping = false;
             sc.providerClientReady = false;
             sc.providerPendingQuery = "";
+            sc.providerWarmed = false;
             providerProc.running = true;
         }
         if (sc.bar && typeof sc.bar.prewarmSpotlightSearch === "function") sc.bar.prewarmSpotlightSearch();

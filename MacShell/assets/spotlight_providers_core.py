@@ -2985,7 +2985,14 @@ def client_loop(*, already_ready: bool = False) -> int:
                     op_low = ""
                 if op_low == "search" and i in superseded_searches:
                     continue
-                if op_low == "ping":
+                if op_low == "warm":
+                    try:
+                        call_daemon_raw({"op": "search", "query": "warm", "budget": 0.05})
+                        warmed = True
+                    except Exception:
+                        warmed = False
+                    emit({"id": req_id, "warm": True, "ok": True, "result": {"warm": warmed}})
+                elif op_low == "ping":
                     emit({"id": req_id, "ok": True, "result": {"pong": True}})
                 elif op_low == "stop":
                     drop_sock()
