@@ -67,7 +67,7 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertNotIn("mouse = true", desk)
         self.assertIn("Component.onDestruction", desk)
         # the bind asks for a window under the pointer before it starts a process (behaviour: e2e_desktop_menu_icons.py D4)
-        lua = block(desk, "function syncEmptyBind()") + desk[desk.index("readonly property string emptyBindLua"):desk.index("function syncEmptyBind()")]
+        lua = block(desk, "function syncEmptyBind(") + desk[desk.index("readonly property string emptyBindLua"):desk.index("function syncEmptyBind(")]
         self.assertEqual(desk.count("ipc call desktopmenu menu"), 1)
         self.assertLess(lua.index("hl.get_windows("), lua.index('hl.exec_cmd("qs -c MacShell ipc call desktopmenu menu")'))
         self.assertIn("if not (ok and over) then hl.exec_cmd(", lua)
@@ -77,7 +77,7 @@ class DesktopContextMenuTests(unittest.TestCase):
         self.assertIn("readonly property bool emptyBindWanted: root.items.length === 0 && !root.widgetsEditing", desk)
         self.assertIn('target: "desktopmenu"', desk)
         self.assertIn("function menu(): void { root.emptyMenuRequest(); }", desk)
-        self.assertIn('if (name === "configreloaded") root.syncEmptyBind();', desk)
+        self.assertIn('if (name === "configreloaded") root.syncEmptyBind(true);', desk)
 
     def test_empty_desktop_hit_test_skips_widgets_windows_and_layers(self):
         desk = self.desk
