@@ -2499,11 +2499,21 @@ Scope {
     // Ghostty is the active window and the offer has text but none of wl-copy's X11 atoms (Ghostty offers only
     // text/plain;charset=utf-8, text/plain and text/html), so MacShell's own wl-copy writes and screenshots stay quiet.
     function copyOffered(types) {
-        var t = " " + types + " ";
-        if (activeAppId !== "com.mitchellh.ghostty" || t.indexOf(" text/plain") < 0 || / (TEXT|STRING|UTF8_STRING) /.test(t)) return;
-        osdKind = "copy";
-        osdVisible = true;
-        osdTimer.restart();
+        if (activeAppId !== "com.mitchellh.ghostty" || types !== "text/plain") return;
+        // Ghostty offers only text/plain; our own wl-copy also offers the X11 atoms, which wl-paste --watch does not report
+        copyAtomProbe.running = true;
+    }
+    Process {
+        id: copyAtomProbe
+        command: ["wl-paste", "--list-types"]
+        stdout: StdioCollector {
+            onStreamFinished: {
+                if (/^(TEXT|STRING|UTF8_STRING)$/m.test(text)) return;
+                osdKind = "copy";
+                osdVisible = true;
+                osdTimer.restart();
+            }
+        }
     }
     Process {
         id: clipWatch

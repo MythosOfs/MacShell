@@ -12,7 +12,7 @@ nl='
 '
 
 # hand a request to the shell's QuickLook module without spawning the qs CLI
-open_req() { printf 'open\t%s\t%s' "$(date +%s%3N)" "$1" > "$req"; }
+open_req() { printf 'open\t%s\t%s' "$(date +%s%3N)" "$1" > "$req"; printf 1 > "$statef"; }
 paste() { timeout 5 wl-paste "$@" 2>/dev/null; }
 
 # a file:// URL or an absolute path: shows it if it exists
@@ -35,7 +35,7 @@ mkdir -p "$dir" "$HOME/.cache/macshell" || exit 1
 exec 9<"$dir" && flock 9 || exit 1     # one key press after the other
 st=""
 { IFS= read -r st < "$statef"; } 2>/dev/null
-if [ "$st" = 1 ]; then printf 'close\t%s' "$(date +%s%3N)" > "$req"; exit; fi
+if [ "$st" = 1 ]; then printf 'close\t%s' "$(date +%s%3N)" > "$req"; printf 0 > "$statef"; exit; fi
 rm -f "$dir"/*.png     # no preview is open, so nobody reads the older ones any more
 
 types=$(paste -l)
