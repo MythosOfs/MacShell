@@ -495,24 +495,33 @@ def _storage_str() -> str:
     return os.path.join(cache, "macbar", "screenshot-search")
 
 
+def _user_dir(key, fallback):
+    home = os.path.expanduser("~")
+    cfg_dir = os.environ.get("XDG_CONFIG_HOME") or os.path.join(home, ".config")
+    try:
+        with open(os.path.join(cfg_dir, "user-dirs.dirs"), encoding="utf-8", errors="replace") as f:
+            for line in f:
+                line = line.strip()
+                if not line.startswith(key + "="):
+                    continue
+                val = line.split("=", 1)[1].strip().strip('"\'')
+                val = val.replace("$HOME", home)
+                if val.startswith("~/"):
+                    val = os.path.join(home, val[2:])
+                if val and _Path(val) != _Path(home):
+                    return _Path(val)
+                break
+    except OSError:
+        pass
+    return _Path(os.path.join(home, fallback))
+
+
 def desktop_folder():
-    if _mod("shutil").which("xdg-user-dir"):
-        result = _mod("subprocess").run(["xdg-user-dir", "DESKTOP"], capture_output=True,
-                                        text=True, timeout=5, check=False)
-        path = result.stdout.strip()
-        if result.returncode == 0 and path and _Path(path) != _Path(os.path.expanduser("~")):
-            return _Path(path)
-    return _Path(os.path.join(os.path.expanduser("~"), "Desktop"))
+    return _user_dir("XDG_DESKTOP_DIR", "Desktop")
 
 
 def pictures_folder():
-    if _mod("shutil").which("xdg-user-dir"):
-        result = _mod("subprocess").run(["xdg-user-dir", "PICTURES"], capture_output=True,
-                                        text=True, timeout=5, check=False)
-        path = result.stdout.strip()
-        if result.returncode == 0 and path and _Path(path) != _Path(os.path.expanduser("~")):
-            return _Path(path)
-    return _Path(os.path.join(os.path.expanduser("~"), "Pictures"))
+    return _user_dir("XDG_PICTURES_DIR", "Pictures")
 
 
 def default_screenshot_folder():
@@ -2300,6 +2309,13 @@ def _reap_spawned_daemons() -> None:
     _inotify_core().reap_processes(_SPAWNED_DAEMONS, _spawned_daemons_lock())
 
 
+def _set_pdeathsig() -> None:
+    try:
+        _mod("ctypes").CDLL(None, use_errno=True).prctl(1, _mod("signal").SIGTERM)
+    except OSError:
+        pass
+
+
 def _daemon_connect(timeout: float = 30.0):
     import socket
     path = _h("_daemon_socket_path")()
@@ -2335,7 +2351,7 @@ def _daemon_connect(timeout: float = 30.0):
         # Spawn daemon with -S -I -B (skip site-packages, isolate env, no bytecode).
         proc = sub.Popen([sys.executable, "-S", "-I", "-B", _ENTRY_SCRIPT, "serve"], env=env,
                          stdin=sub.DEVNULL, stdout=sub.DEVNULL, stderr=sub.DEVNULL,
-                         start_new_session=True, close_fds=True)
+                         start_new_session=True, close_fds=True, preexec_fn=_set_pdeathsig)
         _inotify_core().track_process(_SPAWNED_DAEMONS, proc, _spawned_daemons_lock())
         try:
             return _inotify_core().await_daemon(proc, connect_once)

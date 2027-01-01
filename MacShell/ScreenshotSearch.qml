@@ -114,7 +114,7 @@ Scope {
         'f="$1"; [ -n "$f" ] || f="$p/Screenshots"',
         'case "$f" in "~") f="$HOME";; "~/"*) f="$HOME/${f#\\~/}";; esac',
         'command -v inotifywait >/dev/null 2>&1 || exit 127',
-        'mkdir -p -- "$d" "$f" 2>/dev/null',
+        '[ -d "$d" ] || mkdir -p -- "$d" 2>/dev/null; [ -d "$f" ] || mkdir -p -- "$f" 2>/dev/null',
         'if command -v setpriv >/dev/null 2>&1; then exec setpriv --pdeathsig TERM -- inotifywait -m -q -e create -e delete -e moved_to -e moved_from -e attrib -e close_write -- "$d" "$f"; fi',
         'exec inotifywait -m -q -e create -e delete -e moved_to -e moved_from -e attrib -e close_write -- "$d" "$f"'
     ].join('\n')

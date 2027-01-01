@@ -133,7 +133,7 @@ assert.equal(earbuds(false, false, 0, true), true);         // was connected: on
     assert.match(refresh, /brightMode === "bl" && brightDev !== ""[\s\S]*blCurFile\.reload\(\)/, "bl must be read in-process");
     assert.match(refresh, /brightDev = "";[\s\S]*brightProc\.running = true/, "unreadable sysfs must fall back to the script");
     const sh = readFileSync(new URL("../MacShell/assets/brightness.sh", import.meta.url), "utf8");
-    assert.match(sh, /echo "bl \$\{p:-50\} \$\(printf '%s' "\$l" \| cut -d, -f1\)"/, "get must name the backlight device");
+    assert.match(sh, /dev=\$\{l%%,\*\};[\s\S]*echo "bl \$\{p:-50\} \$dev"/, "get must name the backlight device");
     // MAC-046: MacLock caps poll only while engaged, plus once at start and on engage
     assert.match(lock, /interval: 700; repeat: true; running: lockState\.engaged; triggeredOnStart: true/);
     assert.match(lock, /Component\.onCompleted: \{ pickPrimary\(\); lockState\.checkCaps\(\); \}/);

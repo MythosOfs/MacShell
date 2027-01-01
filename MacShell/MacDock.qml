@@ -28,6 +28,7 @@ import Quickshell.Wayland
 import "shared/I18n.js" as I18n
 import "shared/FileUrl.js" as FileUrl
 import "DockLogic.js" as DockLogic
+import "shared/BatchSplit.js" as BatchSplit
 import "SettingsSig.js" as SettingsSig
 import "shared"
 
@@ -713,7 +714,8 @@ Scope {
     function trashCheck() { if (!trashCheckProc.running) trashCheckProc.running = true; }
     Process {
         id: trashCheckProc
-        command: ["sh", "-c", "mkdir -p \"$1\"; n=$(ls -A \"$1\" 2>/dev/null | wc -l); if [ \"$n\" -gt 0 ]; then s=1; else s=0; fi; "
+        command: ["sh", "-c", "[ -d \"$1\" ] || mkdir -p -- \"$1\"; n=0; for f in \"$1\"/* \"$1\"/.[!.]* \"$1\"/..?*; do [ -e \"$f\" ] || [ -L \"$f\" ] || continue; n=$((n+1)); done; "
+                              + "if [ \"$n\" -gt 0 ]; then s=1; else s=0; fi; "
                               + "if command -v inotifywait >/dev/null 2>&1; then w=w; else w=p; fi; echo \"$s $w $n\"", "sh", root.trashDir]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -1209,8 +1211,8 @@ Scope {
     function refreshBusy() {
         var snap = DockLogic.hyprSnapshot(Hyprland);
         if (snap) { monData = snap.monitors; computeBusy(snap.clients); return; }
-        if (monProc.running || clientProc.running) { refreshPending = true; return; }
-        monProc.running = true;
+        if (busyProc.running) { refreshPending = true; return; }
+        busyProc.running = true;
     }
 
     // floating windows count only where they reach into a shown Dock's zone (trashProbes holds each screen's Dock surface).
@@ -1223,22 +1225,14 @@ Scope {
     }
 
     Process {
-        id: monProc
-        command: ["hyprctl", "-j", "monitors"]
+        id: busyProc
+        command: ["hyprctl", "--batch", "j/monitors; j/clients"]
         stdout: StdioCollector {
             onStreamFinished: {
-                try { root.monData = JSON.parse(text); } catch (err) { root.monData = []; }
-                clientProc.running = true;
-            }
-        }
-    }
-    Process {
-        id: clientProc
-        command: ["hyprctl", "-j", "clients"]
-        stdout: StdioCollector {
-            onStreamFinished: {
-                try { root.computeBusy(JSON.parse(text)); } catch (err) { root.computeBusy([]); }
-                if (root.refreshPending) { root.refreshPending = false; monProc.running = true; }
+                var pair = BatchSplit.split(text);
+                root.monData = pair && Array.isArray(pair[0]) ? pair[0] : [];
+                root.computeBusy(pair && Array.isArray(pair[1]) ? pair[1] : []);
+                if (root.refreshPending) { root.refreshPending = false; busyProc.running = true; }
             }
         }
     }
@@ -1379,6 +1373,11 @@ Scope {
     function registerSettingsRule(force) {
         var rule = 'hl.window_rule({ name = "macshell-settings-float", match = { title = "^(macshell Settings)$" }, float = true, center = true, border_size = 0 })';
         var dockRule = 'hl.layer_rule({ name = "macshell-dock-noanim", match = { namespace = "^macdock$" }, no_anim = true })';
+        if (!force && root.hub && root.hub.queueBootEval) {
+            root.hub.queueBootEval("macshell_settings_rule", rule);
+            root.hub.queueBootEval("macshell_dock_rule", dockRule);
+            return;
+        }
         var lua = force
             ? ('macshell_settings_rule = ' + rule + '; macshell_dock_rule = ' + dockRule)
             : ('macshell_settings_rule = macshell_settings_rule or ' + rule + '; macshell_dock_rule = macshell_dock_rule or ' + dockRule);
@@ -1401,7 +1400,6 @@ Scope {
     }
 
     Component.onCompleted: {
-        Quickshell.execDetached(["mkdir", "-p", configDir]);
         registerSettingsRule(false);
         scheduleRebuild();
         refreshBusy();

@@ -1772,7 +1772,7 @@ Scope {
     // read on start-up and whenever a radio changes state (no polling): one `soft` flag (0/1) per rfkill device
     Process {
         id: rfkillProc
-        command: ["sh", "-c", "cat /sys/class/rfkill/rfkill*/soft 2>/dev/null; exit 0"]
+        command: ["sh", "-c", "for f in /sys/class/rfkill/rfkill*/soft; do [ -r \"$f\" ] || continue; IFS= read -r v < \"$f\" && printf '%s\\n' \"$v\"; done; exit 0"]
         stdout: StdioCollector {
             onStreamFinished: {
                 var l = text.split("\n"), n = 0, b = 0;
@@ -2042,10 +2042,12 @@ Scope {
     // A recorder orphaned by an earlier crash of this shell would keep recording: finish it once at start-up. Only our own
     // recorder (the pid record.sh wrote, still a wf-recorder), never another wf-recorder that happens to be re-parented (BUG-004).
     Process {
-        running: true
+        id: recStartupCleanup
+        running: false
         command: ["sh", "-c", "run=\"${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}\"; p=$(cat \"$run/macbar-recorder.pid\" 2>/dev/null); "
             + "case \"$p\" in ''|*[!0-9]*) ;; *) [ \"$(cat \"/proc/$p/comm\" 2>/dev/null)\" = wf-recorder ] && kill -INT \"$p\";; esac; sh \"$1\" --cleanup; exit 0", "sh", root.recordScript]
     }
+    Timer { interval: 6000; running: true; onTriggered: recStartupCleanup.running = true }
     property bool txClientFallback: false
     property bool txClientReady: false
     property bool txClientGotLine: false
@@ -2444,7 +2446,10 @@ Scope {
         + "[ \"$id\" != \"${l%%\t*}\" ] && printf '%s\\t%s\\n' \"$id\" \"$(date +%s)\" >> \"$t\"; } 9>>\"$t.lock\""
 
     function clipStart() {
-        if (clipHistory && barEnabled && settingsReady) clipProbe.running = true;
+        if (clipHistory && barEnabled && settingsReady) {
+            if (!clipProbe.running && clipState === "unknown") clipProbe.running = true;
+            if (clipState === "unknown") return;
+        }
         clipWatchSync();
     }
     // one watcher serves the copy toast and, once the probe says ok, the history store; it restarts only when that changes
@@ -2462,13 +2467,13 @@ Scope {
         id: clipProbe
         command: ["sh", "-c",
             "if ! command -v wl-paste >/dev/null 2>&1 || ! command -v cliphist >/dev/null 2>&1; then echo missing; exit 0; fi; "
-            + "mkdir -p \"$HOME/.cache/macbar/clip\"; "
-            // look at real wl-paste processes only (`pgrep -f` also matched this very shell, so it always answered "external"
-            // and the watchers below never started); our own clipboard watcher is a sibling (same parent shell) and is skipped,
+            + "[ -d \"$HOME/.cache/macbar/clip\" ] || mkdir -p -- \"$HOME/.cache/macbar/clip\"; "
+            // look at real wl-paste processes only; our own clipboard watcher is a sibling and is skipped,
             // it runs the store command too and would otherwise switch history off when it is turned back on
-            + "ext=0; for p in $(pgrep -x wl-paste 2>/dev/null); do "
-            + "pp=; read -r _ _ _ pp _ 2>/dev/null < /proc/$p/stat; [ \"$pp\" = \"$PPID\" ] && continue; "
-            + "if tr '\\0' ' ' < /proc/$p/cmdline 2>/dev/null | grep -q cliphist; then ext=1; fi; done; "
+            + "ext=0; for d in /proc/[0-9]*; do "
+            + "nm=; read -r nm 2>/dev/null < \"$d/comm\" || continue; [ \"$nm\" = wl-paste ] || continue; "
+            + "p=${d##*/}; pp=; read -r _ _ _ pp _ 2>/dev/null < \"$d/stat\"; [ \"$pp\" = \"$PPID\" ] && continue; "
+            + "cmd=; read -r cmd 2>/dev/null < \"$d/cmdline\"; case \"$cmd\" in *cliphist*) ext=1;; esac; done; "
             + "if [ $ext = 1 ]; then echo external; else echo ok; fi"]
         stdout: StdioCollector {
             onStreamFinished: {
@@ -2689,11 +2694,21 @@ Scope {
             Quickshell.execDetached([root.wallPauseScript, k, next[k] ? "pause" : "resume"]);
         root.wallPaused = next;
     }
+    property bool coverPending: false
+    Connections {
+        target: root.hub
+        ignoreUnknownSignals: true
+        function onMonDataChanged() { if (root.coverPending) { root.coverPending = false; coverDelay.restart(); } }
+    }
     function refreshCoverage() {
         var ms = [], cs = [], i, o;
         if (hub && hub.monData && hub.monData.length > 0) {
             ms = hub.monData;
             cs = hub.glassClients || [];
+        } else if (hub && hub.requestGeo && !hub.geoBatchBroken) {
+            root.coverPending = true;
+            hub.requestGeo();
+            return;
         } else {
             try {
                 var hms = Hyprland.monitors.values, hts = Hyprland.toplevels.values;
@@ -3250,7 +3265,6 @@ Scope {
     Component.onCompleted: {
         Networking.connectivityCheckEnabled = false;   // no periodic connectivity probe
         syncAppKeys();
-        Quickshell.execDetached(["mkdir", "-p", configDir]);
         registerLayerRule(false);
         if (root.wallpaperPath === "" && hub && hub.refreshWallpaper) hub.refreshWallpaper();   // deferred by shell until settings are known
         wallpaperColorTimer.start();
@@ -3560,7 +3574,7 @@ Scope {
     property string wpAppliedPair: ""
     Timer { interval: 60000; repeat: true; running: root.wpHasPair && root.wallpaperAppearance === "dynamic" && !root.gaming; onTriggered: root.wpApplyAppearance() }
     // at start: scan the folder, then pick up a pair for the wallpaper already in use
-    Timer { interval: 1500; running: true; onTriggered: root.wpRefresh() }
+    Timer { interval: 1500; running: true; onTriggered: if (/[-_ ](light|dark)\.[a-z0-9]+$/i.test(root.wallpaperPath)) root.wpRefresh() }
     onWpDirListChanged: {
         if (wpHasPair) return;
         var p = wpPairOf(wallpaperPath);

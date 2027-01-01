@@ -49,6 +49,20 @@ ShellRoot {
         property var wallpaperMap: ({})
         readonly property var glassWall: glassWallpaper
         GlassWallpaper { id: glassWallpaper }
+        Process {
+            id: bootDirs
+            running: true
+            command: ["sh", "-c",
+                'd="$1"; c="$d/.config"; k="$d/.cache"; s="$d/.local/share"; '
+                + 'if [ ! -d "$c/macdock" ] || [ ! -d "$c/macbar" ] || [ ! -d "$c/macwidgets" ] || [ ! -d "$c/macshell" ] '
+                + '|| [ ! -d "$k/macbar/clip" ] || [ ! -d "$k/macshell/desktop-folders" ] || [ ! -d "$k/macshell/glass" ] '
+                + '|| [ ! -d "$k/macshell/glass-wall" ] || [ ! -d "$d/Desktop" ] || [ ! -d "$d/Pictures/Screenshots" ] '
+                + '|| [ ! -d "$s/Trash/files" ] || [ ! -d "$s/Trash/info" ]; then '
+                + 'mkdir -p -- "$c/macdock" "$c/macbar" "$c/macwidgets" "$c/macshell" "$k/macbar/clip" '
+                + '"$k/macshell/desktop-folders" "$k/macshell/glass" "$k/macshell/glass-wall" "$d/Desktop" '
+                + '"$d/Pictures/Screenshots" "$s/Trash/files" "$s/Trash/info"; fi',
+                "sh", Quickshell.env("HOME")]
+        }
         readonly property string boldFontFamily: uiBoldFontLoader.status === FontLoader.Ready ? uiBoldFontLoader.name : "Open Runde Semibold"
 
         // the single settings window lives in MacDock.qml; everything else reaches it through here
@@ -123,10 +137,12 @@ ShellRoot {
         property var bootLayerRules: ({})
         property bool bootWallpaperPending: false
         property bool wallpaperToolsChecked: false
-        function queueBootLayerRule(name, rule) {
+        function queueBootLayerRule(name, rule) { queueBootEval(name, rule); }
+        function queueBootEval(name, expr) {
+            if (!expr) return;
             var next = {};
             for (var k in bootLayerRules) next[k] = bootLayerRules[k];
-            next[name] = rule;
+            next[name] = expr;
             bootLayerRules = next;
             bootLayerRuleT.restart();
         }

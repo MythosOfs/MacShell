@@ -9,7 +9,12 @@
 run="${XDG_RUNTIME_DIR:-${XDG_STATE_HOME:-$HOME/.local/state}/macshell}"
 cache="$run/macshell-ddc-displays"
 
-bl_line() { command -v brightnessctl >/dev/null 2>&1 && brightnessctl -m -c backlight 2>/dev/null | head -n1; }
+bl_line() {
+    command -v brightnessctl >/dev/null 2>&1 || return 0
+    l=$(brightnessctl -m -c backlight 2>/dev/null)
+    printf '%s' "${l%%
+*}"
+}
 has_bl() { [ -n "$(bl_line)" ]; }
 has_ddc() { command -v ddcutil >/dev/null 2>&1; }
 
@@ -40,8 +45,8 @@ case "$1" in
 get)
     l=$(bl_line)
     if [ -n "$l" ]; then
-        p=$(printf '%s' "$l" | cut -d, -f4 | tr -d '%')
-        echo "bl ${p:-50} $(printf '%s' "$l" | cut -d, -f1)"
+        dev=${l%%,*}; rest=${l#*,}; rest=${rest#*,}; rest=${rest#*,}; p=${rest%%,*}; p=${p%%%}
+        echo "bl ${p:-50} $dev"
     elif has_ddc; then
         n=$(ddc_displays | head -n1)
         [ -z "$n" ] && { echo "none 50"; exit 0; }

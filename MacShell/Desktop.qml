@@ -166,13 +166,14 @@ Scope {
     Process {
         // Only resolve the Desktop folder when the desktop icons are actually shown; the watchers below are gated the same way.
         running: root.enabled
-        command: ["sh", "-c", "d=''; if command -v xdg-user-dir >/dev/null 2>&1; then d=$(xdg-user-dir DESKTOP 2>/dev/null); fi; printf '%s' \"${d:-$HOME/Desktop}\""]
+        command: ["xdg-user-dir", "DESKTOP"]
         stdout: StdioCollector {
             onStreamFinished: {
                 var t = text.trim();
                 root.xdgDesktop = t !== "" ? t : root.home + "/Desktop";
             }
         }
+        onExited: (code, status) => { if (root.xdgDesktop === "") root.xdgDesktop = root.home + "/Desktop"; }
     }
 
     function positionKey(screenName, name) { return screenName + "::" + name; }
@@ -392,7 +393,7 @@ Scope {
             + '<path d="M10 46h108c5 0 9 4 9 9v4H10z" fill="#ffffff" opacity="0.18"/></svg>';
     }
     function folderGenCommand() {
-        var cmd = ["sh", "-c", "d=\"$1\"; shift; mkdir -p \"$d\"; while [ $# -ge 2 ]; do printf '%s' \"$2\" > \"$d/$1.svg\"; shift 2; done", "sh", folderDir];
+        var cmd = ["sh", "-c", "d=\"$1\"; shift; [ -d \"$d\" ] || mkdir -p -- \"$d\"; while [ $# -ge 2 ]; do printf '%s' \"$2\" > \"$d/$1.svg\"; shift 2; done", "sh", folderDir];
         for (var n in folderPalette) { cmd.push(n); cmd.push(folderSvg(folderPalette[n])); }
         return cmd;
     }
@@ -593,7 +594,7 @@ Scope {
         scanSeq++;
         lsProc.seq = scanSeq;
         lsProc.command = ["sh", "-c",
-            "mkdir -p \"$1\"; cd \"$1\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
+            "cd \"$1\" && find . -mindepth 1 -maxdepth 1 ! -name '.*' -printf '%Y\\t%y\\t%T@\\t%f\\n' 2>/dev/null | LC_ALL=C sort -t\"$(printf '\\t')\" -k1,1 -k4,4f | head -200", "sh", root.dir];
         lsProc.running = true;
     }
     property string lastScanText: ""
@@ -625,7 +626,7 @@ Scope {
     Process {
         id: deskWatchProbe
         running: root.enabled && root.xdgDesktop !== "" && !root.deskWatchReady && !deskWatch.running
-        command: ["sh", "-c", "mkdir -p \"$1\"; command -v inotifywait >/dev/null 2>&1 && echo w || echo p", "sh", root.dir]
+        command: ["sh", "-c", "d=\"$1\"; [ -d \"$d\" ] || mkdir -p -- \"$d\"; command -v inotifywait >/dev/null 2>&1 && echo w || echo p", "sh", root.dir]
         stdout: StdioCollector {
             onStreamFinished: {
                 root.deskPoll = text.trim() !== "w";
@@ -759,7 +760,7 @@ Scope {
         // fallback collide-safe and visible to file managers by writing a matching .trashinfo (#175).
         var script = [
             'files="$HOME/.local/share/Trash/files"; info="$HOME/.local/share/Trash/info"',
-            'mkdir -p "$files" "$info"',
+            '[ -d "$files" ] || mkdir -p -- "$files"; [ -d "$info" ] || mkdir -p -- "$info"',
             'while [ $# -ge 2 ]; do',
             '  f="$1"; uri="$2"; shift 2',
             '  [ -e "$f" ] || [ -L "$f" ] || continue',   // -L: a link whose target is gone
@@ -801,10 +802,13 @@ Scope {
         '  if not (ok and over) then hl.exec_cmd("qs -c MacShell ipc call desktopmenu menu") end',
         'end, { non_consuming = true }); macshell_desktop_rc = true'
     ].join("\n")
-    function syncEmptyBind() {
+    property string emptyBindSent: ""
+    function syncEmptyBind(force) {
         var lua = root.emptyBindWanted
             ? ('if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end; ' + root.emptyBindLua)
             : 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end';
+        if (!force && lua === root.emptyBindSent) return;
+        root.emptyBindSent = lua;
         Quickshell.execDetached(["hyprctl", "eval", lua]);
     }
     onEmptyBindWantedChanged: root.syncEmptyBind()
@@ -812,7 +816,7 @@ Scope {
     Component.onDestruction: Quickshell.execDetached(["hyprctl", "eval", 'if macshell_desktop_rc then pcall(hl.unbind, "mouse:273"); macshell_desktop_rc = nil end'])
     Connections {
         target: root.hasHyprHub ? root.hub : null
-        function onHyprRawEvent(name, data) { if (name === "configreloaded") root.syncEmptyBind(); }
+        function onHyprRawEvent(name, data) { if (name === "configreloaded") root.syncEmptyBind(true); }
     }
     IpcHandler {
         target: "desktopmenu"

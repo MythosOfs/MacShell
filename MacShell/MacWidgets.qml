@@ -484,7 +484,6 @@ Scope {
         normalizePositions();
         recount();
     }
-    Process { command: ["mkdir", "-p", root.configDir]; running: true }
     FileView {
         id: store
         path: root.configDir + "/settings.json"

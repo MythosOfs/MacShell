@@ -106,11 +106,9 @@ Item {
     property var _pendingRem: null
     readonly property string _notesSeed: "# Notes\n\nWrite anything here — it shows up on the desktop.\nOpen this file from the Notes widget.\n"
     readonly property string _remSeed: "- [ ] Try the new widgets\n- [x] Install MacShell\n- [ ] Click a circle to tick it off\n"
-    // the config directory must exist before a seed is written: create it, then seed what asked for it
-    Process { id: mkCfg; command: ["mkdir", "-p", root.cfgDir]; onExited: { root.seedNotes(); root.seedReminders(); } }
     function wantSeed(notes) {
         if (notes) _needSeedNotes = true; else _needSeedRem = true;
-        if (!mkCfg.running) mkCfg.running = true;
+        Qt.callLater(function () { root.seedNotes(); root.seedReminders(); });
     }
     function seedNotes() {
         if (!_needSeedNotes || _notesSeeded || _writingNotes || _reloadingNotes) return;
