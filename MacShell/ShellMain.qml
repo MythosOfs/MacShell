@@ -959,9 +959,13 @@ ShellRoot {
     }
     Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
     // Super+X (assets/quicklook-clipboard.sh) writes its request here instead of spawning `qs ipc call` per key press.
+    // Requests carry their epoch ms: one written before this shell started (or left over from a restart) is ignored.
+    readonly property double qlStartMs: Date.now()
     function handleQuickLookRequest(t) {
         var s = String(t || "").replace(/[\r\n]+$/, "");
-        var i = s.indexOf("\t"), cmd = i < 0 ? s : s.slice(0, i), arg = i < 0 ? "" : s.slice(i + 1);
+        var i = s.indexOf("\t"), cmd = i < 0 ? s : s.slice(0, i), rest = i < 0 ? "" : s.slice(i + 1);
+        var j = rest.indexOf("\t"), ts = Number(j < 0 ? rest : rest.slice(0, j)), arg = j < 0 ? "" : rest.slice(j + 1);
+        if (!(ts >= qlStartMs)) return;
         if (cmd === "close") { var it = shellRoot.loaded(quickLookL); if (it) it.close(); return; }
         if (cmd !== "open" || arg === "") return;
         shellRoot.mod(quickLookL).openPath(arg);
@@ -975,6 +979,16 @@ ShellRoot {
         onLoaded: shellRoot.handleQuickLookRequest(text())
         onLoadFailed: function (error) {
             if (error === FileViewError.FileNotFound) Qt.callLater(function () { qlReqFile.setText(""); });
+        }
+    }
+    // State is owned by the shell: a restart resets it so no stale "1" turns the next Super+X into a close.
+    FileView {
+        id: qlStateReset
+        path: Quickshell.env("HOME") + "/.cache/macshell/quicklook-state"
+        printErrors: false
+        onLoaded: if (text() !== "0") setText("0")
+        onLoadFailed: function (error) {
+            if (error === FileViewError.FileNotFound) Qt.callLater(function () { qlStateReset.setText("0"); });
         }
     }
     Module { id: captureL; Component.onCompleted: captureL.setSource(Qt.resolvedUrl("CaptureSuite.qml"), { hub: sharedHub }) }
