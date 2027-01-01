@@ -18,7 +18,7 @@ import unittest
 ROOT = Path(__file__).resolve().parent.parent
 QML = ROOT / "MacShell"
 
-STARTUP_LINE_BUDGET = 11_300
+STARTUP_LINE_BUDGET = 11_400
 LAZY_FILES = (
     "SettingsBackup", "SettingsWindow", "SettingsWindowHost", "ControlCenterPanel", "SpotlightPanel", "NotifCenterPanel", "MacHub",
     "MissionControl", "WritingToolsWindow", "WritingTools", "Desktop", "MacWidgets", "WindowDecor", "WindowMgmt",

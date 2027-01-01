@@ -222,16 +222,13 @@ class ClipboardSingleWatcher(unittest.TestCase):
         self.assertEqual(toast, "text/plain\nimage/png\nimage/png\ntext/plain\ntext/plain;charset=utf-8\n\n")
         self.assertEqual(stored, "")
 
-    def run_probe(self, d, pids):
-        """The clipProbe script against fake wl-paste/cliphist and a pgrep that lists exactly `pids`."""
+    def run_probe(self, d):
+        """The clipProbe script against fake wl-paste/cliphist, scanning the real /proc for wl-paste processes."""
         block = MACBAR[MACBAR.index("id: clipProbe"):]
         block = block[block.index("command: ["):block.index("stdout:")]
         code = "\n".join(l for l in block.splitlines() if not l.lstrip().startswith("//"))
         lits = [json.loads(p) for p in re.findall(r"\"(?:[^\"\\]|\\.)*\"", code)]
         self.assertEqual(lits[:2], ["sh", "-c"])
-        (d / "pids").write_text("".join(f"{p}\n" for p in pids))
-        (d / "pgrep").write_text(f"#!/bin/sh\ncat '{d}/pids'\n")
-        (d / "pgrep").chmod(0o755)
         env = {**os.environ, "PATH": f"{d}:{os.environ['PATH']}", "HOME": str(d)}
         return subprocess.run(["sh", "-c", "".join(lits[2:])], env=env, capture_output=True, text=True,
                               timeout=20).stdout.strip()
@@ -261,15 +258,20 @@ class ClipboardSingleWatcher(unittest.TestCase):
             self.addCleanup(own.wait)
             self.addCleanup(own.kill)
             self.wait_cmdline(own.pid, b"cliphist store")
-            self.assertEqual(self.run_probe(d, [own.pid]), "ok")
+            self.assertEqual(self.run_probe(d), "ok")
             # a cliphist watcher started by someone else (its parent is not the shell) still counts as external
             out = subprocess.run(["sh", "-c", f"'{d}/wl-paste' --watch cliphist store >/dev/null 2>&1 & echo $!"],
                                  capture_output=True, text=True, timeout=10)
             foreign = int(out.stdout)
             self.addCleanup(lambda: subprocess.run(["kill", str(foreign)], stderr=subprocess.DEVNULL))
             self.wait_cmdline(foreign, b"cliphist")
-            self.assertEqual(self.run_probe(d, [own.pid, foreign]), "external")
-            self.assertEqual(self.run_probe(d, [own.pid + 999999]), "ok")   # a watcher that is already gone
+            self.assertEqual(self.run_probe(d), "external")
+            subprocess.run(["kill", str(foreign)], stderr=subprocess.DEVNULL)
+            deadline = time.monotonic() + (10 if STRICT_TIMING else 30)
+            while Path(f"/proc/{foreign}").exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertFalse(Path(f"/proc/{foreign}").exists(), "foreign watcher did not exit")
+            self.assertEqual(self.run_probe(d), "ok")   # a watcher that is already gone
 
     def test_store_follows_history_setting_and_probe(self):
         sync = qml_function(MACBAR, "clipWatchSync")

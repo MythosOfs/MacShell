@@ -145,7 +145,9 @@ def _client_fast_entry() -> int:
         return 0
     if not ready or not _stdin_waiting():
         return 0
-    return _core().client_loop(ready_emitted=True)
+    core = _core()
+    core._PDEATHSIG_ON_SPAWN = True     # only the long-lived QML client owns the daemon's lifetime
+    return core.client_loop(ready_emitted=True)
 
 
 def _silence_stdout() -> None:
