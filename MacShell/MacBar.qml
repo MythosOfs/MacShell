@@ -2483,17 +2483,16 @@ Scope {
             }
         }
     }
-    // One wl-paste watcher for every clipboard offer. Each offer prints its MIME types on one line for the copy toast
-    // (wl-paste --watch also fires once at start, that line is skipped). With a store command in $1 the offer's text and
-    // image are then piped into it (both when both are offered), and a cleared or sensitive selection reaches it once
-    // with CLIPBOARD_STATE set. It dies with the shell (parent-death signal via util-linux setpriv): when qs was killed
-    // or crashed it stayed behind as an orphan. Without setpriv it starts as before.
-    readonly property string clipWatchCmd: "w='cat >/dev/null; s=; [ \"$CLIPBOARD_STATE\" = data ] && s=$(wl-paste --list-types | tr \"\\n\" \" \"); echo \"$s\"; "
-        + "[ -n \"$1\" ] || exit 0; if [ \"$CLIPBOARD_STATE\" != data ]; then sh -c \"$1\" </dev/null >/dev/null; exit 0; fi; "
-        + "case \" $s\" in *\" text/\"*|*TEXT*|*STRING*) wl-paste --type text | sh -c \"$1\" >/dev/null;; esac; "
-        + "case \" $s\" in *\" image/\"*) wl-paste --type image | sh -c \"$1\" >/dev/null;; esac'; "
-        + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch sh -c \"$w\" sh \"$1\"; "
-        + "exec wl-paste --watch sh -c \"$w\" sh \"$1\""
+    // One wl-paste watcher for every clipboard offer. wl-paste --watch already delivers the chosen offer data on stdin
+    // and its MIME type in CLIPBOARD_TYPE, so each offer only spawns this one handler: it prints that type for the copy
+    // toast and, with a store command in $1, runs it in the same shell with that stdin; a cleared or sensitive selection
+    // reaches the store once with CLIPBOARD_STATE set and no input. It dies with the shell (parent-death signal via util-linux
+    // setpriv): when qs was killed or crashed it stayed behind as an orphan. Without setpriv it starts as before.
+    readonly property string clipWatchCmd: "w='s=; [ \"$CLIPBOARD_STATE\" = data ] && s=\"$CLIPBOARD_TYPE\"; echo \"$s\"; "
+        + "if [ -n \"$1\" ]; then if [ \"$CLIPBOARD_STATE\" = data ]; then eval \"$1\" >/dev/null; else eval \"$1\" </dev/null >/dev/null; fi; fi; "
+        + "while IFS= read -r -d \"\" _; do :; done'; "
+        + "command -v setpriv >/dev/null 2>&1 && exec setpriv --pdeathsig TERM -- wl-paste --watch bash -c \"$w\" bash \"$1\"; "
+        + "exec wl-paste --watch bash -c \"$w\" bash \"$1\""
 
     // Copy confirmation for Ghostty in the glass OSD (Item 306). Ghostty's own "Copied to clipboard" is a flat libadwaita
     // toast; turn it off with `app-notifications = no-clipboard-copy` in ~/.config/ghostty/config. A copy counts when

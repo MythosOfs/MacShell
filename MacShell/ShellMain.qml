@@ -958,6 +958,25 @@ ShellRoot {
         onTriggered: { mcL.active = false; gc(); macBar.trimVram(); }
     }
     Module { id: quickLookL; Component.onCompleted: quickLookL.setSource(Qt.resolvedUrl("QuickLook.qml"), { hub: sharedHub }) }
+    // Super+X (assets/quicklook-clipboard.sh) writes its request here instead of spawning `qs ipc call` per key press.
+    function handleQuickLookRequest(t) {
+        var s = String(t || "").replace(/[\r\n]+$/, "");
+        var i = s.indexOf("\t"), cmd = i < 0 ? s : s.slice(0, i), arg = i < 0 ? "" : s.slice(i + 1);
+        if (cmd === "close") { var it = shellRoot.loaded(quickLookL); if (it) it.close(); return; }
+        if (cmd !== "open" || arg === "") return;
+        shellRoot.mod(quickLookL).openPath(arg);
+    }
+    FileView {
+        id: qlReqFile
+        path: Quickshell.env("HOME") + "/.cache/macshell/quicklook-request"
+        watchChanges: true
+        printErrors: false
+        onFileChanged: reload()
+        onLoaded: shellRoot.handleQuickLookRequest(text())
+        onLoadFailed: function (error) {
+            if (error === FileViewError.FileNotFound) Qt.callLater(function () { qlReqFile.setText(""); });
+        }
+    }
     Module { id: captureL; Component.onCompleted: captureL.setSource(Qt.resolvedUrl("CaptureSuite.qml"), { hub: sharedHub }) }
     Module { id: dialogsL; Component.onCompleted: dialogsL.setSource(Qt.resolvedUrl("SystemDialogs.qml"), { hub: sharedHub }) }
     Module { id: writingL; Component.onCompleted: writingL.setSource(Qt.resolvedUrl("WritingTools.qml"), { hub: sharedHub }) }

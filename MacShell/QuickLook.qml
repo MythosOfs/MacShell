@@ -62,6 +62,15 @@ Scope {
         onLoaded: root.nativePreview = true
         onLoadFailed: root.nativePreview = false
     }
+    // Super+X (assets/quicklook-clipboard.sh) reads the open state from this file instead of spawning hyprctl.
+    FileView {
+        id: qlStateFile
+        path: Quickshell.env("HOME") + "/.cache/macshell/quicklook-state"
+        printErrors: false
+        onLoadFailed: function (error) {
+            if (error === FileViewError.FileNotFound) Qt.callLater(function () { qlStateFile.setText("0"); });
+        }
+    }
     function stopQl() {
         qlToken++;
         if (qlProc) {
@@ -127,7 +136,7 @@ Scope {
     }
 
     // the window outlives a close by a moment: its screen capture (ScreenGlass) may still have a frame in flight
-    onOpenChanged: if (!open) keepT.restart()
+    onOpenChanged: { if (!open) keepT.restart(); qlStateFile.setText(open ? "1" : "0"); }
     Timer { id: keepT; interval: 400 }
     function close() {
         open = false;

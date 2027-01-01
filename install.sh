@@ -2686,7 +2686,7 @@ hl.bind("SUPER + Z",          act("settings toggle"))
 hl.bind("SUPER + V",          act("spotlight clipboard"))
 hl.bind("SUPER + period",     act("spotlight emoji"))
 hl.bind("SUPER + Space",      act("spotlight toggle"))
-hl.bind("SUPER + X",          hl.dsp.exec_cmd("bash ~/.config/quickshell/MacShell/assets/quicklook-clipboard.sh"))  -- Quick Look: the copied file, path or picture
+hl.bind("SUPER + X",          hl.dsp.exec_cmd("sh ~/.config/quickshell/MacShell/assets/quicklook-clipboard.sh"))  -- Quick Look: the copied file, path or picture
 -- Talk to Shell AI: press, speak, press again (or Return) to send. Not bound by default; take a free key:
 -- hl.bind("SUPER + A",       act("spotlight voice"))
 -- Hold to talk needs a key without modifiers, so that the release always arrives:
