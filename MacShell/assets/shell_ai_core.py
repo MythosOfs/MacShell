@@ -278,6 +278,7 @@ VISION_JPEG_QUALITY = 85
 
 _PROVIDERS_MOD = None
 _FP_COMPILED = None
+_SCOPE_PHRASE = r"(?:notizen|dateien|dokumente[n]?)\s+(?:[üu]ber|zu|zum|zur|mit|von)"
 
 
 def _fast_path_res():
@@ -308,9 +309,16 @@ def _fast_path_res():
             r"(?:my|all|recent|latest|saved)\s+)?reminders$", I),
         # Explicit notes/files/documents scope (DE/EN)
         "search_scoped": (
+            r.compile(r"^(?:such(?:e)?|finde)(?:\s+mal)?\s+(?:nach\s+)?(?:(?:meine[nr]?|den|die)\s+)?"
+                      r"(" + _SCOPE_PHRASE + r")\s+(.+)$", I),
+            r.compile(r"^find(?:\s+mal)?\s+(?:nach\s+)?(?:(?:meine[nr]?|den|die)\s+)?"
+                      r"(?:" + _SCOPE_PHRASE + r")\s+(.+)$", I),
             r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+(?:nach\s+)?(?:(?:meine[nr]?|den|die)\s+)?"
-                      r"(?:notizen|dateien|dokumente[n]?|notes|files|documents)\s+"
+                      r"(?:notes|files|documents)\s+"
                       r"(?:[üu]ber|zu|zum|zur|mit|von|about|on|for|mentioning)\s+(.+)$", I),
+            r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+(?:nach\s+)?(?:(?:meine[nr]?|den|die)\s+)?"
+                      r"(?:notizen|dateien|dokumente[n]?)\s+"
+                      r"(?:about|on|for|mentioning)\s+(.+)$", I),
             r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+(?:nach\s+)?(.+?)\s+"
                       r"in\s+(?:(?:meine[nr]?|den)\s+)?(?:notizen|dateien|dokumente[n]?|notes|files|documents)$", I),
             r.compile(r"^(?:such(?:e)?|find(?:e)?)(?:\s+mal)?\s+in\s+(?:(?:meine[nr]?|den)\s+)?"
@@ -322,6 +330,7 @@ def _fast_path_res():
         # Bare "suche nach <term>" / "search for <term>" (strictly guarded against chat/knowledge phrases)
         "search_bare": r.compile(r"^(?:such(?:e)?(?:\s+mal)?\s+nach|search\s+for)\s+(.+)$", I),
         "slot_bad_chars": r.compile(r"[?!:;\"<>\\\x00-\x1f\x7f]"),
+        "slot_inner_quote": r.compile(r"""(?:(?<=^)|(?<=\s))(["'„“])(.+?)(["'“”])(?=\s|$)"""),
         "slot_question": r.compile(
             r"\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|"
             r"what|how|why|when|who|where|which)\b", I),
@@ -349,11 +358,14 @@ def _fast_path_res():
     return _FP_COMPILED
 
 
-def _clean_search_slot(raw: str, rx: dict, *, bare: bool) -> str:
+def _clean_search_slot(raw: str, rx: dict, *, bare: bool, max_words: int | None = None,
+                       inner_quotes: bool = False) -> str:
     s = str(raw or "").strip()
     if len(s) >= 2 and s[0] in ("'", '"', "„", "“") and s[-1] in ("'", '"', "“", "”"):
         s = s[1:-1].strip()
     s = " ".join(s.split()).rstrip(".!").strip()
+    if inner_quotes:
+        s = rx["slot_inner_quote"].sub(lambda m: m.group(2), s)
     if len(s) < 2 or len(s) > 60:
         return ""
     if rx["slot_bad_chars"].search(s) or rx["slot_question"].search(s):
@@ -361,7 +373,8 @@ def _clean_search_slot(raw: str, rx: dict, *, bare: bool) -> str:
     if rx["slot_blocked_pronoun"].match(s):
         return ""
     words = s.split()
-    max_words = 3 if bare else 4
+    if max_words is None:
+        max_words = 3 if bare else 4
     if len(words) > max_words:
         return ""
     if bare and (rx["bare_bad_lead"].match(s) or rx["bare_bad_word"].search(s)):
@@ -369,32 +382,60 @@ def _clean_search_slot(raw: str, rx: dict, *, bare: bool) -> str:
     return s
 
 
+def _fast_path_normalize(question: str) -> str:
+    raw = clean_text(str(question or ""), MAX_QUESTION).strip()
+    if not raw or len(raw) > 120 or raw.endswith("?"):
+        return ""
+    s = " ".join(raw.rstrip(".!").split())
+    if not s:
+        return ""
+    rx = _fast_path_res()
+    return rx["polite_tail"].sub("", rx["polite_lead"].sub("", s)).strip()
+
+
+def _clean_direct_scope_match(m, rx: dict) -> str:
+    scope = " ".join(m.group(1).split())
+    topic = _clean_search_slot(m.group(2), rx, bare=False, max_words=6, inner_quotes=True)
+    return f"{scope} {topic}" if topic else ""
+
+
+def _direct_scope_query(question: str) -> str | None:
+    s = _fast_path_normalize(question)
+    if not s:
+        return None
+    rx = _fast_path_res()
+    m = rx["search_scoped"][0].match(s)
+    if not m:
+        return None
+    q = _clean_direct_scope_match(m, rx)
+    return q or None
+
+
 def server_fast_path(question: str) -> dict | None:
     """<1 ms deterministic server fast-path for unambiguous list_reminders & search_files queries.
 
     Returns a validated {"tool": ..., "args": ...} dict, or None so the query goes through the router/chat LLM.
     """
-    raw = clean_text(str(question or ""), MAX_QUESTION).strip()
-    if not raw or len(raw) > 120 or raw.endswith("?"):
-        return None
-    s = " ".join(raw.rstrip(".!").split())
+    s = _fast_path_normalize(question)
     if not s:
         return None
     rx = _fast_path_res()
-    s = rx["polite_tail"].sub("", rx["polite_lead"].sub("", s)).strip()
-    if not s:
-        return None
     folder = _server_folder_query(s)
     if folder is not None:
         return validate_action("search_folders", folder)
-    if rx["question_head"].match(s) or rx["multi_clause"].search(s):
+    masked = rx["slot_inner_quote"].sub(
+        lambda m: _re().sub(r"\b(?:und|and)\b", " ", m.group(2), flags=_re().IGNORECASE), s)
+    if rx["question_head"].match(s) or rx["multi_clause"].search(masked):
         return None
     if rx["reminders_de"].match(s) or rx["reminders_en"].match(s):
         return {"tool": "list_reminders", "args": {}}
-    for pat in rx["search_scoped"]:
+    for idx, pat in enumerate(rx["search_scoped"]):
         m = pat.match(s)
         if m:
-            q = _clean_search_slot(m.group(1), rx, bare=False)
+            if idx == 0:
+                q = _clean_direct_scope_match(m, rx)
+            else:
+                q = _clean_search_slot(m.group(1), rx, bare=False, max_words=4, inner_quotes=False)
             return validate_action("search_files", {"query": q}) if q else None
     m = rx["search_bare"].match(s)
     if m:
@@ -640,13 +681,184 @@ def _enum_evidenced(question: str, tool: str, value) -> bool:
     return bool(r.search(r"(?<!\w)" + r.escape(str(value).casefold()) + r"(?!\w)", q))
 
 
+_WS_SWITCH_VERB = r"(?:geh|gehe|gehen|wechsel|wechsle|wechsele|wechseln|switch|go|jump|spring|springe|springen)"
+_WS_MOVE_STRONG = r"(?:schieb|schiebe|schieben|verschieb|verschiebe|verschieben|beweg|bewege|bewegen|pack|packe|packen|zieh|ziehe|ziehen|steck|stecke|stecken|move|send|put)"
+_WS_MOVE_SOFT = r"(?:schick|schicke|schicken|take|bring|bringe|bringen|stell|stelle|stellen|setz|setze|setzen|leg|lege|legen)"
+_WS_MAKE_VERB = r"(?:mach|mache|machen)"
+_WS_CONTROL_VERB = r"(?:schalte|schalt|schalten|aktiviere|aktivieren|deaktiviere|deaktivieren|starte|starten|start|öffne|oeffne|öffnen|oeffnen|open|spiel|spiele|spielen|play|pause|pausiere|pausieren|stoppe|stoppen|toggle|fokussiere|fokussier|fokussieren|close|schließ|schließe|schließen|schliesse|schliessen|dreh|drehe|drehen|leg|lege|legen)"
+_WS_INFO_VERB = r"(?:zeig|zeige|zeigen|anzeig|anzeige|anzeigen)"
+_WS_POST_VERB = rf"(?:{_WS_SWITCH_VERB}|{_WS_MOVE_STRONG}|{_WS_MOVE_SOFT}|{_WS_MAKE_VERB}|{_WS_CONTROL_VERB}|{_WS_INFO_VERB})"
+_WS_NONMOVE_VERB = rf"(?:{_WS_MAKE_VERB}|{_WS_CONTROL_VERB}|{_WS_INFO_VERB})"
+
+
+def _workspace_action_evidence(question: str, actions: list[dict]) -> dict[int, bool]:
+    r = _re()
+    q = _fold(question)
+    ws_actions = [(idx, a) for idx, a in enumerate(actions)
+                  if isinstance(a, dict) and a.get("tool") in ("switch_workspace", "move_to_workspace")]
+    result = {idx: False for idx, _ in ws_actions}
+    if not ws_actions:
+        return result
+    non_ws_texts = []
+    arg_texts = []
+    for action in actions:
+        if not isinstance(action, dict) or action.get("tool") in ("switch_workspace", "move_to_workspace"):
+            continue
+        is_search = action.get("tool") in ("search_files", "search_folders")
+        for val in (action.get("args") or {}).values():
+            if isinstance(val, str) and val.strip():
+                (non_ws_texts if is_search else arg_texts).append(_fold(val).strip())
+    all_texts = non_ws_texts + arg_texts
+
+    def _neutral_arg(text: str) -> str:
+        return " thema " if text in non_ws_texts else r.sub(r"\d+(?:[.,]\d+)?", "thema", text)
+
+    q = r.sub(r",\s*(?:bitte|mal|please)$", "", " ".join(q.split()).rstrip("!.").strip()).strip()
+    cue = (r"(?:workspaces?|arbeitsfl(?:ä|ae)chen?|arbeitsbereiche?n?|desktops?|schreibtisch(?:es|e|en)?|"
+           r"monitor(?:s|e|en)?|bildschirm(?:s|e|en)?|screens?|fl(?:ä|ae)chen?|surfaces?)")
+    qpair = r"""(["'„“‚‘])(.+?)(["'“”‘’])(?=\s|$)"""
+    if any(c in q for c in "\"'‚‘’‛„“”‟«»‹›"):
+        for m in r.finditer(qpair, q):
+            content = m.group(2)
+            if not (_fold(content) in all_texts) and (
+                    r.search(rf"\b{cue}\b", content) or _question_numbers(content)):
+                return result
+        q = r.sub(qpair, lambda m: _neutral_arg(_fold(m.group(2))) if _fold(m.group(2)) in all_texts else m.group(2), q)
+    num_words = "|".join(r.escape(w) for w in sorted(_NUM_WORD_VALUES, key=len, reverse=True)); num = rf"(\d+(?:[.,]\d+)?|(?:{num_words})|[a-zäöüß]+und[a-zäöüß]+)(?=\s|$|[.,!?;:])"
+    plain = r"(?:ich\s+(?:will|möchte|moechte|muss|soll)\s+)?(?:bitte\s+|please\s+)?(?:mal\s+)?(?:kurz\s+|eben\s+|gerne\s+|gern\s+)?"
+    ask = (r"(?:bitte\s+|please\s+)?(?:(?:kannst|könntest)\s+(?:du|mir)|(?:can|could)\s+you)\s+"
+           r"(?:mir\s+|mal\s+)?")
+    det = r"(?:den|dem|des|die|das|der|dieses|diese|diesen|diesem|the|this|that|my|mein\w*|unser\w*|dein\w*)"
+    filler_base = rf"(?:{det}|me|mich|mir|mal|bitte|please|kurz|eben|gerne|gern|it|es|fenster|window|aktive|aktuelle|active|current|[a-zäöüß0-9-]+fenster|[a-zäöüß0-9-]+window)"; filler_narrow = rf"(?:{filler_base}\s+){{0,6}}"
+    filler = rf"(?:(?:{filler_base}|(?!(?:auf|aufs|zu|zum|zur|nach|in|ins|to|on)\b)[a-zäöüß0-9-]+)\s+){{0,2}}"
+    verb = rf"{_WS_POST_VERB}\s+"
+    art_req = rf"(?:{det}\s+(?:[a-zäöüß0-9-]+\s+){{0,1}})"; art = rf"(?:{det}\s+(?:[a-zäöüß0-9-]+\s+){{0,1}})?"
+    bare_art = rf"(?:{det}\s+)?"
+    direction = r"(?:auf|aufs|zu|zum|zur|nach|in|ins|to|on)"
+    post_verb = rf"(?:(?:zu\s+)?{_WS_POST_VERB})"; ws_gap = r"(?:mit\s+)?(?:(?:der|dem|the)\s+)?(?:nummer\s+|nr\.?\s+|number\s+)?"
+    cue_target = rf"{cue}\s+{ws_gap}{num}"
+    lead_narrow = rf"(?:{plain}{verb}{filler_narrow}|{ask}(?:{plain}{verb})?{filler_narrow})"
+    action_end = rf"(?:\s+{post_verb})?\s*(?:bitte|mal|please)?$"; action_end_auf = rf"(?:\s+(?:{post_verb}|auf))?\s*(?:bitte|mal|please)?$"
+    window_obj = rf"(?:{art_req}(?:[a-zäöüß0-9-]+\s+){{0,3}}(?:fenster|window)|it|es)"
+    ws_pats = (
+        rf"^{plain}{art}{cue_target}{action_end_auf}",
+        rf"^{plain}{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}", rf"^{plain}{direction}\s+{bare_art}{num}{action_end}",
+        rf"^{plain}(?:fenster|window|it|es)\s+{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}",
+        rf"^{plain}{art_req}(?:[a-zäöüß0-9-]+\s+){{0,3}}(?:fenster|window)\s+{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}",
+        rf"^{plain}{_WS_SWITCH_VERB}\s+(?:bitte\s+|mal\s+|please\s+)?{filler}(?:\s*(?:bitte|mal|please))?\s*{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}",
+        rf"^{plain}(?:{_WS_MOVE_STRONG}|{_WS_MOVE_SOFT})\s+(?:bitte\s+|mal\s+|please\s+)?{filler}(?:\s*(?:bitte|mal|please))?\s*{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}",
+        rf"^{ask}{plain}{verb}(?:bitte\s+|mal\s+|please\s+)?{filler}(?:\s*(?:bitte|mal|please))?\s*{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}", rf"^{ask}(?:bitte\s+|please\s+)?{filler}(?:\s*(?:bitte|mal|please))?\s*{direction}\s+{art}{cue}\s+{ws_gap}{num}\s+(?:{_WS_SWITCH_VERB}|{_WS_MOVE_STRONG}|{_WS_MOVE_SOFT}){action_end}",
+        rf"^{plain}{direction}\s+{art}{cue}\s+{ws_gap}{num}\s+{_WS_POST_VERB}{action_end}",
+        rf"^{plain}{window_obj}\s+{direction}\s+{art}{cue}\s+{ws_gap}{num}\s+{_WS_POST_VERB}{action_end}", rf"^{plain}{verb}(?:bitte\s+|mal\s+|please\s+)?{window_obj}(?:\s+(?:bitte|mal|please))?\s+{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}", rf"^{ask}(?:{plain}{verb})?\s*(?:bitte\s+|please\s+)?{window_obj}(?:\s+(?:bitte|mal|please))?\s+{direction}\s+{art}{cue}\s+{ws_gap}{num}{action_end}",
+        rf"^{plain}{_WS_SWITCH_VERB}\s+{filler}{direction}\s+{bare_art}{num}{action_end}",
+        rf"^{lead_narrow}{cue_target}{action_end_auf}",
+    )
+    move_re = rf"\b(?:{_WS_MOVE_STRONG}|{_WS_MOVE_SOFT})\b"
+    switch_re = rf"\b{_WS_SWITCH_VERB}\b"
+    non_ws_nums = set()
+    non_ws_count = 0
+    for action in actions:
+        if not isinstance(action, dict) or action.get("tool") in ("switch_workspace", "move_to_workspace"):
+            continue
+        non_ws_count += 1
+        for numval in (action.get("args") or {}).values():
+            if isinstance(numval, (int, float)) and not isinstance(numval, bool):
+                non_ws_nums.add(float(numval))
+    ws_clauses = []
+    ws_re = r"\b(?:was|wie|warum|wieso|weshalb|wann|wer|wo|wohin|woher|welch\w*|ob|" \
+              r"what|how|why|when|who|where|which|is|are|ist|sind|war|waren|hat|haben|hatte|hatten|wird|werden|bin|bist|seid|kann|können)\b"
+    q_knowledge = (r"\b(?:erkl[äa]r\w*|beschreib\w*|nachseh\w*|nenn\w*|erzähl\w*|sag\w*|vergleich\w*|"
+                   r"unterschied\w*|zwischen|information\w*|befehl\w*|preis\w*|kost\w*|gebühr\w*|tarif\w*|"
+                   r"gegenüberstell\w*|übersicht\w*|zusammenfassung\w*)\b")
+    for clause in (p.strip() for p in r.split(r"(?:,(?!\d)\s*(?:(?:dann|then)\s+)?|\s+(?:und|and|dann|then)\s+)", q)):
+        clause = r.sub(r"^(?:dann|then)\s+", "", clause).strip()
+        if not clause: continue
+        ws_clause = clause
+        if r.search(rf"\b{_WS_INFO_VERB}\b", clause) and r.search(r"\ban$", clause):
+            ws_clause = r.sub(r"\s+an$", "", clause).strip()
+        ws_m = next((m for pat in ws_pats for m in [r.match(pat, ws_clause)] if m), None)
+        scan = clause
+        if ws_m is None:
+            if r.search(r"\b(?:such\w*|finde?\w*|search\w*)\b", scan):
+                for text in sorted(non_ws_texts, key=len, reverse=True):
+                    scan = r.sub(r"""(?<!\w)""" + r.escape(text) + r"""(?!\w)""", " thema ", scan)
+            for text in sorted(arg_texts, key=len, reverse=True):
+                scan = r.sub(r"""(?<!\w)""" + r.escape(text) + r"""(?!\w)""", _neutral_arg(text), scan)
+            scan = " ".join(scan.split())
+        if "?" in scan or ":" in scan or r.search(ws_re, scan) or r.search(q_knowledge, scan):
+            return result
+        if ws_m:
+            allowed = {cand for cand in ("switch_workspace", "move_to_workspace")
+                       if _ws_tool_matches(ws_clause, cand, move_re, switch_re,
+                                           rf"\b{_WS_NONMOVE_VERB}\b",
+                                           rf"\b{_WS_CONTROL_VERB}\b")}
+            ws_clauses.append((_question_numbers(ws_m.group(1)), allowed))
+            continue
+        if non_ws_count == 0:
+            return result
+        num_scan = r.sub(r"\b(?:ein|eine|einen|einem|einer|eines|a|an|the|der|die|das|den|dem)\b", " ", scan)
+        nums = _question_numbers(num_scan)
+        if nums and not all(_num_matches(non_ws_nums, n) for n in nums):
+            durs = _question_durations(num_scan)
+            if not (durs and all(_num_matches(non_ws_nums, n) for n in durs)):
+                return result
+    if len(ws_clauses) == len(ws_actions):
+        for (idx, action), (vals, allowed) in zip(ws_actions, ws_clauses):
+            val = (action.get("args") or {}).get("number")
+            if action.get("tool") in allowed and _num_matches(vals, val):
+                result[idx] = True
+    return result
+
+
+def _ws_tool_matches(clause: str, tool: str, move_re: str, switch_re: str, nonbare_re: str,
+                     other_verb_re: str = "") -> bool:
+    r = _re()
+    if (other_verb_re and r.search(other_verb_re, clause)
+            and not r.search(switch_re, clause) and not r.search(move_re, clause)):
+        return False
+    window_hit = bool(r.search(r"\b(?:fenster|window)\b", clause))
+    if ((window_hit or r.search(r"\b(?:das|es|it)\b(?!\s+(?:desktop|workspace|arbeitsfläche|arbeitsflaeche|arbeitsbereich|monitor|bildschirm|screen|fläche|flaeche|surface)\b)", clause)
+         or r.search(r"\b(?:auf|aufs|zu|zum|zur|nach|in|ins|to|on)\b", clause))
+            and r.search(rf"\b{_WS_INFO_VERB}\b", clause)):
+        return False
+    acc_hit = bool(r.search(r"\b(?:mich|me|uns)\b", clause))
+    dat_hit = bool(r.search(r"\bmir\b", clause)); direct_obj = bool(r.search(r"(?<!\bauf )(?<!\bin )(?<!\bzu )(?<!\bnach )(?<!\bto )(?<!\bon )\b(?:das|es|it)\b", clause))
+    strong_move = bool(r.search(rf"\b{_WS_MOVE_STRONG}\b", clause))
+    soft_move = bool(r.search(rf"\b{_WS_MOVE_SOFT}\b", clause))
+    if window_hit:
+        move_hit = bool(r.search(move_re, clause))
+    elif acc_hit:
+        move_hit = False
+    elif strong_move:
+        move_hit = True
+    elif dat_hit and soft_move:
+        move_hit = bool(direct_obj)
+    else:
+        move_hit = bool(r.search(move_re, clause))
+    switch_hit = bool(r.search(rf"\b{_WS_SWITCH_VERB}\b(?!\s+(?:window|fenster)\b)", clause)) or (
+        not window_hit and (acc_hit or (dat_hit and not strong_move and not (soft_move and direct_obj))))
+    if window_hit and r.search(rf"\b{_WS_SWITCH_VERB}\b", clause):
+        move_hit = True
+        switch_hit = False
+    if move_hit and not switch_hit:
+        return tool == "move_to_workspace"
+    if switch_hit and not move_hit:
+        return tool == "switch_workspace"
+    if move_hit and switch_hit:
+        return True
+    if tool == "move_to_workspace":
+        return not r.search(nonbare_re, clause)
+    return not (other_verb_re and r.search(other_verb_re, clause))
+
+
 def _slots_verbatim_violations(question: str, actions: list[dict]) -> list[str]:
     r = _re()
     q = _fold(question)
     violations = []
     numbers = None
     durations = None
-    for action in actions:
+    ws_evidence = _workspace_action_evidence(question, actions)
+    for idx, action in enumerate(actions):
         if not isinstance(action, dict):
             violations.append("?:invalid")
             continue
@@ -665,6 +877,10 @@ def _slots_verbatim_violations(question: str, actions: list[dict]) -> list[str]:
                 if tool in ("adjust_volume", "adjust_brightness") and name == "delta" and value in (-10, 10):
                     continue
                 if tool == "set_volume" and name == "percent" and value == 10 and r.search(r"\b(?:leise|ruhig|lautlos|stumm)\b", q):
+                    continue
+                if tool in ("switch_workspace", "move_to_workspace") and name == "number":
+                    if not ws_evidence.get(idx):
+                        violations.append(f"{tool}.{name}")
                     continue
                 if numbers is None:
                     numbers = _question_numbers(question)
@@ -2778,7 +2994,7 @@ class Daemon(LlamaSlot):
         if fast is not None:
             if not _h("load_config")()["aiEnabled"]:
                 return DISABLED_REPLY
-            res = self.finish({"actions": [fast], "answer": ""})
+            res = self.finish({"actions": [fast], "answer": ""}, question)
             res["fastPath"] = True
             return res
         force_chat = _h("router_untrained")(question)
@@ -2792,7 +3008,7 @@ class Daemon(LlamaSlot):
             return self._answer_tiny(question, host, port, key, on_delta, cancel)
         return self._answer_chat(question, host, port, key, on_delta, cancel)
 
-    def finish(self, reply: dict) -> dict:
+    def finish(self, reply: dict, question: str = "") -> dict:
         actions = reply.get("actions")
         if actions is None:
             single = reply.get("action")
@@ -2806,6 +3022,16 @@ class Daemon(LlamaSlot):
                     hits = content_search(action["args"]["query"])
                 except Exception:
                     hits = []
+                if not hits and question:
+                    expected = _direct_scope_query(question)
+                    if expected and _fold(expected) == _fold(str(action["args"]["query"])):
+                        scope = _re().match(r"^" + _SCOPE_PHRASE + r"\s+(.+)$",
+                                            str(action["args"]["query"]).strip(), _re().IGNORECASE)
+                        if scope:
+                            try:
+                                hits = content_search(scope.group(1).strip())
+                            except Exception:
+                                hits = []
                 lines = [f"• {h['title']} — {h['sub']}" for h in hits[:5]]
                 result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
                     "\n".join(lines) if lines else "No notes or documents contain “" + action["args"]["query"] + "”.")
@@ -3195,7 +3421,7 @@ class Daemon(LlamaSlot):
                 if not _h("load_config")()["aiEnabled"]:
                     res = DISABLED_REPLY
                 else:
-                    res = self.finish({"actions": [fast], "answer": ""})
+                    res = self.finish({"actions": [fast], "answer": ""}, q)
                     res["fastPath"] = True
                 reply = {"type": "done", **res} if req.get("stream") else res
                 keep = True
@@ -3403,7 +3629,7 @@ def ask(question: str) -> dict:
         fast = server_fast_path(question)
         if fast is not None:
             d = Daemon.__new__(Daemon)
-            res = d.finish({"actions": [fast], "answer": ""})
+            res = d.finish({"actions": [fast], "answer": ""}, question)
             res["fastPath"] = True
             return res
     req = {"op": "ask", "q": question}
