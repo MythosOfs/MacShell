@@ -73,9 +73,11 @@ set)
     if has_bl; then
         brightnessctl -q -c backlight set "${v}%"
     elif has_ddc; then
+        displays=$(ddc_displays)
+        [ -z "$displays" ] && exit 1
         fail=0
         pids=""
-        for n in $(ddc_displays); do
+        for n in $displays; do
             ddc --display "$n" setvcp 10 "$v" --noverify --sleep-multiplier .1 >/dev/null 2>&1 &
             pids="$pids $!"
         done

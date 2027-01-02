@@ -7,6 +7,7 @@ import { join } from "node:path";
 const read = rel => readFileSync(new URL(`../${rel}`, import.meta.url), "utf8");
 const spot = read("MacShell/SpotlightContent.qml");
 const script = new URL("../MacShell/assets/open-standard-folder.sh", import.meta.url).pathname;
+const brightScript = new URL("../MacShell/assets/brightness.sh", import.meta.url).pathname;
 
 function qmlFunction(src, name) {
     const start = src.indexOf(`function ${name}(`);
@@ -148,6 +149,16 @@ try {
     assert.ok(!spot.includes('[ -d "$d" ] || d="$HOME"'), "silent HOME fallback must be gone");
     for (const lang of ["de", "es", "ru"])
         assert.ok(read(`shared/lang/${lang}.js`).includes('"Folder not found"'), `${lang} translation missing`);
+
+    // brightness.sh set: no backlight/DDC or DDC without displays must fail instead of silent success.
+    const brightBin = join(home, "bright-bin");
+    mkdirSync(brightBin);
+    for (const x of ["tr", "sed", "cut"]) spawnSync("ln", ["-s", `/usr/bin/${x}`, join(brightBin, x)]);
+    const brightEnv = { PATH: brightBin, HOME: home, XDG_RUNTIME_DIR: home };
+    assert.equal(spawnSync("/bin/sh", [brightScript, "set", "50"], { env: brightEnv }).status, 1);
+    writeFileSync(join(brightBin, "ddcutil"), "#!/bin/sh\nexit 0\n");
+    spawnSync("chmod", ["+x", join(brightBin, "ddcutil")]);
+    assert.equal(spawnSync("/bin/sh", [brightScript, "set", "50"], { env: brightEnv }).status, 1);
     console.log("test_shell_ai_open_folder: ok");
 } finally {
     rmSync(home, { recursive: true, force: true });

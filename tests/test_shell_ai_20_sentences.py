@@ -120,6 +120,7 @@ class FolderSearchTests(unittest.TestCase):
         for q in ["wo ist mein ordner projekte", "finde meinen ordner projekte", "such meinen projekte ordner",
                   "suche nach meinem ordner projekte"]:
             self.assertEqual(core.server_fast_path(q), {"tool": "search_folders", "args": {"query": "projekte"}}, q)
+        self.assertIsNone(core.server_fast_path("mach den ordner projekte zu"))
 
     def test_search_folders_umlaut_folding_and_exact_first(self):
         with tempfile.TemporaryDirectory() as home:

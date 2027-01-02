@@ -494,12 +494,14 @@ def _diag(event: str, **fields) -> None:
 def _server_folder_query(s: str) -> dict | None:
     """Recognise 'such den ordner X', 'wo ist der ordner X', 'öffne den ordner X', 'mach den ordner X auf'."""
     r = _re()
+    if r.search(r"\s+zu\s*$", s, r.IGNORECASE):
+        return None
     det = r"(?:(?:den|die|das|dem|der|meinen|meine|meinem|mein|meiner|my|the)\s+)?"
     filler = r"(?:(?:mal|bitte|please)\s+)*"
     tail = r"(?:\s+(?:bitte|please|mal))?"
     search = r"(?:such(?:e)?|find(?:e)?)"
     open_ = r"(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?|starte|mach(?:e)?(?:\s+mir)?)"
-    polarity = r"(?:\s+(?:auf|an|zu))?"
+    polarity = r"(?:\s+(?:auf|an))?"
     pats = (
         (rf"^{search}\s+{filler}(?:nach\s+)?{det}ordner\s+(.+?){tail}$", False),
         (rf"^{search}\s+{filler}(?:nach\s+)?{det}(?!ordner\b)(.+?)\s+ordner{tail}$", False),
