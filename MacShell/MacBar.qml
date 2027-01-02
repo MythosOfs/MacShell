@@ -1763,6 +1763,7 @@ Scope {
     // ═════════════ BLUETOOTH ═════════════
     // Bluetooth status comes from Quickshell's BlueZ binding (D-Bus signals), no busctl poll.
     readonly property bool btActual: adapterEnabled(Bluetooth)
+    readonly property bool btBackend: typeof Bluetooth !== "undefined" && !!Bluetooth && Bluetooth.defaultAdapter !== null && Bluetooth.defaultAdapter !== undefined
     property int btOpt: -1                     // optimistic state: -1 = follow BlueZ, 0 = off, 1 = on
     property int btOptSeq: 0
     property var btDoneCbs: []

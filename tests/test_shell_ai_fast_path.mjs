@@ -117,6 +117,8 @@ const hits = [
     ["wechsel zum vorherigen lied", { tool: "media_control", args: { action: "previous" } }],
     ["mach das nächste lied an", { tool: "media_control", args: { action: "next" } }],
     ["mach die musik an", { tool: "media_control", args: { action: "play" } }],
+    ["Lautstärke auf 200%", { tool: "set_volume", args: { percent: 100 } }],
+    ["Helligkeit auf 0%", { tool: "set_brightness", args: { percent: 1 } }],
 ];
 
 for (const [q, expected] of hits) {
@@ -136,8 +138,6 @@ const misses = [
     "Lautstärke auf 40% und Dark Mode an",
     "Bluetooth aus dann WLAN an",
     "Timer 5 min und Licht aus",
-    "Lautstärke auf 200%",
-    "Helligkeit auf 0%",
     "Timer 0 minuten",
     "Timer 5000 minuten",
     "Öffne Firefox",

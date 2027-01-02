@@ -183,6 +183,10 @@ DISABLED_REPLY = {"ok": False, "error": "disabled",
                   "answer": "Shell AI is off. Turn it on in System Settings → Menu Bar."}
 
 
+def _lang_is_de(lang) -> bool:
+    return str(lang or "").split("-")[0].split("_")[0].lower() == "de"
+
+
 class _AskCancelled(Exception):
     pass
 
@@ -2568,14 +2572,21 @@ class Daemon(LlamaSlot):
         self.stop_vision()
         return "the vision model did not start in time"
 
-    def _prepare_backend(self, force_chat: bool = False):
+    def _prepare_for(self, force_chat: bool = False, lang: str = ""):
+        if lang:
+            return self._prepare_backend(force_chat=force_chat, lang=lang)
+        return self._prepare_backend(force_chat=force_chat)
+
+    def _prepare_backend(self, force_chat: bool = False, lang: str = ""):
+        de = _lang_is_de(lang)
         cfg = _h("load_config")()
         if not cfg["aiEnabled"]:
             return DISABLED_REPLY, None
         endpoint = endpoint_ok(cfg["aiEndpoint"]) if cfg["aiEndpoint"] else None
         if cfg["aiEndpoint"] and not endpoint:
             return {"ok": False, "error": "endpoint",
-                    "answer": "Shell AI only talks to a local endpoint (http://127.0.0.1:PORT)."}, None
+                    "answer": ("Shell AI spricht nur mit einem lokalen Endpunkt (http://127.0.0.1:PORT)." if de
+                               else "Shell AI only talks to a local endpoint (http://127.0.0.1:PORT).")}, None
         self._routed = False
         if endpoint:
             self.stop_llama()
@@ -2600,11 +2611,13 @@ class Daemon(LlamaSlot):
         model = os.path.expanduser(cfg["aiModel"]) or select_auto_model()
         if not model or not model.endswith(".gguf") or not os.path.isfile(model):
             return {"ok": False, "error": "no-model",
-                    "answer": "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Menu Bar."}, None
+                    "answer": ("Kein kleines Modell gesetzt. Wähle ein GGUF (1,5–4B) in den Systemeinstellungen → Menüleiste." if de
+                               else "No small model is set. Choose a GGUF (1.5–4B) in System Settings → Menu Bar.")}, None
         err = self.ensure_llama(model)
         if err:
+            prefix = "Shell AI konnte nicht gestartet werden: " if de else "Shell AI could not start: "
             return {"ok": False, "error": "server",
-                    "answer": err if err in GPU_REFUSED.values() else "Shell AI could not start: " + err}, None
+                    "answer": err if err in GPU_REFUSED.values() else prefix + err}, None
         return None, ("127.0.0.1", self.port, self.key)
 
     def _chat_model(self, cfg: dict) -> str:
@@ -2836,7 +2849,7 @@ class Daemon(LlamaSlot):
         self.warmed = True
         return self.finish(parse_reply(data))
 
-    def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None) -> dict:
+    def _answer_tiny(self, question: str, host: str, port: int, key: str, on_delta=None, cancel=None, lang: str = "") -> dict:
         if cancel is not None and cancel.is_set():
             return {"ok": False, "error": "cancelled", "answer": ""}
         body = {"model": "macshell-shell-ai-tiny", "temperature": 0.0, "max_tokens": TINY_MAX_TOKENS,
@@ -2887,9 +2900,10 @@ class Daemon(LlamaSlot):
             if cancel is not None and cancel.is_set():
                 return {"ok": False, "error": "cancelled", "answer": ""}
             # Free question: hand it to the chat model (same fallback as today's single-model path).
-            err_reply, backend = self._prepare_backend(force_chat=True)
+            err_reply, backend = self._prepare_for(force_chat=True, lang=lang)
             if err_reply or not backend:
-                return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+                return err_reply or {"ok": False, "error": "server",
+                                     "answer": "Shell AI konnte nicht gestartet werden." if _lang_is_de(lang) else "Shell AI could not start."}
             if cancel is not None and cancel.is_set():
                 return {"ok": False, "error": "cancelled", "answer": ""}
             return self._answer_chat(question, backend[0], backend[1], backend[2], on_delta, cancel)
@@ -2931,16 +2945,17 @@ class Daemon(LlamaSlot):
                                          on_delta, cancel, keepalive=ka)
 
     def answer_selection(self, question: str, selection: str | None = None, window: dict | None = None,
-                         on_delta=None, cancel=None) -> dict:
+                         on_delta=None, cancel=None, lang: str = "") -> dict:
         """Answer with selected text and active-window context (chat model, no tool routing)."""
         sel = harvest_selection() if selection is None else str(selection or "")
         win = _h("harvest_active_window")() if window is None else (window or {})
         if not sel.strip():
             return {"ok": False, "error": "empty-selection",
                     "answer": "Kein markierter Text gefunden. Markiere zuerst Text oder kopiere ihn."}
-        err_reply, backend = self._prepare_backend(force_chat=True)
+        err_reply, backend = self._prepare_for(force_chat=True, lang=lang)
         if err_reply or not backend:
-            return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+            return err_reply or {"ok": False, "error": "server",
+                                 "answer": "Shell AI konnte nicht gestartet werden." if _lang_is_de(lang) else "Shell AI could not start."}
         host, port, key = backend
         # The same tools block as _answer_chat keeps the rendered system prefix (and its ~500-token KV cache)
         # byte-identical on SLOT_CHAT; "none" makes sure a selection question never turns into a tool call.
@@ -2967,19 +2982,22 @@ class Daemon(LlamaSlot):
         self.warmed = True
         return self._content_answer(data, context="selection")
 
-    def answer_screen(self, question: str, on_delta=None, cancel=None) -> dict:
+    def answer_screen(self, question: str, on_delta=None, cancel=None, lang: str = "") -> dict:
         """Capture the active window and ask the local vision model (GPU or CPU-only) or a loopback endpoint."""
+        de = _lang_is_de(lang)
         cfg = _h("load_config")()
         if not cfg["aiVisionEnabled"]:
             return {"ok": False, "error": "vision-disabled",
-                    "answer": "Screen context is off. Enable it in System Settings → Menu Bar."}
+                    "answer": ("Bildschirmkontext ist aus. Aktiviere ihn in den Systemeinstellungen → Menüleiste." if de
+                               else "Screen context is off. Enable it in System Settings → Menu Bar.")}
         image_b64, win, shot_error = capture_screen_b64()
         if shot_error:
             return {"ok": False, "error": "screenshot", "answer": shot_error}
         endpoint = endpoint_ok(cfg["aiVisionEndpoint"]) if cfg["aiVisionEndpoint"] else None
         if cfg["aiVisionEndpoint"] and not endpoint:
             return {"ok": False, "error": "endpoint",
-                    "answer": "The vision model only talks to a local endpoint (http://127.0.0.1:PORT)."}
+                    "answer": ("Das Vision-Modell spricht nur mit einem lokalen Endpunkt (http://127.0.0.1:PORT)." if de
+                               else "The vision model only talks to a local endpoint (http://127.0.0.1:PORT).")}
         if endpoint:
             host, port, key = endpoint[0], endpoint[1], ""
         else:
@@ -2987,10 +3005,13 @@ class Daemon(LlamaSlot):
             mmproj = resolve_vision_mmproj(cfg["aiVisionMmproj"])
             if not model or not mmproj:
                 return {"ok": False, "error": "no-vision-model",
-                        "answer": "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Menu Bar."}
+                        "answer": ("Kein Qwen3VL-Modell gefunden. Setze ein Vision-GGUF + mmproj in den Systemeinstellungen → Menüleiste." if de
+                                   else "No Qwen3VL model found. Set a vision GGUF + mmproj in System Settings → Menu Bar.")}
             err = self.ensure_vision(model, mmproj)
             if err:
-                return {"ok": False, "error": "server", "answer": "Shell AI could not start the vision model: " + err}
+                return {"ok": False, "error": "server",
+                        "answer": ("Shell AI konnte das Vision-Modell nicht starten: " if de
+                                   else "Shell AI could not start the vision model: ") + err}
             host, port, key = "127.0.0.1", self.vport, self.vkey
         body = build_vision_body(question, image_b64, mime=_image_mime_from_b64(image_b64), window=win)
         # A loopback endpoint's hardware is unknown: it keeps the full VISION_TIMEOUT.
@@ -3013,12 +3034,12 @@ class Daemon(LlamaSlot):
             result["answer"] = "Das Bild enthält keine erkennbare Antwort."
         return result
 
-    def answer(self, question: str, on_delta=None, cancel=None, context: dict | None = None) -> dict:
+    def answer(self, question: str, on_delta=None, cancel=None, context: dict | None = None, lang: str = "") -> dict:
         mode = context.get("mode") if isinstance(context, dict) else ""
         if mode == "screen":
-            return self.answer_screen(question, on_delta, cancel)
+            return self.answer_screen(question, on_delta, cancel, lang=lang)
         if mode == "sel":
-            return self.answer_selection(question, context.get("selection"), context.get("window"), on_delta, cancel)
+            return self.answer_selection(question, context.get("selection"), context.get("window"), on_delta, cancel, lang=lang)
         fast = _h("server_fast_path")(question)
         if fast is not None:
             if not _h("load_config")()["aiEnabled"]:
@@ -3029,12 +3050,13 @@ class Daemon(LlamaSlot):
         force_chat = _h("router_untrained")(question)
         if force_chat:
             _diag("chat_fallback", reason="router_untrained")
-        err_reply, backend = self._prepare_backend(force_chat=force_chat)
+        err_reply, backend = self._prepare_for(force_chat=force_chat, lang=lang)
         if err_reply or not backend:
-            return err_reply or {"ok": False, "error": "server", "answer": "Shell AI could not start."}
+            return err_reply or {"ok": False, "error": "server",
+                                 "answer": "Shell AI konnte nicht gestartet werden." if _lang_is_de(lang) else "Shell AI could not start."}
         host, port, key = backend
         if self._routed:
-            return self._answer_tiny(question, host, port, key, on_delta, cancel)
+            return self._answer_tiny(question, host, port, key, on_delta, cancel, lang=lang)
         return self._answer_chat(question, host, port, key, on_delta, cancel)
 
     def finish(self, reply: dict, question: str = "") -> dict:
@@ -3330,6 +3352,7 @@ class Daemon(LlamaSlot):
             if self._stopping or (q is not None and not self._gate.begin(ticket)):
                 self._send(conn, {"type": "done", "ok": False, "error": "cancelled", "answer": ""})
                 return
+            req_lang = str(req.get("lang") or req.get("language") or "")
             if q is None:
                 reply = self.lease(req["model"], role=str(req.get("role") or req.get("feature") or "")) if req.get("op") == "lease" else self.prewarm()
             elif req.get("stream"):
@@ -3344,12 +3367,12 @@ class Daemon(LlamaSlot):
                         self._cancel.set()
                         raise _AskCancelled
                 try:
-                    res = self.answer(q, on_delta=emit_delta, cancel=self._cancel, context=req.get("context"))
+                    res = self.answer(q, on_delta=emit_delta, cancel=self._cancel, context=req.get("context"), lang=req_lang)
                 except _AskCancelled:
                     res = {"ok": False, "error": "cancelled", "answer": ""}
                 reply = {"type": "done", **res}
             else:
-                reply = self.answer(q, cancel=self._cancel, context=req.get("context"))
+                reply = self.answer(q, cancel=self._cancel, context=req.get("context"), lang=req_lang)
         self._send(conn, reply)
 
     def _serve_conn(self, conn: _socket().socket, overloaded: bool = False, arrived: int | None = None) -> None:
@@ -3709,7 +3732,7 @@ def _client_request(req: dict, client) -> None:
         _cancel_asks(client)
         # allow streaming for mode === "screen" too (SpotlightContent.qml shows deltas immediately).
         body = {"op": "ask", "q": q, "stream": bool(req.get("stream", True)), "supersede": True,
-                "context": ctx if mode else None}
+                "context": ctx if mode else None, "lang": str(req.get("lang") or req.get("language") or "")}
         timeout = ask_timeout(mode)
         client.open(lambda: _with_daemon(lambda: _h("_ac")().open_unix(_sock_path(), body, timeout)), req_id, "done",
                     {"ok": False, "error": "request", "answer": "Shell AI did not answer in time."}, timeout)

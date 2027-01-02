@@ -899,7 +899,7 @@ Scope {
         askTimeout.interval = mode === "screen" ? 220000 : 160000;
         askTimeout.restart();
         // stream: true also for @screen vision responses.
-        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true, supersede: true, context: mode ? { mode: mode } : undefined });
+        sendClient({ op: "ask", id: activeReqId, q: qq, stream: true, supersede: true, context: mode ? { mode: mode } : undefined, lang: typeof I18n.code === "function" ? I18n.code() : "" });
     }
     Timer {
         id: askTimeout
@@ -1100,7 +1100,7 @@ Scope {
         case "set_bluetooth": {
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             var btWant = g.on, btState = btWant ? I18n.tr("On") : I18n.tr("Off");
-            if (bar.btActual === btWant && bar.btOn === btWant) return "✓ " + I18n.tr("Bluetooth") + " " + btState;
+            if (bar.btBackend !== false && bar.btActual === btWant && bar.btOn === btWant) return "✓ " + I18n.tr("Bluetooth") + " " + btState;
             var btPending = "… " + I18n.tr("Turning Bluetooth") + " " + btState + "…";
             var btTurn = chat.count > 0 ? chat.get(chat.count - 1).id : -1;
             bar.toggleBt(btWant, function (ok, code) { finishRadioToggle("bt", btWant, ok, code, btTurn, btPending); });

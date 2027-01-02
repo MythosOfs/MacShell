@@ -326,8 +326,7 @@ function parse(q) {
     m = VOLUME_ABS_RE.exec(s);
     if (m) {
         n = parseInt(m[1], 10);
-        if (n >= 0 && n <= 100) return { tool: "set_volume", args: { percent: n } };
-        return null;
+        return { tool: "set_volume", args: { percent: Math.max(0, Math.min(100, n)) } };
     }
 
     // 5. Volume relative (louder / quieter)
@@ -345,8 +344,7 @@ function parse(q) {
     m = BRIGHTNESS_ABS_RE.exec(s);
     if (m) {
         n = parseInt(m[1], 10);
-        if (n >= 1 && n <= 100) return { tool: "set_brightness", args: { percent: n } };
-        return null;
+        return { tool: "set_brightness", args: { percent: Math.max(1, Math.min(100, n)) } };
     }
 
     // 7. Brightness relative (brighter / dimmer)
