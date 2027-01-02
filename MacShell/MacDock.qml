@@ -243,6 +243,9 @@ Scope {
     readonly property real iconCorner: 0.245   // corner radius as a fraction of the icon width. 0.245 is probably close to the usual icon corner.
     readonly property real iconPower: iconShape === "squircle" ? 5.0 : 2.0
     readonly property vector4d iconRadii: Qt.vector4d(iconCorner, iconCorner, iconCorner, iconCorner)
+    // Qt caches a compiled ShaderEffect by its URL across a config hot reload; a changed uniform layout under the same
+    // URL would keep rendering with the old shader. Bump when iconclip.frag/iconrim.frag change (test_item2360 enforces it).
+    readonly property string iconShaderRev: "141cd050163e"
     property bool bounceOnLaunch: true
     property bool showThumbs: true       // open windows get a live preview cell next to the Trash
     property bool windowCapture: true    // live window capture for those previews (off: the cells show the app icon, nothing is captured). Liquid Glass is not affected
@@ -2577,7 +2580,7 @@ Scope {
                                     property real fillCorner: 0
                                     property real soft: root.iconEdge
                                     property vector4d radii: root.iconRadii
-                                    fragmentShader: Qt.resolvedUrl("iconclip.frag.qsb")
+                                    fragmentShader: Qt.resolvedUrl("iconclip.frag.qsb") + "?v=" + root.iconShaderRev
                                 }
                                 ShaderEffect {
                                     visible: !cell.isSep && !cell.thumbReady
@@ -2590,7 +2593,7 @@ Scope {
                                     property vector4d radii: root.iconRadii
                                     property real strength: root.iconRim
                                     property real soft: root.iconEdge
-                                    fragmentShader: Qt.resolvedUrl("iconrim.frag.qsb")
+                                    fragmentShader: Qt.resolvedUrl("iconrim.frag.qsb") + "?v=" + root.iconShaderRev
                                     opacity: root.iconTile ? 1 : 0
                                 }
                                 ShaderEffectSource {
@@ -2617,7 +2620,7 @@ Scope {
                                     property real soft: root.iconEdge
                                     property real fillCorner: domCanvas.proper ? 1.0 : 0.0
                                     property vector4d radii: root.iconRadii
-                                    fragmentShader: Qt.resolvedUrl("iconclip.frag.qsb")
+                                    fragmentShader: Qt.resolvedUrl("iconclip.frag.qsb") + "?v=" + root.iconShaderRev
                                 }
                                 // ── window thumbnail (same box as the icon, so magnification just works) ──
                                 Loader {
