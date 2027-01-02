@@ -501,6 +501,9 @@ Scope {
 
     // ── Shell AI: assets/shell-ai.py; deterministic fast-path in QML, persistent client + streaming for LLM ──
     readonly property string aiScript: decodeURIComponent(String(Qt.resolvedUrl("assets/shell-ai.py")).replace(sc.reFilePrefix, ""))
+    readonly property string standardFolderScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-standard-folder.sh")).replace(sc.reFilePrefix, ""))
+    property var folderOpenQueue: []
+    property var folderOpenCurrent: null
     property bool aiEnabled: false
     property string aiModel: ""
     property string aiEndpoint: ""
@@ -757,7 +760,7 @@ Scope {
         }
         if (out.length === 0 && acts.length > 0) {
             var onlyClose = true;
-            for (var j = 0; j < acts.length; j++) if (!acts[j] || acts[j].tool !== "close_window") onlyClose = false;
+            for (var j = 0; j < acts.length; j++) if (!acts[j] || (acts[j].tool !== "close_window" && acts[j].tool !== "open_folder")) onlyClose = false;
             if (!onlyClose) { ran = []; return I18n.tr("That action could not run"); }
         }
         if (out.length === 0 && acts.length === 0 && !(msg && msg.answer)) { ran = []; return I18n.tr("Shell AI could not answer"); }
@@ -1155,10 +1158,12 @@ Scope {
         case "open_folder": {
             var folderKeys = { downloads: "DOWNLOAD", documents: "DOCUMENTS", pictures: "PICTURES", desktop: "DESKTOP", music: "MUSIC", videos: "VIDEOS", home: "HOME" };
             var fk = folderKeys[g.name]; if (!fk) return I18n.tr("That action could not run");
-            var fallback = { DOWNLOAD: "Downloads", DOCUMENTS: "Documents", PICTURES: "Pictures", DESKTOP: "Desktop", MUSIC: "Music", VIDEOS: "Videos" }[fk];
-            if (fk === "HOME") Quickshell.execDetached(["xdg-open", Quickshell.env("HOME") || "."]);
-            else Quickshell.execDetached(["sh", "-c", 'd="$(xdg-user-dir "$1" 2>/dev/null)"; [ -d "$d" ] || d="$HOME/$2"; [ -d "$d" ] || d="$HOME"; exec xdg-open "$d"', "sh", fk, fallback]);
-            return "✓ " + I18n.tr("Opened folder") + " " + g.name;
+            if (fk === "HOME") {
+                Quickshell.execDetached(["xdg-open", Quickshell.env("HOME") || "."]);
+                return "✓ " + I18n.tr("Opened folder") + " " + g.name;
+            }
+            requestOpenFolder(g.name, fk);
+            return "";
         }
         case "start_timer": {
             v = clampNum(g.minutes, 0.1, 1440); if (v === null || !bar.hub || !bar.hub.clock) return I18n.tr("That action could not run");
@@ -1175,6 +1180,37 @@ Scope {
     function loadConfig() { if (!cfgProc.running) cfgProc.running = true; }
     // called each time Spotlight opens
     function ensureConfig() { onPanelOpened(); if (!cfgLoaded && !cfgProc.running) loadConfig(); }
+    function requestOpenFolder(name, fk) {
+        var fallbacks = { DOWNLOAD: "Downloads", DOCUMENTS: "Documents", PICTURES: "Pictures", DESKTOP: "Desktop", MUSIC: "Music", VIDEOS: "Videos" };
+        folderOpenQueue = folderOpenQueue.concat([{ name: name, fk: fk, fallback: fallbacks[fk], turn: chat.count - 1, ask: askQ }]);
+        startNextFolderOpen();
+    }
+    function startNextFolderOpen() {
+        if (standardFolderProc.running || folderOpenQueue.length === 0) return;
+        var q = folderOpenQueue.slice();
+        folderOpenCurrent = q.shift();
+        folderOpenQueue = q;
+        standardFolderProc.command = ["sh", sc.standardFolderScript, folderOpenCurrent.fk, folderOpenCurrent.fallback];
+        standardFolderProc.running = true;
+    }
+    function finishOpenFolder(ok) {
+        var job = folderOpenCurrent;
+        folderOpenCurrent = null;
+        if (job && job.turn === chat.count - 1 && job.ask === askQ) {
+            var msg = ok ? "✓ " + I18n.tr("Opened folder") + " " + job.name
+                         : I18n.tr("Folder not found") + " “" + job.name + "”";
+            ran = ran.concat([msg]);
+            feedback = ran.join(" · ");
+            chat.setProperty(job.turn, "tools", ran.map(function (t) { return t.replace(reControlChars, " "); }).join("\n"));
+        }
+        startNextFolderOpen();
+    }
+    Process {
+        id: standardFolderProc
+        running: false
+        command: []
+        onExited: (code) => sc.finishOpenFolder(code === 0)
+    }
     Process {
         id: cfgProc
         running: false

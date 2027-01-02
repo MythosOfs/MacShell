@@ -1351,6 +1351,7 @@ var strings = {
     "That action could not run": "Diese Aktion konnte nicht ausgeführt werden",
     "No tool for that": "Dafür gibt es kein Werkzeug",
     "Opened folder": "Ordner geöffnet",
+    "Folder not found": "Ordner nicht gefunden",
     "Return to close · Esc to cancel": "Eingabetaste schließt · Esc bricht ab",
     "Starting the microphone…": "Mikrofon wird gestartet …",
     "Voice input failed": "Spracheingabe fehlgeschlagen",

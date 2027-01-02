@@ -961,6 +961,7 @@ var strings = {
     "Opened": "Открыто:",
     "Closed": "Закрыто:",
     "No app named": "Нет приложения",
+    "Folder not found": "Папка не найдена",
     "Cancelled": "Отменено",
     "No answer": "Нет ответа",
     "Shell AI did not answer.": "Shell AI не ответил.",

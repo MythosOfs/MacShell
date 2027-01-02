@@ -963,6 +963,7 @@ var strings = {
     "Opened": "Abierto:",
     "Closed": "Cerrado:",
     "No app named": "No hay ninguna app llamada",
+    "Folder not found": "Carpeta no encontrada",
     "Cancelled": "Cancelado",
     "No answer": "Sin respuesta",
     "Shell AI did not answer.": "Shell AI no respondió.",
