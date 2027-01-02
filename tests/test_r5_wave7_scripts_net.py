@@ -115,7 +115,7 @@ exit 0
     def test_cache_is_invalidated_when_a_setvcp_fails(self):
         self.cache.write_text("1\n2\n", encoding="utf-8")
         r = self.run_bright("set", "50", FAIL_SET="1")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 1, r.stderr)
         self.assertFalse(self.cache.exists(), "failed setvcp must drop the DDC cache")
 
     def test_detect_result_is_cached_atomically_and_reused(self):

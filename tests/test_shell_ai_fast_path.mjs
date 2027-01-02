@@ -93,6 +93,7 @@ const hits = [
     ["mach workspace 2 auf", { tool: "switch_workspace", args: { number: 2 } }],
     ["mach den desktop 2 auf", { tool: "switch_workspace", args: { number: 2 } }],
     ["mach die arbeitsfläche 3 auf", { tool: "switch_workspace", args: { number: 3 } }],
+    ["mach den desktop 2 zu", { tool: "close_window", args: { query: "desktop 2" } }],
     ["öffne bilder", { tool: "open_folder", args: { name: "pictures" } }],
     ["mach bilder auf", { tool: "open_folder", args: { name: "pictures" } }],
     ["öffne den papierkorb", { tool: "open_folder", args: { name: "trash" } }],

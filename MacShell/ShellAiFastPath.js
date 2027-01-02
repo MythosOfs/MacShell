@@ -106,7 +106,8 @@ var LAYOUT_RES = [
     ["fullscreen", rx("vollbild|full\\s?screen|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:(?:im|in|als|auf)\\s+)?(?:vollbild|full\\s?screen)")],
     ["float", rx("float\\s+" + WIN + "|toggle\\s+float(?:ing)?|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:schwebend|float|floating)")]
 ];
-var SPACE_GO_RE = rx("(?:(?:wechsel[en]?|wechsle|geh(?:e)?|spring(?:e)?|switch|go|jump|mach(?:e)?)\\s+)?(?:(?:zu[mr]?|auf|in|to)\\s+)?" + SPACE_NUM + "(?:\\s+(?:auf|an|zu))?");
+var SPACE_GO_RE = rx("(?:(?:wechsel[en]?|wechsle|geh(?:e)?|spring(?:e)?|switch|go|jump)\\s+)?(?:(?:zu[mr]?|auf|in|to)\\s+)?" + SPACE_NUM);
+var SPACE_MACH_GO_RE = rx("mach(?:e)?\\s+(?:mir\\s+)?" + SPACE_NUM + "\\s+(?:auf|an)");
 var SPACE_MOVE_RE = rx("(?:(?:ver)?schieb(?:e)?|beweg(?:e)?|schick(?:e)?|move|send)\\s+" + WIN + "\\s+(?:zu[mr]?|auf|in|to)\\s+" + SPACE_NUM);
 var NUMBER_WORDS = ({ eins: 1, one: 1, zwei: 2, two: 2, drei: 3, three: 3, vier: 4, four: 4, "f\u00fcnf": 5, five: 5, sechs: 6, six: 6,
                       sieben: 7, seven: 7, acht: 8, eight: 8, neun: 9, nine: 9, zehn: 10, ten: 10 });
@@ -132,6 +133,8 @@ function parseWindowOrMedia(s) {
     m = SPACE_MOVE_RE.exec(s);
     if (m && (n = parseNumber(m[1]))) return { tool: "move_to_workspace", args: { number: n } };
     m = SPACE_GO_RE.exec(s);
+    if (m && (n = parseNumber(m[1]))) return { tool: "switch_workspace", args: { number: n } };
+    m = SPACE_MACH_GO_RE.exec(s);
     if (m && (n = parseNumber(m[1]))) return { tool: "switch_workspace", args: { number: n } };
     m = SIDE_RE.exec(s);
     if (m) return { tool: "arrange_window", args: { layout: SIDES[m[1].toLowerCase()] } };

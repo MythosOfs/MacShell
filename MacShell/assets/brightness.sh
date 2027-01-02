@@ -84,7 +84,7 @@ set)
         for pid in $pids; do
             wait "$pid" || fail=1
         done
-        if [ "$fail" -ne 0 ]; then rm -f -- "$cache"; fi
+        if [ "$fail" -ne 0 ]; then rm -f -- "$cache"; exit 1; fi
     else
         exit 1
     fi

@@ -77,7 +77,7 @@ class BrightnessTimeoutTests(unittest.TestCase):
 
         self.cache.write_text("1\n")
         r, elapsed = self.run_bright("set", "50")
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(r.returncode, 1, r.stderr)
         self.assertLess(elapsed, 2.0, "ddcutil setvcp hung the brightness setter")
         self.assertFalse(self.cache.exists(), "a timed-out setvcp must drop the display cache")
 
