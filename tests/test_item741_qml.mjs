@@ -285,6 +285,7 @@ try {
                 const timer = { restart() {}, stop() {} };
                 const env = {
                     wifiOpt: -1, btOpt: -1, wifiOptSeq: 0, btOptSeq: 0, airplaneOptSeq: 0, wifiActual: false, btActual: false, airplaneOpt: -1,
+                    settleWifi() {}, settleBt() {}, addWifiDone() {}, addBtDone() {},
                     connPending: [], connections: [], NetworkBackendType: { None: 0 }, refreshConnections() {}, omValues: (x) => x || [], osdQuiet() {},
                     Quickshell: { execDetached: (c) => detached.push(c) }, Bluetooth: {}, Networking: { backend: 0 },
                 };

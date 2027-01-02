@@ -182,16 +182,17 @@ Item {
                                 id: tool
                                 required property string modelData
                                 readonly property bool ok: modelData.indexOf("✓ ") === 0
+                                readonly property bool pending: modelData.indexOf("… ") === 0 || modelData.indexOf("– ") === 0
                                 width: Math.min(toolText.implicitWidth + 42, turn.width); height: 30; radius: 15
                                 color: ap.fill
-                                border.width: 1; border.color: ok ? ap.hair : ap.warnTint(0.55)
-                                Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: tool.ok ? "check" : "close"; color: tool.ok ? ap.good : ap.warn }
+                                border.width: 1; border.color: (ok || pending) ? ap.hair : ap.warnTint(0.55)
+                                Glyph { x: 12; anchors.verticalCenter: parent.verticalCenter; width: 13; height: 13; kind: tool.pending ? "clock" : tool.ok ? "check" : "close"; color: tool.pending ? ap.panelPalCtx.fg : tool.ok ? ap.good : ap.warn }
                                 Label {
                                     id: toolText
                                     x: 31; anchors.verticalCenter: parent.verticalCenter
                                     width: Math.min(implicitWidth, parent.width - 42)
                                     elide: Text.ElideRight
-                                    text: tool.ok ? tool.modelData.slice(2) : tool.modelData
+                                    text: (tool.ok || tool.pending) ? tool.modelData.slice(2) : tool.modelData
                                     weight: Font.Medium
                                 }
                             }

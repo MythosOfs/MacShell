@@ -3070,17 +3070,11 @@ class Daemon(LlamaSlot):
             elif action["tool"] == "search_folders":
                 query = action["args"]["query"]
                 hits = search_folders(query)
+                result.setdefault("folderResults", []).append({"query": query, "folders": hits})
+                result["folders"] = hits
                 if hits:
-                    lines = [f"• {h}" for h in hits[:5]]
-                    result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
-                        f"Ordner „{query}“:\n" + "\n".join(lines))
-                    result["folders"] = hits
                     if action["args"].get("open") is True:
                         result["openFolder"] = hits[0]
-                else:
-                    result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
-                        f"Kein Ordner „{query}“ gefunden")
-                    result["folders"] = []
             else:
                 desktop.append(action)          # desktop actions run in the shell, through its own functions
         result["actions"] = desktop

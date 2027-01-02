@@ -104,12 +104,17 @@ class FolderSearchTests(unittest.TestCase):
             with mock.patch.dict(os.environ, {"HOME": home}):
                 found = d.finish({"actions": [{"tool": "search_folders", "args": {"query": "projekte", "open": True}}], "answer": ""})
                 self.assertEqual(found["actions"], [])
-                self.assertIn("Projekte", found["answer"])
+                self.assertEqual(found["folderResults"][0]["query"], "projekte")
+                self.assertTrue(any(h.endswith("Projekte") for h in found["folderResults"][0]["folders"]))
+                self.assertEqual(found["answer"], "")
                 self.assertTrue(found["openFolder"].startswith(home + os.sep))
                 missing = d.finish({"actions": [{"tool": "search_folders", "args": {"query": "gibtsnicht123"}}], "answer": ""})
-                self.assertIn("Kein Ordner", missing["answer"])
-                self.assertIn("gibtsnicht123", missing["answer"])
+                self.assertEqual(missing["folderResults"], [{"query": "gibtsnicht123", "folders": []}])
+                self.assertEqual(missing["answer"], "")
                 self.assertEqual(missing["folders"], [])
+                both = d.finish({"actions": [{"tool": "search_folders", "args": {"query": "projekte"}},
+                                              {"tool": "search_folders", "args": {"query": "gibtsnicht123"}}], "answer": ""})
+                self.assertEqual([r["query"] for r in both["folderResults"]], ["projekte", "gibtsnicht123"])
 
     def test_server_fast_path_folder_language_variants(self):
         for q in ["öffne meinen ordner projekte", "mach den ordner projekte auf", "mach mal den ordner projekte auf",

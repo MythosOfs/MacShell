@@ -38,14 +38,14 @@ function extractFn(src, name) {
     // Wi-Fi
     assert.match(bar, /readonly property bool wifiActual: Networking\.wifiEnabled/);
     assert.match(bar, /readonly property bool wifiOn: wifiOpt >= 0 \? \(wifiOpt === 1\) : wifiActual/);
-    assert.match(bar, /id: wifiOptTimer; interval: 4000; onTriggered: root\.wifiOpt = -1/);
-    assert.match(bar, /id: wifiToggleProc[\s\S]*?onExited: \(code\) => \{ if \(code !== 0 && seq === root\.wifiOptSeq\) \{ root\.wifiOpt = -1; wifiOptTimer\.stop\(\); \} \}/);
+    assert.match(bar, /id: wifiOptTimer; interval: 4000; onTriggered: \{ root\.wifiOpt = -1; if \(!wifiToggleProc\.running\) root\.settleWifiTimeout\(\); \} \}/);
+    assert.match(bar, /id: wifiToggleProc[\s\S]*?onExited: \(code\) => \{ if \(code !== 0 && seq === root\.wifiOptSeq\) \{ root\.wifiOpt = -1; wifiOptTimer\.stop\(\); \} root\.settleWifi\(seq, code === 0, code\); \}/);
 
     // Bluetooth + Airplane
     assert.match(bar, /readonly property bool btActual: (?:Bluetooth\.defaultAdapter \? Bluetooth\.defaultAdapter\.enabled : false|adapterEnabled\(Bluetooth\))/);
     assert.match(bar, /readonly property bool btOn: btOpt >= 0 \? \(btOpt === 1\) : btActual/);
     assert.match(bar, /id: btOptTimer; interval: 5000; onTriggered: root\.btOpt = -1/);
-    assert.match(bar, /id: btToggleProc[\s\S]*?onExited: \(code\) => \{ if \(code !== 0 && seq === root\.btOptSeq\) \{ root\.btOpt = -1; btOptTimer\.stop\(\); root\.btRefused\(.*\); \} \}/);
+    assert.match(bar, /id: btToggleProc[\s\S]*?onExited: \(code\) => \{ if \(code !== 0 && seq === root\.btOptSeq\) \{ root\.btOpt = -1; btOptTimer\.stop\(\); root\.btRefused\(.*\); \} root\.settleBt\(seq, code === 0, code\); \}/);
     assert.match(bar, /id: airplaneToggleProc[\s\S]*?onExited: \(code\) => \{[\s\S]*?root\.wifiOpt = -1; root\.btOpt = -1;/);
 
     // VPN / Ethernet connections

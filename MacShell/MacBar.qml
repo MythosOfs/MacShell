@@ -1282,9 +1282,11 @@ Scope {
     onMicSourceChanged: if (pendingSourceId >= 0 && micSource && micSource.id === pendingSourceId) pendingSourceId = -1
     // Switches that the user may flip again before the command has ended: one command at a time, and of the wishes that
     // came meanwhile only the last one (per key) runs afterwards. Side by side, the older could finish last and win.
-    function runLatest(p, key, start) {
-        if (p.running) p.queue = p.queue.filter(function (j) { return j.key !== key; }).concat([{ key: key, start: start }]);
-        else start();
+    function runLatest(p, key, start, cancel) {
+        if (p.running) {
+            for (var i = 0; i < p.queue.length; i++) if (p.queue[i].key === key && p.queue[i].cancel) p.queue[i].cancel();
+            p.queue = p.queue.filter(function (j) { return j.key !== key; }).concat([{ key: key, start: start, cancel: cancel }]);
+        } else start();
     }
     function runNext(p) {
         if (p.running || p.queue.length === 0) return;
@@ -1657,15 +1659,42 @@ Scope {
     readonly property bool wifiActual: Networking.wifiEnabled
     property int wifiOpt: -1                   // optimistic state: -1 = follow NM, 0 = off, 1 = on
     property int wifiOptSeq: 0
+    property var wifiDoneCbs: []
+    function addWifiDone(seq, cb, want, viaNm) { wifiDoneCbs = wifiDoneCbs.concat([{ seq: seq, cb: cb, want: want, viaNm: viaNm }]); }
+    function takeWifiDone(match) {
+        var keep = [], done = [], cbs = wifiDoneCbs;
+        for (var i = 0; i < cbs.length; i++) {
+            if (match(cbs[i])) done.push(cbs[i]);
+            else keep.push(cbs[i]);
+        }
+        wifiDoneCbs = keep;
+        return done;
+    }
+    function settleWifi(seq, ok, code) {
+        var done = takeWifiDone(function (e) { return e.seq === seq; });
+        for (var i = 0; i < done.length; i++) done[i].cb(ok, code);
+    }
+    function settleWifiActual(actual) {
+        var done = takeWifiDone(function (e) { return e.viaNm && e.want === actual; });
+        for (var i = 0; i < done.length; i++) done[i].cb(true, 0);
+    }
+    function settleWifiTimeout() {
+        var done = takeWifiDone(function (e) { return e.viaNm; });
+        for (var i = 0; i < done.length; i++) done[i].cb(false, -1);
+    }
+    function cancelWifi(seq) {
+        var done = takeWifiDone(function (e) { return e.seq === seq; });
+        for (var i = 0; i < done.length; i++) done[i].cb(false, -2);
+    }
     readonly property bool wifiOn: wifiOpt >= 0 ? (wifiOpt === 1) : wifiActual
-    Timer { id: wifiOptTimer; interval: 4000; onTriggered: root.wifiOpt = -1 }
-    onWifiActualChanged: { if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); } rfkillReadT.restart(); }
+    Timer { id: wifiOptTimer; interval: 4000; onTriggered: { root.wifiOpt = -1; if (!wifiToggleProc.running) root.settleWifiTimeout(); } }
+    onWifiActualChanged: { if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); } root.settleWifiActual(root.wifiActual); rfkillReadT.restart(); }
     Process {
         id: wifiToggleProc
         property var queue: []
         onRunningChanged: root.runNext(wifiToggleProc)
         property int seq: 0
-        onExited: (code) => { if (code !== 0 && seq === root.wifiOptSeq) { root.wifiOpt = -1; wifiOptTimer.stop(); } }
+        onExited: (code) => { if (code !== 0 && seq === root.wifiOptSeq) { root.wifiOpt = -1; wifiOptTimer.stop(); } root.settleWifi(seq, code === 0, code); }
     }
     property string wifiSsid: wifiNetwork ? String(wifiNetwork.name || "") : ""
     property int wifiSignal: wifiNetwork && wifiNetwork.signalStrength !== undefined ? Math.round(wifiNetwork.signalStrength) : 0
@@ -1677,7 +1706,7 @@ Scope {
     }
     readonly property bool showEthernet: ethernetUp && wifiSsid === ""
     readonly property int wifiLevel: !wifiOn ? 0 : (wifiSsid === "" ? 0 : (wifiSignal > 66 ? 3 : (wifiSignal > 33 ? 2 : 1)))
-    function toggleWifi() { var b = root.hubBackend(); return b ? b.toggleWifi() : undefined; }
+    function toggleWifi(want, cb) { var b = root.hubBackend(); return b ? b.toggleWifi(want, cb) : undefined; }
 
     // wifi network list (feeds the Wi-Fi popover)
     property var wifiNets: []                  // [{ ssid, signal, secure, inUse, saved }]
@@ -1735,6 +1764,25 @@ Scope {
     readonly property bool btActual: adapterEnabled(Bluetooth)
     property int btOpt: -1                     // optimistic state: -1 = follow BlueZ, 0 = off, 1 = on
     property int btOptSeq: 0
+    property var btDoneCbs: []
+    function addBtDone(seq, cb) { btDoneCbs = btDoneCbs.concat([{ seq: seq, cb: cb }]); }
+    function takeBtDone(match) {
+        var keep = [], done = [], cbs = btDoneCbs;
+        for (var i = 0; i < cbs.length; i++) {
+            if (match(cbs[i])) done.push(cbs[i]);
+            else keep.push(cbs[i]);
+        }
+        btDoneCbs = keep;
+        return done;
+    }
+    function settleBt(seq, ok, code) {
+        var done = takeBtDone(function (e) { return e.seq === seq; });
+        for (var i = 0; i < done.length; i++) done[i].cb(ok, code);
+    }
+    function cancelBt(seq) {
+        var done = takeBtDone(function (e) { return e.seq === seq; });
+        for (var i = 0; i < done.length; i++) done[i].cb(false, -2);
+    }
     readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
     Timer { id: btOptTimer; interval: 5000; onTriggered: root.btOpt = -1 }
     property bool btPowerFailed: false         // the last on / off wish was refused; btError says so on the Bluetooth page
@@ -1744,7 +1792,7 @@ Scope {
         property var queue: []
         onRunningChanged: root.runNext(btToggleProc)
         property int seq: 0
-        onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); root.btRefused(command.join(" ").indexOf("power on") >= 0); } }
+        onExited: (code) => { if (code !== 0 && seq === root.btOptSeq) { root.btOpt = -1; btOptTimer.stop(); root.btRefused(command.join(" ").indexOf("power on") >= 0); } root.settleBt(seq, code === 0, code); }
     }
     function btRefused(want) {
         if (btActual === want) return;      // it got there anyway
@@ -1761,7 +1809,7 @@ Scope {
 
     function scanBt() { var b = root.controlsBackend(); return b ? b.scanBt() : undefined; }
 
-    function toggleBt() { var b = root.hubBackend(); return b ? b.toggleBt() : undefined; }
+    function toggleBt(want, cb) { var b = root.hubBackend(); return b ? b.toggleBt(want, cb) : undefined; }
     // Airplane Mode is the kernel's rfkill state: on only when at least one radio exists and every radio is soft-blocked.
     // Wi-Fi and Bluetooth merely switched off (or missing, as on most desktop PCs) do not count.
     property int rfRadios: 0

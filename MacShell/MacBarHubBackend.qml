@@ -842,22 +842,25 @@ Scope {
         var nm = (e && e.icon) ? e.icon : app.toLowerCase();
         return Quickshell.iconPath(nm, true) || "";
     }
-    function toggleWifi() {
-        var want = !barCtx.wifiOn;
+    function toggleWifi(want, cb) {
+        if (typeof want !== "boolean") want = !barCtx.wifiOn;
         var s = ++barCtx.wifiOptSeq;
+        var viaNm = Networking.backend !== NetworkBackendType.None;
+        if (typeof cb === "function") barCtx.addWifiDone(s, cb, want, viaNm);
         ++barCtx.airplaneOptSeq;
         barCtx.airplaneOpt = -1;
         barCtx.wifiOpt = want ? 1 : 0;
         barCtx.lazyIds.wifiOptTimer.restart();
-        if (Networking.backend !== NetworkBackendType.None) {
+        if (viaNm) {
             Networking.wifiEnabled = want;
         } else {
             var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
+            var cancel = typeof cb === "function" ? function () { barCtx.cancelWifi(s); } : null;
             barCtx.runLatest(barCtx.lazyIds.wifiToggleProc, "", function () {
                 barCtx.lazyIds.wifiToggleProc.seq = s;
                 barCtx.lazyIds.wifiToggleProc.command = cmd;
                 barCtx.lazyIds.wifiToggleProc.running = true;
-            });
+            }, cancel);
         }
     }
     // `timeout`: without a running bluetoothd, bluetoothctl waits forever, and the next wish would never run
@@ -878,9 +881,10 @@ Scope {
             barCtx.lazyIds.airplaneToggleProc.running = true;
         });
     }
-    function toggleBt() {
-        var want = !barCtx.btOn;
+    function toggleBt(want, cb) {
+        if (typeof want !== "boolean") want = !barCtx.btOn;
         var s = ++barCtx.btOptSeq;
+        if (typeof cb === "function") barCtx.addBtDone(s, cb);
         barCtx.btPowerFailed = false;
         barCtx.btError = "";
         ++barCtx.airplaneOptSeq;
@@ -890,11 +894,12 @@ Scope {
         var cmd = ["sh", "-c",
             want ? "rfkill unblock bluetooth 2>/dev/null; sleep 0.3; timeout 5 bluetoothctl power on"
                  : "timeout 5 bluetoothctl power off"];
+        var cancel = typeof cb === "function" ? function () { barCtx.cancelBt(s); } : null;
         barCtx.runLatest(barCtx.lazyIds.btToggleProc, "", function () {
             barCtx.lazyIds.btToggleProc.seq = s;
             barCtx.lazyIds.btToggleProc.command = cmd;
             barCtx.lazyIds.btToggleProc.running = true;
-        });
+        }, cancel);
     }
     function toggleConnection(c) {
         if (!c || !c.name) return;

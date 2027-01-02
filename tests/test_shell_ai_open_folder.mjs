@@ -64,7 +64,7 @@ try {
     const scope = {
         Quickshell: { env: key => (key === "HOME" ? home : ""), execDetached: cmd => calls.push(cmd) },
         I18n: { tr: s => s },
-        bar: {},
+        bar: {}, chat: { count: 0 }, askQ: "", ran: [], feedback: "",
         requestOpenFolder: (name, fk) => requests.push([name, fk]),
     };
     scope.runAction = new Function("scope", `with (scope) { return (${qmlFunction(spot, "runAction")}); }`)(scope);
@@ -78,10 +78,13 @@ try {
 
     // Failure feedback instead of a false checkmark: no brightness/audio control, async radio toggles.
     const feedbackCalls = [];
+    const toggles = [];
     scope.bar = {
         brightMode: "none", brightness: 0.5, sink: null, volume: 0.5, muted: false, btOn: false, wifiOn: true,
+        btActual: false, wifiActual: true,
         setBrightness: v => feedbackCalls.push(["bright", v]), setVolume: v => feedbackCalls.push(["vol", v]),
-        toggleMute: () => feedbackCalls.push(["mute"]), toggleBt: () => feedbackCalls.push(["bt"]), toggleWifi: () => feedbackCalls.push(["wifi"]),
+        toggleMute: () => feedbackCalls.push(["mute"]),
+        toggleBt: (want, cb) => toggles.push(["bt", want, typeof cb]), toggleWifi: (want, cb) => toggles.push(["wifi", want, typeof cb]),
     };
     assert.equal(scope.runAction({ tool: "set_brightness", args: { percent: 50 } }), "No brightness control found");
     assert.equal(scope.runAction({ tool: "adjust_brightness", args: { delta: 10 } }), "No brightness control found");
@@ -90,10 +93,10 @@ try {
     assert.equal(scope.runAction({ tool: "set_mute", args: { muted: true } }), "No audio output found");
     assert.deepEqual(feedbackCalls, []);
     assert.equal(scope.runAction({ tool: "set_wifi", args: { on: true } }), "✓ Wi-Fi On");
-    assert.equal(scope.runAction({ tool: "set_wifi", args: { on: false } }), "Turning Wi-Fi Off…");
+    assert.equal(scope.runAction({ tool: "set_wifi", args: { on: false } }), "… Turning Wi-Fi Off…");
     assert.equal(scope.runAction({ tool: "set_bluetooth", args: { on: false } }), "✓ Bluetooth Off");
-    assert.equal(scope.runAction({ tool: "set_bluetooth", args: { on: true } }), "Turning Bluetooth On…");
-    assert.deepEqual(feedbackCalls, [["wifi"], ["bt"]]);
+    assert.equal(scope.runAction({ tool: "set_bluetooth", args: { on: true } }), "… Turning Bluetooth On…");
+    assert.deepEqual(toggles, [["wifi", false, "function"], ["bt", true, "function"]]);
     scope.bar = {};
 
     // Fast-path queue: current chat row is matched, missing folder gives clear feedback without checkmark.

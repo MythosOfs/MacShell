@@ -527,6 +527,7 @@ Scope {
     property var reply: null
     property string feedback: ""
     property int reqSeq: 0
+    property int chatSeq: 0
     property int activeReqId: 0
     property bool clientReady: false
     property bool clientStopping: false
@@ -751,6 +752,20 @@ Scope {
     // Run every action the reply carries (the tiny router can return up to three), in order.
     function msgRunActions(msg) {
         var out = [], acts = (msg && Array.isArray(msg.actions)) ? msg.actions : (msg && msg.action ? [msg.action] : []);
+        if (msg && Array.isArray(msg.folderResults)) {
+            for (var fr = 0; fr < msg.folderResults.length; fr++) {
+                var r = msg.folderResults[fr];
+                if (!r || typeof r.query !== "string") continue;
+                if (Array.isArray(r.folders) && r.folders.length > 0) {
+                    var fl = [];
+                    for (var fi = 0; fi < r.folders.length && fi < 5; fi++) fl.push("• " + r.folders[fi]);
+                    var ft = I18n.tr("Folder") + " “" + r.query + "”:\n" + fl.join("\n");
+                    msg.answer = msg.answer ? String(msg.answer) + "\n" + ft : ft;
+                } else {
+                    out.push(I18n.tr("Folder not found") + " “" + r.query + "”");
+                }
+            }
+        }
         if (msg && typeof msg.openFolder === "string") {
             var of = safeHomePath(msg.openFolder);
             if (of !== "") Quickshell.execDetached(["xdg-open", of]);
@@ -833,7 +848,7 @@ Scope {
         chatDrop();
         if (chat.count >= 50) chat.remove(0);
         ran = [];
-        chat.append({ q: qq, mode: mode, answer: "", tools: "", status: "running" });     // running | confirm | done | error | cancelled
+        chat.append({ q: qq, mode: mode, id: ++chatSeq, answer: "", tools: "", status: "running" });     // running | confirm | done | error | cancelled
         asked();
     }
     function chatEnd() {
@@ -1082,14 +1097,24 @@ Scope {
             var nextB = Math.max(0.01, Math.min(1, curB + v / 100));
             bar.setBrightness(nextB); return "✓ " + I18n.tr("Brightness") + " " + Math.round(nextB * 100) + " %";
         }
-        case "set_bluetooth":
+        case "set_bluetooth": {
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
-            if (bar.btOn !== g.on) { bar.toggleBt(); return I18n.tr("Turning Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off")) + "…"; }
-            return "✓ " + I18n.tr("Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
-        case "set_wifi":
+            var btWant = g.on, btState = btWant ? I18n.tr("On") : I18n.tr("Off");
+            if (bar.btActual === btWant && bar.btOn === btWant) return "✓ " + I18n.tr("Bluetooth") + " " + btState;
+            var btPending = "… " + I18n.tr("Turning Bluetooth") + " " + btState + "…";
+            var btTurn = chat.count > 0 ? chat.get(chat.count - 1).id : -1;
+            bar.toggleBt(btWant, function (ok, code) { finishRadioToggle("bt", btWant, ok, code, btTurn, btPending); });
+            return btPending;
+        }
+        case "set_wifi": {
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
-            if (bar.wifiOn !== g.on) { bar.toggleWifi(); return I18n.tr("Turning Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off")) + "…"; }
-            return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
+            var wifiWant = g.on, wifiState = wifiWant ? I18n.tr("On") : I18n.tr("Off");
+            if (bar.wifiActual === wifiWant && bar.wifiOn === wifiWant) return "✓ " + I18n.tr("Wi-Fi") + " " + wifiState;
+            var wifiPending = "… " + I18n.tr("Turning Wi-Fi") + " " + wifiState + "…";
+            var wifiTurn = chat.count > 0 ? chat.get(chat.count - 1).id : -1;
+            bar.toggleWifi(wifiWant, function (ok, code) { finishRadioToggle("wifi", wifiWant, ok, code, wifiTurn, wifiPending); });
+            return wifiPending;
+        }
         case "set_dnd":
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             // turning DND off must not cancel a non-DND focus mode (Work, Sleep, etc.).
@@ -1203,6 +1228,34 @@ Scope {
         folderOpenResolved = "";
         standardFolderProc.command = ["sh", sc.standardFolderScript, folderOpenCurrent.fk, folderOpenCurrent.fallback];
         standardFolderProc.running = true;
+    }
+    function finishRadioToggle(kind, want, ok, code, turnId, pending) {
+        var name = kind === "bt" ? I18n.tr("Bluetooth") : I18n.tr("Wi-Fi");
+        var state = want ? I18n.tr("On") : I18n.tr("Off");
+        var msg = ok ? "✓ " + name + " " + state
+            : code === -2 ? "– " + I18n.tr("Cancelled")
+            : code === 127 ? (kind === "bt" ? I18n.tr("Bluetooth could not be switched: bluetoothctl is missing.") : I18n.tr("Wi-Fi could not be switched: nmcli is missing."))
+            : kind === "bt" ? (want ? I18n.tr("Could not turn Bluetooth on.") : I18n.tr("Could not turn Bluetooth off."))
+            : (want ? I18n.tr("Could not turn Wi-Fi on.") : I18n.tr("Could not turn Wi-Fi off."));
+        var idx = -1;
+        for (var r = 0; r < chat.count; r++) if (chat.get(r).id === turnId) { idx = r; break; }
+        if (idx < 0) return;
+        var tools = String(chat.get(idx).tools || "");
+        var lines = tools === "" ? [] : tools.split("\n");
+        var nextLines = [], changed = false;
+        for (var li = 0; li < lines.length; li++) {
+            if (lines[li] === pending) { nextLines.push(msg); changed = true; }
+            else nextLines.push(lines[li]);
+        }
+        if (!changed) nextLines.push(msg);
+        chat.setProperty(idx, "tools", nextLines.join("\n"));
+        if (idx === chat.count - 1) {
+            var next = [];
+            for (var i = 0; i < ran.length; i++) next.push(ran[i] === pending ? msg : ran[i]);
+            if (next.indexOf(msg) < 0) next.push(msg);
+            ran = next;
+            feedback = ran.join(" · ");
+        }
     }
     function finishOpenFolder(code, resolvedDir) {
         var job = folderOpenCurrent;
