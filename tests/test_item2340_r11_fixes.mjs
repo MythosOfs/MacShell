@@ -54,9 +54,12 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
         env.settleWifi(env.wifiToggleProc.seq, r.status === 0, r.status);
         assert.deepEqual(seen, [[false, 127]]);
     } finally { rmSync(bin, { recursive: true, force: true }); }
-    // Failed process start (no onExited): timeout fallback still resolves the pending callback.
+    // Failed process start (no onExited): the timer's running guard allows the fallback to settle the pending callback.
+    assert.match(barSrc, /Timer \{ id: wifiOptTimer; interval: 4000; onTriggered: \{ root\.wifiOpt = -1; if \(!wifiToggleProc\.running\) root\.settleWifiTimeout\(\); \} \}/);
     env.wifiToggleProc.running = false;
     env.toggleWifi(false, (ok, code) => seen.push([ok, code]));
+    assert.equal(env.wifiToggleProc.running, true, "started process is running until onExited");
+    env.wifiToggleProc.running = false;
     env.settleWifiTimeout();
     assert.deepEqual(seen, [[false, 127], [false, -1]]);
     assert.equal(env.wifiDoneCbs.length, 0, "no callback stays pending");
@@ -97,15 +100,31 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
         ccPos: [], ccControls: ["a", "b", "c", "d"], ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
         ccDef: id => catalog[id] || null,
     };
-    lift(hubSrc, ["ccLayout", "ccFreeze", "ccRemove"], env);
+    lift(hubSrc, ["ccLayout", "ccFreeze", "ccInternalHoles", "ccRemove"], env);
     env.barCtx = env;
     env.ccRemove("a");
     assert.deepEqual(env.ccControls, ["b", "c", "d"]);
     assert.equal(env.ccPos.length, 3, "positions are persisted");
     const plan = env.ccLayout(env.ccControls, 0);
-    const occ = new Set();
-    for (const it of plan.items) for (let r = it.row; r < it.row + it.h; r++) for (let c = it.col; c < it.col + it.w; c++) occ.add(`${r}:${c}`);
-    for (let r = 0; r < plan.rows - 1; r++) for (let c = 0; c < 4; c++) assert.ok(occ.has(`${r}:${c}`), `gap at ${r}:${c}`);
+    assert.equal(env.ccInternalHoles(plan), 0, "no gap after remove");
     assert.deepEqual(env.ccPos, ["b:0:0", "c:2:0", "d:0:1"]);
+
+    // Real default layout: removing any tile leaves no persistent internal gap (incl. 2x2 and 4x1 tiles).
+    const sizes = { wifi: [2, 1], nowplaying: [2, 2], bluetooth: [2, 1], airplane: [1, 1], focus: [2, 1], record: [2, 1],
+        gaming: [2, 1], nightshift: [1, 1], keepawake: [1, 1], tv: [2, 1], mirroring: [2, 1], display: [4, 1], sound: [4, 1] };
+    const real = {
+        ccPos: [], ccControls: Object.keys(sizes), ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
+        ccDef: id => sizes[id] ? { id, w: sizes[id][0], h: sizes[id][1] } : null,
+    };
+    lift(hubSrc, ["ccLayout", "ccFreeze", "ccInternalHoles", "ccRemove"], real);
+    real.barCtx = real;
+    for (const id of ["wifi", "gaming", "nowplaying", "display"]) {
+        real.ccControls = Object.keys(sizes);
+        real.ccPos = [];
+        real.ccRemove(id);
+        const rp = real.ccLayout(real.ccControls, 0);
+        assert.equal(real.ccInternalHoles(rp), 0, `default layout after removing ${id} has no internal gap`);
+        assert.ok(rp.rows <= 8, `default layout after removing ${id} fits 8 rows`);
+    }
 }
 console.log("test_item2340_r11_fixes: ok");

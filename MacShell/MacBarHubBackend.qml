@@ -104,9 +104,30 @@ Scope {
     // Edit Controls → "Suggested": the n controls not on the grid yet, most used first. A feature that is on or present right now
     // (Game Mode running, a keyboard backlight, …) gets `boost` on top; ties keep the catalog order.
     function ccNoteOutside(id, on) { if (on && barCtx.settingsReady && barCtx.ccControls.indexOf(id) < 0) barCtx.ccNoteUse(id); }
+    function ccInternalHoles(plan) {
+        var occ = {};
+        for (var i = 0; i < plan.items.length; i++) {
+            var it = plan.items[i];
+            for (var y = it.row; y < it.row + it.h; y++)
+                for (var x = it.col; x < it.col + it.w; x++) occ[y * 4096 + x] = true;
+        }
+        var holes = 0;
+        for (var r = 0; r < plan.rows - 1; r++)
+            for (var c = 0; c < 4; c++) if (!occ[r * 4096 + c]) holes++;
+        return holes;
+    }
     function ccRemove(id) {
         barCtx.ccControls = barCtx.ccControls.filter(function (x) { return x !== id; });
-        barCtx.ccPos = ccFreeze(barCtx.ccLayout(barCtx.ccControls, 0, []));
+        var ids = barCtx.ccControls;
+        var wide = ids.slice().sort(function (a, b) { var da = barCtx.ccDef(a), db = barCtx.ccDef(b); return db.w - da.w || db.h - da.h; });
+        var tall = ids.slice().sort(function (a, b) { var da = barCtx.ccDef(a), db = barCtx.ccDef(b); return db.h - da.h || db.w - da.w; });
+        var orders = [ids, wide, tall], best = null, bh = 1e9;
+        for (var i = 0; i < orders.length; i++) {
+            var plan = barCtx.ccLayout(orders[i], 0, []);
+            var holes = ccInternalHoles(plan);
+            if (holes < bh) { bh = holes; best = plan; if (!holes) break; }
+        }
+        barCtx.ccPos = ccFreeze(best);
     }
     // the free spot nearest to where the control's top-left corner was let go (tx, ty in grid pixels), or null
     function ccSnap(id, tx, ty, cw) {
@@ -1560,7 +1581,6 @@ Scope {
         c.sort(function (a, b) { return b.score - a.score || a.i - b.i; });
         return c.slice(0, n).map(function (x) { return x.id; });
     }
-    // removing a control leaves its cells empty: the others stay exactly where they are
     function ccResize(id, w, h) {
         var d = barCtx.ccDef(id);
         if (!d || (d.w === w && d.h === h) || !ccFitsSize(id, w, h)) return;
