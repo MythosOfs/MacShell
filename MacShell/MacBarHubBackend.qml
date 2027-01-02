@@ -118,6 +118,8 @@ Scope {
     }
     function ccRemove(id) {
         barCtx.ccControls = barCtx.ccControls.filter(function (x) { return x !== id; });
+        var cur = barCtx.ccLayout(barCtx.ccControls, 0);
+        if (ccInternalHoles(cur) === 0) { barCtx.ccPos = ccFreeze(cur); return; }
         var ids = barCtx.ccControls;
         var wide = ids.slice().sort(function (a, b) { var da = barCtx.ccDef(a), db = barCtx.ccDef(b); return db.w - da.w || db.h - da.h; });
         var tall = ids.slice().sort(function (a, b) { var da = barCtx.ccDef(a), db = barCtx.ccDef(b); return db.h - da.h || db.w - da.w; });

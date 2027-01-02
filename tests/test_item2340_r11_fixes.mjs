@@ -110,7 +110,7 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
     assert.deepEqual(env.ccPos, ["b:0:0", "c:2:0", "d:0:1"]);
 
     // Real default layout: removing any tile leaves no persistent internal gap (incl. 2x2 and 4x1 tiles).
-    const sizes = { wifi: [2, 1], nowplaying: [2, 2], bluetooth: [2, 1], airplane: [1, 1], focus: [2, 1], record: [2, 1],
+    const sizes = { wifi: [2, 1], nowplaying: [2, 2], bluetooth: [2, 1], airplane: [1, 1], focus: [2, 1], record: [1, 1],
         gaming: [2, 1], nightshift: [1, 1], keepawake: [1, 1], tv: [2, 1], mirroring: [2, 1], display: [4, 1], sound: [4, 1] };
     const real = {
         ccPos: [], ccControls: Object.keys(sizes), ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
@@ -118,7 +118,7 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
     };
     lift(hubSrc, ["ccLayout", "ccFreeze", "ccInternalHoles", "ccRemove"], real);
     real.barCtx = real;
-    for (const id of ["wifi", "gaming", "nowplaying", "display"]) {
+    for (const id of ["wifi", "gaming", "nowplaying", "display", "record"]) {
         real.ccControls = Object.keys(sizes);
         real.ccPos = [];
         real.ccRemove(id);
@@ -126,5 +126,11 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
         assert.equal(real.ccInternalHoles(rp), 0, `default layout after removing ${id} has no internal gap`);
         assert.ok(rp.rows <= 8, `default layout after removing ${id} fits 8 rows`);
     }
+
+    // Existing custom layout without an internal hole keeps every remaining tile in place.
+    real.ccControls = ["wifi", "bluetooth", "airplane", "focus", "nightshift"];
+    real.ccPos = ["wifi:2:0", "bluetooth:0:0", "airplane:3:1", "focus:1:1", "nightshift:0:1"];
+    real.ccRemove("airplane");
+    assert.deepEqual(real.ccPos, ["wifi:2:0", "bluetooth:0:0", "focus:1:1", "nightshift:0:1"]);
 }
 console.log("test_item2340_r11_fixes: ok");
