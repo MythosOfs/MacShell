@@ -104,16 +104,18 @@ Scope {
     // Edit Controls → "Suggested": the n controls not on the grid yet, most used first. A feature that is on or present right now
     // (Game Mode running, a keyboard backlight, …) gets `boost` on top; ties keep the catalog order.
     function ccNoteOutside(id, on) { if (on && barCtx.settingsReady && barCtx.ccControls.indexOf(id) < 0) barCtx.ccNoteUse(id); }
+    readonly property int ccCols: 4
+    readonly property int ccGridStride: 4096
     function ccInternalHoles(plan) {
         var occ = {};
         for (var i = 0; i < plan.items.length; i++) {
             var it = plan.items[i];
             for (var y = it.row; y < it.row + it.h; y++)
-                for (var x = it.col; x < it.col + it.w; x++) occ[y * 4096 + x] = true;
+                for (var x = it.col; x < it.col + it.w; x++) occ[y * ccGridStride + x] = true;
         }
         var holes = 0;
         for (var r = 0; r < plan.rows - 1; r++)
-            for (var c = 0; c < 4; c++) if (!occ[r * 4096 + c]) holes++;
+            for (var c = 0; c < ccCols; c++) if (!occ[r * ccGridStride + c]) holes++;
         return holes;
     }
     function ccRemove(id) {
@@ -1516,18 +1518,18 @@ Scope {
     }
     // `extra`: spare empty rows below the last control (edit mode), so a control can be dragged into free space
     function ccLayout(ids, extra, posList) {
-        var cols = 4, occ = {}, out = [], seen = {}, rows = 0, posOf = {};
+        var cols = ccCols, occ = {}, out = [], seen = {}, rows = 0, posOf = {};
         var pl = posList || barCtx.ccPos;
         for (var pi = 0; pi < pl.length; pi++) {
             var pp = String(pl[pi]).split(":");
             if (pp.length === 3) posOf[pp[0]] = { col: parseInt(pp[1]), row: parseInt(pp[2]) };
         }
         function isFree(r, c, w, h) {
-            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y * 4096 + x]) return false;
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) if (occ[y * ccGridStride + x]) return false;
             return true;
         }
         function mark(r, c, w, h) {
-            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) occ[y * 4096 + x] = true;
+            for (var y = r; y < r + h; y++) for (var x = c; x < c + w; x++) occ[y * ccGridStride + x] = true;
         }
         function put(d, r, c) {
             mark(r, c, d.w, d.h);
@@ -1569,7 +1571,7 @@ Scope {
         var free = [];
         if (extra > 0)
             for (var fr = 0; fr < gridRows; fr++)
-                for (var fc = 0; fc < cols; fc++) if (!occ[fr * 4096 + fc]) free.push({ col: fc, row: fr, y: ys[fr] });
+                for (var fc = 0; fc < cols; fc++) if (!occ[fr * ccGridStride + fc]) free.push({ col: fc, row: fr, y: ys[fr] });
         return { items: out, rows: rows, gridRows: gridRows, ys: ys, free: free, total: gridRows > 0 ? ys[gridRows - 1] + barCtx.ccCellH : 0 };
     }
     // remember where every control is now (optionally leaving one out, and/or putting one somewhere else)

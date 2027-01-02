@@ -36,6 +36,8 @@ function lift(src, name, indent = "    ", env = {}) {
     const ccLayout = lift(bar, "ccLayout", "    ", {
         ccPos: [],
         ccDef: (id) => catalog[id] || null,
+        ccCols: 4,
+        ccGridStride: 4096,
         ccMaxRows: 8,
         ccCellH: 66,
         ccGap: 6,

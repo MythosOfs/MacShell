@@ -176,7 +176,7 @@ function makeSpot(overrides = {}) {
     s.chat.append({ q: s.askQ, id: 1, answer: "", tools: "", status: "done" });
     s.ran = [];
     s.feedback = "";
-    s.folderOpenCurrent = { name: "musik", fk: "MUSIC", fallback: "Music", turn: 0, ask: s.askQ };
+    s.folderOpenCurrent = { name: "musik", fk: "MUSIC", fallback: "Music", turn: 1, ask: s.askQ };
     s.folderOpenQueue = [];
     s.finishOpenFolder(1, "");
     assert.equal(s.feedback, serverMissing);
@@ -219,7 +219,7 @@ function makeSpot(overrides = {}) {
     assert.match(env.btToggleProc.command.join(" "), /bluetoothctl power off/);
 
     const root = { wifiDoneCbs: [], btDoneCbs: [] };
-    bind(root, barSrc, ["addWifiDone", "takeWifiDone", "settleWifi", "settleWifiActual", "settleWifiTimeout", "cancelWifi", "addBtDone", "takeBtDone", "settleBt", "cancelBt"]);
+    bind(root, barSrc, ["takeDone", "settleDone", "addWifiDone", "takeWifiDone", "settleWifi", "settleWifiActual", "settleWifiTimeout", "cancelWifi", "addBtDone", "takeBtDone", "settleBt", "cancelBt"]);
     const got = [];
     root.addWifiDone(1, (ok, code) => got.push(["w1", ok, code]));
     root.addWifiDone(2, (ok, code) => got.push(["w2", ok, code]));
@@ -237,7 +237,7 @@ function makeSpot(overrides = {}) {
         btToggleProc: { running: false, queue: [], command: [], seq: 0 },
     };
     env.lazyIds = env; env.barCtx = env;
-    bind(env, barSrc, ["runLatest", "runNext", "addBtDone", "takeBtDone", "settleBt", "cancelBt"]);
+    bind(env, barSrc, ["runLatest", "runNext", "takeDone", "settleDone", "addBtDone", "takeBtDone", "settleBt", "cancelBt"]);
     env.toggleBt = new Function("scope", `with (scope) { return (${qmlFunction(hubSrc, "toggleBt")}); }`)(env);
     const seen = [];
     env.toggleBt(true, (ok, code) => seen.push(["1", ok, code]));
@@ -263,7 +263,7 @@ function makeSpot(overrides = {}) {
         airplaneOptSeq: 0, airplaneOpt: -1, NetworkBackendType: { None: 0 }, Networking: { backend: 1, wifiEnabled: false },
     };
     env.lazyIds = env; env.barCtx = env;
-    bind(env, barSrc, ["addWifiDone", "takeWifiDone", "settleWifi", "settleWifiActual", "settleWifiTimeout", "cancelWifi"]);
+    bind(env, barSrc, ["takeDone", "settleDone", "addWifiDone", "takeWifiDone", "settleWifi", "settleWifiActual", "settleWifiTimeout", "cancelWifi"]);
     env.toggleWifi = new Function("scope", `with (scope) { return (${qmlFunction(hubSrc, "toggleWifi")}); }`)(env);
     const got = [];
     env.toggleWifi(true, (ok, code) => got.push(["on", ok, code]));

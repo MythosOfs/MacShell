@@ -3069,20 +3069,14 @@ class Daemon(LlamaSlot):
         desktop = []
         for action in actions:
             if action["tool"] == "search_files":
-                try:
-                    hits = content_search(action["args"]["query"])
-                except Exception:
-                    hits = []
+                hits = _safe_content_search(action["args"]["query"])
                 if not hits and question:
                     expected = _direct_scope_query(question)
                     if expected and _fold(expected) == _fold(str(action["args"]["query"])):
                         scope = _re().match(r"^" + _SCOPE_PHRASE + r"\s+(.+)$",
                                             str(action["args"]["query"]).strip(), _re().IGNORECASE)
                         if scope:
-                            try:
-                                hits = content_search(scope.group(1).strip())
-                            except Exception:
-                                hits = []
+                            hits = _safe_content_search(scope.group(1).strip())
                 lines = [f"• {h['title']} — {h['sub']}" for h in hits[:5]]
                 result["answer"] = (result["answer"] + "\n" if result["answer"] else "") + (
                     "\n".join(lines) if lines else "No notes or documents contain “" + action["args"]["query"] + "”.")
@@ -3597,6 +3591,14 @@ def content_search(query: str) -> list[dict]:
         finally:
             mod.kill_children()
     return _content_search_subprocess(query)
+
+
+def _safe_content_search(query: str) -> list[dict]:
+    try:
+        return content_search(query)
+    except Exception as exc:
+        _diag("content_search_failed", error=type(exc).__name__)
+        return []
 
 
 def recent_reminders() -> str:

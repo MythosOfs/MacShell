@@ -109,7 +109,8 @@ try {
         Quickshell: { execDetached: cmd => calls.push(cmd) },
         standardFolderProc: { running: false, command: [] },
         chat: {
-            count: 1, rows: [{}],
+            count: 1, rows: [{ id: 1 }],
+            get(i) { return this.rows[i]; },
             setProperty(i, k, v) {
                 if (i < 0 || i >= this.count) throw new Error("bad chat row " + i);
                 this.rows[i][k] = v;
@@ -124,7 +125,7 @@ try {
     fb.requestOpenFolder("documents", "DOCUMENTS");
     assert.deepEqual(fb.standardFolderProc.command, ["sh", script, "DOCUMENTS", "Documents"]);
     assert.equal(fb.standardFolderProc.running, true);
-    assert.deepEqual(fb.folderOpenCurrent, { name: "documents", fk: "DOCUMENTS", fallback: "Documents", turn: 0, ask: fb.askQ });
+    assert.deepEqual(fb.folderOpenCurrent, { name: "documents", fk: "DOCUMENTS", fallback: "Documents", turn: 1, ask: fb.askQ });
     fb.standardFolderProc.running = false;
     fb.finishOpenFolder(1, "");
     assert.deepEqual(calls, [], "missing folder must not launch xdg-open");
@@ -133,7 +134,7 @@ try {
     assert.equal(fb.chat.rows[0].tools, "Folder not found “documents”");
 
     // Existing folder: QML launches xdg-open detached after the resolver exits.
-    fb.ran = []; fb.feedback = ""; fb.chat.rows = [{}];
+    fb.ran = []; fb.feedback = ""; fb.chat.rows = [{ id: 1 }];
     fb.requestOpenFolder("documents", "DOCUMENTS");
     fb.standardFolderProc.running = false;
     fb.finishOpenFolder(0, join(home, "Meine Dokumente"));

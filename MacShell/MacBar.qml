@@ -1662,31 +1662,26 @@ Scope {
     property int wifiOptSeq: 0
     property var wifiDoneCbs: []
     function addWifiDone(seq, cb, want, viaNm) { wifiDoneCbs = wifiDoneCbs.concat([{ seq: seq, cb: cb, want: want, viaNm: viaNm }]); }
-    function takeWifiDone(match) {
-        var keep = [], done = [], cbs = wifiDoneCbs;
+    function takeDone(cbs, match) {
+        var keep = [], done = [];
         for (var i = 0; i < cbs.length; i++) {
             if (match(cbs[i])) done.push(cbs[i]);
             else keep.push(cbs[i]);
         }
-        wifiDoneCbs = keep;
-        return done;
+        return { keep: keep, done: done };
     }
-    function settleWifi(seq, ok, code) {
-        var done = takeWifiDone(function (e) { return e.seq === seq; });
+    function settleDone(done, ok, code) {
         for (var i = 0; i < done.length; i++) done[i].cb(ok, code);
     }
-    function settleWifiActual(actual) {
-        var done = takeWifiDone(function (e) { return e.viaNm && e.want === actual; });
-        for (var i = 0; i < done.length; i++) done[i].cb(true, 0);
+    function takeWifiDone(match) {
+        var r = takeDone(wifiDoneCbs, match);
+        wifiDoneCbs = r.keep;
+        return r.done;
     }
-    function settleWifiTimeout() {
-        var done = takeWifiDone(function (e) { return true; });
-        for (var i = 0; i < done.length; i++) done[i].cb(false, -1);
-    }
-    function cancelWifi(seq) {
-        var done = takeWifiDone(function (e) { return e.seq === seq; });
-        for (var i = 0; i < done.length; i++) done[i].cb(false, -2);
-    }
+    function settleWifi(seq, ok, code) { settleDone(takeWifiDone(function (e) { return e.seq === seq; }), ok, code); }
+    function settleWifiActual(actual) { settleDone(takeWifiDone(function (e) { return e.viaNm && e.want === actual; }), true, 0); }
+    function settleWifiTimeout() { settleDone(takeWifiDone(function (e) { return true; }), false, -1); }
+    function cancelWifi(seq) { settleDone(takeWifiDone(function (e) { return e.seq === seq; }), false, -2); }
     readonly property bool wifiOn: wifiOpt >= 0 ? (wifiOpt === 1) : wifiActual
     Timer { id: wifiOptTimer; interval: 4000; onTriggered: { root.wifiOpt = -1; if (!wifiToggleProc.running) root.settleWifiTimeout(); } }
     onWifiActualChanged: { if (wifiOpt >= 0 && wifiActual === (wifiOpt === 1)) { wifiOpt = -1; wifiOptTimer.stop(); } root.settleWifiActual(root.wifiActual); rfkillReadT.restart(); }
@@ -1769,22 +1764,12 @@ Scope {
     property var btDoneCbs: []
     function addBtDone(seq, cb) { btDoneCbs = btDoneCbs.concat([{ seq: seq, cb: cb }]); }
     function takeBtDone(match) {
-        var keep = [], done = [], cbs = btDoneCbs;
-        for (var i = 0; i < cbs.length; i++) {
-            if (match(cbs[i])) done.push(cbs[i]);
-            else keep.push(cbs[i]);
-        }
-        btDoneCbs = keep;
-        return done;
+        var r = takeDone(btDoneCbs, match);
+        btDoneCbs = r.keep;
+        return r.done;
     }
-    function settleBt(seq, ok, code) {
-        var done = takeBtDone(function (e) { return e.seq === seq; });
-        for (var i = 0; i < done.length; i++) done[i].cb(ok, code);
-    }
-    function cancelBt(seq) {
-        var done = takeBtDone(function (e) { return e.seq === seq; });
-        for (var i = 0; i < done.length; i++) done[i].cb(false, -2);
-    }
+    function settleBt(seq, ok, code) { settleDone(takeBtDone(function (e) { return e.seq === seq; }), ok, code); }
+    function cancelBt(seq) { settleDone(takeBtDone(function (e) { return e.seq === seq; }), false, -2); }
     readonly property bool btOn: btOpt >= 0 ? (btOpt === 1) : btActual
     Timer { id: btOptTimer; interval: 5000; onTriggered: root.btOpt = -1 }
     property bool btPowerFailed: false         // the last on / off wish was refused; btError says so on the Bluetooth page

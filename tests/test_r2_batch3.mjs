@@ -188,6 +188,8 @@ const catalog = {
 const ccLayout = lift(bar, "MacBar", "ccLayout", "    ", {
     ccPos: [],
     ccDef: (id) => catalog[id] || null,
+    ccCols: 4,
+    ccGridStride: 4096,
     ccMaxRows: 8,
     ccCellH: 66,
     ccGap: 6,
@@ -217,6 +219,8 @@ for (let i = 0; i < 12; i++) bigCatalog[`b${i}`] = { id: `b${i}`, w: 2, h: 2 };
 const ccLayoutBig = lift(bar, "MacBar", "ccLayout", "    ", {
     ccPos: [],
     ccDef: (id) => bigCatalog[id] || null,
+    ccCols: 4,
+    ccGridStride: 4096,
     ccMaxRows: 8,
     ccCellH: 66,
     ccGap: 6,

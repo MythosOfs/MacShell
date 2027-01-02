@@ -38,7 +38,7 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
         runLatest(p, key, start, cancel) { if (p.running) { if (cancel) cancel(); } else start(); },
     };
     env.lazyIds = env; env.barCtx = env;
-    lift(barSrc, ["takeWifiDone", "settleWifi", "settleWifiTimeout", "cancelWifi"], env);
+    lift(barSrc, ["takeDone", "settleDone", "takeWifiDone", "settleWifi", "settleWifiTimeout", "cancelWifi"], env);
     lift(hubSrc, ["toggleWifi"], env);
     const seen = [];
     env.toggleWifi(true, (ok, code) => seen.push([ok, code]));
@@ -97,7 +97,7 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
         a: { id: "a", w: 2, h: 1 }, b: { id: "b", w: 2, h: 1 }, c: { id: "c", w: 2, h: 1 }, d: { id: "d", w: 1, h: 1 },
     };
     const env = {
-        ccPos: [], ccControls: ["a", "b", "c", "d"], ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
+        ccPos: [], ccControls: ["a", "b", "c", "d"], ccCols: 4, ccGridStride: 4096, ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
         ccDef: id => catalog[id] || null,
     };
     lift(hubSrc, ["ccLayout", "ccFreeze", "ccInternalHoles", "ccRemove"], env);
@@ -113,7 +113,7 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
     const sizes = { wifi: [2, 1], nowplaying: [2, 2], bluetooth: [2, 1], airplane: [1, 1], focus: [2, 1], record: [1, 1],
         gaming: [2, 1], nightshift: [1, 1], keepawake: [1, 1], tv: [2, 1], mirroring: [2, 1], display: [4, 1], sound: [4, 1] };
     const real = {
-        ccPos: [], ccControls: Object.keys(sizes), ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
+        ccPos: [], ccControls: Object.keys(sizes), ccCols: 4, ccGridStride: 4096, ccMaxRows: 8, ccCellH: 66, ccGap: 6, ccSliderGap: 10,
         ccDef: id => sizes[id] ? { id, w: sizes[id][0], h: sizes[id][1] } : null,
     };
     lift(hubSrc, ["ccLayout", "ccFreeze", "ccInternalHoles", "ccRemove"], real);

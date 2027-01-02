@@ -1217,7 +1217,8 @@ Scope {
     function ensureConfig() { onPanelOpened(); if (!cfgLoaded && !cfgProc.running) loadConfig(); }
     function requestOpenFolder(name, fk) {
         var fallbacks = { DOWNLOAD: "Downloads", DOCUMENTS: "Documents", PICTURES: "Pictures", DESKTOP: "Desktop", MUSIC: "Music", VIDEOS: "Videos" };
-        folderOpenQueue = folderOpenQueue.concat([{ name: name, fk: fk, fallback: fallbacks[fk], turn: chat.count - 1, ask: askQ }]);
+        var turnId = chat.count > 0 ? chat.get(chat.count - 1).id : -1;
+        folderOpenQueue = folderOpenQueue.concat([{ name: name, fk: fk, fallback: fallbacks[fk], turn: turnId, ask: askQ }]);
         startNextFolderOpen();
     }
     function startNextFolderOpen() {
@@ -1263,12 +1264,21 @@ Scope {
         var dir = String(resolvedDir || "").trim();
         var ok = code === 0 && dir !== "";
         if (ok) Quickshell.execDetached(["xdg-open", dir]);
-        if (job && job.turn >= 0 && job.turn === chat.count - 1 && job.ask === askQ) {
-            var msg = ok ? "✓ " + I18n.tr("Opened folder") + " " + job.name
-                         : I18n.tr("Folder not found") + " “" + job.name + "”";
-            ran = ran.concat([msg]);
-            feedback = ran.join(" · ");
-            chat.setProperty(job.turn, "tools", ran.map(function (t) { return t.replace(reControlChars, " "); }).join("\n"));
+        if (job && job.turn >= 0 && job.ask === askQ) {
+            var idx = -1;
+            for (var r = 0; r < chat.count; r++) if (chat.get(r).id === job.turn) { idx = r; break; }
+            if (idx >= 0) {
+                var msg = ok ? "✓ " + I18n.tr("Opened folder") + " " + job.name
+                             : I18n.tr("Folder not found") + " “" + job.name + "”";
+                if (idx === chat.count - 1) {
+                    ran = ran.concat([msg]);
+                    feedback = ran.join(" · ");
+                    chat.setProperty(idx, "tools", ran.map(function (t) { return t.replace(reControlChars, " "); }).join("\n"));
+                } else {
+                    var tools = String(chat.get(idx).tools || "");
+                    chat.setProperty(idx, "tools", (tools ? tools + "\n" : "") + msg.replace(reControlChars, " "));
+                }
+            }
         }
         startNextFolderOpen();
     }
