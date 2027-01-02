@@ -111,6 +111,37 @@ class FolderSearchTests(unittest.TestCase):
                 self.assertIn("gibtsnicht123", missing["answer"])
                 self.assertEqual(missing["folders"], [])
 
+    def test_server_fast_path_folder_language_variants(self):
+        for q in ["öffne meinen ordner projekte", "mach den ordner projekte auf", "mach mal den ordner projekte auf",
+                  "mach meinen projekte ordner auf", "öffne meinen projekte ordner", "mach den projekte ordner auf",
+                  "starte den projekte ordner", "zeig mir meinen ordner projekte",
+                  "kannst du den ordner projekte öffnen", "kannst du mir den ordner projekte zeigen"]:
+            self.assertEqual(core.server_fast_path(q), {"tool": "search_folders", "args": {"query": "projekte", "open": True}}, q)
+        for q in ["wo ist mein ordner projekte", "finde meinen ordner projekte", "such meinen projekte ordner",
+                  "suche nach meinem ordner projekte"]:
+            self.assertEqual(core.server_fast_path(q), {"tool": "search_folders", "args": {"query": "projekte"}}, q)
+
+    def test_search_folders_umlaut_folding_and_exact_first(self):
+        with tempfile.TemporaryDirectory() as home:
+            for name in ("Büro", "Buero", "Übungen", "Küche", "Ärzte"):
+                os.makedirs(os.path.join(home, name))
+            with mock.patch.dict(os.environ, {"HOME": home}):
+                rels = lambda q: [os.path.relpath(h, home) for h in core.search_folders(q)]
+                self.assertIn("Büro", rels("buero"))
+                self.assertIn("Übungen", rels("uebungen"))
+                self.assertIn("Küche", rels("kueche"))
+                self.assertIn("Ärzte", rels("aerzte"))
+                self.assertEqual(rels("Büro")[0], "Büro")
+                self.assertEqual(rels("Buero")[0], "Buero")
+
+    def test_bare_file_search_allows_foto_bild_but_blocks_single_word(self):
+        self.assertEqual(core.server_fast_path("suche nach urlaub fotos"),
+                         {"tool": "search_files", "args": {"query": "urlaub fotos"}})
+        self.assertEqual(core.server_fast_path("suche nach urlaub bilder"),
+                         {"tool": "search_files", "args": {"query": "urlaub bilder"}})
+        self.assertIsNone(core.server_fast_path("suche nach bildern"))
+        self.assertIsNone(core.server_fast_path("suche nach fotos"))
+
 
 class DaemonRoutingStubTests(unittest.TestCase):
     def _daemon(self, wire):

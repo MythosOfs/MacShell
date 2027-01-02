@@ -337,6 +337,7 @@ def _fast_path_res():
         "slot_blocked_pronoun": r.compile(
             r"^(?:it|this|that|them|these|those|something|anything|everything|nothing|"
             r"es|das|dies|etwas|irgendwas|alles|nichts|mir|mich|dich|uns)$", I),
+        "bare_photo_word": r.compile(r"\b(?:bild\w*|image\w*|photo\w*|foto\w*)\b", I),
         "bare_bad_lead": r.compile(
             r"^(?:a|an|the|ein|eine|einer|einem|einen|eines|der|die|das|den|dem|des|"
             r"irgendein\w*|gute[rnms]?|beste[rnms]?|neue[rnms]?|sch[öo]ne[rnms]?|"
@@ -348,7 +349,7 @@ def _fast_path_res():
             r"frage\w*|question\w*|tipp\w*|tip|tips|rezept\w*|recipe\w*|"
             r"restaurant\w*|pizzeria\w*|hotel\w*|wetter|weather|news|nachrichten|"
             r"geschichte\w*|story|l[öo]sung\w*|solution\w*|hilfe|help|"
-            r"film\w*|movie\w*|song\w*|musik|music|bild\w*|image\w*|photo\w*|foto\w*|"
+            r"film\w*|movie\w*|song\w*|musik|music|"
             r"youtube|google|wikipedia|web|internet|online|"
             r"erinnerung\w*|reminder\w*|fehler|error|problem\w*|"
             r"grund|reason\w*|ursache\w*|cause\w*|vergleich\w*|comparison\w*|"
@@ -378,6 +379,8 @@ def _clean_search_slot(raw: str, rx: dict, *, bare: bool, max_words: int | None 
     if len(words) > max_words:
         return ""
     if bare and (rx["bare_bad_lead"].match(s) or rx["bare_bad_word"].search(s)):
+        return ""
+    if bare and len(words) == 1 and rx["bare_photo_word"].search(s):
         return ""
     return s
 
@@ -489,12 +492,23 @@ def _diag(event: str, **fields) -> None:
 
 
 def _server_folder_query(s: str) -> dict | None:
-    """Recognise 'such den ordner X', 'wo ist der ordner X', 'öffne den ordner X'."""
+    """Recognise 'such den ordner X', 'wo ist der ordner X', 'öffne den ordner X', 'mach den ordner X auf'."""
     r = _re()
+    det = r"(?:(?:den|die|das|dem|der|meinen|meine|meinem|mein|meiner|my|the)\s+)?"
+    filler = r"(?:(?:mal|bitte|please)\s+)*"
+    tail = r"(?:\s+(?:bitte|please|mal))?"
+    search = r"(?:such(?:e)?|find(?:e)?)"
+    open_ = r"(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?|starte|mach(?:e)?(?:\s+mir)?)"
+    polarity = r"(?:\s+(?:auf|an|zu))?"
     pats = (
-        (r"^(?:such(?:e)?|find(?:e)?)\s+(?:mal\s+|bitte\s+)?(?:nach\s+)?(?:dem\s+|den\s+|der\s+|die\s+|das\s+)?ordner\s+(.+)$", False),
-        (r"^wo\s+ist\s+(?:der\s+|die\s+|das\s+|den\s+)?ordner\s+(.+)$", False),
-        (r"^(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?)\s+(?:mal\s+)?(?:den\s+|die\s+|das\s+|my\s+|the\s+)?ordner\s+(.+)$", True),
+        (rf"^{search}\s+{filler}(?:nach\s+)?{det}ordner\s+(.+?){tail}$", False),
+        (rf"^{search}\s+{filler}(?:nach\s+)?{det}(?!ordner\b)(.+?)\s+ordner{tail}$", False),
+        (rf"^wo\s+ist\s+{det}ordner\s+(.+?){tail}$", False),
+        (rf"^wo\s+ist\s+{det}(?!ordner\b)(.+?)\s+ordner{tail}$", False),
+        (rf"^{open_}\s+{filler}{det}ordner\s+(.+?){polarity}{tail}$", True),
+        (rf"^{open_}\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner{polarity}{tail}$", True),
+        (rf"^kannst\s+du(?:\s+mir)?\s+{filler}{det}ordner\s+(.+?)\s+(?:öffnen|oeffnen|zeigen|open){tail}$", True),
+        (rf"^kannst\s+du(?:\s+mir)?\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner\s+(?:öffnen|oeffnen|zeigen|open){tail}$", True),
     )
     for pat, is_open in pats:
         m = r.match(pat, s, r.IGNORECASE)
@@ -515,9 +529,15 @@ _FOLDER_IGNORE = {".git", ".cache", "node_modules", "__pycache__", ".npm", ".car
                   ".venv", "venv", "snap", ".steam", ".wine", "Trash", ".local", ".config", ".mozilla"}
 
 
+def _folder_fold(s: str) -> str:
+    return " ".join(s.casefold().replace("ä", "ae").replace("ö", "oe").replace("ü", "ue").split())
+
+
 def search_folders(query: str, limit: int = 8, max_depth: int = 5, max_dirs: int = 12000) -> list[str]:
     """Bounded directory-name search under $HOME (depth/ignore limits, no symlink traversal)."""
-    q = _fold(clean_text(str(query or ""), 80))
+    raw_q = clean_text(str(query or ""), 80)
+    qv = " ".join(raw_q.casefold().split())
+    q = _folder_fold(raw_q)
     if not q:
         return []
     home = os.path.abspath(os.path.expanduser("~"))
@@ -542,9 +562,14 @@ def search_folders(query: str, limit: int = 8, max_depth: int = 5, max_dirs: int
             if seen_dirs >= max_dirs:
                 break
             low = d.casefold()
-            if q not in low:
+            exact_hit = qv in low
+            if not exact_hit and q not in _folder_fold(d):
                 continue
-            score = 0 if low == q else (1 if low.startswith(q) else 2)
+            if exact_hit:
+                score = 0 if low == qv else (1 if low.startswith(qv) else 2)
+            else:
+                lowf = _folder_fold(d)
+                score = 3 if lowf == q else (4 if lowf.startswith(q) else 5)
             p = os.path.join(root, d)
             if p == home or not p.startswith(home + os.sep):
                 continue

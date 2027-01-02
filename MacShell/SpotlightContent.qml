@@ -1056,22 +1056,27 @@ Scope {
         var g = a.args, v;
         switch (a.tool) {
         case "set_volume":
+            if (!(bar.sink && bar.sink.audio)) return I18n.tr("No audio output found");
             v = clampNum(g.percent, 0, 100); if (v === null) return I18n.tr("That action could not run");
             bar.setVolume(v / 100); return "✓ " + I18n.tr("Volume") + " " + Math.round(v) + " %";
         case "adjust_volume": {
+            if (!(bar.sink && bar.sink.audio)) return I18n.tr("No audio output found");
             v = clampNum(g.delta, -100, 100); if (v === null) return I18n.tr("That action could not run");
             var curV = Number(bar.volume); if (!isFinite(curV)) curV = 0.5;
             var nextV = Math.max(0, Math.min(1, curV + v / 100));
             bar.setVolume(nextV); return "✓ " + I18n.tr("Volume") + " " + Math.round(nextV * 100) + " %";
         }
         case "set_mute":
+            if (!(bar.sink && bar.sink.audio)) return I18n.tr("No audio output found");
             if (typeof g.muted !== "boolean") return I18n.tr("That action could not run");
             if (bar.muted !== g.muted) bar.toggleMute();
             return "✓ " + I18n.tr("Volume") + " " + (g.muted ? I18n.tr("Off") : Math.round((Number(bar.volume) || 0) * 100) + " %");
         case "set_brightness":
+            if (bar.brightMode === "none") return I18n.tr("No brightness control found");
             v = clampNum(g.percent, 1, 100); if (v === null) return I18n.tr("That action could not run");
             bar.setBrightness(v / 100); return "✓ " + I18n.tr("Brightness") + " " + Math.round(v) + " %";
         case "adjust_brightness": {
+            if (bar.brightMode === "none") return I18n.tr("No brightness control found");
             v = clampNum(g.delta, -100, 100); if (v === null) return I18n.tr("That action could not run");
             var curB = Number(bar.brightness); if (!isFinite(curB)) curB = 0.5;
             var nextB = Math.max(0.01, Math.min(1, curB + v / 100));
@@ -1079,11 +1084,11 @@ Scope {
         }
         case "set_bluetooth":
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
-            if (bar.btOn !== g.on) bar.toggleBt();
+            if (bar.btOn !== g.on) { bar.toggleBt(); return I18n.tr("Turning Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off")) + "…"; }
             return "✓ " + I18n.tr("Bluetooth") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_wifi":
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
-            if (bar.wifiOn !== g.on) bar.toggleWifi();
+            if (bar.wifiOn !== g.on) { bar.toggleWifi(); return I18n.tr("Turning Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off")) + "…"; }
             return "✓ " + I18n.tr("Wi-Fi") + " " + (g.on ? I18n.tr("On") : I18n.tr("Off"));
         case "set_dnd":
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
@@ -1157,8 +1162,12 @@ Scope {
             bar.launchApp(app); return "✓ " + I18n.tr("Opened") + " " + app.name;
         }
         case "open_folder": {
-            var folderKeys = { downloads: "DOWNLOAD", documents: "DOCUMENTS", pictures: "PICTURES", desktop: "DESKTOP", music: "MUSIC", videos: "VIDEOS", home: "HOME" };
+            var folderKeys = { downloads: "DOWNLOAD", documents: "DOCUMENTS", pictures: "PICTURES", desktop: "DESKTOP", music: "MUSIC", videos: "VIDEOS", home: "HOME", trash: "TRASH" };
             var fk = folderKeys[g.name]; if (!fk) return I18n.tr("That action could not run");
+            if (fk === "TRASH") {
+                Quickshell.execDetached(["xdg-open", "trash:///"]);
+                return "✓ " + I18n.tr("Opened folder") + " " + g.name;
+            }
             if (fk === "HOME") {
                 Quickshell.execDetached(["xdg-open", Quickshell.env("HOME") || "."]);
                 return "✓ " + I18n.tr("Opened folder") + " " + g.name;

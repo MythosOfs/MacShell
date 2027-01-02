@@ -16,7 +16,8 @@ var FILLER_TOKEN = /^(?:bitte|please|mal|kurz|eben|gerne|gern)$/i;
 var FILLER_HINT = /\b(?:bitte|please|mal|kurz|eben|gerne|gern)\b/i;
 var TIMER_HINT = /timer/i;
 var FOLDER_HINT = /downloads?|dokumente?|dokumenten?|documents?|bilder|fotos?|pictures?|photos?|desktop|schreibtisch|musik|music|videos?|home|benutzerordner|ordner|folder/i;
-var FOLDER_CONTEXT = /\b(?:mein\w*|ordner|folder)\b/i;
+var FOLDER_CONTEXT = /\b(?:mein\w*|ordner|folder|bilder)\b/i;
+var TRASH_RE = /^(?:(?:\u00f6ffne|oeffne|open|zeig(?:e)?\s+mir|mach(?:e)?\s+(?:mir\s+)?))?\s*(?:(?:meinen|meine|meinem|mein|meiner|den|das|die|my|the)\s+)?(?:papierkorb|m\u00fclleimer|muell(?:eimer)?|trash)(?:\s+auf)?$/i;
 var SLOT_BLOCKED_WORDS = /\b(?:bitte|please|mal|kurz|eben|gerne|gern|nicht\s+st\u00f6ren|dnd|dunkelmodus|hellmodus|dark\s*mode|light\s*mode|bluetooth|wlan|wi-?fi|lautst\u00e4rke|helligkeit|timer|pause|ordner|folder)\b/i;
 var OPEN_FOLDER_RE = /^(?:(?:\u00f6ffne|oeffne|open|zeig(?:e)?\s+mir|mach(?:e)?\s+(?:mir\s+)?))?\s*(?:(?:meinen|meine|meinem|mein|meiner|den|das|die|my|the)\s+)?(downloads?|dokumente?|dokumenten?|documents?|bilder|fotos?|pictures?|photos?|desktop|schreibtisch|musik|music|videos?|home|benutzerordner)(?:\s*ordner|\s*folder)?(?:\s+auf)?$/i;
 var FOLDER_CANON = ({ downloads: "downloads", download: "downloads", dokumente: "documents", dokumenten: "documents", dokument: "documents", documents: "documents", document: "documents", bilder: "pictures", fotos: "pictures", foto: "pictures", pictures: "pictures", picture: "pictures", photos: "pictures", photo: "pictures", desktop: "desktop", schreibtisch: "desktop", musik: "music", music: "music", videos: "videos", video: "videos", home: "home", benutzerordner: "home" });
@@ -104,7 +105,7 @@ var LAYOUT_RES = [
     ["fullscreen", rx("vollbild|full\\s?screen|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:(?:im|in|als|auf)\\s+)?(?:vollbild|full\\s?screen)")],
     ["float", rx("float\\s+" + WIN + "|toggle\\s+float(?:ing)?|(?:mach(?:e)?\\s+|make\\s+)?" + WIN + "\\s+(?:schwebend|float|floating)")]
 ];
-var SPACE_GO_RE = rx("(?:(?:wechsel[en]?|wechsle|geh(?:e)?|spring(?:e)?|switch|go|jump)\\s+)?(?:(?:zu[mr]?|auf|in|to)\\s+)?" + SPACE_NUM);
+var SPACE_GO_RE = rx("(?:(?:wechsel[en]?|wechsle|geh(?:e)?|spring(?:e)?|switch|go|jump|mach(?:e)?)\\s+)?(?:(?:zu[mr]?|auf|in|to)\\s+)?" + SPACE_NUM + "(?:\\s+(?:auf|an|zu))?");
 var SPACE_MOVE_RE = rx("(?:(?:ver)?schieb(?:e)?|beweg(?:e)?|schick(?:e)?|move|send)\\s+" + WIN + "\\s+(?:zu[mr]?|auf|in|to)\\s+" + SPACE_NUM);
 var NUMBER_WORDS = ({ eins: 1, one: 1, zwei: 2, two: 2, drei: 3, three: 3, vier: 4, four: 4, "f\u00fcnf": 5, five: 5, sechs: 6, six: 6,
                       sieben: 7, seven: 7, acht: 8, eight: 8, neun: 9, nine: 9, zehn: 10, ten: 10 });
@@ -399,6 +400,8 @@ function parse(q) {
             return { tool: "open_folder", args: { name: FOLDER_CANON[m[1].toLowerCase()] } };
         }
     }
+
+    if (TRASH_RE.test(s)) return { tool: "open_folder", args: { name: "trash" } };
 
     // 11. open_app / focus_window. Only actions with a real runAction handler in
     // SpotlightContent.qml are fast-pathed client-side; list_reminders/search_files run server-side.

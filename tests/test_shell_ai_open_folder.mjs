@@ -72,6 +72,28 @@ try {
     assert.deepEqual(calls, []);
     assert.equal(scope.runAction({ tool: "open_folder", args: { name: "home" } }), "✓ Opened folder home");
     assert.deepEqual(calls, [["xdg-open", home]]);
+    assert.equal(scope.runAction({ tool: "open_folder", args: { name: "trash" } }), "✓ Opened folder trash");
+    assert.deepEqual(calls.at(-1), ["xdg-open", "trash:///"]);
+
+    // Failure feedback instead of a false checkmark: no brightness/audio control, async radio toggles.
+    const feedbackCalls = [];
+    scope.bar = {
+        brightMode: "none", brightness: 0.5, sink: null, volume: 0.5, muted: false, btOn: false, wifiOn: true,
+        setBrightness: v => feedbackCalls.push(["bright", v]), setVolume: v => feedbackCalls.push(["vol", v]),
+        toggleMute: () => feedbackCalls.push(["mute"]), toggleBt: () => feedbackCalls.push(["bt"]), toggleWifi: () => feedbackCalls.push(["wifi"]),
+    };
+    assert.equal(scope.runAction({ tool: "set_brightness", args: { percent: 50 } }), "No brightness control found");
+    assert.equal(scope.runAction({ tool: "adjust_brightness", args: { delta: 10 } }), "No brightness control found");
+    assert.equal(scope.runAction({ tool: "set_volume", args: { percent: 50 } }), "No audio output found");
+    assert.equal(scope.runAction({ tool: "adjust_volume", args: { delta: 10 } }), "No audio output found");
+    assert.equal(scope.runAction({ tool: "set_mute", args: { muted: true } }), "No audio output found");
+    assert.deepEqual(feedbackCalls, []);
+    assert.equal(scope.runAction({ tool: "set_wifi", args: { on: true } }), "✓ Wi-Fi On");
+    assert.equal(scope.runAction({ tool: "set_wifi", args: { on: false } }), "Turning Wi-Fi Off…");
+    assert.equal(scope.runAction({ tool: "set_bluetooth", args: { on: false } }), "✓ Bluetooth Off");
+    assert.equal(scope.runAction({ tool: "set_bluetooth", args: { on: true } }), "Turning Bluetooth On…");
+    assert.deepEqual(feedbackCalls, [["wifi"], ["bt"]]);
+    scope.bar = {};
 
     // Fast-path queue: current chat row is matched, missing folder gives clear feedback without checkmark.
     const fb = {
@@ -122,6 +144,7 @@ try {
     assert.equal(fb.feedback, "");
 
     assert.ok(!spot.includes("exec xdg-open"), "resolver must not exec xdg-open");
+    assert.ok(spot.includes('"xdg-open", "trash:///"'), "trash opens via xdg-open trash:///");
     assert.ok(!spot.includes('[ -d "$d" ] || d="$HOME"'), "silent HOME fallback must be gone");
     for (const lang of ["de", "es", "ru"])
         assert.ok(read(`shared/lang/${lang}.js`).includes('"Folder not found"'), `${lang} translation missing`);

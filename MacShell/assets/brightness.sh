@@ -83,6 +83,8 @@ set)
             wait "$pid" || fail=1
         done
         if [ "$fail" -ne 0 ]; then rm -f -- "$cache"; fi
+    else
+        exit 1
     fi
     ;;
 *) echo "usage: $0 get | set <1-100>" >&2; exit 2 ;;
