@@ -78,6 +78,8 @@ for (const q of ["such nach der rechnung von gestern", "wie spät ist es in toky
 
 // ── Named folder search: the client does not hijack it as an app; daemon handles the directory search ──
 assert.equal(parse("bilder"), null, "single-word bilder stays normal spotlight search");
+for (const q of ["Papierkorb", "Mülleimer", "Trash", "den Papierkorb"])
+    assert.equal(parse(q), null, `single-word/search trash stays normal spotlight: ${q}`);
 assert.equal(isNaturalSentence("bilder"), false, "single-word bilder must not trigger Shell AI");
 assert.deepEqual(parse("öffne bilder"), { tool: "open_folder", args: { name: "pictures" } });
 assert.deepEqual(parse("mach bilder auf"), { tool: "open_folder", args: { name: "pictures" } });

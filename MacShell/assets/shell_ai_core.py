@@ -500,15 +500,17 @@ def _server_folder_query(s: str) -> dict | None:
     filler = r"(?:(?:mal|bitte|please)\s+)*"
     tail = r"(?:\s+(?:bitte|please|mal))?"
     search = r"(?:such(?:e)?|find(?:e)?)"
-    open_ = r"(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?|starte|mach(?:e)?(?:\s+mir)?)"
-    polarity = r"(?:\s+(?:auf|an))?"
+    open_ = r"(?:öffne|oeffne|open|zeig(?:e)?(?:\s+mir)?|starte)"
+    mach_ = r"mach(?:e)?(?:\s+mir)?"
     pats = (
         (rf"^{search}\s+{filler}(?:nach\s+)?{det}ordner\s+(.+?){tail}$", False),
         (rf"^{search}\s+{filler}(?:nach\s+)?{det}(?!ordner\b)(.+?)\s+ordner{tail}$", False),
         (rf"^wo\s+ist\s+{det}ordner\s+(.+?){tail}$", False),
         (rf"^wo\s+ist\s+{det}(?!ordner\b)(.+?)\s+ordner{tail}$", False),
-        (rf"^{open_}\s+{filler}{det}ordner\s+(.+?){polarity}{tail}$", True),
-        (rf"^{open_}\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner{polarity}{tail}$", True),
+        (rf"^{open_}\s+{filler}{det}ordner\s+(.+?){tail}$", True),
+        (rf"^{open_}\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner{tail}$", True),
+        (rf"^{mach_}\s+{filler}{det}ordner\s+(.+?)\s+(?:auf|an){tail}$", True),
+        (rf"^{mach_}\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner\s+(?:auf|an){tail}$", True),
         (rf"^kannst\s+du(?:\s+mir)?\s+{filler}{det}ordner\s+(.+?)\s+(?:öffnen|oeffnen|zeigen|open){tail}$", True),
         (rf"^kannst\s+du(?:\s+mir)?\s+{filler}{det}(?!ordner\b)(.+?)\s+ordner\s+(?:öffnen|oeffnen|zeigen|open){tail}$", True),
     )
