@@ -167,7 +167,7 @@ Scope {
     function ccFitsSize(id, w, h) {
         var plan = barCtx.ccLayout(barCtx.ccControls, 0), me = null;
         for (var i = 0; i < plan.items.length; i++) if (plan.items[i].id === id) me = plan.items[i];
-        if (!me || me.col + w > 4 || me.row + h > barCtx.ccMaxRows) return false;
+        if (!me || me.col + w > ccCols || me.row + h > barCtx.ccMaxRows) return false;
         for (var j = 0; j < plan.items.length; j++) {
             var o = plan.items[j];
             if (o.id === id) continue;

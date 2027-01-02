@@ -181,6 +181,18 @@ function makeSpot(overrides = {}) {
     s.finishOpenFolder(1, "");
     assert.equal(s.feedback, serverMissing);
     assert.equal(s.chat.rows[0].tools, serverMissing);
+    // Result for an older turn lands on that turn's row, not the newer last row.
+    s.askQ = "neu";
+    s.chat.append({ q: s.askQ, id: 2, answer: "", tools: "", status: "running" });
+    s.ran = ["older result"];
+    s.feedback = "older result";
+    s.folderOpenCurrent = { name: "musik", fk: "MUSIC", fallback: "Music", turn: 1, ask: s.askQ };
+    s.folderOpenQueue = [];
+    s.finishOpenFolder(1, "");
+    assert.equal(s.chat.rows[0].tools, serverMissing + "\n" + serverMissing);
+    assert.equal(s.chat.rows[1].tools, "", "newer turn must stay untouched");
+    assert.equal(s.feedback, "older result", "newer turn feedback must stay untouched");
+    s.chat.remove(1);
 
     const found = { folderResults: [{ query: "musik", folders: ["/home/u/Musik"] }], answer: "", actions: [] };
     s.msgRunActions(found);

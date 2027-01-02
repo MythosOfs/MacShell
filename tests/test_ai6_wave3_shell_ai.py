@@ -463,6 +463,27 @@ class ContentSearchNoPermanentIndexTests(unittest.TestCase):
         self.assertEqual(calls, [("docker", ["content"]), "kill"])
 
 
+class ContentSearchFailureTests(unittest.TestCase):
+    def test_safe_content_search_logs_failure_and_finish_uses_it(self):
+        with tempfile.TemporaryDirectory() as td:
+            with unittest.mock.patch.dict(os.environ, {"XDG_CACHE_HOME": td}):
+                with unittest.mock.patch.object(core, "content_search", side_effect=RuntimeError("boom")) as search:
+                    self.assertEqual(core._safe_content_search("docker"), [])
+                log = pathlib.Path(td) / "macshell" / "shell-ai-diag.log"
+                rec = json.loads(log.read_text(encoding="utf-8").strip().splitlines()[-1])
+                self.assertEqual(rec["event"], "content_search_failed")
+                self.assertEqual(rec["error"], "RuntimeError")
+                reply = {"actions": [{"tool": "search_files", "args": {"query": "notizen über docker"}}]}
+                with unittest.mock.patch.object(core, "_direct_scope_query", lambda q: "notizen über docker"), \
+                        unittest.mock.patch.object(core, "content_search", side_effect=RuntimeError("boom")) as search:
+                    result = core.Daemon.finish(None, reply, "notizen über docker")
+                self.assertEqual(search.call_count, 2, "initial search and scoped fallback both use the safe helper")
+                self.assertTrue(result["ok"])
+                self.assertEqual(result["files"], [])
+                lines = log.read_text(encoding="utf-8").strip().splitlines()
+                self.assertEqual([json.loads(x)["event"] for x in lines], ["content_search_failed"] * 3)
+
+
 class ShellConfigStatCacheTests(unittest.TestCase):
     def test_load_shell_config_is_stat_cached_and_returns_copies(self):
         with tempfile.TemporaryDirectory() as td:

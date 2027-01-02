@@ -133,4 +133,15 @@ const listModel = () => ({ rows: [], get count() { return this.rows.length; }, g
     real.ccRemove("airplane");
     assert.deepEqual(real.ccPos, ["wifi:2:0", "bluetooth:0:0", "focus:1:1", "nightshift:0:1"]);
 }
+// 4) Resize fit limit follows ccCols instead of a hardcoded 4 columns.
+{
+    const env = {
+        ccCols: 3, ccMaxRows: 8, ccControls: [], barCtx: null,
+        ccLayout: () => ({ items: [{ id: "a", col: 2, row: 0, w: 1, h: 1 }] }),
+    };
+    env.barCtx = env;
+    lift(hubSrc, ["ccFitsSize"], env);
+    assert.equal(env.ccFitsSize("a", 1, 1), true, "col 2 + width 1 fits 3 columns");
+    assert.equal(env.ccFitsSize("a", 2, 1), false, "col 2 + width 2 overflows ccCols");
+}
 console.log("test_item2340_r11_fixes: ok");
