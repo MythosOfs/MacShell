@@ -1,5 +1,5 @@
 #!/bin/sh
-# Opens an XDG standard folder only when it exists as a directory; exits 1 otherwise.
+# Resolves an XDG standard folder to an existing directory; prints its path and exits 0, else exits 1.
 home="${HOME%/}"
 key="$1"
 name="$2"
@@ -9,4 +9,4 @@ if [ -z "$dir" ] || [ "$dir" = "$home" ] || [ ! -d "$dir" ]; then
     dir="$home/$name"
 fi
 [ -n "$name" ] && [ "$dir" != "$home" ] && [ -d "$dir" ] || exit 1
-exec xdg-open "$dir"
+printf '%s\n' "$dir"

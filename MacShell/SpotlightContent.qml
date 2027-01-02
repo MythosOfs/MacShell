@@ -504,6 +504,7 @@ Scope {
     readonly property string standardFolderScript: decodeURIComponent(String(Qt.resolvedUrl("assets/open-standard-folder.sh")).replace(sc.reFilePrefix, ""))
     property var folderOpenQueue: []
     property var folderOpenCurrent: null
+    property string folderOpenResolved: ""
     property bool aiEnabled: false
     property string aiModel: ""
     property string aiEndpoint: ""
@@ -1190,13 +1191,17 @@ Scope {
         var q = folderOpenQueue.slice();
         folderOpenCurrent = q.shift();
         folderOpenQueue = q;
+        folderOpenResolved = "";
         standardFolderProc.command = ["sh", sc.standardFolderScript, folderOpenCurrent.fk, folderOpenCurrent.fallback];
         standardFolderProc.running = true;
     }
-    function finishOpenFolder(ok) {
+    function finishOpenFolder(code, resolvedDir) {
         var job = folderOpenCurrent;
         folderOpenCurrent = null;
-        if (job && job.turn === chat.count - 1 && job.ask === askQ) {
+        var dir = String(resolvedDir || "").trim();
+        var ok = code === 0 && dir !== "";
+        if (ok) Quickshell.execDetached(["xdg-open", dir]);
+        if (job && job.turn >= 0 && job.turn === chat.count - 1 && job.ask === askQ) {
             var msg = ok ? "✓ " + I18n.tr("Opened folder") + " " + job.name
                          : I18n.tr("Folder not found") + " “" + job.name + "”";
             ran = ran.concat([msg]);
@@ -1209,7 +1214,8 @@ Scope {
         id: standardFolderProc
         running: false
         command: []
-        onExited: (code) => sc.finishOpenFolder(code === 0)
+        stdout: SplitParser { onRead: line => sc.folderOpenResolved = String(line || "").trim() }
+        onExited: (code) => { var dir = sc.folderOpenResolved; sc.folderOpenResolved = ""; sc.finishOpenFolder(code, dir); }
     }
     Process {
         id: cfgProc

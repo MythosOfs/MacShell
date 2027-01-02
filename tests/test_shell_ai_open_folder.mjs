@@ -28,39 +28,36 @@ try {
     mkdirSync(cfg);
     const bin = join(home, "bin");
     mkdirSync(bin);
-    const log = join(home, "opened.log");
-    writeFileSync(join(bin, "xdg-open"), `#!/bin/sh\nprintf '%s\\n' "$1" >> "${log}"\n`);
+    const marker = join(home, "xdg-open-called");
+    writeFileSync(join(bin, "xdg-open"), `#!/bin/sh\ntouch "${marker}"\n`);
     spawnSync("chmod", ["+x", join(bin, "xdg-open")]);
 
-    const open = (key, name) => {
+    const resolve = (key, name) => {
         const r = spawnSync("sh", [script, key, name], {
             env: { HOME: home, XDG_CONFIG_HOME: cfg, PATH: `${bin}:${process.env.PATH}` },
             encoding: "utf8",
         });
-        const opened = existsSync(log) ? readFileSync(log, "utf8").trim().split("\n").filter(Boolean) : [];
-        if (existsSync(log)) writeFileSync(log, "");
-        return { status: r.status, opened };
+        return { status: r.status, out: r.stdout.trim(), opened: existsSync(marker) };
     };
 
-    // Missing documents: no silent $HOME fallback.
-    assert.deepEqual(open("DOCUMENTS", "Documents"), { status: 1, opened: [] });
+    // Missing documents: no silent $HOME fallback, nothing printed.
+    assert.deepEqual(resolve("DOCUMENTS", "Documents"), { status: 1, out: "", opened: false });
 
     // A regular file with the folder name is not a directory.
-    assert.deepEqual(open("PICTURES", "Pictures"), { status: 1, opened: [] });
+    assert.deepEqual(resolve("PICTURES", "Pictures"), { status: 1, out: "", opened: false });
 
-    // Existing fallback folder (English default) still opens.
-    assert.deepEqual(open("DOWNLOAD", "Downloads"), { status: 0, opened: [join(home, "Downloads")] });
+    // Existing fallback folder prints its path without launching xdg-open.
+    assert.deepEqual(resolve("DOWNLOAD", "Downloads"), { status: 0, out: join(home, "Downloads"), opened: false });
 
-    // Localized xdg user-dir from user-dirs.dirs opens when present.
+    // Localized xdg user-dir from user-dirs.dirs prints its path when present.
     writeFileSync(join(cfg, "user-dirs.dirs"),
         `XDG_DOCUMENTS_DIR="$HOME/Meine Dokumente"\nXDG_PICTURES_DIR="$HOME/Pictures"\n`);
-    assert.deepEqual(open("DOCUMENTS", "Documents"), { status: 0, opened: [join(home, "Meine Dokumente")] });
+    assert.deepEqual(resolve("DOCUMENTS", "Documents"), { status: 0, out: join(home, "Meine Dokumente"), opened: false });
 
     // XDG-disabled entry "$HOME/" must not count as the documents folder.
     writeFileSync(join(cfg, "user-dirs.dirs"), 'XDG_DOCUMENTS_DIR="$HOME/"\n');
-    assert.deepEqual(open("DOCUMENTS", "Documents"), { status: 1, opened: [] });
+    assert.deepEqual(resolve("DOCUMENTS", "Documents"), { status: 1, out: "", opened: false });
 
-    // runAction routes non-home folders to the action-time process and keeps home synchronous.
     const calls = [];
     const requests = [];
     const scope = {
@@ -76,25 +73,55 @@ try {
     assert.equal(scope.runAction({ tool: "open_folder", args: { name: "home" } }), "✓ Opened folder home");
     assert.deepEqual(calls, [["xdg-open", home]]);
 
-    // Missing folder feedback is clear and carries no success checkmark.
+    // Fast-path queue: current chat row is matched, missing folder gives clear feedback without checkmark.
     const fb = {
-        ran: [], feedback: "", askQ: "öffne meine dokumente", reControlChars: /[\x00-\x1f\x7f]/g,
-        I18n: { tr: s => s }, folderOpenQueue: [], folderOpenCurrent: { name: "documents", turn: 0, ask: "öffne meine dokumente" },
-        standardFolderProc: { running: true },
-        startNextFolderOpen() {},
-        chat: { count: 1, rows: [{}], setProperty(i, k, v) { this.rows[i][k] = v; } },
+        ok: true,
+        askQ: "öffne meine dokumente ordner",
+        ran: [], feedback: "", reControlChars: /[\x00-\x1f\x7f]/g,
+        I18n: { tr: s => s }, folderOpenQueue: [], folderOpenCurrent: null,
+        folderOpenResolved: "", standardFolderScript: script,
+        Quickshell: { execDetached: cmd => calls.push(cmd) },
+        standardFolderProc: { running: false, command: [] },
+        chat: {
+            count: 1, rows: [{}],
+            setProperty(i, k, v) {
+                if (i < 0 || i >= this.count) throw new Error("bad chat row " + i);
+                this.rows[i][k] = v;
+            },
+        },
     };
-    fb.finishOpenFolder = new Function("scope", `with (scope) { return (${qmlFunction(spot, "finishOpenFolder")}); }`)(fb);
-    fb.finishOpenFolder(false);
+    fb.sc = fb;
+    calls.length = 0;
+    for (const n of ["requestOpenFolder", "startNextFolderOpen", "finishOpenFolder"])
+        fb[n] = new Function("scope", `with (scope) { return (${qmlFunction(spot, n)}); }`)(fb);
+
+    fb.requestOpenFolder("documents", "DOCUMENTS");
+    assert.deepEqual(fb.standardFolderProc.command, ["sh", script, "DOCUMENTS", "Documents"]);
+    assert.equal(fb.standardFolderProc.running, true);
+    assert.deepEqual(fb.folderOpenCurrent, { name: "documents", fk: "DOCUMENTS", fallback: "Documents", turn: 0, ask: fb.askQ });
+    fb.standardFolderProc.running = false;
+    fb.finishOpenFolder(1, "");
+    assert.deepEqual(calls, [], "missing folder must not launch xdg-open");
     assert.equal(fb.feedback, "Folder not found “documents”");
     assert.ok(!fb.feedback.includes("✓"));
     assert.equal(fb.chat.rows[0].tools, "Folder not found “documents”");
 
+    // Existing folder: QML launches xdg-open detached after the resolver exits.
     fb.ran = []; fb.feedback = ""; fb.chat.rows = [{}];
-    fb.folderOpenCurrent = { name: "documents", turn: 0, ask: "öffne meine dokumente" };
-    fb.finishOpenFolder(true);
+    fb.requestOpenFolder("documents", "DOCUMENTS");
+    fb.standardFolderProc.running = false;
+    fb.finishOpenFolder(0, join(home, "Meine Dokumente"));
+    assert.deepEqual(calls, [["xdg-open", join(home, "Meine Dokumente")]]);
     assert.equal(fb.feedback, "✓ Opened folder documents");
 
+    // No chat row (count 0): finish must not throw or call setProperty.
+    fb.ran = []; fb.feedback = ""; fb.chat.rows = []; fb.chat.count = 0;
+    fb.requestOpenFolder("documents", "DOCUMENTS");
+    fb.standardFolderProc.running = false;
+    fb.finishOpenFolder(1, "");
+    assert.equal(fb.feedback, "");
+
+    assert.ok(!spot.includes("exec xdg-open"), "resolver must not exec xdg-open");
     assert.ok(!spot.includes('[ -d "$d" ] || d="$HOME"'), "silent HOME fallback must be gone");
     for (const lang of ["de", "es", "ru"])
         assert.ok(read(`shared/lang/${lang}.js`).includes('"Folder not found"'), `${lang} translation missing`);
