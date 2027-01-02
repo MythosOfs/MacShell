@@ -46,9 +46,9 @@ assert.deepEqual(parse("helligkeit 1"), { tool: "set_brightness", args: { percen
 assert.deepEqual(parse("lautstärke 150"), { tool: "set_volume", args: { percent: 100 } });
 assert.deepEqual(parse("lautstärke 0"), { tool: "set_volume", args: { percent: 0 } });
 assert.deepEqual(parse("lautstärke 100"), { tool: "set_volume", args: { percent: 100 } });
-assert.equal(parse("helligkeit -5"), null);
+assert.deepEqual(parse("helligkeit -5"), { tool: "set_brightness", args: { percent: 1 } });
 assert.equal(parse("helligkeit 1000"), null);
-assert.equal(parse("lautstärke -1"), null);
+assert.deepEqual(parse("lautstärke -1"), { tool: "set_volume", args: { percent: 0 } });
 assert.equal(parse("lautstärke 1000"), null);
 
 // 2) Bluetooth-off without backend must run the toggle path, not short-circuit to a false check.

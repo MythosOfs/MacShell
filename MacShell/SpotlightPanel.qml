@@ -1085,6 +1085,9 @@ Item {
                                                 color: rr.sel ? "white" : panelPalCtx.fg
                                                 font.family: barCtx.fontForWeight(Font.Normal, panelPalCtx.fam); font.pixelSize: 14
                                             }
+                                            // Natural widths via TextMetrics break the rowMain.width ↔ rowSub.width binding cycle.
+                                            TextMetrics { id: rowMainNatural; font: rowMain.font; text: rowMain.text }
+                                            TextMetrics { id: rowSubNatural; font: rowSub.font; text: rowSub.text }
                                             Text {
                                                 id: rowSub
                                                 // file results: the path sits on its own line under the name, so long names/paths never overlap
@@ -1092,7 +1095,7 @@ Item {
                                                 anchors.verticalCenter: parent.verticalCenter
                                                 anchors.verticalCenterOffset: rr.twoLine ? 9 : 0
                                                 width: rr.twoLine ? parent.width - 50 - 16
-                                                       : Math.min(implicitWidth, Math.max(parent.width * 0.28, parent.width - 50 - 16 - 12 - rowMain.implicitWidth))   // the title goes first
+                                                       : Math.min(rowSubNatural.advanceWidth, Math.max(parent.width * 0.28, parent.width - 50 - 16 - 12 - rowMainNatural.advanceWidth))   // the title goes first
                                                 elide: rr.twoLine ? Text.ElideMiddle : Text.ElideRight
                                                 textFormat: Text.PlainText
                                                 text: rr.rowSub

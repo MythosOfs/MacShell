@@ -1,12 +1,10 @@
 """Item 2343 (R12 P2): German Shell AI setup errors when the UI language is de, English for en."""
 import importlib.util
-import os
 import pathlib
 import unittest
 import unittest.mock
 
 ROOT = pathlib.Path(__file__).resolve().parent.parent
-SCRIPT = ROOT / "MacShell" / "assets" / "shell-ai.py"
 
 
 def _load(name, rel):
