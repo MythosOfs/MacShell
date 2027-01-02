@@ -105,8 +105,8 @@ Scope {
     // (Game Mode running, a keyboard backlight, …) gets `boost` on top; ties keep the catalog order.
     function ccNoteOutside(id, on) { if (on && barCtx.settingsReady && barCtx.ccControls.indexOf(id) < 0) barCtx.ccNoteUse(id); }
     function ccRemove(id) {
-        barCtx.ccPos = ccFreeze(barCtx.ccLayout(barCtx.ccControls, 0), id);
         barCtx.ccControls = barCtx.ccControls.filter(function (x) { return x !== id; });
+        barCtx.ccPos = ccFreeze(barCtx.ccLayout(barCtx.ccControls, 0, []));
     }
     // the free spot nearest to where the control's top-left corner was let go (tx, ty in grid pixels), or null
     function ccSnap(id, tx, ty, cw) {
@@ -854,7 +854,7 @@ Scope {
         if (viaNm) {
             Networking.wifiEnabled = want;
         } else {
-            var cmd = ["nmcli", "radio", "wifi", want ? "on" : "off"];
+            var cmd = ["sh", "-c", "timeout 5 nmcli radio wifi " + (want ? "on" : "off")];
             var cancel = typeof cb === "function" ? function () { barCtx.cancelWifi(s); } : null;
             barCtx.runLatest(barCtx.lazyIds.wifiToggleProc, "", function () {
                 barCtx.lazyIds.wifiToggleProc.seq = s;

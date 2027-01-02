@@ -1657,6 +1657,7 @@ Scope {
         return null;
     }
     readonly property bool wifiActual: Networking.wifiEnabled
+    readonly property bool wifiBackend: Networking.backend !== NetworkBackendType.None
     property int wifiOpt: -1                   // optimistic state: -1 = follow NM, 0 = off, 1 = on
     property int wifiOptSeq: 0
     property var wifiDoneCbs: []
@@ -1679,7 +1680,7 @@ Scope {
         for (var i = 0; i < done.length; i++) done[i].cb(true, 0);
     }
     function settleWifiTimeout() {
-        var done = takeWifiDone(function (e) { return e.viaNm; });
+        var done = takeWifiDone(function (e) { return true; });
         for (var i = 0; i < done.length; i++) done[i].cb(false, -1);
     }
     function cancelWifi(seq) {

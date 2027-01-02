@@ -211,7 +211,9 @@ function makeSpot(overrides = {}) {
     const cb = () => {};
     env.toggleWifi(true, cb);
     assert.deepEqual(env.wifiDone, [[1, cb]]);
-    assert.deepEqual(env.wifiToggleProc.command, ["nmcli", "radio", "wifi", "on"]);
+    assert.equal(env.wifiToggleProc.command[0], "sh");
+    assert.equal(env.wifiToggleProc.command[1], "-c");
+    assert.match(env.wifiToggleProc.command[2], /timeout 5 nmcli radio wifi on/);
     env.toggleBt(false, cb);
     assert.deepEqual(env.btDone, [[1, cb]]);
     assert.match(env.btToggleProc.command.join(" "), /bluetoothctl power off/);

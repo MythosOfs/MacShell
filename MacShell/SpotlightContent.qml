@@ -1109,7 +1109,7 @@ Scope {
         case "set_wifi": {
             if (typeof g.on !== "boolean") return I18n.tr("That action could not run");
             var wifiWant = g.on, wifiState = wifiWant ? I18n.tr("On") : I18n.tr("Off");
-            if (bar.wifiActual === wifiWant && bar.wifiOn === wifiWant) return "✓ " + I18n.tr("Wi-Fi") + " " + wifiState;
+            if (bar.wifiBackend !== false && bar.wifiActual === wifiWant && bar.wifiOn === wifiWant) return "✓ " + I18n.tr("Wi-Fi") + " " + wifiState;
             var wifiPending = "… " + I18n.tr("Turning Wi-Fi") + " " + wifiState + "…";
             var wifiTurn = chat.count > 0 ? chat.get(chat.count - 1).id : -1;
             bar.toggleWifi(wifiWant, function (ok, code) { finishRadioToggle("wifi", wifiWant, ok, code, wifiTurn, wifiPending); });
